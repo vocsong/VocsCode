@@ -96,8 +96,10 @@ describe('cloud dictation', () => {
   });
 
   it('sends no authorization header to a keyless OpenAI-compatible server', async () => {
-    await transcribeCloud({ provider: provider('openai-compatible', `${base}/v1`), model: 'whisper-local', wav });
+    await transcribeCloud({ provider: provider('openai-compatible', `${base}/v1`), model: 'whisper-local', wav, prompt: 'previous context' });
     expect(seen[0].headers.authorization).toBeUndefined();
+    const form = await new Response(new Uint8Array(seen[0].body), { headers: { 'content-type': String(seen[0].headers['content-type']) } }).formData();
+    expect(form.get('prompt')).toBe('previous context');
   });
 
   it("reports the provider's own error text and points at the key on a 401, without echoing the key", async () => {

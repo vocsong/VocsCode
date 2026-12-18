@@ -52,7 +52,7 @@ follows your OS input setting. An explicit choice stays in your desktop profile 
 effect on the next recording. If it is unplugged, reconnect it or choose **System default**; Vocs Code
 won't substitute another input. Opening Sound lists devices without capturing audio. If device details
 are hidden, **Detect microphones** briefly opens and releases the system microphone without recording,
-subject to the same permissions. **Voice** still controls the transcription engine, model, and language.
+subject to the same permissions. **Voice** still controls the transcription engine, live transcription, model, and language.
 
 **Housekeep** configures `/housekeep` on the desktop. It protects sessions used in the last
 **7 days** by default, counting the latest session creation, update, view, or transcript activity. Save a whole

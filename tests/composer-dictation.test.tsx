@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const status = { supported: true, models: [] as string[], server: 'stopped', build: { id: 'win-x64-cpu', label: 'CPU', bytes: 1, installed: false } };
 let transcribeFailure: string | null = null;
 let transcribeGate: Promise<void> | null = null;
-const invokeMock = vi.fn(async (channel: string, _req?: unknown): Promise<unknown> => {
+const defaultInvoke = async (channel: string, _req?: unknown): Promise<unknown> => {
   if (channel === 'dictation:transcribe') {
     if (transcribeGate) await transcribeGate;
     if (transcribeFailure) throw new Error(transcribeFailure);
@@ -17,7 +17,8 @@ const invokeMock = vi.fn(async (channel: string, _req?: unknown): Promise<unknow
   if (channel === 'dictation:cloudModels') return { models: [] };
   if (channel === 'settings:update') return {};
   return { ok: true };
-});
+};
+const invokeMock = vi.fn(defaultInvoke);
 (window as unknown as { harness: unknown }).harness = {
   platform: 'win32',
   invoke: invokeMock,
@@ -51,11 +52,11 @@ const session = {
   config: { harness: 'claude', cwd: '.', projectRoot: '.', permissionMode: 'ask' }
 } as unknown as SessionMeta;
 
-const settings = (engine: 'cloud' | 'local') =>
-  ({ providers: [{ id: 'openrouter', kind: 'openrouter', name: 'OpenRouter', hasApiKey: true, models: [], enabled: true }], dictation: { ...DEFAULT_DICTATION, engine } }) as unknown as AppSettings;
+const settings = (engine: 'cloud' | 'local', live = false) =>
+  ({ providers: [{ id: 'openrouter', kind: 'openrouter', name: 'OpenRouter', hasApiKey: true, models: [], enabled: true }], dictation: { ...DEFAULT_DICTATION, engine, live } }) as unknown as AppSettings;
 
-function mount(engine: 'cloud' | 'local' = 'cloud') {
-  useStore.setState({ settings: settings(engine), toasts: [], view: 'chat', drafts: {} });
+function mount(engine: 'cloud' | 'local' = 'cloud', live = false) {
+  useStore.setState({ settings: settings(engine, live), toasts: [], view: 'chat', drafts: {} });
   const view = render(<Composer session={session} />);
   const ta = view.container.querySelector('textarea') as HTMLTextAreaElement;
   const mic = view.getByTestId('dictation-mic');
@@ -70,6 +71,7 @@ beforeEach(() => {
   startRecording.mockImplementation(async () => recording);
   recording.cancel.mockClear();
   invokeMock.mockClear();
+  invokeMock.mockImplementation(defaultInvoke);
   startRecording.mockClear();
   recording.stop.mockClear();
 });
@@ -350,11 +352,170 @@ describe('composer dictation', () => {
     const { getByRole, getAllByRole } = render(<DictationControl onText={() => undefined} menuItems={(close) => <MenuItem onClick={() => { close(); attach(); }}>Attach files</MenuItem>} />);
     fireEvent.click(getByRole('button', { name: 'Composer options' }));
     const items = getAllByRole('menuitem');
-    expect(items.map((item) => item.textContent)).toEqual(['Voice: Cloud', 'Attach files']);
+    expect(items.map((item) => item.textContent)).toEqual(['Voice: Cloud', 'Live transcription: Off', 'Attach files']);
     fireEvent.keyDown(items[0], { key: 'ArrowDown' });
     expect(document.activeElement).toBe(items[1]);
-    fireEvent.click(items[1]);
+    fireEvent.keyDown(items[1], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[2]);
+    fireEvent.click(items[2]);
     expect(attach).toHaveBeenCalledTimes(1);
+  });
+
+  it('streams words into the composer while live recording, finalizes on stop, sends once, and restores on discard', async () => {
+    vi.useFakeTimers();
+    try {
+      let endSample = 0;
+      const trailingSilenceMs = 0;
+      const speechAfter = true;
+      const liveRec = {
+        ...recording,
+        slice: vi.fn(() => ({ wav: new Uint8Array([82, 73, 70, 70, 9, 9]), endSample, trailingSilenceMs })),
+        hasSpeechSince: vi.fn(() => speechAfter),
+        stop: vi.fn(async () => new Uint8Array([82, 73, 70, 70, 9, 9])),
+        cancel: vi.fn()
+      };
+      startRecording.mockImplementation(async () => liveRec);
+
+      const replies = ['hello', 'hello world', 'hello world now'];
+      invokeMock.mockImplementation(async (channel: string) => {
+        if (channel === 'dictation:transcribe') return { text: replies.shift() ?? 'hello world now', engine: 'local', ms: 10 };
+        if (channel === 'dictation:status') return status;
+        if (channel === 'settings:update') return {};
+        return { ok: true };
+      });
+
+      const { ta, mic, getByRole } = mount('local', true);
+      fireEvent.change(ta, { target: { value: 'Draft:' } });
+      ta.setSelectionRange(6, 6);
+
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+      expect(mic.getAttribute('aria-pressed')).toBe('true');
+
+      // Speech arrives while still recording -> words stream into textarea before Stop.
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('Draft: hello');
+
+      endSample = 32_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('Draft: hello world');
+
+      // Stop finalizes the trailing speech cleanly without duplicating "hello world".
+      endSample = 40_000;
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(ta.value).toBe('Draft: hello world now');
+      expect(mic.getAttribute('aria-pressed')).toBe('false');
+      expect(invokeMock).not.toHaveBeenCalledWith('sessions:send', expect.anything());
+
+      // Start again, stream text, then Send -> sends once with no duplication.
+      replies.push('ship it', 'ship it today');
+      endSample = 0;
+      fireEvent.change(ta, { target: { value: 'Please' } });
+      ta.setSelectionRange(6, 6);
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('Please ship it');
+      endSample = 28_000;
+      fireEvent.click(getByRole('button', { name: 'Send' }));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(invokeMock).toHaveBeenCalledWith('sessions:send', {
+        id: 's1',
+        input: { text: 'Please ship it today', images: undefined, files: undefined, mode: 'now' }
+      });
+      expect(ta.value).toBe('');
+
+      // Start again, stream text, then Discard -> restores the original draft.
+      replies.push('discard me');
+      endSample = 0;
+      fireEvent.change(ta, { target: { value: 'keep me' } });
+      ta.setSelectionRange(7, 7);
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('keep me discard me');
+      fireEvent.click(getByRole('button', { name: 'Composer options' }));
+      fireEvent.click(getByRole('menuitem', { name: 'Discard recording' }));
+      expect(ta.value).toBe('keep me');
+      expect(liveRec.cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('seals the live span when final stop transcription throws so the next dictation never wipes prior words', async () => {
+    vi.useFakeTimers();
+    try {
+      let endSample = 0;
+      const liveRec = {
+        ...recording,
+        slice: vi.fn(() => ({ wav: new Uint8Array([82, 73, 70, 70, 9, 9]), endSample, trailingSilenceMs: 0 })),
+        hasSpeechSince: vi.fn(() => true),
+        stop: vi.fn(async () => new Uint8Array([82, 73, 70, 70, 9, 9])),
+        cancel: vi.fn()
+      };
+      startRecording.mockImplementation(async () => liveRec);
+
+      let calls = 0;
+      invokeMock.mockImplementation(async (channel: string) => {
+        if (channel === 'dictation:transcribe') {
+          calls++;
+          if (calls === 1) return { text: 'hello world', engine: 'local', ms: 10 };
+          if (calls === 2) throw new Error('whisper timeout');
+          return { text: 'next take', engine: 'local', ms: 10 };
+        }
+        return { ok: true };
+      });
+
+      const { ta, mic } = mount('local', true);
+      fireEvent.change(ta, { target: { value: 'Draft:' } });
+      ta.setSelectionRange(6, 6);
+
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('Draft: hello world');
+
+      // Stop fails on final pass -> streamed text stays in draft and live span is sealed.
+      endSample = 32_000;
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(ta.value).toBe('Draft: hello world');
+      expect(useStore.getState().toasts.some((t) => t.kind === 'error' && t.text === 'whisper timeout')).toBe(true);
+
+      // Starting a second dictation appends after "hello world" instead of replacing it.
+      endSample = 0;
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('Draft: hello world next take');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('toggles live transcription from Composer options and Settings → Voice', () => {
+    const { getByRole, getByTestId } = mount('local', false);
+    fireEvent.click(getByRole('button', { name: 'Composer options' }));
+    const liveItem = getByTestId('dictation-live');
+    expect(liveItem.textContent).toBe('Live transcription: Off');
+    fireEvent.click(liveItem);
+    expect(invokeMock).toHaveBeenCalledWith('settings:update', { dictation: { ...DEFAULT_DICTATION, engine: 'local', live: true } });
+
+    cleanup();
+    invokeMock.mockClear();
+    const view = render(<VoiceSection settings={settings('local', false)} />);
+    const toggle = view.getByLabelText('Live transcription') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(invokeMock).toHaveBeenCalledWith('settings:update', { dictation: { ...DEFAULT_DICTATION, engine: 'local', live: true } });
   });
 });
 

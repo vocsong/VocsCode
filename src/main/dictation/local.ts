@@ -582,7 +582,7 @@ export class WhisperLocal {
     throw new Error(`The local whisper server ${state.exited ?? 'did not become ready in time'}${tail ? ` (${tail})` : ''}.`);
   }
 
-  async transcribe(wav: Buffer): Promise<string> {
+  async transcribe(wav: Buffer, prompt?: string): Promise<string> {
     const cfg = this.opts.config();
     this.clearIdle();
     this.busy++;
@@ -594,6 +594,7 @@ export class WhisperLocal {
       form.append('temperature', '0');
       // English-only models ignore anything else; the multilingual ones detect when told `auto`.
       form.append('language', cfg.model.endsWith('.en') ? 'en' : cfg.language || 'auto');
+      if (prompt) form.append('prompt', prompt);
       const res = await this.fetchImpl(`${url}/inference`, { method: 'POST', body: form, signal: AbortSignal.timeout(INFERENCE_TIMEOUT_MS) });
       const body = await res.text();
       let json: { text?: unknown; error?: unknown } | null = null;

@@ -8,6 +8,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } f
 import { DEFAULT_DICTATION, localModel } from '../../../shared/dictation';
 import { invoke } from '../api';
 import { MAX_DICTATION_SECONDS, bytesToBase64, startRecording, type Recording } from '../dictation';
+import { LiveDictationSession } from '../live-dictation';
 import { useStore } from '../store';
 import { Dropdown, Icon, MenuItem, Spinner } from './ui';
 import { openSettings } from '../settings-nav';
@@ -27,6 +28,10 @@ function clock(seconds: number): string {
 
 export interface DictationButtonProps {
   onText: (text: string) => void;
+  /** When provided and `settings.dictation.live` is enabled, receives rolling transcript updates while recording. */
+  onLiveUpdate?: (text: string, final: boolean) => void;
+  /** Ends any active live span; when `restore` is true (Discard), restores the pre-dictation draft. */
+  onLiveCancel?: (restore: boolean) => void;
   disabled?: boolean;
   compact?: boolean;
   showCancel?: boolean;
@@ -40,7 +45,7 @@ export interface DictationButtonProps {
  * Shared by the composer (`DictationControl`) and structured harness question inputs (`ApprovalCard`).
  */
 export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>(function DictationButton(
-  { onText, disabled = false, compact = false, showCancel = true, testId = 'dictation-mic', onPhaseChange, children },
+  { onText, onLiveUpdate, onLiveCancel, disabled = false, compact = false, showCancel = true, testId = 'dictation-mic', onPhaseChange, children },
   handle
 ) {
   const dictation = useStore((s) => s.settings?.dictation) ?? DEFAULT_DICTATION;
@@ -50,12 +55,17 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   const [elapsed, setElapsed] = useState(0);
   const [level, setLevel] = useState(0);
   const recording = useRef<Recording | null>(null);
+  const liveSession = useRef<LiveDictationSession | null>(null);
   const startup = useRef<AbortController | null>(null);
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
   const phaseRef = useRef<DictationPhase>('idle');
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
+  const onLiveUpdateRef = useRef(onLiveUpdate);
+  onLiveUpdateRef.current = onLiveUpdate;
+  const onLiveCancelRef = useRef(onLiveCancel);
+  onLiveCancelRef.current = onLiveCancel;
   const onPhaseChangeRef = useRef(onPhaseChange);
   onPhaseChangeRef.current = onPhaseChange;
   const setBoth = (next: DictationPhase) => {
@@ -66,10 +76,26 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
 
   const finish = async (deliver: boolean): Promise<string | null | undefined> => {
     const rec = recording.current;
+    const live = liveSession.current;
     if (!rec || phaseRef.current !== 'recording') return undefined;
     recording.current = null;
+    liveSession.current = null;
     setBoth('transcribing');
     try {
+      if (live) {
+        const { text, hadError } = await live.finish();
+        if (disabledRef.current) {
+          onLiveCancelRef.current?.(false);
+          return null;
+        }
+        if (text) {
+          if (deliver) onLiveUpdateRef.current?.(text, true);
+          return text;
+        }
+        onLiveCancelRef.current?.(false);
+        if (!hadError) toast('Nothing was heard — check the microphone and speak a little longer.', 'info');
+        return null;
+      }
       const wav = await rec.stop();
       if (!wav) {
         toast('Nothing was heard — check the microphone and speak a little longer.', 'info');
@@ -84,6 +110,8 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
       toast('No speech was recognized in that clip.', 'info');
       return null;
     } catch (e) {
+      // Seal any active live span so already-streamed words stay in the draft and the next take starts fresh.
+      if (live) onLiveCancelRef.current?.(false);
       toast(e instanceof Error ? e.message : String(e), 'error');
       return null;
     } finally {
@@ -96,14 +124,32 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
     const controller = new AbortController();
     startup.current = controller;
     setBoth('starting');
+    const useLive = dictation.live && !!onLiveUpdateRef.current;
+    if (useLive) onLiveCancelRef.current?.(false);
     try {
-      const rec = await startRecording(controller.signal);
+      const rec = await startRecording(controller.signal, useLive ? { live: true } : undefined);
       if (controller.signal.aborted || disabledRef.current) {
         rec.cancel();
         if (!controller.signal.aborted) setBoth('idle');
         return;
       }
       recording.current = rec;
+      if (useLive) {
+        const live = new LiveDictationSession({
+          recording: rec,
+          engine: dictation.engine,
+          transcribe: async (wav, prompt) =>
+            (await invoke('dictation:transcribe', { audio: bytesToBase64(wav), ...(prompt ? { prompt } : {}) })).text,
+          onUpdate: (text) => {
+            if (!disabledRef.current) onLiveUpdateRef.current?.(text, false);
+          },
+          onError: (err) => {
+            toast(err.message, 'error');
+          }
+        });
+        liveSession.current = live;
+        live.start();
+      }
       setElapsed(0);
       setLevel(0);
       setBoth('recording');
@@ -118,7 +164,13 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
 
   const cancel = () => {
     startup.current?.abort();
-    recording.current?.cancel();
+    if (liveSession.current) {
+      liveSession.current.cancel();
+      liveSession.current = null;
+      onLiveCancelRef.current?.(true);
+    } else {
+      recording.current?.cancel();
+    }
     recording.current = null;
     if (phaseRef.current !== 'idle') setBoth('idle');
   };
@@ -164,12 +216,18 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   useEffect(() => {
     return () => {
       startup.current?.abort();
-      recording.current?.cancel();
+      if (liveSession.current) {
+        liveSession.current.cancel();
+        liveSession.current = null;
+      } else {
+        recording.current?.cancel();
+      }
       recording.current = null;
     };
   }, []);
 
   const local = dictation.engine === 'local';
+  const live = dictation.live && !!onLiveUpdate;
   const cloudLabel = providerName ?? dictation.cloud.provider;
   const localLabel = localModel(dictation.local.model)?.label ?? dictation.local.model;
   const modeLabel = local ? 'Local' : 'Cloud';
@@ -177,10 +235,10 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   const startupLabel = 'Starting mic…';
   const micTitle =
     starting ? startupLabel : phase === 'recording'
-      ? `Stop and transcribe (${modeLabel} · ${local ? localLabel : cloudLabel}) · Ctrl+Shift+Space`
+      ? `${live ? 'Stop live dictation' : 'Stop and transcribe'} (${modeLabel} · ${local ? localLabel : cloudLabel}) · Ctrl+Shift+Space`
       : phase === 'transcribing'
         ? `Transcribing with ${local ? `${localLabel} on this computer` : `${cloudLabel} (Cloud)`}…`
-        : `Dictate with ${local ? `${localLabel} (Local)` : `${cloudLabel} (Cloud)`} · Ctrl+Shift+Space`;
+        : `${live ? 'Live dictate' : 'Dictate'} with ${local ? `${localLabel} (Local)` : `${cloudLabel} (Cloud)`} · Ctrl+Shift+Space`;
   const micAriaLabel =
     starting ? startupLabel : phase === 'recording'
       ? `Stop dictation (${modeLabel})`
@@ -190,12 +248,13 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   const busy = phase === 'starting' || phase === 'transcribing';
 
   return (
-    <div className={`dictation ${phase}${compact ? ' dictation-compact' : ''}`} data-engine={dictation.engine} style={{ '--dictation-level': level } as React.CSSProperties}>
+    <div className={`dictation ${phase}${compact ? ' dictation-compact' : ''}`} data-engine={dictation.engine} data-live={live ? 'true' : 'false'} style={{ '--dictation-level': level } as React.CSSProperties}>
       <button
         type="button"
         className={`icon-btn dictation-mic${phase === 'recording' ? ' is-recording' : ''}`}
         data-testid={testId}
         data-engine={dictation.engine}
+        data-live={live ? 'true' : 'false'}
         onClick={toggle}
         disabled={disabled || busy}
         aria-pressed={phase === 'recording'}
@@ -237,13 +296,15 @@ export const DictationControl = forwardRef<
   DictationHandle,
   {
     onText: (text: string) => void;
+    onLiveUpdate?: (text: string, final: boolean) => void;
+    onLiveCancel?: (restore: boolean) => void;
     onPhaseChange?: (phase: DictationPhase) => void;
     menuItems?: (close: () => void) => React.ReactNode;
     optionsLabel?: string;
     onOpenVoiceSettings?: () => void;
     disabled?: boolean;
   }
->(function DictationControl({ onText, onPhaseChange, menuItems, optionsLabel = 'Composer options', onOpenVoiceSettings, disabled = false }, handle) {
+>(function DictationControl({ onText, onLiveUpdate, onLiveCancel, onPhaseChange, menuItems, optionsLabel = 'Composer options', onOpenVoiceSettings, disabled = false }, handle) {
   const dictation = useStore((s) => s.settings?.dictation) ?? DEFAULT_DICTATION;
   const providerName = useStore((s) => s.settings?.providers?.find((p) => p.id === (s.settings?.dictation ?? DEFAULT_DICTATION).cloud.provider)?.name);
   const toast = useStore((s) => s.toast);
@@ -280,14 +341,25 @@ export const DictationControl = forwardRef<
     }
   };
 
+  const flipLive = async () => {
+    try {
+      await invoke('settings:update', { dictation: { ...dictation, live: !dictation.live } });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), 'error');
+    }
+  };
+
   const cloudLabel = providerName ?? dictation.cloud.provider;
   const localLabel = localModel(dictation.local.model)?.label ?? dictation.local.model;
   const engineTitle = local
     ? `Dictating on this computer (whisper.cpp, ${localLabel}). Click to use ${providerName ?? 'the cloud provider'} instead.`
     : `Dictating with ${cloudLabel} (cloud). Click to run the model on this computer instead.`;
+  const liveTitle = dictation.live
+    ? 'Live transcription is on: words stream into the input as you speak. Click to transcribe only when you stop.'
+    : 'Stream words into the input as you speak (works best on Local GPU or fast providers).';
 
   return (
-    <DictationButton ref={buttonRef} onText={onText} disabled={disabled} showCancel={false} onPhaseChange={handlePhaseChange}>
+    <DictationButton ref={buttonRef} onText={onText} onLiveUpdate={onLiveUpdate} onLiveCancel={onLiveCancel} disabled={disabled} showCancel={false} onPhaseChange={handlePhaseChange}>
       <div className="dictation-options">
         <Dropdown
           align="right"
@@ -313,6 +385,21 @@ export const DictationControl = forwardRef<
                 <span className="menu-item-label">
                   <Icon name={local ? 'cpu' : 'cloud'} size={14} />
                   Voice: {local ? 'Local' : 'Cloud'}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                data-testid="dictation-live"
+                data-live={dictation.live ? 'true' : 'false'}
+                onClick={() => { close(); void flipLive(); }}
+                disabled={phase !== 'idle'}
+                title={liveTitle}
+              >
+                <span className="menu-item-label">
+                  <Icon name="activity" size={14} />
+                  Live transcription: {dictation.live ? 'On' : 'Off'}
                 </span>
               </button>
               {phase === 'recording' && (

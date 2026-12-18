@@ -16,6 +16,7 @@ export interface CloudTranscribeRequest {
   model: string;
   wav: Buffer;
   language?: string;
+  prompt?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }
@@ -77,6 +78,7 @@ export async function transcribeCloud(req: CloudTranscribeRequest): Promise<stri
       form.append('model', req.model);
       form.append('response_format', 'json');
       if (req.language) form.append('language', req.language);
+      if (req.prompt) form.append('prompt', req.prompt);
       res = await fetchImpl(url, { method: 'POST', headers, body: form, signal: withTimeout(req.signal) });
     }
   } catch (e) {

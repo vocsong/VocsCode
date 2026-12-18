@@ -44,8 +44,9 @@ http.createServer((req, res) => {
     req.on('data', (d) => (body += d));
     req.on('end', () => {
       const language = /name="language"\\r\\n\\r\\n([^\\r]*)/.exec(body)?.[1];
+      const prompt = /name="prompt"\\r\\n\\r\\n([^\\r]*)/.exec(body)?.[1];
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ text: ' heard ' + (body.includes('RIFF') ? 'a wav' : 'nothing') + ' in ' + language + '\\n [BLANK_AUDIO]\\n done' }));
+      res.end(JSON.stringify({ text: ' heard ' + (body.includes('RIFF') ? 'a wav' : 'nothing') + ' in ' + language + (prompt ? ' with ' + prompt : '') + '\\n [BLANK_AUDIO]\\n done' }));
     });
     return;
   }
@@ -180,7 +181,7 @@ describe('local dictation engine', () => {
 
     // An English-only model is always asked for English; the segments become one line of prose.
     expect(await local.transcribe(wav)).toBe('heard a wav in en done');
-    expect(await local.transcribe(wav)).toBe('heard a wav in en done');
+    expect(await local.transcribe(wav, 'prior context')).toBe('heard a wav in en with prior context done');
     expect(spawned).toHaveLength(1);
     const args = spawned[0].args;
     // The bare file name, run from the models folder: Windows whisper-server cannot open a non-ASCII path.

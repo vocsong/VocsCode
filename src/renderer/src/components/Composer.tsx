@@ -8,7 +8,7 @@ import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
 import { hasLiveWork } from '../../../shared/ongoing';
 import { modelName } from '../../../shared/model-names';
-import { insertTranscript } from '../../../shared/dictation';
+import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '../../../shared/dictation';
 import { isSharedSkillCommand, parseSharedSkillCommand } from '../../../shared/shared-skills';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
@@ -76,6 +76,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const [histIdx, setHistIdx] = useState(-1);
   const ref = useRef<HTMLTextAreaElement>(null);
   const dictation = useRef<DictationHandle>(null);
+  const liveSpanRef = useRef<LiveDraftSpan | null>(null);
   const [dictationPhase, setDictationPhase] = useState<DictationPhase>('idle');
   const dictationPhaseRef = useRef<DictationPhase>('idle');
   const mounted = useRef(true);
@@ -194,12 +195,16 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       const selStart = el?.selectionStart ?? beforeDraft.length;
       const selEnd = el?.selectionEnd ?? beforeDraft.length;
       const said = await dictation.current.finishAndTranscribe();
+      const activeSpan = liveSpanRef.current;
+      liveSpanRef.current = null;
       if (!said) return;
       const latestEl = ref.current;
       const base = latestEl?.value ?? (useStore.getState().drafts[session.id] ?? '');
       const start = base === beforeDraft ? selStart : (latestEl?.selectionStart ?? base.length);
       const end = base === beforeDraft ? selEnd : (latestEl?.selectionEnd ?? base.length);
-      original = insertTranscript(base, start, end, said).text;
+      original = activeSpan
+        ? updateLiveSpan(base, activeSpan, start, end, said).text
+        : insertTranscript(base, start, end, said).text;
       // If the user switched sessions while transcription was still finishing, keep the combined
       // transcript in this session's draft instead of silently sending in the background.
       if (!mounted.current) {
@@ -354,6 +359,45 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     });
   };
 
+  const applyLiveDictation = (said: string, final: boolean) => {
+    const el = ref.current;
+    if (!el) {
+      const draft = useStore.getState().drafts[session.id] ?? '';
+      const applied = updateLiveSpan(draft, liveSpanRef.current, draft.length, draft.length, said);
+      liveSpanRef.current = final ? null : applied.span;
+      setText(applied.text);
+      return;
+    }
+    const current = el.value ?? text;
+    const applied = updateLiveSpan(current, liveSpanRef.current, el.selectionStart ?? current.length, el.selectionEnd ?? current.length, said);
+    liveSpanRef.current = final ? null : applied.span;
+    setText(applied.text);
+    setHistIdx(-1);
+    requestAnimationFrame(() => {
+      const box = ref.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(applied.caret, applied.caret);
+    });
+  };
+
+  const cancelLiveDictation = (restore: boolean) => {
+    const span = liveSpanRef.current;
+    liveSpanRef.current = null;
+    if (!restore) return;
+    const el = ref.current;
+    const current = el?.value ?? (useStore.getState().drafts[session.id] ?? '');
+    const restored = cancelLiveSpan(current, span);
+    if (!restored) return;
+    setText(restored.text);
+    requestAnimationFrame(() => {
+      const box = ref.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(restored.caret, restored.caret);
+    });
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Space') {
       e.preventDefault();
@@ -481,7 +525,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
           <span className="spacer" />
           {(session.queued ?? 0) > 0 && <span className="queued-hint" title="Messages waiting for the current turn">{session.queued}<span className="queued-label"> queued</span></span>}
           <SessionMeter session={session} />
-          {canInvoke('dictation:transcribe') ? <DictationControl ref={dictation} onText={insertDictation} onPhaseChange={onDictationPhaseChange} menuItems={secondaryItems} /> : (
+          {canInvoke('dictation:transcribe') ? <DictationControl ref={dictation} onText={insertDictation} onLiveUpdate={applyLiveDictation} onLiveCancel={cancelLiveDictation} onPhaseChange={onDictationPhaseChange} menuItems={secondaryItems} /> : (
             <Dropdown align="right" width={260} trigger={() => <button type="button" className="icon-btn" title="Composer options" aria-label="Composer options"><Icon name="more" size={16} /></button>}>
               {secondaryItems}
             </Dropdown>

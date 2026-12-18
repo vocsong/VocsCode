@@ -7,7 +7,7 @@ import { DEFAULT_DICTATION, DICTATION_IDLE_MINUTES, LOCAL_MODELS, cloudSttFor, l
 import type { AppSettings } from '../../../shared/types';
 import { invoke, on } from '../api';
 import { useStore } from '../store';
-import { Badge, Button, Field, Icon, Spinner } from './ui';
+import { Badge, Button, Field, Icon, Spinner, Toggle } from './ui';
 import { openSettings } from '../settings-nav';
 import { SettingsGroup } from './SettingsPrimitives';
 
@@ -179,6 +179,14 @@ export function VoiceSection({ settings }: { settings: AppSettings }) {
             </button>
           </div>
           <span className="field-hint">Only settings for the active mode are shown below. You can also switch from Composer options next to the mic — switching to Cloud stops the local server right away so its GPU memory is freed.</span>
+        </div>
+        <div className="field">
+          <Toggle checked={d.live} onChange={(live) => update({ live })} label="Live transcription" />
+          <span className="field-hint">
+            {isCloud
+              ? 'Streams phrases into the input as you speak. Sends requests at pauses and every few seconds, which uses more cloud calls than transcribing on stop.'
+              : 'Streams words into the input as you speak using rolling local chunks. Works best on a GPU or Base/Small CPU models.'}
+          </span>
         </div>
         <Field label="Language" hint="A hint for the engine. English-only local models always transcribe English.">
           <select value={d.language} onChange={(e) => update({ language: e.target.value })}>
