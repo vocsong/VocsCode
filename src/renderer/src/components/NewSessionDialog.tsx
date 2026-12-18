@@ -17,7 +17,7 @@ import { Badge, Button, Field, Icon, Kbd, MenuItem, Modal, Spinner, Toggle } fro
 import { AcpPresetSelect } from './AcpPresetSelect';
 import { ComposerAttachments } from './composer/ComposerAttachments';
 import { usePromptCompletion, usePromptSize } from './composer/usePromptCompletion';
-import { DictationControl, type DictationHandle } from './DictationControl';
+import { DictationControl, type DictationHandle, type DictationPhase } from './DictationControl';
 import { ModelPicker } from './ModelPicker';
 import { FolderPicker } from './FolderPicker';
 import { folderChoices } from '../folderChoices';
@@ -120,6 +120,7 @@ export function NewSessionDialog() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dictationRef = useRef<DictationHandle>(null);
   const liveSpanRef = useRef<LiveDraftSpan | null>(null);
+  const dictationPhaseRef = useRef<DictationPhase>('idle');
   const promptId = useId();
   const harnessCardsId = useId();
   const permissionsId = useId();
@@ -381,14 +382,38 @@ export function NewSessionDialog() {
 
   const create = async () => {
     if (needsChoice || creating || modelsLoading) return;
+    if (dictationPhaseRef.current === 'starting' || dictationPhaseRef.current === 'transcribing') return;
     if (!projectRoot) {
       toast('Choose a project folder first.', 'error');
       return;
     }
-    const shared = isSharedSkillCommand(promptText);
-    const skill = shared ? parseSharedSkillCommand(prompt) : null;
-    const routed = harnessRoutedText(promptText, APP_COMMAND_NAMES);
-    const command = /^\/([^\s/]+)/.exec(promptText)?.[1];
+    let effectivePrompt = prompt;
+    if (dictationPhaseRef.current === 'recording' && dictationRef.current) {
+      const el = promptRef.current;
+      const beforeDraft = el?.value ?? prompt;
+      const selStart = el?.selectionStart ?? beforeDraft.length;
+      const selEnd = el?.selectionEnd ?? beforeDraft.length;
+      const said = await dictationRef.current.finishAndTranscribe();
+      const activeSpan = liveSpanRef.current;
+      liveSpanRef.current = null;
+      if (said) {
+        const latestEl = promptRef.current;
+        const base = latestEl?.value ?? beforeDraft;
+        const start = base === beforeDraft ? selStart : (latestEl?.selectionStart ?? base.length);
+        const end = base === beforeDraft ? selEnd : (latestEl?.selectionEnd ?? base.length);
+        effectivePrompt = activeSpan
+          ? updateLiveSpan(base, activeSpan, start, end, said).text
+          : insertTranscript(base, start, end, said).text;
+        updatePrompt(effectivePrompt);
+      } else if (!beforeDraft.trim()) {
+        return;
+      }
+    }
+    const effectivePromptText = effectivePrompt.trim();
+    const shared = isSharedSkillCommand(effectivePromptText);
+    const skill = shared ? parseSharedSkillCommand(effectivePrompt) : null;
+    const routed = harnessRoutedText(effectivePromptText, APP_COMMAND_NAMES);
+    const command = /^\/([^\s/]+)/.exec(effectivePromptText)?.[1];
     if (shared) {
       if (!skill) { toast('Use /skill <name> [task] at the beginning of the prompt.', 'info'); return; }
       if (!canStartShared) { toast('Shared skills are unavailable for this harness or connection.', 'info'); return; }
@@ -449,10 +474,10 @@ export function NewSessionDialog() {
         ...(isolate && base && base !== folderBranches.current ? { worktreeBase: base } : {})
       };
       const meta = skill
-        ? await invoke('sharedSkills:startSession', { ...request, initialPrompt: prompt, revision: sharedPin?.name === skill.name ? sharedPin.revision : undefined })
+        ? await invoke('sharedSkills:startSession', { ...request, initialPrompt: effectivePrompt, revision: sharedPin?.name === skill.name ? sharedPin.revision : undefined })
         : await invoke('sessions:create', {
             ...request,
-            initialPrompt: (routed ?? promptText) || undefined,
+            initialPrompt: (routed ?? effectivePromptText) || undefined,
             initialImages: images.length ? images : undefined,
             initialFiles: files.length ? files : undefined,
             goal: harness === 'antigravity' ? undefined : goal.trim() || undefined
@@ -519,9 +544,10 @@ export function NewSessionDialog() {
     });
   };
 
-  const cancelLiveDictation = () => {
+  const cancelLiveDictation = (restore: boolean) => {
     const span = liveSpanRef.current;
     liveSpanRef.current = null;
+    if (!restore) return;
     const el = promptRef.current;
     if (!el) return;
     const restored = cancelLiveSpan(el.value, span);
@@ -894,6 +920,7 @@ export function NewSessionDialog() {
                     onText={insertDictation}
                     onLiveUpdate={applyLiveDictation}
                     onLiveCancel={cancelLiveDictation}
+                    onPhaseChange={(phase) => { dictationPhaseRef.current = phase; }}
                     optionsLabel="Prompt options"
                     onOpenVoiceSettings={close}
                     disabled={creating}

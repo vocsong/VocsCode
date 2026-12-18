@@ -174,13 +174,70 @@ describe('LiveDictationSession', () => {
     expect(rec.cancel).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a live transcription error once and halts further polling', async () => {
+  it('preserves genuine repeated words across a clean pause commit', async () => {
+    const pcm = new LivePcmBuffer();
+    const rec = fakeRecording(pcm);
+    const updates: string[] = [];
+    const responses = ['set the count to two', 'two more tests are failing'];
+    const transcribe = vi.fn(async () => responses.shift() ?? '');
+
+    const session = new LiveDictationSession({
+      recording: rec,
+      engine: 'local',
+      transcribe,
+      onUpdate: (t) => updates.push(t),
+      onError: () => undefined
+    });
+    session.start();
+
+    pcm.push(tone(0.8), DICTATION_SAMPLE_RATE);
+    pcm.push(silence(0.8), DICTATION_SAMPLE_RATE);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(updates[0]).toBe('set the count to two');
+
+    pcm.push(tone(0.8), DICTATION_SAMPLE_RATE);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(updates[1]).toBe('set the count to two two more tests are failing');
+    session.cancel();
+  });
+
+  it('bounds window growth at the safety cap even when continuous noise transcribes as empty', async () => {
+    const pcm = new LivePcmBuffer();
+    const rec = fakeRecording(pcm);
+    const sizes: number[] = [];
+    const transcribe = vi.fn(async (wav: Uint8Array) => {
+      sizes.push(wav.length);
+      return '';
+    });
+
+    const session = new LiveDictationSession({
+      recording: rec,
+      engine: 'local',
+      transcribe,
+      onUpdate: () => undefined,
+      onError: () => undefined
+    });
+    session.start();
+
+    pcm.push(tone(14.5), DICTATION_SAMPLE_RATE);
+    await vi.advanceTimersByTimeAsync(700);
+    pcm.push(tone(1.0), DICTATION_SAMPLE_RATE);
+    await vi.advanceTimersByTimeAsync(700);
+
+    expect(sizes).toHaveLength(2);
+    // Second request covers only the ~0.4 s overlap + 1.0 s new audio, not 15.5 s.
+    expect(sizes[1]).toBeLessThan(sizes[0] / 4);
+    session.cancel();
+  });
+
+  it('reports a live transcription error once, halts polling, and attempts recovery on finish', async () => {
     const pcm = new LivePcmBuffer();
     const rec = fakeRecording(pcm);
     const errors: Error[] = [];
-    const transcribe = vi.fn(async () => {
-      throw new Error('Add an API key for OpenRouter');
-    });
+    const transcribe = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Temporary glitch'))
+      .mockResolvedValueOnce('recovered on stop');
 
     const session = new LiveDictationSession({
       recording: rec,
@@ -194,7 +251,40 @@ describe('LiveDictationSession', () => {
     pcm.push(tone(1.0), DICTATION_SAMPLE_RATE);
     await vi.advanceTimersByTimeAsync(2800);
     expect(transcribe).toHaveBeenCalledTimes(1);
-    expect(errors.map((e) => e.message)).toEqual(['Add an API key for OpenRouter']);
-    expect(await session.finish()).toEqual({ text: null, hadError: true });
+    expect(errors.map((e) => e.message)).toEqual(['Temporary glitch']);
+
+    // Finishing recovers the clip instead of silently dropping everything said after the glitch.
+    expect(await session.finish()).toEqual({ text: 'recovered on stop', hadError: false });
+    expect(transcribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps text captured before a failure if final recovery also fails', async () => {
+    const pcm = new LivePcmBuffer();
+    const rec = fakeRecording(pcm);
+    const errors: Error[] = [];
+    const transcribe = vi
+      .fn()
+      .mockResolvedValueOnce('first part')
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockRejectedValueOnce(new Error('Still down'));
+
+    const session = new LiveDictationSession({
+      recording: rec,
+      engine: 'local',
+      transcribe,
+      onUpdate: () => undefined,
+      onError: (e) => errors.push(e)
+    });
+    session.start();
+
+    pcm.push(tone(0.8), DICTATION_SAMPLE_RATE);
+    pcm.push(silence(0.8), DICTATION_SAMPLE_RATE);
+    await vi.advanceTimersByTimeAsync(700);
+
+    pcm.push(tone(0.8), DICTATION_SAMPLE_RATE);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(errors.map((e) => e.message)).toEqual(['Network down']);
+
+    expect(await session.finish()).toEqual({ text: 'first part', hadError: true });
   });
 });

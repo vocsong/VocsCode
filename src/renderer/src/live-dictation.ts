@@ -30,6 +30,8 @@ export class LiveDictationSession {
   private pending = '';
   private windowStartSample = 0;
   private lastTranscribedSample = 0;
+  /** True only when the current window shares overlapping audio with the committed prefix. */
+  private hasOverlap = false;
   private inFlight: Promise<void> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
@@ -55,8 +57,15 @@ export class LiveDictationSession {
     return tail || undefined;
   }
 
+  private joinWithCommitted(segment: string): string {
+    const tail = segment.trim();
+    if (!tail) return this.committed;
+    if (!this.committed) return tail;
+    return this.hasOverlap ? mergeTranscriptSegments(this.committed, tail) : `${this.committed} ${tail}`;
+  }
+
   private currentText(): string {
-    return mergeTranscriptSegments(this.committed, this.pending);
+    return this.joinWithCommitted(this.pending);
   }
 
   private tick(): void {
@@ -67,16 +76,20 @@ export class LiveDictationSession {
 
     if (newSamples < MIN_NEW_SAMPLES) {
       if (paused && this.pending) {
-        this.committed = mergeTranscriptSegments(this.committed, this.pending);
+        this.committed = this.currentText();
         this.pending = '';
         this.windowStartSample = slice.endSample;
         this.lastTranscribedSample = slice.endSample;
+        this.hasOverlap = false;
       }
       return;
     }
 
     if (!slice.wav) {
-      if (paused && !this.pending) this.windowStartSample = slice.endSample;
+      if (paused && !this.pending) {
+        this.windowStartSample = slice.endSample;
+        this.hasOverlap = false;
+      }
       return;
     }
 
@@ -102,15 +115,28 @@ export class LiveDictationSession {
             this.committed = this.currentText();
             this.pending = '';
             this.windowStartSample = reqEnd;
+            this.hasOverlap = false;
           } else if (reqEnd - reqStart >= MAX_WINDOW_SAMPLES) {
             this.committed = this.currentText();
             this.pending = '';
             this.windowStartSample = Math.max(reqStart, reqEnd - OVERLAP_SAMPLES);
+            this.hasOverlap = true;
           }
-        } else if (paused && this.pending) {
-          this.committed = this.currentText();
-          this.pending = '';
+        } else if (paused) {
+          if (this.pending) {
+            this.committed = this.currentText();
+            this.pending = '';
+          }
           this.windowStartSample = reqEnd;
+          this.hasOverlap = false;
+        } else if (reqEnd - reqStart >= MAX_WINDOW_SAMPLES) {
+          // Bound window growth even when continuous background noise yields empty transcripts.
+          if (this.pending) {
+            this.committed = this.currentText();
+            this.pending = '';
+          }
+          this.windowStartSample = Math.max(reqStart, reqEnd - OVERLAP_SAMPLES);
+          this.hasOverlap = true;
         }
       })
       .catch((err) => {
@@ -138,17 +164,34 @@ export class LiveDictationSession {
 
     if (finalSlice) {
       const existing = this.currentText();
+      // If a live tick failed earlier, try one recovery pass on stop (full clip when nothing landed
+      // yet, or the uncommitted tail when earlier phrases are already in the draft) so a transient
+      // glitch never drops the rest of the recording.
+      if (this.failed) {
+        const recoveryWav = !existing ? (batchWav ?? finalSlice.wav) : finalSlice.wav;
+        if (recoveryWav) {
+          try {
+            const recovered = (await this.opts.transcribe(recoveryWav, existing ? this.promptContext() : undefined)).trim();
+            const combined = existing ? this.joinWithCommitted(recovered || this.pending) : recovered;
+            return { text: combined || existing || null, hadError: !combined && !existing };
+          } catch {
+            // The earlier tick already surfaced the error toast; keep any text captured before it.
+            return { text: existing || null, hadError: true };
+          }
+        }
+        return { text: existing || null, hadError: !existing };
+      }
+
       const finalWav = finalSlice.wav;
       const needsFinal =
-        !this.failed &&
         finalWav !== null &&
         ((finalSlice.endSample > this.lastTranscribedSample && hasTailSpeech) || !existing);
       if (needsFinal && finalWav) {
         const finalTail = (await this.opts.transcribe(finalWav, this.promptContext())).trim();
-        const combined = mergeTranscriptSegments(this.committed, finalTail || this.pending);
+        const combined = this.joinWithCommitted(finalTail || this.pending);
         return { text: combined || null, hadError: false };
       }
-      return { text: existing || null, hadError: this.failed && !existing };
+      return { text: existing || null, hadError: false };
     }
 
     if (!batchWav) return { text: null, hadError: this.failed };

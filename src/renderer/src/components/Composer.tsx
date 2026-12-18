@@ -381,9 +381,10 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     });
   };
 
-  const cancelLiveDictation = () => {
+  const cancelLiveDictation = (restore: boolean) => {
     const span = liveSpanRef.current;
     liveSpanRef.current = null;
+    if (!restore) return;
     const el = ref.current;
     const current = el?.value ?? (useStore.getState().drafts[session.id] ?? '');
     const restored = cancelLiveSpan(current, span);

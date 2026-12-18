@@ -269,14 +269,38 @@ function stripLeadingPrefix(full: string, prefix: string): string {
   if (!f) return '';
   const fWords = f.split(/\s+/);
   const pWords = p.split(/\s+/);
-  let matched = 0;
-  while (matched < pWords.length && matched < fWords.length) {
-    const left = normalizeWord(pWords[matched] ?? '');
-    const right = normalizeWord(fWords[matched] ?? '');
-    if (!left || left !== right) break;
-    matched++;
+  let pi = 0;
+  let fi = 0;
+  while (pi < pWords.length && fi < fWords.length) {
+    const pw = normalizeWord(pWords[pi] ?? '');
+    const fw = normalizeWord(fWords[fi] ?? '');
+    if (!pw || !fw) break;
+    if (pw === fw) {
+      pi++;
+      fi++;
+      continue;
+    }
+    const nextPw = pi + 1 < pWords.length ? normalizeWord(pWords[pi + 1] ?? '') : '';
+    if (nextPw && `${pw}${nextPw}` === fw) {
+      pi += 2;
+      fi += 1;
+      continue;
+    }
+    const nextFw = fi + 1 < fWords.length ? normalizeWord(fWords[fi + 1] ?? '') : '';
+    if (nextFw && pw === `${fw}${nextFw}`) {
+      pi += 1;
+      fi += 2;
+      continue;
+    }
+    // Whisper often extends or refines the trailing word of a pending window ("log" -> "login").
+    if (pi === pWords.length - 1 && (fw.startsWith(pw) || pw.startsWith(fw))) {
+      pi++;
+      fi++;
+      continue;
+    }
+    break;
   }
-  return matched === pWords.length ? fWords.slice(matched).join(' ') : f;
+  return fi > 0 ? fWords.slice(fi).join(' ') : f;
 }
 
 export function updateLiveSpan(
@@ -291,9 +315,14 @@ export function updateLiveSpan(
   if (!active) {
     active = beginLiveSpan(currentDraft, caretStart, caretEnd);
   } else if (currentDraft !== active.appliedDraft) {
-    // The user edited the draft while recording: keep their edits and anchor only newly spoken words.
+    // The user edited the draft while recording: keep their edits and anchor newly spoken words
+    // at the end of the dictated region (just before the original suffix), not at an inline typo caret.
+    const insertAt =
+      active.suffix && currentDraft.endsWith(active.suffix)
+        ? currentDraft.length - active.suffix.length
+        : currentDraft.length;
     active = {
-      ...beginLiveSpan(currentDraft, caretStart, caretEnd),
+      ...beginLiveSpan(currentDraft, insertAt, insertAt),
       frozenPrefix: active.lastTranscript || active.frozenPrefix
     };
   }

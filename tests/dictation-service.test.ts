@@ -170,11 +170,19 @@ describe('transcript insertion', () => {
     // Discarding an unedited live span restores the original draft and caret.
     expect(cancelLiveSpan(second.text, second.span)).toEqual({ text: 'fix the bug', caret: 11 });
 
-    // If the user edits the live text manually, keep their edit and append only newly spoken words.
-    const edited = 'fix the Login Flow!';
-    const third = updateLiveSpan(edited, second.span, edited.length, edited.length, 'login flow on Safari');
-    expect(third.text).toBe('fix the Login Flow! on Safari');
+    // If the user edits earlier in the sentence mid-dictation, keep their edit and append new
+    // words at the end of the dictated region rather than at their inline typo caret.
+    const editedInline = 'fixed the login flow';
+    const third = updateLiveSpan(editedInline, second.span, 5, 5, 'login flow on Safari');
+    expect(third.text).toBe('fixed the login flow on Safari');
     expect(third.caret).toBe(third.text.length);
+
+    // If Whisper also merges or revises the pending word after a manual edit ("log in" -> "login"),
+    // strip the already-seen prefix instead of duplicating the whole transcript.
+    const revisedSpan = updateLiveSpan('', beginLiveSpan('', 0, 0), 0, 0, 'fix the log in');
+    const afterEdit = updateLiveSpan('Fix the log in!', revisedSpan.span, 15, 15, 'fix the login flow');
+    expect(afterEdit.text).toBe('Fix the log in! flow');
+
     // Cancel after manual edit does not destroy the user's changes.
     expect(cancelLiveSpan('user edited again', third.span)).toBeNull();
   });

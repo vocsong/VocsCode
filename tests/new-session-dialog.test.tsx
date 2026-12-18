@@ -668,6 +668,56 @@ describe('NewSessionDialog', () => {
     expect(startRecording).toHaveBeenCalledTimes(2);
   });
 
+  it('finalizes live dictation before creating a session and preserves the prompt if creation fails', async () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({ settings: { ...settings, dictation: { ...DEFAULT_DICTATION, engine: 'local', live: true } } } as never);
+      let endSample = 0;
+      startRecording.mockImplementationOnce(async () => ({
+        level: () => 0.5,
+        slice: () => ({ wav: new Uint8Array([82, 73, 70, 70, 9, 9]), endSample, trailingSilenceMs: 0 }),
+        hasSpeechSince: () => true,
+        stop: vi.fn(async () => new Uint8Array([82, 73, 70, 70, 9, 9])),
+        cancel: vi.fn()
+      }));
+      const replies = ['first half', 'first half and tail'];
+      const baseImpl = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (channel: string, req?: unknown) => {
+        if (channel === 'dictation:transcribe') return { text: replies.shift() ?? 'first half and tail', engine: 'local', ms: 5 };
+        if (channel === 'sessions:create') throw new Error('disk full');
+        return baseImpl(channel, req);
+      });
+
+      render(<NewSessionDialog />);
+      const prompt = screen.getByRole('textbox', { name: 'First prompt (optional)' }) as HTMLTextAreaElement;
+      const mic = screen.getByTestId('dictation-mic');
+      const start = screen.getByTitle('Start from the prompt area with Enter') as HTMLButtonElement;
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(start.disabled).toBe(false);
+
+      fireEvent.change(prompt, { target: { value: 'Plan:' } });
+      prompt.setSelectionRange(5, 5);
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(prompt.value).toBe('Plan: first half');
+
+      // Pressing Enter while still live-recording finishes the tail before calling sessions:create
+      // and keeps the full prompt intact when creation fails.
+      endSample = 32_000;
+      fireEvent.keyDown(prompt, { key: 'Enter' });
+      await act(async () => {
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      });
+      expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({ initialPrompt: 'Plan: first half and tail' }));
+      expect(prompt.value).toBe('Plan: first half and tail');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('closes the dialog when switching to local dictation opens Settings -> Voice for a missing model', async () => {
     const openNewSession = vi.fn();
     useStore.setState({

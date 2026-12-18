@@ -447,6 +447,60 @@ describe('composer dictation', () => {
     }
   });
 
+  it('seals the live span when final stop transcription throws so the next dictation never wipes prior words', async () => {
+    vi.useFakeTimers();
+    try {
+      let endSample = 0;
+      const liveRec = {
+        ...recording,
+        slice: vi.fn(() => ({ wav: new Uint8Array([82, 73, 70, 70, 9, 9]), endSample, trailingSilenceMs: 0 })),
+        hasSpeechSince: vi.fn(() => true),
+        stop: vi.fn(async () => new Uint8Array([82, 73, 70, 70, 9, 9])),
+        cancel: vi.fn()
+      };
+      startRecording.mockImplementation(async () => liveRec);
+
+      let calls = 0;
+      invokeMock.mockImplementation(async (channel: string) => {
+        if (channel === 'dictation:transcribe') {
+          calls++;
+          if (calls === 1) return { text: 'hello world', engine: 'local', ms: 10 };
+          if (calls === 2) throw new Error('whisper timeout');
+          return { text: 'next take', engine: 'local', ms: 10 };
+        }
+        return { ok: true };
+      });
+
+      const { ta, mic } = mount('local', true);
+      fireEvent.change(ta, { target: { value: 'Draft:' } });
+      ta.setSelectionRange(6, 6);
+
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('Draft: hello world');
+
+      // Stop fails on final pass -> streamed text stays in draft and live span is sealed.
+      endSample = 32_000;
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(ta.value).toBe('Draft: hello world');
+      expect(useStore.getState().toasts.some((t) => t.kind === 'error' && t.text === 'whisper timeout')).toBe(true);
+
+      // Starting a second dictation appends after "hello world" instead of replacing it.
+      endSample = 0;
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      fireEvent.click(mic);
+      await act(async () => { await Promise.resolve(); });
+      endSample = 16_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(ta.value).toBe('Draft: hello world next take');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('toggles live transcription from Composer options and Settings → Voice', () => {
     const { getByRole, getByTestId } = mount('local', false);
     fireEvent.click(getByRole('button', { name: 'Composer options' }));

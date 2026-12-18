@@ -30,8 +30,8 @@ export interface DictationButtonProps {
   onText: (text: string) => void;
   /** When provided and `settings.dictation.live` is enabled, receives rolling transcript updates while recording. */
   onLiveUpdate?: (text: string, final: boolean) => void;
-  /** Called when a live recording is discarded or produces no speech so the host can restore the draft. */
-  onLiveCancel?: () => void;
+  /** Ends any active live span; when `restore` is true (Discard), restores the pre-dictation draft. */
+  onLiveCancel?: (restore: boolean) => void;
   disabled?: boolean;
   compact?: boolean;
   showCancel?: boolean;
@@ -84,12 +84,15 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
     try {
       if (live) {
         const { text, hadError } = await live.finish();
-        if (disabledRef.current) return null;
+        if (disabledRef.current) {
+          onLiveCancelRef.current?.(false);
+          return null;
+        }
         if (text) {
           if (deliver) onLiveUpdateRef.current?.(text, true);
           return text;
         }
-        onLiveCancelRef.current?.();
+        onLiveCancelRef.current?.(false);
         if (!hadError) toast('Nothing was heard — check the microphone and speak a little longer.', 'info');
         return null;
       }
@@ -107,6 +110,8 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
       toast('No speech was recognized in that clip.', 'info');
       return null;
     } catch (e) {
+      // Seal any active live span so already-streamed words stay in the draft and the next take starts fresh.
+      if (live) onLiveCancelRef.current?.(false);
       toast(e instanceof Error ? e.message : String(e), 'error');
       return null;
     } finally {
@@ -120,6 +125,7 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
     startup.current = controller;
     setBoth('starting');
     const useLive = dictation.live && !!onLiveUpdateRef.current;
+    if (useLive) onLiveCancelRef.current?.(false);
     try {
       const rec = await startRecording(controller.signal, useLive ? { live: true } : undefined);
       if (controller.signal.aborted || disabledRef.current) {
@@ -161,7 +167,7 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
     if (liveSession.current) {
       liveSession.current.cancel();
       liveSession.current = null;
-      onLiveCancelRef.current?.();
+      onLiveCancelRef.current?.(true);
     } else {
       recording.current?.cancel();
     }
@@ -291,7 +297,7 @@ export const DictationControl = forwardRef<
   {
     onText: (text: string) => void;
     onLiveUpdate?: (text: string, final: boolean) => void;
-    onLiveCancel?: () => void;
+    onLiveCancel?: (restore: boolean) => void;
     onPhaseChange?: (phase: DictationPhase) => void;
     menuItems?: (close: () => void) => React.ReactNode;
     optionsLabel?: string;
