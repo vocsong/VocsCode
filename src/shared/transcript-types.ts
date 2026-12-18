@@ -2,6 +2,7 @@
  * Shared transcript item, attachment, approval, and subagent reporting types.
  * Keep this file free of Node/Electron/DOM imports.
  */
+import type { GitMergeMethod } from './git-types';
 import type { HarnessId, ModelRef } from './harness-types';
 import type { SubagentRunMode, SubagentRunStatus } from './subagents';
 import type { UsageTotals } from './usage-types';
@@ -170,6 +171,8 @@ export interface MergeSuggestion {
   base: string;
   summary: string;
   reason: string;
+  /** Optional preferred GitHub merge method; the owner still chooses among methods GitHub allows. */
+  method?: GitMergeMethod;
 }
 
 export interface MergeCard extends MergeSuggestion {

@@ -293,6 +293,28 @@ describe.runIf(enabled)('git panel PR merge', () => {
     await app.close();
   }, 60_000);
 
+  it('confirms a merge commit from the inline card and persists the chosen method', async () => {
+    let mutations = '';
+    const { app, win } = await seedAndLaunch({ tag: 'inline-merge-commit', panelWidth: 420, openGit: false, mergeSource: 'tool',
+      seedRepo: project => { mutations = path.join(path.dirname(project), 'bin', 'mutations.jsonl'); } });
+    const card = win.getByRole('region', { name: 'Pull request handoff' });
+    await card.getByRole('button', { name: 'Confirm squash and merge' }).waitFor({ timeout: 12_000 });
+    await card.getByLabel('Merge method').selectOption('MERGE');
+    await card.getByText('Merge commit details').click();
+    expect(await card.innerText()).toContain('Merge pull request #7 from acme/feature/widget');
+    await expect(fs.access(mutations)).rejects.toMatchObject({ code: 'ENOENT' });
+    await card.getByRole('button', { name: 'Confirm merge' }).click();
+    await card.getByText('Merged with a merge commit').waitFor({ timeout: 10_000 });
+    await win.reload();
+    await card.getByText('Merged with a merge commit').waitFor({ timeout: 12_000 });
+    expect(await card.getByRole('button', { name: 'Confirm merge' }).count()).toBe(0);
+    expect(JSON.parse(await fs.readFile(mutations, 'utf8'))).toEqual({
+      pullRequestId: 'PR_widget', mergeMethod: 'MERGE', expectedHeadOid: 'a'.repeat(40), commitBody: 'Ship the widget',
+      commitHeadline: 'Merge pull request #7 from acme/feature/widget'
+    });
+    await app.close();
+  }, 60_000);
+
   it.each(['SQUASH', 'MERGE'])('confirms %s with the reviewed message and exact head', async (method) => {
     const squash = method === 'SQUASH';
     let mutations = '';

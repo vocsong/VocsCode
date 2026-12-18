@@ -49,14 +49,17 @@ Pi bridge: `resources/pi/vocs-code-mcp.ts`. Codex suppression of app-owned names
 
 `vocs-merge` exposes only `request_pr_merge` in Pi, Claude, Codex app-server, FreeHand and
 ACP clients (including Antigravity) that accept the server. Its runtime-scoped loopback
-capability posts a summary and reason with a canonical PR URL, reviewed head SHA and base.
-It cannot resolve cards, read GitHub credentials, or merge. Calls use normal tool permissions.
-Plan, controlled and managed sessions cannot post cards. The built-in switches apply to posting.
+capability posts a summary and reason with a canonical PR URL, reviewed head SHA and base, plus
+an optional preferred squash or merge-commit method. It cannot resolve cards, read GitHub
+credentials, or merge. Calls use normal tool permissions. Plan, controlled and managed sessions
+cannot post cards. The built-in switches apply to posting.
 
 Cursor and Codex exec instead end a completed reply with a separate three-line paragraph:
 `Merge handoff: <URL> @ <40-character SHA> -> <base>`, `Summary: <change>`, `Why you: <reason>`.
 This is untrusted text, not an approval. Only the owner's desktop confirmation can submit the
-GitHub squash draft from the card. Review PR opens the normal dialog for edits or other methods.
+selected GitHub squash or merge-commit draft from the card. The card offers both methods when
+GitHub allows both, defaults to a requested method when available, and otherwise prefers squash.
+Review PR opens the normal dialog for edits or other methods.
 
 ## 8. Trust, secrets, approvals
 

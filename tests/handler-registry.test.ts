@@ -871,7 +871,7 @@ describe('handler registry', () => {
     }
   });
 
-  it('binds a decision to the pending host item, serializes clicks and keeps a failed squash pending', async () => {
+  it('binds a decision to the pending host item, serializes clicks and keeps a failed merge pending', async () => {
     const { registry, deps } = stubDeps();
     const sessionId = 's_test';
     const target = { url: 'https://github.com/acme/repo/pull/42', head: 'a'.repeat(40), base: 'main' };
@@ -909,6 +909,37 @@ describe('handler registry', () => {
       expect(resolveMergeCard).not.toHaveBeenCalled();
       await registry.invoke('git:mergeCard', { sessionId, itemId: card.id, action: 'dismiss' }, 'desktop');
       expect(resolveMergeCard).toHaveBeenCalledExactlyOnceWith(sessionId, card, 'dismissed');
+    } finally { capture.mockRestore(); which.mockRestore(); }
+  });
+
+  it('submits a merge commit from a pending card and records the confirmed method', async () => {
+    const { registry, deps } = stubDeps();
+    const sessionId = 's_test';
+    const target = { url: 'https://github.com/acme/repo/pull/42', head: 'a'.repeat(40), base: 'main' };
+    const request = { ...target, sessionId, source: 'tool' as const, summary: 'Ready', reason: 'Owner', method: 'MERGE' as const };
+    const card = { id: 'm', kind: 'info', level: 'info', text: 'Request', ts: 1, mergeRequest: request } as const;
+    const resolveMergeCard = vi.fn();
+    const transcript = vi.fn<typeof deps.sessions.transcript>().mockResolvedValue([card]);
+    Object.assign(deps.sessions, { transcript, resolveMergeCard, note: vi.fn(), refreshGitState: vi.fn() });
+    const pr = {
+      id: 'PR_42', url: target.url, state: 'OPEN', isDraft: false, isMergeQueueEnabled: false, headRefOid: target.head,
+      headRefName: 'topic', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      squashTitle: 'Title (#42)', squashBody: 'Squash body', mergeTitle: 'Merge pull request #42', mergeBody: 'Merge body'
+    };
+    const repository = { viewerPermission: 'WRITE', squashMergeAllowed: true, mergeCommitAllowed: true, pullRequest: pr };
+    const reply = (data: unknown) => ({ code: 0, stdout: JSON.stringify({ data }), stderr: '' });
+    const capture = vi.spyOn(runtime, 'runCapture')
+      .mockResolvedValueOnce(reply({ repository }))
+      .mockResolvedValueOnce(reply({ mergePullRequest: { pullRequest: { id: pr.id, merged: true } } }));
+    const which = vi.spyOn(runtime, 'which').mockReturnValue('fake-gh');
+    try {
+      await expect(registry.invoke('git:mergeCard', {
+        sessionId, itemId: card.id, action: 'merge', ...target, title: pr.mergeTitle, body: pr.mergeBody
+      }, 'desktop')).resolves.toMatchObject({ ok: true, url: target.url });
+      expect(JSON.parse(String(capture.mock.calls[1]![2]?.input)).variables.input).toMatchObject({
+        pullRequestId: pr.id, mergeMethod: 'MERGE', expectedHeadOid: target.head, commitHeadline: pr.mergeTitle, commitBody: pr.mergeBody
+      });
+      expect(resolveMergeCard).toHaveBeenCalledExactlyOnceWith(sessionId, card, 'merged', 'MERGE');
     } finally { capture.mockRestore(); which.mockRestore(); }
   });
 

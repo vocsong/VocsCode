@@ -41,13 +41,32 @@ it('signals merge hooks to the card without changing the editable dialog warning
   expect(preview).not.toHaveProperty('warning');
 });
 
-it('rejects inline confirmation if the draft or check status changed before the click', async () => {
-  const original = { ...request, title: pr.squashTitle, body: pr.squashBody };
-  for (const change of [{ squashTitle: 'Changed' }, { squashBody: 'Changed' }, { mergeStateStatus: 'UNSTABLE' }, { mergeStateStatus: 'HAS_HOOKS' }]) {
+it.each([
+  { method: 'SQUASH' as const, title: pr.squashTitle, body: pr.squashBody, changes: [{ squashTitle: 'Changed' }, { squashBody: 'Changed' }] },
+  { method: 'MERGE' as const, title: pr.mergeTitle, body: pr.mergeBody ?? '', changes: [{ mergeTitle: 'Changed' }, { mergeBody: 'Changed' }] }
+])('rejects inline $method confirmation if the draft or check status changed before the click', async ({ method, title, body, changes }) => {
+  const original = { ...request, method, title, body };
+  for (const change of [...changes, { mergeStateStatus: 'UNSTABLE' }, { mergeStateStatus: 'HAS_HOOKS' }]) {
     capture().mockResolvedValueOnce(reply({ repository: { ...repository, pullRequest: { ...pr, ...change } } }));
     expect((await mergePullRequest(original, true)).ok).toBe(false);
   }
   expect(capture()).toHaveBeenCalledTimes(4);
+});
+
+it.each([
+  { method: 'SQUASH' as const, title: pr.squashTitle, body: pr.squashBody },
+  { method: 'MERGE' as const, title: pr.mergeTitle, body: pr.mergeBody ?? '' }
+])('submits an unchanged inline $method draft with the reviewed SHA', async ({ method, title, body }) => {
+  capture().mockResolvedValueOnce(reply({ repository })).mockResolvedValueOnce(reply({ mergePullRequest: { pullRequest: { id: pr.id, merged: true } } }));
+  expect(await mergePullRequest({ url, head, base: 'main', method, title, body }, true)).toEqual({ ok: true, url });
+  expect(JSON.parse(String(capture().mock.calls[1]![2]?.input)).variables.input).toMatchObject({
+    pullRequestId: pr.id, mergeMethod: method, expectedHeadOid: head, commitHeadline: title, commitBody: body
+  });
+});
+
+it('refuses an inline merge commit when GitHub disables merge commits', async () => {
+  capture().mockResolvedValueOnce(reply({ repository: { ...repository, mergeCommitAllowed: false } }));
+  expect((await mergePullRequest({ url, head, base: 'main', method: 'MERGE', title: pr.mergeTitle, body: '' }, true)).ok).toBe(false);
 });
 
 it('warns for unstable checks and refuses read-only accounts or unavailable methods', async () => {
