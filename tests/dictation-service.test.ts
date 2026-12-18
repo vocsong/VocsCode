@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DictationService, decodeClip } from '../src/main/dictation/service';
 import type { WhisperLocal } from '../src/main/dictation/local';
 import { defaultSettings, normalizeDictationSettings } from '../src/main/settings';
-import { DEFAULT_DICTATION, insertTranscript, type DictationSettings } from '../src/shared/dictation';
+import { DEFAULT_DICTATION, beginLiveSpan, cancelLiveSpan, insertTranscript, mergeTranscriptSegments, updateLiveSpan, type DictationSettings } from '../src/shared/dictation';
 import type { AppSettings } from '../src/shared/types';
 
 const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVEfmt '), Buffer.alloc(40, 1)]);
@@ -85,9 +85,10 @@ describe('dictation service', () => {
 
   it('sends a local clip to whisper.cpp and never to the network', async () => {
     const { service, fetchImpl, local } = harness({ engine: 'local' });
-    const result = await service.transcribe(clip);
+    const result = await service.transcribe(clip, '  prior phrase  ');
     expect(result).toMatchObject({ text: 'from the local model', engine: 'local' });
     expect(local.transcribe).toHaveBeenCalledTimes(1);
+    expect(local.transcribe).toHaveBeenCalledWith(expect.any(Buffer), 'prior phrase');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -124,14 +125,16 @@ describe('dictation settings', () => {
         engine: 'quantum',
         cloud: { provider: 'groq', model: 7 },
         local: { model: '../../evil.bin', compute: 'tpu', idleMinutes: 7 },
-        language: 'English'
+        language: 'English',
+        live: 'yes'
       })
-    ).toEqual({ engine: 'cloud', cloud: { provider: 'groq', model: '' }, local: DEFAULT_DICTATION.local, language: '' });
-    expect(normalizeDictationSettings({ engine: 'local', cloud: { provider: 'openai', model: ' whisper-1 ' }, local: { model: 'small.en', compute: 'cpu', idleMinutes: 15 }, language: ' JA ' })).toEqual({
+    ).toEqual({ engine: 'cloud', cloud: { provider: 'groq', model: '' }, local: DEFAULT_DICTATION.local, language: '', live: false });
+    expect(normalizeDictationSettings({ engine: 'local', cloud: { provider: 'openai', model: ' whisper-1 ' }, local: { model: 'small.en', compute: 'cpu', idleMinutes: 15 }, language: ' JA ', live: true })).toEqual({
       engine: 'local',
       cloud: { provider: 'openai', model: 'whisper-1' },
       local: { model: 'small.en', compute: 'cpu', idleMinutes: 15 },
-      language: 'ja'
+      language: 'ja',
+      live: true
     });
   });
 });
@@ -143,5 +146,36 @@ describe('transcript insertion', () => {
     expect(insertTranscript('fix  bug', 4, 4, 'login')).toEqual({ text: 'fix login bug', caret: 9 });
     expect(insertTranscript('fix the OLD bug', 8, 11, 'login')).toEqual({ text: 'fix the login bug', caret: 13 });
     expect(insertTranscript('keep me', 3, 3, '   ')).toEqual({ text: 'keep me', caret: 3 });
+  });
+
+  it('merges live transcript segments while deduplicating overlapping boundary words', () => {
+    expect(mergeTranscriptSegments('', 'hello world')).toBe('hello world');
+    expect(mergeTranscriptSegments('hello world', '')).toBe('hello world');
+    expect(mergeTranscriptSegments('fix the login', 'bug in Safari')).toBe('fix the login bug in Safari');
+    expect(mergeTranscriptSegments('refactor the auth middleware', 'middleware to support OAuth')).toBe('refactor the auth middleware to support OAuth');
+    expect(mergeTranscriptSegments('Hello world.', 'World, how are you?')).toBe('Hello world. how are you?');
+    expect(mergeTranscriptSegments('one two three', 'two three four five')).toBe('one two three four five');
+  });
+
+  it('replaces a live span in place, restores on cancel, and preserves manual edits mid-dictation', () => {
+    const startSpan = beginLiveSpan('fix the bug', 8, 11);
+    const first = updateLiveSpan('fix the bug', startSpan, 8, 11, 'login');
+    expect(first.text).toBe('fix the login');
+    expect(first.caret).toBe(13);
+
+    const second = updateLiveSpan(first.text, first.span, first.caret, first.caret, 'login flow');
+    expect(second.text).toBe('fix the login flow');
+    expect(second.caret).toBe(18);
+
+    // Discarding an unedited live span restores the original draft and caret.
+    expect(cancelLiveSpan(second.text, second.span)).toEqual({ text: 'fix the bug', caret: 11 });
+
+    // If the user edits the live text manually, keep their edit and append only newly spoken words.
+    const edited = 'fix the Login Flow!';
+    const third = updateLiveSpan(edited, second.span, edited.length, edited.length, 'login flow on Safari');
+    expect(third.text).toBe('fix the Login Flow! on Safari');
+    expect(third.caret).toBe(third.text.length);
+    // Cancel after manual edit does not destroy the user's changes.
+    expect(cancelLiveSpan('user edited again', third.span)).toBeNull();
   });
 });

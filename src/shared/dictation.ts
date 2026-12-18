@@ -24,6 +24,8 @@ export interface DictationSettings {
   };
   /** ISO-639-1 code handed to the engine; empty lets the engine detect the language. */
   language: string;
+  /** Stream rolling transcript updates into the input while recording instead of waiting for stop. */
+  live: boolean;
 }
 
 /** How a provider kind takes audio: OpenRouter's JSON body, or OpenAI's multipart upload. */
@@ -153,7 +155,8 @@ export const DEFAULT_DICTATION: DictationSettings = {
   engine: 'cloud',
   cloud: { provider: 'openrouter', model: 'openai/whisper-large-v3-turbo' },
   local: { model: 'large-v3-turbo-q5_0', compute: 'auto', idleMinutes: 5 },
-  language: ''
+  language: '',
+  live: false
 };
 
 /** Local engine progress and readiness, pushed while a download runs and answered on request. */
@@ -196,4 +199,119 @@ export function insertTranscript(draft: string, start: number, end: number, tran
   const trail = after && !/^\s/.test(after) ? ' ' : '';
   const text = `${before}${lead}${said}${trail}${after}`;
   return { text, caret: before.length + lead.length + said.length + trail.length };
+}
+
+function normalizeWord(word: string): string {
+  return word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+}
+
+/**
+ * Joins an already-committed transcript with the next window's output, dropping up to four
+ * overlapping boundary words (case- and punctuation-insensitive) so window splits never duplicate.
+ */
+export function mergeTranscriptSegments(committed: string, incoming: string): string {
+  const a = committed.trim();
+  const b = incoming.trim();
+  if (!a) return b;
+  if (!b) return a;
+  const aWords = a.split(/\s+/);
+  const bWords = b.split(/\s+/);
+  const maxOverlap = Math.min(4, aWords.length, bWords.length);
+  let overlap = 0;
+  for (let k = maxOverlap; k >= 1; k--) {
+    let matches = true;
+    for (let i = 0; i < k; i++) {
+      const left = normalizeWord(aWords[aWords.length - k + i] ?? '');
+      const right = normalizeWord(bWords[i] ?? '');
+      if (!left || left !== right) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      overlap = k;
+      break;
+    }
+  }
+  const rest = bWords.slice(overlap).join(' ');
+  return rest ? `${a} ${rest}` : a;
+}
+
+/** Tracks an in-progress live dictation span inside a text draft so updates replace cleanly. */
+export interface LiveDraftSpan {
+  prefix: string;
+  suffix: string;
+  originalDraft: string;
+  originalCaret: number;
+  appliedDraft: string;
+  /** Full dictation text already folded into the user's draft before any manual edit. */
+  frozenPrefix: string;
+  /** Latest full live transcript passed to `updateLiveSpan`. */
+  lastTranscript: string;
+}
+
+export function beginLiveSpan(draft: string, start: number, end: number): LiveDraftSpan {
+  return {
+    prefix: draft.slice(0, start),
+    suffix: draft.slice(end),
+    originalDraft: draft,
+    originalCaret: end,
+    appliedDraft: draft,
+    frozenPrefix: '',
+    lastTranscript: ''
+  };
+}
+
+function stripLeadingPrefix(full: string, prefix: string): string {
+  const f = full.trim();
+  const p = prefix.trim();
+  if (!p) return f;
+  if (!f) return '';
+  const fWords = f.split(/\s+/);
+  const pWords = p.split(/\s+/);
+  let matched = 0;
+  while (matched < pWords.length && matched < fWords.length) {
+    const left = normalizeWord(pWords[matched] ?? '');
+    const right = normalizeWord(fWords[matched] ?? '');
+    if (!left || left !== right) break;
+    matched++;
+  }
+  return matched === pWords.length ? fWords.slice(matched).join(' ') : f;
+}
+
+export function updateLiveSpan(
+  currentDraft: string,
+  span: LiveDraftSpan | null,
+  caretStart: number,
+  caretEnd: number,
+  transcript: string
+): { text: string; caret: number; span: LiveDraftSpan } {
+  const full = transcript.trim();
+  let active = span;
+  if (!active) {
+    active = beginLiveSpan(currentDraft, caretStart, caretEnd);
+  } else if (currentDraft !== active.appliedDraft) {
+    // The user edited the draft while recording: keep their edits and anchor only newly spoken words.
+    active = {
+      ...beginLiveSpan(currentDraft, caretStart, caretEnd),
+      frozenPrefix: active.lastTranscript || active.frozenPrefix
+    };
+  }
+  const visible = stripLeadingPrefix(full, active.frozenPrefix);
+  const base = `${active.prefix}${active.suffix}`;
+  const inserted = visible
+    ? insertTranscript(base, active.prefix.length, active.prefix.length, visible)
+    : { text: active.originalDraft, caret: active.originalCaret };
+  const nextSpan: LiveDraftSpan = {
+    ...active,
+    appliedDraft: inserted.text,
+    lastTranscript: full || active.lastTranscript
+  };
+  return { text: inserted.text, caret: inserted.caret, span: nextSpan };
+}
+
+/** Restores the pre-dictation draft on Discard only if the user has not edited around the live span. */
+export function cancelLiveSpan(currentDraft: string, span: LiveDraftSpan | null): { text: string; caret: number } | null {
+  if (!span || currentDraft !== span.appliedDraft) return null;
+  return { text: span.originalDraft, caret: span.originalCaret };
 }

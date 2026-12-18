@@ -4,7 +4,7 @@ import type { AppSettings, EffortLevel, FileAttachment, HarnessId, ImageAttachme
 import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../shared/branch-prefix';
 import { PERMISSION_MODE_LABELS, SLASH_COMMANDS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
 import { FAST_MODE_COST_WARNING, fastModeSupport } from '../../../shared/fast-mode';
-import { insertTranscript } from '../../../shared/dictation';
+import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '../../../shared/dictation';
 import { modelName as formatModelName } from '../../../shared/model-names';
 import { rememberedModel, resolveNewSessionDefaults, withFolderSessionDefaults } from '../../../shared/session-defaults';
 import { harnessRoutedText, type HarnessCommand } from '../../../shared/harness-commands';
@@ -119,6 +119,7 @@ export function NewSessionDialog() {
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dictationRef = useRef<DictationHandle>(null);
+  const liveSpanRef = useRef<LiveDraftSpan | null>(null);
   const promptId = useId();
   const harnessCardsId = useId();
   const permissionsId = useId();
@@ -502,6 +503,38 @@ export function NewSessionDialog() {
     });
   };
 
+  const applyLiveDictation = (said: string, final: boolean) => {
+    const el = promptRef.current;
+    if (!el) return;
+    const current = el.value;
+    const applied = updateLiveSpan(current, liveSpanRef.current, el.selectionStart ?? current.length, el.selectionEnd ?? current.length, said);
+    liveSpanRef.current = final ? null : applied.span;
+    updatePrompt(applied.text);
+    completion.clear();
+    requestAnimationFrame(() => {
+      const box = promptRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(applied.caret, applied.caret);
+    });
+  };
+
+  const cancelLiveDictation = () => {
+    const span = liveSpanRef.current;
+    liveSpanRef.current = null;
+    const el = promptRef.current;
+    if (!el) return;
+    const restored = cancelLiveSpan(el.value, span);
+    if (!restored) return;
+    updatePrompt(restored.text);
+    requestAnimationFrame(() => {
+      const box = promptRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(restored.caret, restored.caret);
+    });
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (canDictate && (e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Space') {
       e.preventDefault();
@@ -859,6 +892,8 @@ export function NewSessionDialog() {
                   <DictationControl
                     ref={dictationRef}
                     onText={insertDictation}
+                    onLiveUpdate={applyLiveDictation}
+                    onLiveCancel={cancelLiveDictation}
                     optionsLabel="Prompt options"
                     onOpenVoiceSettings={close}
                     disabled={creating}

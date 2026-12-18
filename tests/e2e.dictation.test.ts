@@ -394,5 +394,37 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     await options.click();
     await win.getByRole('menuitem', { name: 'Discard recording', exact: true }).click();
     await expect.poll(() => mic.getAttribute('aria-pressed')).toBe('false');
+
+    // Enable Live transcription from Composer options: words stream into the draft BEFORE Stop is clicked.
+    await options.click();
+    const liveItem = win.getByTestId('dictation-live');
+    await expect.poll(() => liveItem.innerText()).toBe('Live transcription: Off');
+    await liveItem.click();
+    await expect.poll(async () => (await saved()).live).toBe(true);
+
+    const beforeLiveUploads = uploads.length;
+    await box.fill('Live:');
+    await mic.click();
+    await expect.poll(() => mic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
+    // Words arrive while the microphone is still open and recording.
+    await expect.poll(() => box.inputValue(), { timeout: 20_000 }).toBe('Live: hello from the fake microphone');
+    expect(await mic.getAttribute('aria-pressed')).toBe('true');
+    expect(uploads.length).toBeGreaterThan(beforeLiveUploads);
+    const liveUpload = uploads[beforeLiveUploads];
+    expect(liveUpload.wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(liveUpload.wav.readUInt32LE(24)).toBe(16_000);
+    // Stopping finalizes cleanly without duplicating the live text.
+    await mic.click();
+    await expect.poll(() => mic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('false');
+    expect(await box.inputValue()).toBe('Live: hello from the fake microphone');
+
+    // Settings → Voice reflects the saved live toggle and lets the user turn it back off.
+    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
+    await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Voice', exact: true }).click();
+    await win.getByTestId('voice-settings').waitFor({ timeout: 15_000 });
+    const liveToggle = win.getByLabel('Live transcription', { exact: true });
+    expect(await liveToggle.isChecked()).toBe(true);
+    await win.locator('label.toggle', { has: liveToggle }).click();
+    await expect.poll(async () => (await saved()).live).toBe(false);
   }, 240_000);
 });

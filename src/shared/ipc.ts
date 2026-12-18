@@ -199,7 +199,7 @@ export interface IpcContract {
    * Dictation, desktop only: `audio` is a base64 16 kHz mono WAV clip, transcribed by the engine in
    * settings. Keys stay in main; the renderer never sees one.
    */
-  'dictation:transcribe': [{ audio: string }, DictationResult];
+  'dictation:transcribe': [{ audio: string; prompt?: string }, DictationResult];
   /** Transcription models a provider offers; OpenRouter's list is fetched live. */
   'dictation:cloudModels': [{ provider: string }, { models: { id: string; label: string }[]; error?: string }];
   'dictation:status': [void, DictationLocalStatus];

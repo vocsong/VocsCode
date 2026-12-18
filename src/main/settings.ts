@@ -434,7 +434,8 @@ export function normalizeDictationSettings(stored: unknown): DictationSettings {
       compute: local.compute === 'gpu' || local.compute === 'cpu' ? local.compute : 'auto',
       idleMinutes: idle
     },
-    language
+    language,
+    live: s.live === true
   };
 }
 

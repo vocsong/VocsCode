@@ -68,15 +68,16 @@ export class DictationService {
     if (running && (d.engine === 'cloud' || running.model !== d.local.model || running.compute !== d.local.compute)) void this.local.stop();
   }
 
-  async transcribe(audio: unknown): Promise<DictationResult> {
+  async transcribe(audio: unknown, prompt?: unknown): Promise<DictationResult> {
     const wav = decodeClip(audio);
+    const context = typeof prompt === 'string' && prompt.trim() ? prompt.trim().slice(-400) : undefined;
     const d = dictationOf(this.opts.settings.get());
     const started = Date.now();
-    const text = d.engine === 'local' ? await this.local.transcribe(wav) : await this.cloud(wav, d);
+    const text = d.engine === 'local' ? await this.local.transcribe(wav, context) : await this.cloud(wav, d, context);
     return { text: text.trim(), engine: d.engine, ms: Date.now() - started };
   }
 
-  private async cloud(wav: Buffer, d: DictationSettings): Promise<string> {
+  private async cloud(wav: Buffer, d: DictationSettings, prompt?: string): Promise<string> {
     const provider = this.opts.settings.get().providers.find((p) => p.id === d.cloud.provider);
     if (!provider) throw new Error(`The dictation provider "${d.cloud.provider}" is gone. Pick another one under Settings → Voice.`);
     const kind = cloudSttFor(provider.kind);
@@ -84,7 +85,7 @@ export class DictationService {
     const apiKey = await resolveProviderApiKey(provider, (id) => this.opts.secrets.get(id));
     // A custom OpenAI-compatible server (often one on localhost) may need no key at all.
     if (!apiKey && provider.kind !== 'openai-compatible') throw new Error(`Add an API key for ${provider.name} under Settings → Providers & keys to dictate with it, or switch dictation to Local.`);
-    return transcribeCloud({ provider, apiKey, model: d.cloud.model || kind.defaultModel, wav, language: d.language || undefined, fetchImpl: this.opts.fetchImpl });
+    return transcribeCloud({ provider, apiKey, model: d.cloud.model || kind.defaultModel, wav, language: d.language || undefined, prompt, fetchImpl: this.opts.fetchImpl });
   }
 
   async cloudModels(providerId: string): Promise<{ models: { id: string; label: string }[]; error?: string }> {

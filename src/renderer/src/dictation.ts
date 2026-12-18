@@ -56,6 +56,136 @@ export function peakOf(samples: Float32Array): number {
   return peak;
 }
 
+/** Resamples mono PCM to 16 kHz (box-averaged when downsampling, linearly interpolated otherwise). */
+export function downsampleTo16k(samples: Float32Array, sourceRate: number): Float32Array {
+  if (!samples.length || sourceRate <= 0 || sourceRate === DICTATION_SAMPLE_RATE) return new Float32Array(samples);
+  const ratio = sourceRate / DICTATION_SAMPLE_RATE;
+  const outLength = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(outLength);
+  if (ratio > 1) {
+    for (let i = 0; i < outLength; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(samples.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0;
+      for (let j = start; j < end; j++) sum += samples[j] ?? 0;
+      out[i] = sum / (end - start);
+    }
+    return out;
+  }
+  for (let i = 0; i < outLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = samples[Math.min(idx, samples.length - 1)] ?? 0;
+    const b = samples[Math.min(idx + 1, samples.length - 1)] ?? 0;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+export interface LiveAudioSlice {
+  /** 16 kHz mono WAV covering `[fromSample, endSample]`, or null when too short or silent. */
+  wav: Uint8Array | null;
+  /** Total 16 kHz samples captured so far (the end of this slice). */
+  endSample: number;
+  /** Milliseconds of trailing quiet at the end of the buffer, for pause commits. */
+  trailingSilenceMs: number;
+}
+
+const MAX_LIVE_BUFFER_SAMPLES = 45 * DICTATION_SAMPLE_RATE;
+const SILENCE_BLOCK_SAMPLES = Math.round(0.05 * DICTATION_SAMPLE_RATE);
+const MAX_TRAILING_SILENCE_MS = 5000;
+
+/** Bounded rolling 16 kHz mono PCM ring buffer for live dictation slices and pause detection. */
+export class LivePcmBuffer {
+  private readonly chunks: Float32Array[] = [];
+  private startOffset = 0;
+  totalSamples = 0;
+
+  push(samples: Float32Array, sourceRate: number): void {
+    const resampled = downsampleTo16k(samples, sourceRate);
+    if (!resampled.length) return;
+    this.chunks.push(resampled);
+    this.totalSamples += resampled.length;
+    while (this.chunks.length > 1 && this.totalSamples - this.startOffset > MAX_LIVE_BUFFER_SAMPLES) {
+      const dropped = this.chunks.shift();
+      if (dropped) this.startOffset += dropped.length;
+    }
+  }
+
+  private extract(fromSample: number): Float32Array {
+    const from = Math.max(fromSample, this.startOffset);
+    const length = this.totalSamples - from;
+    if (length <= 0) return new Float32Array(0);
+    const out = new Float32Array(length);
+    let cursor = this.startOffset;
+    let written = 0;
+    for (const chunk of this.chunks) {
+      const chunkEnd = cursor + chunk.length;
+      if (chunkEnd > from) {
+        const sliceStart = Math.max(0, from - cursor);
+        out.set(chunk.subarray(sliceStart), written);
+        written += chunk.length - sliceStart;
+      }
+      cursor = chunkEnd;
+    }
+    return out;
+  }
+
+  hasSpeechSince(fromSample: number): boolean {
+    const from = Math.max(fromSample, this.startOffset);
+    if (from >= this.totalSamples) return false;
+    let cursor = this.startOffset;
+    for (const chunk of this.chunks) {
+      const chunkEnd = cursor + chunk.length;
+      if (chunkEnd > from) {
+        const start = Math.max(0, from - cursor);
+        for (let i = start; i < chunk.length; i++) {
+          if (Math.abs(chunk[i] ?? 0) >= SILENCE_PEAK) return true;
+        }
+      }
+      cursor = chunkEnd;
+    }
+    return false;
+  }
+
+  trailingSilenceMs(): number {
+    if (!this.chunks.length) return 0;
+    const maxSamples = Math.round((MAX_TRAILING_SILENCE_MS / 1000) * DICTATION_SAMPLE_RATE);
+    let quietSamples = 0;
+    let blockCount = 0;
+    let blockPeak = 0;
+    for (let c = this.chunks.length - 1; c >= 0; c--) {
+      const chunk = this.chunks[c];
+      if (!chunk) continue;
+      for (let i = chunk.length - 1; i >= 0; i--) {
+        const v = Math.abs(chunk[i] ?? 0);
+        if (v > blockPeak) blockPeak = v;
+        blockCount++;
+        if (blockCount >= SILENCE_BLOCK_SAMPLES) {
+          if (blockPeak >= SILENCE_PEAK) return Math.round((quietSamples / DICTATION_SAMPLE_RATE) * 1000);
+          quietSamples += blockCount;
+          blockCount = 0;
+          blockPeak = 0;
+          if (quietSamples >= maxSamples) return MAX_TRAILING_SILENCE_MS;
+        }
+      }
+    }
+    if (blockCount > 0 && blockPeak < SILENCE_PEAK) quietSamples += blockCount;
+    return Math.min(MAX_TRAILING_SILENCE_MS, Math.round((quietSamples / DICTATION_SAMPLE_RATE) * 1000));
+  }
+
+  sliceWav(fromSample: number): LiveAudioSlice {
+    const endSample = this.totalSamples;
+    const trailingSilenceMs = this.trailingSilenceMs();
+    const samples = this.extract(fromSample);
+    if (samples.length < MIN_SECONDS * DICTATION_SAMPLE_RATE || peakOf(samples) < SILENCE_PEAK) {
+      return { wav: null, endSample, trailingSilenceMs };
+    }
+    return { wav: encodeWav(samples, DICTATION_SAMPLE_RATE), endSample, trailingSilenceMs };
+  }
+}
+
 /** A failed getUserMedia, said in terms of what the user can do about it. */
 export function microphoneError(e: unknown): Error {
   const name = (e as { name?: string } | null)?.name;
@@ -74,6 +204,10 @@ export interface Recording {
   cancel(): void;
   /** The current input level, 0–1, for the meter. */
   level(): number;
+  /** Present during live capture: slices 16 kHz mono WAV from `fromSample` up to now. */
+  slice?(fromSample: number): LiveAudioSlice;
+  /** Present during live capture: reports whether any speech arrived after `fromSample`. */
+  hasSpeechSince?(fromSample: number): boolean;
 }
 
 async function toWav(blob: Blob): Promise<Uint8Array | null> {
@@ -138,7 +272,7 @@ function waitForAudio(recorder: MediaRecorder, signal: AbortSignal): Promise<voi
   });
 }
 
-export async function startRecording(signal: AbortSignal): Promise<Recording> {
+export async function startRecording(signal: AbortSignal, options?: { live?: boolean }): Promise<Recording> {
   signal.throwIfAborted();
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This window cannot use a microphone.');
   const deviceId = loadMicrophoneDeviceId();
@@ -157,9 +291,20 @@ export async function startRecording(signal: AbortSignal): Promise<Recording> {
   }
   let released = false;
   let meter: AudioContext | undefined;
+  let processor: ScriptProcessorNode | undefined;
+  let mute: GainNode | undefined;
   const release = () => {
     if (released) return;
     released = true;
+    if (processor) {
+      processor.onaudioprocess = null;
+      processor.disconnect();
+      processor = undefined;
+    }
+    if (mute) {
+      mute.disconnect();
+      mute = undefined;
+    }
     for (const track of stream.getTracks()) track.stop();
     if (meter) void meter.close();
   };
@@ -174,7 +319,22 @@ export async function startRecording(signal: AbortSignal): Promise<Recording> {
     meter = new AudioContext();
     const analyser = meter.createAnalyser();
     analyser.fftSize = 1024;
-    meter.createMediaStreamSource(stream).connect(analyser);
+    const source = meter.createMediaStreamSource(stream);
+    source.connect(analyser);
+    let pcm: LivePcmBuffer | undefined;
+    if (options?.live && typeof meter.createScriptProcessor === 'function' && typeof meter.createGain === 'function') {
+      pcm = new LivePcmBuffer();
+      processor = meter.createScriptProcessor(4096, 1, 1);
+      mute = meter.createGain();
+      mute.gain.value = 0;
+      const sampleRate = meter.sampleRate || DICTATION_SAMPLE_RATE;
+      processor.onaudioprocess = (event) => {
+        if (!released && pcm) pcm.push(event.inputBuffer.getChannelData(0), sampleRate);
+      };
+      source.connect(processor);
+      processor.connect(mute);
+      mute.connect(meter.destination);
+    }
     const frame = new Float32Array(analyser.fftSize);
     await waitForAudio(recorder, signal);
     return {
@@ -186,6 +346,10 @@ export async function startRecording(signal: AbortSignal): Promise<Recording> {
         // Speech RMS sits around 0.02–0.2; stretch it so a normal voice fills most of the meter.
         return Math.min(1, Math.sqrt(sum / frame.length) * 6);
       },
+      ...(pcm ? {
+        slice: (fromSample: number) => pcm.sliceWav(fromSample),
+        hasSpeechSince: (fromSample: number) => pcm.hasSpeechSince(fromSample)
+      } : {}),
       stop: () =>
         new Promise<Uint8Array | null>((resolve, reject) => {
           recorder.onstop = () => {

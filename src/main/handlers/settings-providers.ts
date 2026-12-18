@@ -171,7 +171,7 @@ export function registerSettingsProviderHandlers(ctx: HandlerContext): void {
     return next.modelOverrides;
   });
 
-  handle('dictation:transcribe', ({ audio }) => dictation().transcribe(audio));
+  handle('dictation:transcribe', ({ audio, prompt }) => dictation().transcribe(audio, prompt));
   handle('dictation:cloudModels', ({ provider }) => dictation().cloudModels(String(provider ?? '')));
   handle('dictation:status', () => dictation().status());
   handle('dictation:install', () => dictation().install());
