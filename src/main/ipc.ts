@@ -1,4 +1,6 @@
 /** Binds the transport-agnostic handler registry (handlers.ts) to Electron's ipcMain and pushes events to the renderer window. */
+import { LAUNCH_MAC_COMPANION } from '../shared/mac-companion';
+import { launchMacCompanion } from './mac-companion';
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import { z } from 'zod';
 import { isBotsChannel } from '../shared/bots';
@@ -233,5 +235,14 @@ export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): Handle
       return enabled === undefined ? keepAwake.enabled(id) : keepAwake.set(id, enabled, deps.sessions.list({ refreshGit: false }));
     });
   }
+  // Only the trusted local app can launch the separate companion. Never register this for agent or relay transports.
+  ipcMain.handle(LAUNCH_MAC_COMPANION, (event) => {
+    const win = deps.getWindow();
+    const contents = win && !win.isDestroyed() ? win.webContents : undefined;
+    if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame || !trustedDocument(contents)) {
+      return { ok: false, error: 'Open Freefall from the local VocsCode window.' };
+    }
+    return launchMacCompanion();
+  });
   return registry;
 }
