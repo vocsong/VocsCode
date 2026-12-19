@@ -15,10 +15,17 @@ it('keeps a posted merge request visible after the agent finishes work', () => {
   expect(isWorkItem(card)).toBe(false);
 });
 
+it('accepts an optional preferred merge method and rejects unknown fields', () => {
+  expect(mergeSuggestion.safeParse({ ...suggestion, method: 'MERGE' }).success).toBe(true);
+  expect(mergeSuggestion.safeParse({ ...suggestion, method: 'REBASE' }).success).toBe(false);
+  expect(mergeSuggestion.safeParse({ ...suggestion, action: 'confirm' }).success).toBe(false);
+});
+
 it('recognizes only a complete, bounded final handoff', () => {
   const text = `Merge handoff: ${suggestion.url} @ ${suggestion.head} -> main\nSummary: Ship the widget.\nWhy you: Access rules changed.`;
   expect(handoffSuggestion(`Done.\n\n${text}`)).toEqual(suggestion);
   expect(BUILTIN_APP_PROMPT).toContain('request_pr_merge');
+  expect(BUILTIN_APP_PROMPT).toContain('human merge');
   expect(BUILTIN_APP_PROMPT).toContain('Merge handoff: <URL> @ <40-char head SHA> -> <base>\nSummary: <change>\nWhy you: <reason>');
   for (const block of ['```mermaid\nflowchart LR\n```', '~~~text\n```\n~~~~']) {
     expect(handoffSuggestion(`${block}\n\n${text}`)).toEqual(suggestion);
@@ -58,10 +65,12 @@ it('delivers the real MCP tool only to supported harnesses, scopes it and never 
       try {
         expect(connection.tools.map(t => t.name)).toEqual(['request_pr_merge']);
         expect((await connection.call('request_pr_merge', suggestion)).output).toContain('Not merged');
+        const mergeCommit = { ...suggestion, method: 'MERGE' as const };
+        expect((await connection.call('request_pr_merge', mergeCommit)).output).toContain('Not merged');
         expect((await connection.call('request_pr_merge', { ...suggestion, action: 'confirm' })).isError).toBe(true);
         current = false;
         expect((await connection.call('request_pr_merge', suggestion)).isError).toBe(true);
-        expect(received).toEqual([suggestion]);
+        expect(received).toEqual([suggestion, mergeCommit]);
         gateway.revoke('s');
         const disconnected = await connection.call('request_pr_merge', suggestion);
         expect(disconnected.isError).toBe(true);

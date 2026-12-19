@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 
 const tool = {
   name: 'request_pr_merge',
-  description: 'Leave a GitHub squash request in this transcript when only the human merge remains. Returns immediately. Never merges, approves, or waits for a click.',
+  description: 'Leave a GitHub merge request in this transcript when only the human merge remains. Returns immediately. Never merges, approves, or waits for a click.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['url', 'head', 'base', 'summary', 'reason'],
     properties: {
@@ -11,7 +11,8 @@ const tool = {
       head: { type: 'string', pattern: '^[a-f0-9]{40}$', description: 'Full reviewed head commit.' },
       base: { type: 'string', maxLength: 255, description: 'Reviewed destination branch.' },
       summary: { type: 'string', maxLength: 1000, description: 'One line summarizing the change and verification.' },
-      reason: { type: 'string', maxLength: 1000, description: 'One line explaining why a human must merge.' }
+      reason: { type: 'string', maxLength: 1000, description: 'One line explaining why a human must merge.' },
+      method: { type: 'string', enum: ['SQUASH', 'MERGE'], description: 'Optional preferred merge method. Defaults to squash when available, otherwise a merge commit.' }
     }
   }
 };

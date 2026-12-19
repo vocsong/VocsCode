@@ -205,7 +205,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:mergeCard', async (input) => {
     const args = z.discriminatedUnion('action', [
       z.strictObject({ sessionId: z.string(), itemId: z.string(), action: z.literal('dismiss') }),
-      target.extend({ itemId: z.string(), action: z.literal('squash'), head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().min(1),
+      target.extend({ itemId: z.string(), action: z.enum(['squash', 'merge']), head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().min(1),
         title: z.string().min(1).max(1024).regex(/^[^\r\n\0]+$/), body: z.string().max(65536) })
     ]).parse(input);
     const { sessionId, itemId } = args;
@@ -224,8 +224,9 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       }
       const { url, head, base } = item.mergeRequest;
       if (args.url !== url || args.head !== head || args.base !== base) throw new Error('Review the original target first.');
-      const result = await mergePullRequest({ url, head, base, method: 'SQUASH', title: args.title, body: args.body }, true);
-      if (result.ok) sessions.resolveMergeCard(sessionId, item, 'merged');
+      const method = args.action === 'squash' ? 'SQUASH' : 'MERGE';
+      const result = await mergePullRequest({ url, head, base, method, title: args.title, body: args.body }, true);
+      if (result.ok) sessions.resolveMergeCard(sessionId, item, 'merged', method);
       return recordMerge(sessionId, result, base, `${githubRepoFromUrl(url)}#${parseGitHubPullRequestUrl(url)?.number}`);
     } finally {
       resolving.delete(itemId);

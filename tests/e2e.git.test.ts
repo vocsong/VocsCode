@@ -134,7 +134,7 @@ async function seedAndLaunch(
     uiMode?: UiModeId;
     seedRepo?: (project: string, git: (...args: string[]) => void) => Pick<SessionMeta, 'title' | 'cwd' | 'worktreeBranch'>[] | void;
   }
-): Promise<{ app: ElectronApplication; win: Page }> {
+) {
   const tmp = path.join(os.tmpdir(), `vocs-code-git-${Date.now()}-${tag}`);
   const userData = path.join(tmp, 'userData');
   const project = path.join(tmp, 'project');
@@ -198,6 +198,16 @@ async function seedAndLaunch(
   env.VOCS_CODE_USER_DATA = userData;
   env.PI_CODING_AGENT_DIR = path.join(userData, 'pi');
 
+  const launch = () => launchSeededGit(env, userData);
+  const { app, win } = await launch();
+  if (openGit) {
+    const gitTab = uiMode === 'zen' ? win.locator('.panel-tab[title="Git"]') : win.locator('.panel-tab', { hasText: 'Git' });
+    await gitTab.click();
+  }
+  return { app, win, launch };
+}
+
+async function launchSeededGit(env: Record<string, string>, userData: string) {
   const packaged = process.env.HARNESS_E2E_EXE;
   const app = await electron.launch({ executablePath: packaged || (require('electron') as string), args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js')], env, timeout: 60_000 });
   launched.push(app);
@@ -205,11 +215,6 @@ async function seedAndLaunch(
   await win.waitForSelector('.brand', { timeout: 60_000 });
   // The suite runs off-screen and inactive so it does not disturb the desktop; assert the window itself.
   await expectQuietWindow(app);
-
-  if (openGit) {
-    const gitTab = uiMode === 'zen' ? win.locator('.panel-tab[title="Git"]') : win.locator('.panel-tab', { hasText: 'Git' });
-    await gitTab.click();
-  }
   return { app, win };
 }
 
@@ -291,6 +296,33 @@ describe.runIf(enabled)('git panel PR merge', () => {
     });
     else await expect(fs.access(mutations)).rejects.toMatchObject({ code: 'ENOENT' });
     await app.close();
+  }, 60_000);
+
+  it('confirms a merge commit from the inline card and persists the chosen method', async () => {
+    let mutations = '';
+    const { app, win, launch } = await seedAndLaunch({ tag: 'inline-merge-commit', panelWidth: 420, openGit: false, mergeSource: 'tool',
+      seedRepo: project => { mutations = path.join(path.dirname(project), 'bin', 'mutations.jsonl'); } });
+    const card = win.getByRole('region', { name: 'Pull request handoff' });
+    await card.getByRole('button', { name: 'Confirm squash and merge' }).waitFor({ timeout: 12_000 });
+    await card.getByLabel('Merge method').selectOption('MERGE');
+    await card.getByText('Merge commit details').click();
+    expect(await card.innerText()).toContain('Merge pull request #7 from acme/feature/widget');
+    await expect(fs.access(mutations)).rejects.toMatchObject({ code: 'ENOENT' });
+    await card.getByRole('button', { name: 'Confirm merge' }).click();
+    await card.getByText('Merged with a merge commit').waitFor({ timeout: 10_000 });
+    await win.reload();
+    await card.getByText('Merged with a merge commit').waitFor({ timeout: 12_000 });
+    expect(await card.getByRole('button', { name: 'Confirm merge' }).count()).toBe(0);
+    await app.close();
+    const restarted = await launch();
+    const restored = restarted.win.getByRole('region', { name: 'Pull request handoff' });
+    await restored.getByText('Merged with a merge commit').waitFor({ timeout: 12_000 });
+    expect(await restored.getByRole('button', { name: /Confirm/ }).count()).toBe(0);
+    expect(JSON.parse(await fs.readFile(mutations, 'utf8'))).toEqual({
+      pullRequestId: 'PR_widget', mergeMethod: 'MERGE', expectedHeadOid: 'a'.repeat(40), commitBody: 'Ship the widget',
+      commitHeadline: 'Merge pull request #7 from acme/feature/widget'
+    });
+    await restarted.app.close();
   }, 60_000);
 
   it.each(['SQUASH', 'MERGE'])('confirms %s with the reviewed message and exact head', async (method) => {

@@ -5,7 +5,8 @@ import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../shared/github-p
 const line = z.string().trim().min(1).max(1000).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u);
 export const mergeSuggestion = z.strictObject({
   url: z.string().max(512).refine(url => parseGitHubPullRequestUrl(url)?.url === url && !!githubRepoFromUrl(url)),
-  head: z.string().regex(/^[a-f0-9]{40}$/), base: line.max(255).regex(/^\S+$/), summary: line, reason: line
+  head: z.string().regex(/^[a-f0-9]{40}$/), base: line.max(255).regex(/^\S+$/), summary: line, reason: line,
+  method: z.enum(['SQUASH', 'MERGE']).optional()
 });
 
 /** A dedicated final paragraph only. Never scan a quote, an example in a fence, or arbitrary PR links. */

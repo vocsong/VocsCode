@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
-import type { GitMergePreview, MergeCard } from '../../../../shared/types';
+import type { GitMergeMethod, GitMergePreview, MergeCard } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { useCanInvoke } from '../../capabilities';
 import { useStore } from '../../store';
@@ -16,6 +16,7 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
   const active = desktop && session && !session.archived && session.config.permissionMode !== 'plan' &&
     request.sessionId === sessionId && !outcome && link?.url === url;
   const [preview, setPreview] = useState<GitMergePreview>();
+  const [method, setMethod] = useState<GitMergeMethod>('SQUASH');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
@@ -28,16 +29,20 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
       if (!live) return;
       if ('error' in result) setError(result.error);
       else if (result.head !== head || result.base !== base) setError('The PR changed. Review the latest version.');
-      else if (!result.drafts.SQUASH) setError('Squash is unavailable. Review the PR for other options.');
       else if (result.hasHooks) setError('This branch has merge hooks. Review the PR before merging.');
       else if (result.warning) setError(result.warning);
-      else setPreview(result);
+      else {
+        const preferred = request.method && result.drafts[request.method] ? request.method : undefined;
+        const available = preferred ?? (result.drafts.SQUASH ? 'SQUASH' : result.drafts.MERGE ? 'MERGE' : undefined);
+        if (!available) setError('Neither squash nor merge commits are available. Review the PR for other options.');
+        else { setMethod(available); setPreview(result); }
+      }
     }, (err: Error) => { if (live) setError(err.message); });
     return () => { live = false; };
-  }, [active, sessionId, url, head, base]);
+  }, [active, sessionId, url, head, base, request.method]);
 
-  const draft = preview?.drafts.SQUASH;
-  async function respond(action: 'dismiss' | 'squash') {
+  const draft = preview?.drafts[method];
+  async function respond(action: 'dismiss' | 'squash' | 'merge') {
     if (!active || submitting.current) return;
     const input = action === 'dismiss' ? { sessionId, itemId, action } : draft && { sessionId, itemId, action, url, head, base, ...draft };
     if (!input) return;
@@ -55,7 +60,7 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
     }
   }
 
-  const title = outcome === 'merged' ? 'Squashed and merged' : outcome === 'dismissed' ? 'Merge request dismissed' : 'Merge requested';
+  const title = outcome === 'merged' ? (request.method === 'MERGE' ? 'Merged with a merge commit' : 'Squashed and merged') : outcome === 'dismissed' ? 'Merge request dismissed' : 'Merge requested';
   return <section className={`approval ${active ? '' : 'decided'}`} aria-label="Pull request handoff" style={{ overflowWrap: 'anywhere' }}>
     <div className="approval-actions">
       <strong>{title}</strong><span className="spacer" />
@@ -69,11 +74,20 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
     </div>
     <div className="mono small">{preview && <bdi>{preview.branch} · </bdi>}{head.slice(0, 8)} → <strong><bdi>{base}</bdi></strong></div>
     {active && <>
-      {draft && <details><summary>Squash commit details</summary><pre className="approval-cmd">{draft.title}{draft.body && `\n\n${draft.body}`}</pre></details>}
+      {preview?.drafts.SQUASH && preview.drafts.MERGE && (
+        <label className="field field-inline" style={{ margin: 0, flex: 'none' }}>
+          <span className="field-label">Merge method</span>
+          <select disabled={busy} value={method} onChange={(e) => setMethod(e.target.value as GitMergeMethod)}>
+            <option value="SQUASH">Squash and merge</option>
+            <option value="MERGE">Create a merge commit</option>
+          </select>
+        </label>
+      )}
+      {draft && <details><summary>{method === 'SQUASH' ? 'Squash commit details' : 'Merge commit details'}</summary><pre className="approval-cmd">{draft.title}{draft.body && `\n\n${draft.body}`}</pre></details>}
       {!preview && !error && <span role="status"><Spinner /> Checking GitHub…</span>}
       {error && <div className="callout warn" role="alert">{error}</div>}
       <div className="approval-actions">
-        {draft && <Button variant="primary" disabled={busy} onClick={() => void respond('squash')}>{busy ? 'Working…' : 'Confirm squash and merge'}</Button>}
+        {draft && <Button variant="primary" disabled={busy} onClick={() => void respond(method === 'SQUASH' ? 'squash' : 'merge')}>{busy ? 'Working…' : method === 'SQUASH' ? 'Confirm squash and merge' : 'Confirm merge'}</Button>}
         <Button disabled={busy} onClick={() => review(sessionId, url)}>Review PR</Button>
         <Button variant="ghost" disabled={busy} onClick={() => void respond('dismiss')}>Dismiss</Button>
       </div>

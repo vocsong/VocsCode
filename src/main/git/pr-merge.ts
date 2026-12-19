@@ -83,7 +83,7 @@ export async function mergePullRequest(request: GitMergeRequest, inline = false)
     const { id, preview } = await loadMerge(request.url, inline);
     const draft = preview.drafts[request.method];
     if (preview.head !== request.head || preview.base !== request.base || !draft ||
-      (inline && (request.method !== 'SQUASH' || draft.title !== request.title || draft.body !== request.body))) {
+      (inline && (draft.title !== request.title || draft.body !== request.body))) {
       return { ok: false, output: 'The PR or its merge options changed. Cancel and review the latest version.' };
     }
     const input = { pullRequestId: id, expectedHeadOid: request.head, mergeMethod: request.method, commitHeadline: request.title, commitBody: request.body };

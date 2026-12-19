@@ -8,6 +8,7 @@ import type {
   AppSettings,
   CreateSessionRequest,
   EffortLevel,
+  GitMergeMethod,
   HarnessId,
   HarnessRef,
   MergeCard,
@@ -373,11 +374,12 @@ export class SessionManager {
     return true;
   }
 
-  resolveMergeCard(id: string, item: Extract<TranscriptItem, { kind: 'info' }>, outcome: 'merged' | 'dismissed'): void {
+  resolveMergeCard(id: string, item: Extract<TranscriptItem, { kind: 'info' }>, outcome: 'merged' | 'dismissed', method?: GitMergeMethod): void {
     if (!item.mergeRequest || item.mergeRequest.sessionId !== id || item.mergeRequest.outcome) throw new Error('This merge request is no longer pending.');
     const meta = this.get(id);
     if (meta) this.pendingMerges.get(meta)?.delete(item.id);
-    this.emit(id, { type: 'item.upsert', item: { ...item, text: `Merge request ${outcome}: ${item.mergeRequest.url}`, mergeRequest: { ...item.mergeRequest, outcome } } });
+    const resolved = outcome === 'merged' && method ? { ...item.mergeRequest, outcome, method } : { ...item.mergeRequest, outcome };
+    this.emit(id, { type: 'item.upsert', item: { ...item, text: `Merge request ${outcome}: ${item.mergeRequest.url}`, mergeRequest: resolved } });
   }
 
   /** PRs this session itself referenced in its transcript (stat-cached per file revision). */
