@@ -149,6 +149,40 @@ it('makes newly created sessions selectable even while a missed insertion is rec
   expect(invoke.mock.calls.filter(([name]) => name === 'sessions:list')).toHaveLength(3);
 });
 
+it('keeps the selection and draft when the lost push was the selected session itself', async () => {
+  const rows = sessionFixture(50).slice(0, 2);
+  const { publish, useStore, contents, invoke } = await windowFixture(rows);
+  publish();
+  const created = { ...rows[0]!, id: 'created' };
+  vi.spyOn(contents, 'send').mockImplementationOnce(() => undefined);
+  rows.unshift(created);
+  publish();
+  // The create reply still selects the ID and loads its transcript.
+  invoke.mockResolvedValueOnce([]);
+  await useStore.getState().setActive(created.id);
+  useStore.getState().setDraft(created.id, 'unfinished');
+  const layout = useStore.getState().layout;
+  const recovery = Promise.withResolvers<SessionMeta[]>();
+  invoke.mockImplementationOnce(() => recovery.promise);
+  rows.push({ ...created, id: 'next' });
+  publish();
+  expect(useStore.getState().activeId).toBe(created.id);
+  expect(useStore.getState().drafts[created.id]).toBe('unfinished');
+  expect(useStore.getState().loaded[created.id]).toBe(true);
+  recovery.resolve(structuredClone(rows));
+  await vi.waitFor(() => expect(useStore.getState().sessions).toEqual(rows));
+  expect(useStore.getState().layout).toBe(layout);
+  expect(useStore.getState().activeId).toBe(created.id);
+  expect(useStore.getState().drafts[created.id]).toBe('unfinished');
+  expect(useStore.getState().toasts).toHaveLength(0);
+
+  // Once the authoritative order actually drops it, normal cleanup still applies.
+  rows.shift();
+  publish();
+  expect(useStore.getState().activeId).not.toBe(created.id);
+  expect(useStore.getState().drafts[created.id]).toBeUndefined();
+});
+
 it('does not rewind a push that overtakes boot, or lose the initial list during recovery', async () => {
   const rows = sessionFixture(50);
   const { publish, useStore, invoke } = await windowFixture(rows);

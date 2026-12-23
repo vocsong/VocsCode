@@ -414,9 +414,11 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
       }
     },
 
-    setSessions(incoming) {
-      const ids = new Set<string>();
-      for (const x of incoming) ids.add(x.id);
+    setSessions(incoming, survivingIds) {
+      // A create reply can select a session whose insertion push was lost. Its ID
+      // still appears in the full order, so keep its pane, loads and draft alive.
+      const ids = new Set<string>(survivingIds);
+      if (!survivingIds) for (const x of incoming) ids.add(x.id);
       for (const id of rt.transcriptLoads.keys()) {
         if (!ids.has(id)) {
           rt.transcriptLoads.delete(id);
@@ -463,23 +465,16 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         for (const id of Object.keys(s.drafts)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.composerHistory)) if (!ids.has(id)) removed.add(id);
         const activeId = s.activeId;
-        const before = activeId ? prevById.get(activeId) : undefined;
-        const after = activeId ? nextById.get(activeId) : undefined;
-        // The active session left the visible list: deleted outright, or archived by this same push.
-        // Only the transition counts — clicking an archived row in the Archived view selects an
-        // already-archived session, and the next unrelated push must not throw that selection away.
-        const activeRemoved = !!activeId && (!after || (!before?.archived && !!after.archived));
+        // Only a deletion or a transition to archived closes a pane. An unrelated
+        // push must not throw away a selection made in the Archived view.
+        const departed = (id: string) => !ids.has(id) || (!prevById.get(id)?.archived && !!nextById.get(id)?.archived);
+        const activeRemoved = !!activeId && departed(activeId);
         if (activeRemoved && activeId) {
-          departedTitle = before?.title ?? activeId;
-          departedArchived = !!after?.archived;
+          departedTitle = prevById.get(activeId)?.title ?? activeId;
+          departedArchived = !!nextById.get(activeId)?.archived;
           replacement = replacementFor(s.sessions, finalSessions, activeId);
         }
         // Any pane whose session left closes; the last pane takes the replacement instead.
-        const departed = (id: string) => {
-          const was = prevById.get(id);
-          const now = nextById.get(id);
-          return !now || (!was?.archived && !!now.archived);
-        };
         let layout = panes.withoutSessions(s.layout, departed, activeRemoved ? replacement?.id ?? null : null);
         if (layout.panes.length < s.layout.panes.length) {
           // A pane closed and its neighbour took over. A neighbour still waiting for a pick gets the

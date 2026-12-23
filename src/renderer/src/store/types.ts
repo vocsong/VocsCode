@@ -216,7 +216,8 @@ export interface State {
   reset(): void;
   applyEvent(env: SessionEventEnvelope): void;
   setSettings(s: AppSettings): void;
-  setSessions(list: SessionMeta[]): void;
+  /** During gap recovery the complete ID order can include rows whose metadata is still in flight. */
+  setSessions(list: SessionMeta[], survivingIds?: readonly string[]): void;
   setView(v: View): void;
   setAnalyticsView(patch: { tab?: AnalyticsTab; range?: AnalyticsRange }): void;
   removeViewFromHistory(view: Exclude<View, 'chat'>): void;

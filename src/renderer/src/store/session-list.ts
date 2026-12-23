@@ -38,7 +38,7 @@ export async function receiveSessionList(rt: StoreRuntime, get: Getter, update: 
   // known rows in the supplied order now; only the full read can fill missed IDs.
   if (update.order && get().booted) {
     const known = merge(get().sessions, update, true);
-    if (known) get().setSessions(known);
+    if (known) get().setSessions(known, update.order);
   }
   if (consecutive && previous.recovering) {
     // Keep just the last value per ID and last complete ordering. Waiting for a
