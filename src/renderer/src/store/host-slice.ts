@@ -166,7 +166,8 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       const before = rt.sessionPush;
       const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
       if (generation !== rt.storeGeneration) return;
-      set(before === rt.sessionPush || rt.sessionPush?.recovering ? { settings, sessions } : { settings });
+      // A recovery owns the refresh and may already have shown a newly created row.
+      set(before === rt.sessionPush && !before?.recovering ? { settings, sessions } : { settings });
       if (canInvoke('desktop:focus')) {
         void invoke('desktop:focus', undefined).then((focus) => {
           if (generation === rt.storeGeneration) set({ desktopFocus: focus });

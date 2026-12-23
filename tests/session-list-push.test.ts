@@ -121,6 +121,60 @@ it('recovers a missed update and never applies an old recovery over a reloaded w
   expect(useStore.getState().sessions).toEqual(rows);
 });
 
+it('makes newly created sessions selectable even while a missed insertion is recovering', async () => {
+  const rows = sessionFixture(50).slice(0, 2);
+  const { publish, useStore, contents, invoke } = await windowFixture(rows);
+  publish();
+  const seed = rows[0]!;
+  const syncing = useStore.getState().resync();
+  vi.spyOn(contents, 'send').mockImplementationOnce(() => undefined);
+  rows.push({ ...seed, id: 'missed' });
+  publish();
+  const recovery = Promise.withResolvers<SessionMeta[]>();
+  invoke.mockImplementationOnce(() => recovery.promise);
+  const created = { ...seed, id: 'created' };
+  rows.unshift(created);
+  publish();
+  // The create reply can activate this ID before the recovery round trip completes.
+  expect(useStore.getState().sessions[0]).toEqual(created);
+  const snapshot = structuredClone(rows);
+  const second = { ...seed, id: 'second' };
+  rows.unshift(second);
+  publish();
+  expect(useStore.getState().sessions[0]).toEqual(second);
+  await syncing;
+  expect(useStore.getState().sessions.slice(0, 2)).toEqual([second, created]);
+  recovery.resolve(snapshot);
+  await vi.waitFor(() => expect(useStore.getState().sessions).toEqual(rows));
+  expect(invoke.mock.calls.filter(([name]) => name === 'sessions:list')).toHaveLength(3);
+});
+
+it('does not rewind a push that overtakes boot, or lose the initial list during recovery', async () => {
+  const rows = sessionFixture(50);
+  const { publish, useStore, invoke } = await windowFixture(rows);
+  useStore.getState().reset();
+  const booting = useStore.getState().boot();
+  rows[0]!.title = 'pushed before boot completed';
+  publish();
+  await booting;
+  rows[1]!.pinned = true;
+  publish();
+  expect(useStore.getState().sessions).toEqual(rows);
+
+  // A new store may see a delta before its first full push. Show the boot list until recovery lands.
+  useStore.getState().reset();
+  const initial = structuredClone(rows);
+  const nextBoot = useStore.getState().boot();
+  const recovery = Promise.withResolvers<SessionMeta[]>();
+  invoke.mockImplementationOnce(() => recovery.promise);
+  rows.reverse();
+  publish();
+  await nextBoot;
+  expect(useStore.getState().sessions).toEqual(initial);
+  recovery.resolve(structuredClone(rows));
+  await vi.waitFor(() => expect(useStore.getState().sessions).toEqual(rows));
+});
+
 it('keeps a push that overtakes a resync as the base for subsequent changes', async () => {
   const rows = sessionFixture(50);
   const { publish, useStore } = await windowFixture(rows);

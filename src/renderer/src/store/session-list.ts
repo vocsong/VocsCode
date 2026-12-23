@@ -4,7 +4,7 @@ import { invoke } from '../api';
 import type { Getter, StoreRuntime } from './types';
 
 /** Reuse untouched rows and leave removal, pane and draft reconciliation to setSessions. */
-function merge(current: SessionMeta[], { changed, order }: SessionListDelta): SessionMeta[] | undefined {
+function merge(current: SessionMeta[], { changed, order }: SessionListDelta, allowMissing = false): SessionMeta[] | undefined {
   if (!order && !changed.length) return current;
   const rows = new Map(current.map((row) => [row.id, row]));
   for (const row of changed) rows.set(row.id, row);
@@ -12,8 +12,8 @@ function merge(current: SessionMeta[], { changed, order }: SessionListDelta): Se
   const next: SessionMeta[] = [];
   for (const id of order) {
     const row = rows.get(id);
-    if (!row) return undefined;
-    next.push(row);
+    if (row) next.push(row);
+    else if (!allowMissing) return undefined;
   }
   return next;
 }
@@ -25,21 +25,28 @@ export async function receiveSessionList(rt: StoreRuntime, get: Getter, update: 
     return;
   }
   const previous = rt.sessionPush;
-  if (previous && previous.revision + 1 === update.revision) {
-    if (previous.recovering) {
-      // Keep just the last value per ID and last complete ordering. Waiting for a
-      // quiet gap to retry the full read could starve under continuous updates.
-      for (const row of update.changed) previous.recovering.changed.set(row.id, row);
-      if (update.order) previous.recovering.order = update.order;
-      previous.revision = update.revision;
-      return;
-    }
+  const consecutive = previous && previous.revision + 1 === update.revision;
+  if (consecutive && !previous.recovering) {
     const rows = merge(get().sessions, update);
     if (rows) {
       rt.sessionPush = { revision: update.revision };
       if (rows !== get().sessions) get().setSessions(rows);
       return;
     }
+  }
+  // A create reply can activate its new ID before the recovery read lands. Show
+  // known rows in the supplied order now; only the full read can fill missed IDs.
+  if (update.order && get().booted) {
+    const known = merge(get().sessions, update, true);
+    if (known) get().setSessions(known);
+  }
+  if (consecutive && previous.recovering) {
+    // Keep just the last value per ID and last complete ordering. Waiting for a
+    // quiet gap to retry the full read could starve under continuous updates.
+    for (const row of update.changed) previous.recovering.changed.set(row.id, row);
+    if (update.order) previous.recovering.order = update.order;
+    previous.revision = update.revision;
+    return;
   }
   // A late subscriber or a missed revision has no safe base. Share the read across a
   // burst; a newer full push or a host reset supersedes it even if it resolves last.
