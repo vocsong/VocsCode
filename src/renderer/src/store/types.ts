@@ -216,7 +216,8 @@ export interface State {
   reset(): void;
   applyEvent(env: SessionEventEnvelope): void;
   setSettings(s: AppSettings): void;
-  setSessions(list: SessionMeta[]): void;
+  /** During gap recovery the complete ID order can include rows whose metadata is still in flight. */
+  setSessions(list: SessionMeta[], survivingIds?: readonly string[]): void;
   setView(v: View): void;
   setAnalyticsView(patch: { tab?: AnalyticsTab; range?: AnalyticsRange }): void;
   removeViewFromHistory(view: Exclude<View, 'chat'>): void;
@@ -291,6 +292,8 @@ export interface StoreRuntime {
   flushScheduled: boolean;
   /** IPC listeners are registered once per page, even if React StrictMode runs boot() twice. */
   subscribed: boolean;
+  /** Latest desktop session-list push. Identity invalidates stale list reads. */
+  sessionPush?: { revision: number; recovering?: { changed: Map<string, SessionMeta>; order?: string[] } };
   /** StrictMode can run App's mount effect twice; share one startup request between both calls. */
   bootInFlight: Promise<void> | null;
   /** Share transcript reads; removing an entry also invalidates its delayed response. */

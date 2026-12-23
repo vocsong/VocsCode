@@ -18,8 +18,9 @@ describe.skipIf(process.env.VOCS_CODE_E2E_UI !== '1')('performance boundaries in
     const project = path.join(temp, 'project');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project);
+    // A composer-capable session; no turn is submitted and no harness starts.
     const session: SessionMeta = { id: 's_perf', title: 'Performance fixture', createdAt: 1, updatedAt: 1,
-      cwd: project, config: { harness: 'native', permissionMode: 'ask', projectRoot: project }, status: 'idle',
+      cwd: project, config: { harness: 'pi', permissionMode: 'ask', projectRoot: project }, status: 'idle',
       harnessRef: {}, usage: { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, turns: 0 } };
     const items: TranscriptItem[] = Array.from({ length: 2_000 }, (_, i) => ({
       id: `old-${i}`, kind: 'assistant', ts: i + 1, text: `Historical answer ${i}`,
@@ -28,7 +29,9 @@ describe.skipIf(process.env.VOCS_CODE_E2E_UI !== '1')('performance boundaries in
       { id: 'prompt', kind: 'user', ts: 2_002, text: 'Continue the performance fixture' },
       { id: 'live', kind: 'assistant', ts: 2_003, text: 'Streaming fixture: ' });
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard', windowBounds: RUNNER_WINDOW }));
-    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    const archive = Array.from({ length: 500 }, (_, i) => ({ ...session, id: `archive-${i}`, archived: true,
+      harnessCommandList: [{ name: 'history', description: `Archived command ${i}` }] }));
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session, ...archive]));
     await fs.mkdir(path.join(userData, 'sessions', session.id), { recursive: true });
     await fs.writeFile(path.join(userData, 'sessions', session.id, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
     const app = await electron.launch({ executablePath: require('electron') as string,
@@ -39,6 +42,27 @@ describe.skipIf(process.env.VOCS_CODE_E2E_UI !== '1')('performance boundaries in
       win.on('pageerror', (error) => errors.push(error.message));
       await win.getByText('Streaming fixture:', { exact: true }).waitFor({ timeout: 60_000 });
       await expectQuietWindow(app);
+      // Warm the desktop list, then check the actual bridge payload and visible row, not a timing budget.
+      const row = win.locator('[data-session-id="s_perf"][data-testid="session-row"]');
+      await row.hover();
+      await row.getByTestId('session-pin').click();
+      await row.locator('[aria-label="Unpin session"]').waitFor({ state: 'attached' });
+      const draft = win.locator('.composer-box textarea');
+      await draft.fill('unfinished draft');
+      const pushed = await win.evaluate(async (id) => {
+        const { promise, resolve } = Promise.withResolvers<string[]>();
+        const off = window.harness.on('push:sessionsChanged', (update) => {
+          const rows = Array.isArray(update) ? update : update.changed;
+          if (rows.some((item) => item.id === id && !item.pinned)) resolve(rows.map((item) => item.id));
+        });
+        try {
+          await window.harness.invoke('sessions:pin', { id, pinned: false });
+          return await promise;
+        } finally { off(); }
+      }, session.id);
+      expect(pushed).toEqual([session.id]);
+      await row.locator('[aria-label="Pin session"]').waitFor({ state: 'attached' });
+      expect(await draft.inputValue()).toBe('unfinished draft');
       expect(await win.locator('.msg-assistant').count()).toBeLessThan(100);
       await app.evaluate(({ BrowserWindow }, id) => {
         const contents = BrowserWindow.getAllWindows()[0]!.webContents;

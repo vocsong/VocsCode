@@ -623,10 +623,18 @@ export const PUSH_CHANNELS = {
   harnessUpdatesChanged: 'push:harnessUpdatesChanged',
 } as const;
 
+/** An array starts a fresh snapshot at revision zero. Deltas replace complete rows;
+ * order, when present, is the entire surviving ID list, including new sessions. */
+export interface SessionListDelta {
+  revision: number;
+  changed: SessionMeta[];
+  order?: string[];
+}
+
 export type PushPayloads = {
   'push:sessionEvent': SessionEventEnvelope;
   'push:botsSessionEvent': BotManagedSessionEvent;
-  'push:sessionsChanged': SessionMeta[];
+  'push:sessionsChanged': SessionMeta[] | SessionListDelta;
   'push:settingsChanged': AppSettings;
   'push:focusSession': { sessionId: string };
   /** Desktop-only live cue; no session or transcript content. */

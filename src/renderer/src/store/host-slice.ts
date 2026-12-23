@@ -8,6 +8,7 @@ import { canInvoke, invoke, on } from '../api';
 import * as panes from '../panes';
 import { applyLayout, bootErrorMessage } from './helpers';
 import { getStoreOptions, resetStoreRuntime } from './runtime';
+import { receiveSessionList } from './session-list';
 import { modelCatalogKey } from './types';
 import type { Getter, ModelCatalogEntry, Setter, State, StoreRuntime } from './types';
 
@@ -90,7 +91,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         // leave the store deaf to events, and a reconnect must not need a second boot to listen.
         if (!rt.subscribed) {
           try {
-            on('push:sessionsChanged', (list) => get().setSessions(list));
+            on('push:sessionsChanged', (update) => void receiveSessionList(rt, get, update).catch(toastError));
             on('push:settingsChanged', (s) => get().setSettings(s));
             on('push:sessionEvent', (env) => get().applyEvent(env));
             on('push:focusSession', ({ sessionId }) => void get().setActive(sessionId).catch(toastError));
@@ -121,9 +122,12 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
           }
         }
         try {
-          const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
+          const before = rt.sessionPush;
+          const [settings, list] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
           // Ask only for what this host can serve.
           const terminals = canInvoke('terminal:list') ? await invoke('terminal:list', undefined) : [];
+          // Don't rewind the base of the next delta if a push overtook the boot reads.
+          const sessions = before === rt.sessionPush || rt.sessionPush?.recovering ? list : get().sessions;
           set({ settings, sessions, terminals, terminalsLoaded: true, booted: true });
           // Refused channels are never invoked: a browser cannot update the app or read Vesta's state.
           if (canInvoke('update:state')) void invoke('update:state', undefined).then((s) => set({ updateState: s })).catch(() => undefined);
@@ -159,9 +163,11 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
 
     async resync() {
       const generation = rt.storeGeneration;
+      const before = rt.sessionPush;
       const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
       if (generation !== rt.storeGeneration) return;
-      set({ settings, sessions });
+      // A recovery owns the refresh and may already have shown a newly created row.
+      set(before === rt.sessionPush && !before?.recovering ? { settings, sessions } : { settings });
       if (canInvoke('desktop:focus')) {
         void invoke('desktop:focus', undefined).then((focus) => {
           if (generation === rt.storeGeneration) set({ desktopFocus: focus });
