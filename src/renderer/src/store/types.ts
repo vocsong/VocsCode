@@ -291,6 +291,8 @@ export interface StoreRuntime {
   flushScheduled: boolean;
   /** IPC listeners are registered once per page, even if React StrictMode runs boot() twice. */
   subscribed: boolean;
+  /** Latest desktop session-list push. Identity invalidates stale list reads. */
+  sessionPush?: { revision: number; recovering?: { changed: Map<string, SessionMeta>; order?: string[] } };
   /** StrictMode can run App's mount effect twice; share one startup request between both calls. */
   bootInFlight: Promise<void> | null;
   /** Share transcript reads; removing an entry also invalidates its delayed response. */

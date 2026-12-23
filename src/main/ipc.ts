@@ -15,6 +15,7 @@ import type { KnowledgeUsage } from './intelligence/usage';
 import type { RuntimeResolver } from './runtime';
 import type { SearchIndex } from './search';
 import type { SecretStore } from './secrets';
+import { pushSessionList } from './session-list-push';
 import type { SessionManager } from './session-manager';
 import type { SettingsStore } from './settings';
 import type { TerminalManager } from './terminal';
@@ -96,6 +97,10 @@ export interface IpcDeps {
 
 export function pushToRenderer(win: BrowserWindow | null, channel: string, payload: unknown): void {
   if (!win || win.isDestroyed()) return;
+  if (channel === PUSH_CHANNELS.sessionsChanged && Array.isArray(payload)) {
+    pushSessionList(win.webContents, payload);
+    return;
+  }
   win.webContents.send(channel, payload);
 }
 

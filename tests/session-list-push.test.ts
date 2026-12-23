@@ -1,0 +1,135 @@
+import { EventEmitter } from 'node:events';
+import type { BrowserWindow } from 'electron';
+import { afterEach, expect, it, vi } from 'vitest';
+import { pushToRenderer } from '../src/main/ipc';
+import { createSharedPush, ordinarySessions } from '../src/main/managed-content';
+import type { SessionMeta } from '../src/shared/types';
+import { sessionFixture } from './support/performance-fixture';
+
+vi.mock('electron', () => ({ app: {}, BrowserWindow: {}, dialog: {}, ipcMain: {}, shell: {} }));
+
+const channel = 'push:sessionsChanged';
+
+async function windowFixture(rows: SessionMeta[]) {
+  const messages: unknown[] = [];
+  const listeners = new Map<string, (data: unknown) => void>();
+  const invoke = vi.fn(async (name: string) => name === 'sessions:list' ? structuredClone(ordinarySessions(rows)) : {});
+  vi.stubGlobal('window', { harness: {
+    invoke, can: () => false, on: (name: string, listener: (data: unknown) => void) => listeners.set(name, listener)
+  } });
+  vi.resetModules();
+  const { configureStore, useStore } = await import('../src/renderer/src/store');
+  configureStore({ openFirstSessionOnBoot: false, probeAvailabilityOnBoot: false });
+  await useStore.getState().boot();
+  expect(useStore.getState().booted).toBe(true);
+  const contents = Object.assign(new EventEmitter(), {
+    isLoadingMainFrame: () => false,
+    send: (name: string, data: unknown) => {
+      const wire = structuredClone(data);
+      messages.push(wire);
+      listeners.get(name)?.(wire);
+    }
+  });
+  const win = { isDestroyed: () => false, webContents: contents } as unknown as BrowserWindow;
+  const push = createSharedPush((id) => rows.find((s) => s.id === id), (name, data) => pushToRenderer(win, name, data));
+  return { contents, messages, invoke, useStore, publish: () => push(channel, rows) };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+it('sends only the changed session across Electron after warming a large archive', async () => {
+  const rows = sessionFixture(500);
+  for (const row of rows.slice(1)) {
+    row.archived = true;
+    row.harnessCommandList = [{ name: 'history', description: `archived catalog ${row.id}` }];
+  }
+  const { messages, publish, useStore } = await windowFixture(rows);
+  publish();
+  const initial = useStore.getState().sessions;
+  expect(initial).toEqual(rows);
+  messages.length = 0;
+  const live = rows[0]!;
+  for (let i = 1; i <= 12; i++) {
+    live.usage.outputTokens = i;
+    publish();
+    expect(useStore.getState().sessions[0]?.usage.outputTokens).toBe(i);
+  }
+  expect(initial[0]?.usage.outputTokens).toBe(0);
+  expect(useStore.getState().sessions[1]).toBe(initial[1]);
+  const sent = JSON.stringify(messages);
+  expect(sent.match(/archived catalog/g) ?? []).toHaveLength(0);
+  expect(sent.match(/"outputTokens"/g)).toHaveLength(12);
+});
+
+it('reconciles order, deletion, command replacements and live fields without publishing managed rows', async () => {
+  const rows = sessionFixture(50).slice(0, 3);
+  const [a, b, c] = rows as [SessionMeta, SessionMeta, SessionMeta];
+  a.harnessCommandList = [{ name: 'check', argumentHint: 'old' }];
+  const { messages, publish, useStore } = await windowFixture(rows);
+  publish();
+  useStore.getState().setDraft(b.id, 'draft to remove');
+  a.harnessCommandList = [{ name: 'check', argumentHint: 'new' }];
+  publish();
+  expect(useStore.getState().sessions[0]).toEqual(a);
+  a.pullRequest = { url: 'https://github.com/example/project/pull/1', number: 1, checks: 'passed', merge: 'ready' };
+  rows.splice(0, 3, c, a, { ...b, id: 'managed_hidden' }, { ...b, id: 'added' });
+  publish();
+  expect(useStore.getState().sessions).toEqual([c, a, rows[3]]);
+  expect(useStore.getState().drafts[b.id]).toBeUndefined();
+  expect(JSON.stringify(messages)).not.toContain('managed_hidden');
+  rows.reverse();
+  delete a.pullRequest;
+  publish();
+  expect(useStore.getState().sessions).toEqual([rows[0], a, c]);
+});
+
+it('recovers a missed update and never applies an old recovery over a reloaded window', async () => {
+  const rows = sessionFixture(50);
+  const { messages, publish, contents, invoke, useStore } = await windowFixture(rows);
+  publish();
+  const send = vi.spyOn(contents, 'send');
+  send.mockImplementationOnce(() => undefined);
+  rows[0]!.title = 'missed';
+  publish();
+  rows[1]!.title = 'following';
+  publish();
+  // More pushes arrive while the recovery snapshot is crossing the bridge.
+  rows[0]!.pinned = true;
+  publish();
+  rows.reverse();
+  rows.pop();
+  publish();
+  rows[1]!.title = 'newest';
+  publish();
+  await vi.waitFor(() => expect(useStore.getState().sessions).toEqual(rows));
+  expect(invoke.mock.calls.filter(([name]) => name === 'sessions:list')).toHaveLength(2);
+  const stale = structuredClone(rows);
+  let finish!: (rows: SessionMeta[]) => void;
+  invoke.mockImplementationOnce(() => new Promise<SessionMeta[]>((resolve) => { finish = resolve; }));
+  send.mockImplementationOnce(() => undefined);
+  rows[2]!.pinned = true;
+  publish();
+  publish();
+  contents.emit('did-start-loading');
+  rows[3]!.title = 'new document';
+  publish();
+  expect(messages.at(-1)).toEqual(rows);
+  finish(stale);
+  await Promise.resolve();
+  expect(useStore.getState().sessions).toEqual(rows);
+});
+
+it('keeps a push that overtakes a resync as the base for subsequent changes', async () => {
+  const rows = sessionFixture(50);
+  const { publish, useStore } = await windowFixture(rows);
+  publish();
+  const syncing = useStore.getState().resync();
+  rows[2]!.title = 'updated while resyncing';
+  publish();
+  await syncing;
+  rows[3]!.archived = true;
+  publish();
+  expect(useStore.getState().sessions).toEqual(rows);
+});

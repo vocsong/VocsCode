@@ -1,6 +1,7 @@
 /**
  * Sessions, transcripts, streaming delta batching, drafts, and composer history slice.
  */
+import { sameHarnessCommands } from '../../../shared/harness-commands';
 import { parseSharedSkillCommand } from '../../../shared/shared-skills';
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { invoke } from '../api';
@@ -123,14 +124,7 @@ function sameSessionMeta(a: SessionMeta, b: SessionMeta): boolean {
     if (!a.harnessCommands || !b.harnessCommands || a.harnessCommands.length !== b.harnessCommands.length) return false;
     for (let i = 0; i < a.harnessCommands.length; i++) if (a.harnessCommands[i] !== b.harnessCommands[i]) return false;
   }
-  if (a.harnessCommandList !== b.harnessCommandList) {
-    if (!a.harnessCommandList || !b.harnessCommandList || a.harnessCommandList.length !== b.harnessCommandList.length) return false;
-    for (let i = 0; i < a.harnessCommandList.length; i++) {
-      if (a.harnessCommandList[i]?.name !== b.harnessCommandList[i]?.name || a.harnessCommandList[i]?.description !== b.harnessCommandList[i]?.description) {
-        return false;
-      }
-    }
-  }
+  if (a.harnessCommandList !== b.harnessCommandList && (!b.harnessCommandList || !sameHarnessCommands(a.harnessCommandList, b.harnessCommandList))) return false;
   if (!shallowRecordEqual(a.harnessRef as Record<string, unknown>, b.harnessRef as Record<string, unknown>)) return false;
   if (a.managed !== b.managed) return false;
   return true;

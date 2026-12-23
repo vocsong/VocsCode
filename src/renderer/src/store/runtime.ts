@@ -40,6 +40,7 @@ export function createStoreRuntime(): StoreRuntime {
 /** Resets all per-host imperative state while preserving the once-per-page push subscription flag. */
 export function resetStoreRuntime(rt: StoreRuntime): void {
   rt.storeGeneration++;
+  rt.sessionPush = undefined;
   rt.pendingDeltas.length = 0;
   rt.flushScheduled = false;
   rt.transcriptLoads.clear();
