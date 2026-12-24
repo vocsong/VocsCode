@@ -115,6 +115,8 @@ export type TranscriptItem =
       exitCode?: number | null;
       durationMs?: number;
       changes?: FileChange[];
+      /** Local pictures this call showed or produced, when the harness names them apart from its input. */
+      imagePaths?: string[];
       /** Parent tool (subagent) id when nested. */
       parentId?: string | null;
       /** Model id that produced this call when the harness reports it per message (Claude); a subagent's differs from the session's. */

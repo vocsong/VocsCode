@@ -2,6 +2,7 @@
 import DOMPurify from 'dompurify';
 import { Marked, Renderer, type RendererObject, type Tokens } from 'marked';
 import { isGithubRepoSlug, matchPullRequestShorthand } from '../../shared/github-pull-request';
+import { imageMimeType } from '../../shared/image-files';
 import { joinRelative, parseFileLink, parseFileRef, type FileRef } from './file-refs';
 import { installMermaidDiagrams } from './mermaid-diagrams';
 import { installVisualBlocks } from './visual-blocks';
@@ -113,6 +114,40 @@ const ALERT_LABELS: Record<string, string> = {
 // (`> [!NOTE] body`) because models frequently emit the inline form in chat transcripts.
 const ALERT_PREFIX = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]+|$)/i;
 
+/**
+ * An image whose target CommonMark would mangle: a path with spaces is not a link target at all,
+ * and a Windows path loses the backslash in `\.vocs-code`. Agents write both, so take the path as is.
+ */
+const RAW_IMAGE_PATH = /^!\[([^\]\n]*)\]\(((?:[^()<>"\n]|\([^()<>"\n]*\))*?\.[A-Za-z]{3,4})\)/;
+
+function rawImagePath(src: string): Tokens.Image | undefined {
+  const match = RAW_IMAGE_PATH.exec(src);
+  const href = match?.[2]?.trim();
+  // Otherwise it is ordinary Markdown, where `a\_b.png` is an escaped underscore. A backslash before
+  // a letter is never an escape, so with a drive in front it marks the whole target as a path.
+  if (!match || !href || !(/^[A-Za-z]:(?:\\|\/.*(?<!\\)\\[A-Za-z0-9])/.test(href) || href.includes(' ')) || !imageMimeType(href)) return undefined;
+  return { type: 'image', raw: match[0], href, title: null, text: match[1] ?? '', tokens: [] };
+}
+
+/**
+ * Pictures written together (`![A](a.png)` on adjacent lines) are a comparison, shown as a grid.
+ * A line of prose directly above them stays a paragraph over the grid.
+ */
+function splitGallery(token: Tokens.Paragraph): { lead: Tokens.Generic[]; images: Tokens.Generic[] } | null {
+  const tokens: Tokens.Generic[] = token.tokens;
+  const gap = (child: Tokens.Generic) => child.type === 'br' || (child.type === 'text' && !child.raw.trim());
+  let start = tokens.length;
+  while (start > 0) {
+    const child = tokens[start - 1];
+    if (!child || !(child.type === 'image' || gap(child))) break;
+    start--;
+  }
+  const images = tokens.slice(start).filter((child) => child.type === 'image');
+  const lead = tokens.slice(0, start);
+  const startsLine = !lead.length || /\n\s*$/.test(lead.at(-1)?.raw ?? '') || tokens[start]?.type === 'br' || /^\s*\n/.test(tokens[start]?.raw ?? '');
+  return images.length > 1 && startsLine ? { lead, images } : null;
+}
+
 function buildRenderer(fileLinks: boolean): RendererObject {
   return {
     blockquote(token: Tokens.Blockquote) {
@@ -142,6 +177,14 @@ function buildRenderer(fileLinks: boolean): RendererObject {
         }
       }
       return Renderer.prototype.blockquote.call(this, token);
+    },
+    paragraph(token) {
+      const gallery = fileLinks ? splitGallery(token) : null;
+      if (gallery) {
+        const lead = gallery.lead.length ? `<p>${this.parser.parseInline(gallery.lead)}</p>\n` : '';
+        return `${lead}<div class="md-gallery">${this.parser.parseInline(gallery.images)}</div>\n`;
+      }
+      return Renderer.prototype.paragraph.call(this, token);
     },
     table(token) {
       // Keep Marked's native table (including alignments and inline tokens) inside a scrollport.
@@ -217,6 +260,7 @@ function renderer(fileLinks: boolean): Marked {
   if (!instance) {
     instance = new Marked({ gfm: true, breaks: false });
     instance.use({ renderer: buildRenderer(fileLinks) });
+    if (fileLinks) instance.use({ tokenizer: { link: (src) => rawImagePath(src) ?? false } });
     instances.set(key, instance);
   }
   return instance;

@@ -593,6 +593,8 @@ describe('file mentions open the right-panel preview', () => {
     render(<FilePreviewPane />);
     act(() => useStore.getState().revealFile(session.id, 'big.jpg'));
     expect(await screen.findByText('Image is 25.0 MB, too large to preview.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Show in / }));
+    expect(invokeMock).toHaveBeenCalledWith('app:showInFolder', { sessionId: session.id, path: 'G:/proj/a/big.jpg' });
     expect(screen.queryByRole('img', { name: 'big.jpg' })).toBeNull();
   });
 

@@ -161,13 +161,69 @@ describe('assistant workspace markdown images', () => {
   });
 
   it('denies non-images, traversal, URLs and custom schemes before IPC', async () => {
-    const hrefs = ['notes.txt', '../secret.png', 'shots/%2e%2e/secret.png', '//server/share/a.png', 'file:///G:/project/a.png', 'https://example.com/a.png', 'data:image/png;base64,aGVsbG8=', 'custom:shot.png', 'bad%ZZ.png', 'shot.png?query', 'shot%00.png'];
+    const hrefs = ['notes.txt', '../secret.png', 'shots/%2e%2e/secret.png', '//server/share/a.png', 'file://server/share/a.png', 'file:////server/share/a.png', 'https://example.com/a.png', 'data:image/png;base64,aGVsbG8=', 'custom:shot.png', 'bad%ZZ.png', 'shot.png?query', 'shot%00.png'];
     const { container } = mount(hrefs.map((href, i) => `![denied ${i}](${href})`).join('\n\n'));
     await act(async () => {});
     expect(reads()).toHaveLength(0);
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).toContain('denied 0');
     expect(container.textContent).toContain('unavailable');
+  });
+
+  it.each([
+    // The built-in prompt teaches this form for files, so agents use it for pictures too.
+    ['file:///G:/project/.vocs-code/worktrees/fast%20mode/scratch/shots/compare_titles.png', 'scratch/shots/compare_titles.png', session()],
+    ['file://localhost/G:/project/.vocs-code/worktrees/fast%20mode/shot.png', 'shot.png', session()],
+    ['file:///srv/worktree/fast%20mode/shot.png', 'shot.png', session('posix', '/srv/worktree/fast mode')],
+    // CommonMark does not take a target with spaces, and drops the backslash in `\\.vocs-code`.
+    ['G:/project/.vocs-code/worktrees/fast mode/shot one.png', 'shot one.png', session()],
+    ['G:\\project\\.vocs-code\\worktrees\\fast mode\\_shots\\a.png', '_shots/a.png', session()],
+    ['shots/title screen.png', 'shots/title screen.png', session()],
+    ['shots/title screen (2).png', 'shots/title screen (2).png', session()],
+    // An escaped underscore is still Markdown, not a folder separator.
+    ['shots/a\\_b.png', 'shots/a_b.png', session()],
+    ['G:/project/.vocs-code/worktrees/fast%20mode/a\\_b.png', 'a_b.png', session()],
+    ['G:/project/.vocs-code/worktrees/fast%20mode/shots\\\\a\\_1.png', 'shots/a_1.png', session()],
+    ['G:/project/other\\_shots\\shot.png', null, session()]
+  ])('shows the picture for the link form agents write: %s', async (href, path, scope) => {
+    const { container } = mount(`![Titles](${href})`, scope);
+    await waitFor(() => expect(container.querySelector('img')?.alt).toBe('Titles'));
+    if (path === null) expect(invoke.mock.calls).toEqual([['fs:readImageExternal', { path: href }]]);
+    else expect(reads()).toEqual([['fs:readImage', { sessionId: scope.id, path }]]);
+  });
+
+  it('reads a file: picture outside the session through the external channel', async () => {
+    const { container } = mount('![Outside](file:///G:/elsewhere/a.png)');
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    expect(invoke.mock.calls).toEqual([['fs:readImageExternal', { path: 'G:/elsewhere/a.png' }]]);
+  });
+
+  it('puts pictures on adjacent lines side by side with captions, and leaves separate ones alone', async () => {
+    const { container } = mount('![Night](one.png)\n![Sunrise](two.png)\n\n![Alone](three.png)\n\nText with ![Inline](four.png) and ![Other](five.png)');
+    await waitFor(() => expect(container.querySelectorAll('.md img')).toHaveLength(5));
+    expect(container.querySelectorAll('.md-gallery')).toHaveLength(1);
+    expect(container.querySelectorAll('.md-gallery img')).toHaveLength(2);
+    expect([...container.querySelectorAll('.md-image-caption')].map((el) => el.textContent)).toEqual(['Night', 'Sunrise']);
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Sunrise' }));
+    expect(within(screen.getByRole('dialog')).getByText('Sunrise (2/5)')).toBeTruthy();
+  });
+
+  it('keeps a line of prose above a grid, and leaves pictures inside a sentence alone', async () => {
+    const { container } = mount('Before and after:\n![Before](one.png)\n![After](two.png)\n\nCompare ![Left](three.png) ![Right](four.png)');
+    await waitFor(() => expect(container.querySelectorAll('.md img')).toHaveLength(4));
+    expect(container.querySelectorAll('.md-gallery')).toHaveLength(1);
+    expect(container.querySelector('.md-gallery')?.previousElementSibling?.textContent?.trim()).toBe('Before and after:');
+  });
+
+  it.each([
+    [null, 'the file is missing', false],
+    [{ ...image, tooLarge: true, data: '', size: 20_000_001 }, 'over 20 MB', true],
+    [{ ...image, data: 'A'.repeat(5_600_000), size: 4_200_000 }, 'too large to show here', true]
+  ])('says why a picture is not shown and links one that is only too large', async (response, reason, link) => {
+    invoke.mockResolvedValue(response);
+    const { container } = mount('![Sheet](sheet.png)');
+    await waitFor(() => expect(container.textContent).toContain(reason));
+    expect(container.querySelector('[data-file="sheet.png"]')?.textContent).toBe(link ? 'Open' : undefined);
   });
 
   it('reads a picture outside the session folder through the external channel only', async () => {

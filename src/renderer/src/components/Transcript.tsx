@@ -33,6 +33,8 @@ export { ApprovalCard, groupCommands, groupTranscript, imageSrc, isRunningEntry,
 export type { OnImageExpand };
 
 interface ImageLightboxState {
+  /** One transcript instance serves every session its pane shows; the viewer belongs to just one. */
+  sessionId: string;
   images: LightboxImage[];
   index: number;
 }
@@ -187,8 +189,9 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   /** The reader's distance from the bottom, so prepending older items does not move the view. */
   const anchor = useRef<{ firstId: string | null; fromBottom: number }>({ firstId: null, fromBottom: 0 });
   const onImageExpand = useCallback((images: LightboxImage[], index: number) => {
-    setLightbox({ images, index });
-  }, []);
+    setLightbox({ sessionId: session.id, images, index });
+  }, [session.id]);
+  useEffect(() => () => setLightbox(null), [session.id]);
   /** Inline file references (`\`src/store.ts\``) preview in the split view beside this session.
    *  An HTML file has no useful source preview: it opens in the browser, the way double-clicking it
    *  in the file manager would. */
@@ -606,7 +609,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
           <OngoingActivityStrip session={session} pullRequest={pullRequest} />
         </div>
       </TranscriptSessionContext.Provider>
-      {lightbox && (
+      {lightbox?.sessionId === session.id && (
         <ImageLightbox
           images={lightbox.images}
           index={lightbox.index}
