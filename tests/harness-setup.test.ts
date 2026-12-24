@@ -90,6 +90,14 @@ describe('setup requirements', () => {
     expect(JSON.stringify(after)).not.toContain('private-environment-fixture');
     expect(cli.authenticated).toBe('unknown'); // the shared probe snapshot was not mutated
   });
+  it('counts a stored key for Vocs Harness only when vh can use that provider', async () => {
+    vi.mocked(runtime.availability).mockResolvedValue({ available: true, authenticated: false, source: 'system' });
+    const withKey = async (id: string) => {
+      settings.providers = [{ id, name: id, kind: 'openai', enabled: true, models: [], hasApiKey: true }];
+      return (await readHarnessSetup(runtime, settings, 'vocs-harness')).availability.authenticated;
+    };
+    expect([await withKey('zai'), await withKey('openrouter'), await withKey('opencode-go')]).toEqual([true, true, false]);
+  });
   it('checks Cursor’s unexpired SDK account locally and keeps configured keys distinct', async () => {
     vi.stubEnv('CURSOR_API_KEY', undefined);
     vi.stubEnv('CURSOR_BACKEND_URL', undefined);

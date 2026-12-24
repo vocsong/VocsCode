@@ -9,6 +9,7 @@ import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGI
 import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, which, type RuntimeResolver } from './runtime';
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
 import { freehandLaunch } from './harness/freehand';
+import { VOCS_HARNESS_ENV_KEYS } from './harness/vocs-harness';
 import { withProcessOwner } from './process-context';
 import { managedPiExecutable } from './pi/sdk-runtime';
 import { exists } from './util/fs';
@@ -28,7 +29,7 @@ export function withAppCredentials(harness: HarnessId, status: HarnessAvailabili
   if ((harness === 'codex' || harness === 'codex-exec') && status.authenticated !== true && (hasKey('openai') || process.env.CODEX_API_KEY?.trim())) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'OpenAI API credentials are configured for Codex. Key validity and model access have not been verified.' };
   if (harness === 'claude' && settings.claude.useProviderKey && hasKey('anthropic')) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'The Anthropic API-key setting is enabled. API usage is billed separately from a Claude subscription.' };
   if (harness === 'pi' && status.authenticated !== true && ['anthropic', 'openai', 'deepseek', 'openrouter', 'opencode-go', 'gemini', 'groq', 'xai', 'mistral'].some(hasKey)) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
-  if (harness === 'vocs-harness' && status.available && status.authenticated !== true && ['anthropic', 'openai', 'deepseek', 'openrouter', 'gemini', 'groq', 'xai', 'mistral'].some(hasKey)) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
+  if (harness === 'vocs-harness' && status.available && status.authenticated !== true && Object.keys(VOCS_HARNESS_ENV_KEYS).some(hasKey)) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
   return { ...status };
 }
 

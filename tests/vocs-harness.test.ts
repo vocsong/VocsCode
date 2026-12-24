@@ -60,7 +60,7 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-async function harness(mode: PermissionMode, opts: { decide?: (draft: ApprovalDraft) => string; meta?: Partial<SessionMeta>; agentName?: string; refuseMode?: string; servers?: string[]; start?: boolean } = {}) {
+async function harness(mode: PermissionMode, opts: { decide?: (draft: ApprovalDraft) => string; meta?: Partial<SessionMeta>; agentName?: string; refuseMode?: string; resumeUsage?: Json; servers?: string[]; start?: boolean } = {}) {
   const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, pid: 1, kill: vi.fn() });
   spawned.children.push(child);
   const requests: { method: string; params: Json }[] = [];
@@ -73,7 +73,11 @@ async function harness(mode: PermissionMode, opts: { decide?: (draft: ApprovalDr
   const answer = (method: string, params: Json): Json => {
     if (method === 'initialize') return { protocolVersion: 1, agentInfo: { name: opts.agentName ?? 'vocs-harness', version: '0.1.0' }, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {} } } };
     if (method === 'session/new') return { sessionId: 'vh-1', modes, configOptions };
-    if (method === 'session/resume') return { modes, configOptions };
+    if (method === 'session/resume') {
+      // vh repeats the totals before it answers, unless the session has no messages.
+      if (opts.resumeUsage) write({ method: 'session/update', params: { sessionId: 'vh-1', update: { sessionUpdate: 'usage_update', used: 100, size: 1000, ...opts.resumeUsage } } });
+      return { modes, configOptions };
+    }
     if (method === 'session/set_mode' && params.modeId === opts.refuseMode) throw new Error('no such mode');
     if (method === 'session/set_config_option') {
       if (String(params.value).startsWith('openai/')) throw new Error('There are no credentials for openai.');
@@ -251,6 +255,8 @@ describe('permission tiers', () => {
   it.each([
     ['npm test', 'Bash(npm test:*)', 'runs a command', true],
     ['python x.py', 'Bash(python x.py)', 'runs a command', true],
+    ['PATH=. ls', 'Bash(PATH=. ls)', 'runs a command', false],
+    ['env PATH=. ls', 'Bash(env PATH=. ls)', 'runs a command', false],
     ['cd src && python x.py', 'Bash(python x.py)', 'runs a command', true],
     ['npm test 2>&1 | tail -20', 'Bash(npm test:*)', 'runs a command', true],
     ['git add -A && git commit -m "x, y"', 'Bash(git add:*), Bash(git commit:*)', 'runs a command', true],
@@ -290,21 +296,24 @@ describe('permission tiers', () => {
   });
 
   it('stops the turn when a stricter tier finds an allowed call that has not started', async () => {
-    const cancels = (h: Awaited<ReturnType<typeof harness>>) => h.requests.filter((r) => r.method === 'session/cancel').length;
     const waiting = await harness('auto');
     expect(await waiting.permission(shell('npm test', 'Bash(npm test:*)'))).toBe('once');
     await waiting.setTier('full-auto');
-    expect(cancels(waiting)).toBe(0);
+    expect(waiting.adapter.busy).toBe(true);
     await waiting.setTier('plan');
-    // The cancel goes first: once vh has the new mode, it may already be starting the call.
-    expect(waiting.requests.map((r) => r.method).slice(-2)).toEqual(['session/cancel', 'session/set_mode']);
+    // A stopped session also settles its open cards. The mode is never sent: vh would start the call first.
+    expect(waiting.adapter.busy).toBe(false);
+    expect(waiting.events.at(-1)).toMatchObject({ type: 'status', status: 'stopped', detail: expect.stringMatching(/had not started/) });
+    expect([...waiting.items.values()].filter((i) => i.kind === 'turn')).toMatchObject([{ status: 'interrupted' }]);
+    expect(waiting.modes()).toEqual(['acceptEdits', 'bypassPermissions']);
 
     const started = await harness('auto');
     await started.permission(shell('npm test', 'Bash(npm test:*)'));
     started.update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'in_progress' });
     await vi.waitFor(() => expect(started.items.has('t1')).toBe(true));
     await started.setTier('plan');
-    expect(cancels(started)).toBe(0);
+    expect(started.adapter.busy).toBe(true);
+    expect(started.modes().at(-1)).toBe('plan');
   });
 
   it('keeps a session grant to the one MCP tool, answers vh once, and drops it with the tier', async () => {
@@ -383,7 +392,7 @@ describe('transcript and usage', () => {
     const say = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
     expect(await compact([say('Not summarized: there is nothing to summarize yet.')])).toBe(false);
     expect(await compact([say('Not summarized: a hook blocked it: keep it all.')])).toMatch(/a hook blocked it: keep it all/);
-    expect(new Set(h.prompts().slice(1))).toEqual(new Set(['/compact']));
+    expect(h.prompts().slice(1)).toEqual(Array(5).fill('/compact'));
   });
 
   it('ends a compaction vh never answers, so later messages are not stuck behind it', async () => {
@@ -398,10 +407,9 @@ describe('transcript and usage', () => {
   });
 
   it('does not count spend twice when a session resumes', async () => {
-    const h = await harness('ask', { meta: { harnessRef: { acpSessionId: 'vh-1' }, usage: { ...emptyUsage(), costUsd: 0.5 } } });
+    const h = await harness('ask', { meta: { harnessRef: { acpSessionId: 'vh-1' }, usage: { ...emptyUsage(), costUsd: 0.5 } }, resumeUsage: { cost: { amount: 0.5, currency: 'USD' } } });
     expect(h.requests.map((r) => r.method)).toContain('session/resume');
-    // vh repeats the session's own total first, then adds this turn to it.
-    for (const amount of [0.5, 0.7]) h.update({ sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount, currency: 'USD' } });
+    h.update({ sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount: 0.7, currency: 'USD' } });
     await h.finish({ inputTokens: 10, outputTokens: 5, cachedReadTokens: 2, cachedWriteTokens: 1, thoughtTokens: 0, totalTokens: 18 });
     const totals = h.events.filter((event) => event.type === 'usage').at(-1)?.totals;
     expect(totals?.costUsd).toBeCloseTo(0.7, 10);
@@ -411,9 +419,15 @@ describe('transcript and usage', () => {
 
 describe('spend after another harness', () => {
   it('counts the first priced turn after resuming a session vh has no spend for', async () => {
-    const h = await harness('ask', { meta: { harnessRef: { acpSessionId: 'vh-1' }, usage: { ...emptyUsage(), costUsd: 1 } } });
     // vh leaves a cost of zero out.
-    h.update({ sessionUpdate: 'usage_update', used: 100, size: 1000 });
+    const h = await harness('ask', { meta: { harnessRef: { acpSessionId: 'vh-1' }, usage: { ...emptyUsage(), costUsd: 1 } }, resumeUsage: {} });
+    h.update({ sessionUpdate: 'usage_update', used: 200, size: 1000, cost: { amount: 0.1, currency: 'USD' } });
+    await h.finish();
+    expect(h.events.filter((event) => event.type === 'usage').at(-1)?.totals.costUsd).toBeCloseTo(1.1, 10);
+  });
+
+  it('counts it too when vh has no messages left to repeat totals for', async () => {
+    const h = await harness('ask', { meta: { harnessRef: { acpSessionId: 'vh-1' }, usage: { ...emptyUsage(), costUsd: 1 } } });
     h.update({ sessionUpdate: 'usage_update', used: 200, size: 1000, cost: { amount: 0.1, currency: 'USD' } });
     await h.finish();
     expect(h.events.filter((event) => event.type === 'usage').at(-1)?.totals.costUsd).toBeCloseTo(1.1, 10);
@@ -422,9 +436,9 @@ describe('spend after another harness', () => {
 
 describe('models and detection', () => {
   it('passes on the stored keys of every provider vh knows', async () => {
-    vi.stubEnv('ZAI_API_KEY', '');
+    for (const key of ['ZAI_API_KEY', 'CEREBRAS_API_KEY', 'MOONSHOT_API_KEY', 'GEMINI_API_KEY']) vi.stubEnv(key, '');
     vi.stubEnv('GROQ_API_KEY', 'from-environment');
-    expect(await vocsHarnessEnv(async (id) => `${id}-key`)).toMatchObject({ ZAI_API_KEY: 'zai-key', CEREBRAS_API_KEY: 'cerebras-key', MOONSHOT_API_KEY: 'moonshotai-key', GROQ_API_KEY: 'from-environment' });
+    expect(await vocsHarnessEnv(async (id) => `${id}-key`)).toMatchObject({ ZAI_API_KEY: 'zai-key', CEREBRAS_API_KEY: 'cerebras-key', MOONSHOT_API_KEY: 'moonshotai-key', GEMINI_API_KEY: 'gemini-key', GROQ_API_KEY: 'from-environment' });
   });
 
   const row = (model: string, ready: boolean) => ({ model, name: model, context: 1000, maxOutput: 100, price: { input: 1, output: 2 }, images: false, efforts: ['low', 'max', 'odd'], defaultEffort: 'low', ready });

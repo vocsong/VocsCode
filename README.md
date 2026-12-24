@@ -68,7 +68,7 @@ Choose **FreeHand** in New Session or Settings → Harnesses. Install the manage
 
 Vocs Harness (`vh`) has no download yet: follow its [quick start](https://github.com/vocsong/vocs-harness#quick-start) to build it with Rust. Vocs Code finds it on your PATH, in `~/.cargo/bin` or in `~/.local/bin`; anywhere else, set the path in **Settings → Harnesses → Vocs Harness**. It uses the provider keys saved in **Settings → Providers & keys**, its own environment, or a local model server. Models you define yourself are listed when they’re in your user-level `vh` settings, not in a project’s. Claude and ChatGPT subscriptions don’t work with it.
 
-In **Plan** it shows a plan and stops. Pick another permission mode, then tell it to go ahead. In every mode except **Full** it asks before editing protected files such as `.git` and `.npmrc`, and before a command that redirects output into one. It can’t tell what a script or program writes, commands aren’t sandboxed, and allow rules in your own `vh` settings still apply.
+In **Plan** it shows a plan and stops. Pick another permission mode, then tell it to go ahead. **Plan** also blocks edits. In every other mode except **Full** it asks before editing protected files such as `.git` and `.npmrc`, and before a command that redirects output into one. It can’t tell what a script or program writes, commands aren’t sandboxed, and allow rules in your own `vh` settings and agent files still apply.
 
 **Existing Native loop chats** remain readable. Use **Switch harness** in the session header to continue with a different harness. Review or discard the text handoff before sending. Old permissions, login details and scheduled work don’t transfer. If Native was your default, choose a replacement explicitly.
 

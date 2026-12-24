@@ -26,8 +26,11 @@ export const VOCS_HARNESS_MODES: Readonly<Record<PermissionMode, string>> = {
   'full-auto': 'bypassPermissions'
 };
 
-/** Also providers vh knows by these names. The app has no preset for them, but a custom one can use the id. */
-const VOCS_HARNESS_ENV_KEYS = { ...PROVIDER_ENV_KEYS, cerebras: 'CEREBRAS_API_KEY', moonshotai: 'MOONSHOT_API_KEY', zai: 'ZAI_API_KEY' };
+/** The app's stored keys vh can use, by provider id. The app has no preset for the last three; a custom provider can use the id. */
+export const VOCS_HARNESS_ENV_KEYS: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Object.entries(PROVIDER_ENV_KEYS).filter(([id]) => id !== 'opencode-go')),
+  cerebras: 'CEREBRAS_API_KEY', moonshotai: 'MOONSHOT_API_KEY', zai: 'ZAI_API_KEY'
+};
 
 /** The process environment plus the app's stored keys. A key already in the environment wins. */
 export async function vocsHarnessEnv(getApiKey: (id: string) => Promise<string | undefined>): Promise<NodeJS.ProcessEnv> {
@@ -108,8 +111,10 @@ export function isPlainVocsHarnessCommand(command: string, reason: string, lasti
   // One exact command, such as `python x.py`. vh calls it "a command" only if nothing else came first.
   const exact = /^Bash\(([^()*,]+)\)$/.exec(rules)?.[1];
   if (!exact || !reason.startsWith('This runs a command.')) return false;
-  // A rule for the whole line proves nothing about its parts, so then there may be only one.
-  return exact !== command.trim() || !/[;&|<>`$\r\n]/.test(exact);
+  if (exact !== command.trim()) return true;
+  // A rule for the whole line is also what vh falls back to, so it proves nothing by itself. Then it has
+  // to be a single command, without a variable that could change which program runs (`PATH=. ls`).
+  return !/[;&|<>`$\r\n]|(?:^|\s)\w+\+?=/.test(exact);
 }
 
 /** The plan a `switch_mode` request presents for review. */

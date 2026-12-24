@@ -197,8 +197,8 @@ export const HARNESSES: HarnessDescriptor[] = [
       permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
       permissionModeNotes: {
         plan: 'Closest match: vh still runs commands it recognises as read-only.',
-        ask: 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules allow, without asking.',
-        'accept-edits': 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules allow, without asking.',
+        ask: 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules or agent files allow, without asking.',
+        'accept-edits': 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules or agent files allow, without asking.',
         auto: 'Closest match: anything your own vh rules allow runs without asking, even a dangerous command. A command vh can’t check, such as a loop, still asks.'
       }
     }

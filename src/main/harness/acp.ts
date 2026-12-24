@@ -195,12 +195,13 @@ export class AcpAdapter implements HarnessAdapter {
         const r = await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
         res = { sessionId, configOptions: r.configOptions };
       } else if (meta.harnessRef.acpSessionId && sessionCaps.resume) {
+        this.awaitingResumeUsage = this.id === 'vocs-harness';
         try {
           const r = await withTimeout(this.conn.resumeSession({ sessionId: meta.harnessRef.acpSessionId, cwd: meta.cwd, mcpServers } as acp.ResumeSessionRequest), 120_000, 'session/resume');
           res = { sessionId: meta.harnessRef.acpSessionId, configOptions: r.configOptions ?? null, modes: r.modes };
-          this.awaitingResumeUsage = this.id === 'vocs-harness';
         } catch (e) {
           if (this.id === 'antigravity' && isAntigravityAuthRequired(e)) throw e;
+          this.awaitingResumeUsage = false;
           this.info(`Could not resume ACP session (${errorMessage(e)}); starting a new one.`, 'warn');
         }
       }
@@ -386,10 +387,6 @@ export class AcpAdapter implements HarnessAdapter {
       }
       return undefined;
     };
-    const cwd = this.ctx.session().cwd;
-    // Real-path check: a symlink or junction inside the project that leads out of it counts as outside.
-    // It comes before the tier is read, so no tier change can fall between the policy and its answer.
-    const outsideWorkspace = (await Promise.all((tc.locations ?? []).map((l) => requiresPathApproval(cwd, l.path)))).some(Boolean);
     const mode = this.ctx.permissionMode();
     const revision = this.permissionRevision;
     const kind = tc.kind ?? 'other';
@@ -398,6 +395,7 @@ export class AcpAdapter implements HarnessAdapter {
     const raw = (tc.rawInput ?? {}) as Record<string, unknown>;
     const command = typeof raw.command === 'string' ? raw.command : Array.isArray(raw.command) ? raw.command.join(' ') : undefined;
     const dangerous = !!command && isDangerousCommand(command);
+    const cwd = this.ctx.session().cwd;
 
     const selected = (optionId: string): acp.RequestPermissionResponse => ({ outcome: { outcome: 'selected', optionId } });
     const cancelled: acp.RequestPermissionResponse = { outcome: { outcome: 'cancelled' } };
@@ -434,6 +432,10 @@ export class AcpAdapter implements HarnessAdapter {
     if (mode === 'plan' && !isRead) return reject();
     if (mode === 'full-auto') return allow();
     const grant = mcpTool ? `mcp:${mcpTool}` : kind;
+    // Real-path check: a symlink or junction inside the project that leads out of it counts as outside.
+    const outsideWorkspace = (await Promise.all((tc.locations ?? []).map((l) => requiresPathApproval(cwd, l.path)))).some(Boolean);
+    // The tier changed during the check, so everything decided above belongs to the old one.
+    if (this.permissionRevision !== revision || this.ctx.permissionMode() !== mode) return this.onRequestPermission(params);
     if (!dangerous && !outsideWorkspace && !insists) {
       if (mode === 'auto') return allow();
       if (mode === 'accept-edits' && isEdit) return allow();
@@ -675,6 +677,9 @@ export class AcpAdapter implements HarnessAdapter {
     this.toolItems.clear();
     this.reviewedPlans.clear();
     this.unstartedGrants.clear();
+    // vh repeats no totals for a session without messages, so what it spends counts from zero.
+    if (this.awaitingResumeUsage) this.usage.setCumulative({ costUsd: 0 });
+    this.awaitingResumeUsage = false;
     const turn: ActivePrompt = { startedAt: Date.now() };
     this.prompt = turn;
     this.usage.beginTurn();
@@ -876,15 +881,14 @@ export class AcpAdapter implements HarnessAdapter {
    * still holds, because the next message starts a process that must accept it first.
    *
    * vh doesn't check an allowed call again when its turn comes behind another one. Under a stricter tier
-   * such a call must not start any more, and only ending the turn takes it back.
+   * such a call must not start any more. Stopping vh takes it back, and closes the other open cards.
    */
   private async setVocsHarnessMode(mode: PermissionMode): Promise<void> {
     const { child } = this;
     const stricter = this.vocsHarnessTier !== undefined && TIERS.indexOf(mode) < TIERS.indexOf(this.vocsHarnessTier);
     try {
       if (stricter && this.prompt && this.unstartedGrants.size) {
-        this.info('The turn was stopped: a step allowed under the earlier permission mode had not started yet.', 'warn');
-        await this.interrupt();
+        return await this.recoverPrompt(this.prompt, 'interrupted', 'Vocs Harness was stopped, because a step allowed under the earlier permission mode had not started yet. Check the workspace, then send a message to go on.');
       }
       await this.sendVocsHarnessMode(mode);
     } catch (error) {
