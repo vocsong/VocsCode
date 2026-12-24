@@ -70,6 +70,12 @@ export function HarnessLogo({ harness, piRuntime }: { harness: string; piRuntime
           <path d="M3 17C5 7 11 2 12 5c1 3-6 15-7 14s8-11 9-8-5 10 0 6l4-4 1 3 2-1" />
         </svg>
       );
+    case 'vocs-harness':
+      return (
+        <svg className="harness-logo" data-logo="vocs-harness" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.5 6 7 18 11.5 6M15 4v14M15 12.5c1.2-2.4 6-2.6 6 1.3V18" />
+        </svg>
+      );
     case 'antigravity': {
       const clipId = `${uid}-ag-clip`;
       const greenId = `${uid}-ag-green`;

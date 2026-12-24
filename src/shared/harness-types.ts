@@ -3,7 +3,7 @@
  * Keep this file free of Node/Electron/DOM imports and other shared domain modules.
  */
 
-export type HarnessId = 'claude' | 'codex' | 'codex-exec' | 'cursor' | 'pi' | 'acp' | 'antigravity' | 'freehand' | 'native';
+export type HarnessId = 'claude' | 'codex' | 'codex-exec' | 'cursor' | 'pi' | 'acp' | 'antigravity' | 'freehand' | 'vocs-harness' | 'native';
 
 /** App-level permission modes, mapped per harness (see harness-meta.ts). */
 export type PermissionMode = 'ask' | 'accept-edits' | 'plan' | 'auto' | 'full-auto';

@@ -349,7 +349,7 @@ describe('NewSessionDialog', () => {
     expect(groups.map((group) => [...group.querySelectorAll('.harness-card-name')].map((name) => name.textContent))).toEqual([
       ['Pi', 'Claude Code', 'Codex Exec', 'Cursor'],
       ['Pi', 'Codex App Server'],
-      ['FreeHand', 'Google Antigravity', 'ACP Agent'],
+      ['FreeHand', 'Vocs Harness', 'Google Antigravity', 'ACP Agent'],
     ]);
     for (const card of document.querySelectorAll('.harness-card')) {
       expect([...card.children].map((c) => c.className)).toEqual(['harness-card-name', 'harness-card-status']);

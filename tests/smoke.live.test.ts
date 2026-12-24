@@ -32,7 +32,7 @@ import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
 import { MCP_BUILTIN_IDS, type ApprovalDecision, type HarnessId, type HarnessRef, type SessionEvent, type SessionMeta, type TranscriptItem } from '../src/shared/types';
 import type { HandlerDeps } from '../src/main/handlers';
 import type { ResolvedServer } from '../src/main/mcp/effective';
-import { createAdapter } from '../src/main/harness/registry';
+import { createAdapter, listHarnessModels } from '../src/main/harness/registry';
 import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
 import { RuntimeResolver } from '../src/main/runtime';
 import { defaultSettings, SettingsStore } from '../src/main/settings';
@@ -722,6 +722,21 @@ describe('live harness smoke', () => {
 
   it.runIf(wantResume('claude'))('claude resumes after dispose', async () => {
     await resumeRoundTrip('claude', 'claudeSessionId');
+  });
+
+  it.runIf(want('vocs-harness'))('Vocs Harness lists its ready models and answers a prompt', async () => {
+    const { ctx, items, events, waitTurn, meta } = await makeCtx('vocs-harness', { permissionMode: 'ask' });
+    const { models, error } = await listHarnessModels({ harness: 'vocs-harness', settings: ctx.settings(), runtime: ctx.runtime, getApiKey: ctx.getApiKey });
+    if (!models.length) throw new Error(error);
+    const [{ provider, id }] = models;
+    meta.config.model = { provider, model: id };
+    const adapter = createAdapter('vocs-harness', ctx);
+    cleanups.push(() => adapter.dispose());
+    await adapter.start();
+    expect(meta.activeModel).toEqual({ provider, model: id });
+    await adapter.send({ text: PROMPT });
+    await waitTurn(170_000);
+    assertSuccessfulTurn(items, events, 'PONG');
   });
 
   it.runIf(wantResume('acp'))('acp resumes after dispose', async () => {

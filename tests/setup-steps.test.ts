@@ -82,6 +82,11 @@ describe('setupReadiness after review', () => {
 
   it('links to the Antigravity installer and does not check DeepSeek Harness for another ACP agent', () => {
     expect(setupReadiness({ harness: 'antigravity', name: 'Antigravity', availability: { available: false } }).next?.action).toMatchObject({ kind: 'link', label: 'Get the Antigravity CLI' });
+    const vocsHarness = { harness: 'vocs-harness', name: 'Vocs Harness' } as const;
+    expect(setupReadiness({ ...vocsHarness, availability: { available: false } }).next?.action).toMatchObject({ kind: 'link', label: 'Get Vocs Harness' });
+    // It signs in with provider keys, so the step says where they go rather than opening a login.
+    expect(setupReadiness({ ...vocsHarness, availability: { available: true, authenticated: false } })).toMatchObject({ summary: 'Needs sign-in', next: { id: 'signin', detail: expect.stringMatching(/provider API key/), action: { kind: 'recheck' } } });
+    expect(setupReadiness({ ...vocsHarness, availability: { available: true, authenticated: true }, catalog: { loading: false, count: 3 } }).summary).toBe('Ready');
     const other = setupReadiness({ harness: 'acp', name: 'ACP Agent', availability: { available: false, detail: 'dsh not found.' }, acpCommand: 'my-agent' });
     expect(other).toMatchObject({ summary: 'Sign-in at start' });
     expect(other.next).toBeUndefined();

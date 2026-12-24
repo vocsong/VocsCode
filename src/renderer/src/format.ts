@@ -39,9 +39,9 @@ export function fmtCost(usd: number | undefined): string {
 }
 
 export function hasSessionSpend(harness: string): boolean {
-  // Cursor receives no attributable billing data. FreeHand prices only the models it knows, so its
-  // spend is what was recorded, never proof that a turn was free.
-  return harness !== 'cursor' && harness !== 'freehand';
+  // Cursor receives no attributable billing data. FreeHand and Vocs Harness price only the models they
+  // know, so their spend is what was recorded, never proof that a turn was free.
+  return harness !== 'cursor' && harness !== 'freehand' && harness !== 'vocs-harness';
 }
 
 export function fmtSessionSpend(harness: string, usd: number): string {

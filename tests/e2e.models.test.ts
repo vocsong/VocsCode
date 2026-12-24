@@ -167,10 +167,10 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const expectedGroups = [
       ['SDK', ['Pi (SDK)', 'Claude Code (SDK)', 'Codex Exec (SDK)', 'Cursor (SDK)']],
       ['CLI / RPC', ['Pi (CLI / RPC)', 'Codex App Server (CLI / RPC)']],
-      ['ACP', ['FreeHand (ACP)', 'Google Antigravity (ACP)', 'ACP Agent (ACP)']],
+      ['ACP', ['FreeHand (ACP)', 'Vocs Harness (ACP)', 'Google Antigravity (ACP)', 'ACP Agent (ACP)']],
     ] as const;
     expect(await cardGrid.getByRole('group').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label'))), 'integration type group order').toEqual(expectedGroups.map(([type]) => type));
-    expect(await cards.count()).toBe(9);
+    expect(await cards.count()).toBe(10);
     for (const [type, names] of expectedGroups) {
       const group = cardGrid.getByRole('group', { name: type, exact: true });
       expect(await group.getByText(type, { exact: true }).isVisible(), `${type} heading is visible`).toBe(true);
@@ -182,7 +182,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     }
     // Measure the populated card layout, not the loading spinners.
     expect(await newSessionHarness(win, 'Vocs Code Native (Built-in)').count()).toBe(0);
-    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(9);
+    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(10);
     expect(await newSessionHarness(win, 'Pi (SDK)').evaluate((el) => {
       const id = el.getAttribute('aria-describedby');
       return id && document.getElementById(id)?.textContent;
@@ -1082,7 +1082,7 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       // The longest status a card can show must stay inside its own column, not slide under the model picker.
       const cards = win.locator('.harness-card');
       await expect.poll(() => cards.evaluateAll((elements) => elements.map((card) => card.querySelectorAll('.badge').length)),
-        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
       expect(await pi.locator('.badge').count()).toBe(1);
       const { overflowing, heightSpread, badgedHeightCount } = await win.locator('.ns-grid').evaluate((grid) => {
         for (const badge of grid.querySelectorAll('.harness-card .badge')) badge.textContent = 'Subscription sign-in detected';

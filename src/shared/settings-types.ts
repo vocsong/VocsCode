@@ -109,6 +109,7 @@ export interface AppSettings {
     npx?: string;
     gemini?: string;
     agy?: string;
+    vh?: string;
     editor?: string;
     /** Explicit `cua-driver` path (empty = auto-detect on PATH or in Cua's install dirs). */
     cua?: string;

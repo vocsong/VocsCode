@@ -18,6 +18,7 @@ const HARNESS_LABELS: Readonly<Record<HarnessId, string>> = {
   pi: 'Pi',
   antigravity: 'Antigravity',
   freehand: 'FreeHand',
+  'vocs-harness': 'Vocs Harness',
   acp: 'ACP',
   native: 'Native'
 };

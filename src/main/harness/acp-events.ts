@@ -47,6 +47,17 @@ export function acpChangesFromContent(cwd: string, content: unknown[] | undefine
   return out.length ? out : undefined;
 }
 
+/** The text blocks of a tool call's content, one per line. */
+export function acpContentText(content: unknown[] | null | undefined): string {
+  return (content ?? [])
+    .map((c) => {
+      const cc = c as { type: string; content?: { type: string; text?: string } };
+      return cc.type === 'content' && cc.content?.type === 'text' ? cc.content.text ?? '' : '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
 export interface AcpToolCallUpdate {
   toolCallId: string;
   name?: string | null;
@@ -78,13 +89,7 @@ export function applyAcpToolUpdate(
   if (t.status) item.status = t.status === 'completed' ? 'done' : t.status === 'failed' || t.status === 'cancelled' ? 'error' : 'running';
   const changes = acpChangesFromContent(cwd, t.content ?? undefined);
   if (changes) item.changes = changes;
-  const textOut = (t.content ?? [])
-    .map((c) => {
-      const cc = c as { type: string; content?: { type: string; text?: string } };
-      return cc.type === 'content' && cc.content?.type === 'text' ? cc.content.text ?? '' : '';
-    })
-    .filter(Boolean)
-    .join('\n');
+  const textOut = acpContentText(t.content);
   if (textOut) item.output = truncate(textOut, 40_000);
   else if (t.rawOutput !== undefined && item.status !== 'running' && !item.output) {
     item.output = truncate(typeof t.rawOutput === 'string' ? t.rawOutput : JSON.stringify(t.rawOutput, null, 2), 40_000);

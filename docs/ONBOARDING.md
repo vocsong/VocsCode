@@ -106,6 +106,10 @@ visits to Import within the guide; dismissing the guide does not persist those d
   the account's advertised models.
   If the app cannot find an installed CLI, set its executable under **Settings → Harnesses →
   Google Antigravity → Advanced**. [Google's install guide](https://antigravity.google/docs/getting-started?tab=cli)
+- **Vocs Harness.** Build `vh` from its [quick start](https://github.com/vocsong/vocs-harness#quick-start), then select
+  **Recheck setup**. It has no sign-in of its own in Vocs Code: save a provider key in **Settings →
+  Providers & keys**, or run `ant auth login` for Anthropic. Only models with credentials are listed.
+  If the app can't find it, set the executable under **Settings → Harnesses → Vocs Harness → Advanced**.
 - **Native/local:** Choose a configured API provider or local server. Local servers do not require
   a cloud key. Start the server and expose its model catalog; retry when it becomes available.
   Endpoint/model customization remains in Settings → Providers & keys.

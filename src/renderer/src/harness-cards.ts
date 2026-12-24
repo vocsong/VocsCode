@@ -14,6 +14,7 @@ const HARNESS_INTEGRATIONS: Record<Exclude<HarnessId, 'native'>, HarnessIntegrat
   cursor: { name: 'Cursor', type: 'SDK' },
   antigravity: { name: 'Google Antigravity', type: 'ACP' },
   freehand: { name: 'FreeHand', type: 'ACP' },
+  'vocs-harness': { name: 'Vocs Harness', type: 'ACP' },
   acp: { name: 'ACP Agent', type: 'ACP' },
 };
 

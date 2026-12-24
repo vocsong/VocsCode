@@ -5,7 +5,7 @@
  */
 import type { AppSettings, HarnessAvailability, HarnessId } from './types';
 import { HARNESS_BY_ID } from './harness-meta';
-import { ANTIGRAVITY_INSTALL_URL, INSTALL_HARNESS, LOGIN_HARNESS, type InstallableHarnessId, type LoginHarnessId } from './harness-setup';
+import { ANTIGRAVITY_INSTALL_URL, INSTALL_HARNESS, LOGIN_HARNESS, VOCS_HARNESS_INSTALL_URL, type InstallableHarnessId, type LoginHarnessId } from './harness-setup';
 
 export type StepState = 'done' | 'todo' | 'unknown' | 'checking';
 export type SetupAction =
@@ -44,7 +44,7 @@ export const LOGIN_LABELS: Record<LoginHarnessId, string> = {
 
 /** The executable override each harness reads from Settings → Harnesses → Advanced. */
 export const HARNESS_PATH_SETTING: Partial<Record<HarnessId, keyof AppSettings['binaries']>> = {
-  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh', antigravity: 'agy'
+  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh', antigravity: 'agy', 'vocs-harness': 'vh'
 };
 
 /** True when an install into the app's runtime folder can't change what this harness runs. */
@@ -89,6 +89,7 @@ function installStep({ harness, name, sdk = false, availability: av, catalog, pi
   const detail = av.detail || `${name} isn’t installed on this computer.`;
   if (pinned) return { ...base, state: 'todo', detail: `${detail} The path or runtime chosen in Settings is what’s failing, so installing another copy won’t help.`, action: { kind: 'path', label: 'Check the path' } };
   if (harness === 'antigravity') return { ...base, state: 'todo', detail, action: { kind: 'link', url: ANTIGRAVITY_INSTALL_URL, label: 'Get the Antigravity CLI' } };
+  if (harness === 'vocs-harness') return { ...base, state: 'todo', detail, action: { kind: 'link', url: VOCS_HARNESS_INSTALL_URL, label: 'Get Vocs Harness' } };
   const id = INSTALL_HARNESS[harness];
   return { ...base, state: 'todo', detail, ...(id ? { action: { kind: 'install', id, label: id === 'dsh' ? 'Install DeepSeek Harness' : `Install ${name}` } } : {}) };
 }
@@ -100,7 +101,10 @@ function signinStep(harness: HarnessId, av: HarnessAvailability | undefined, ins
   if (av.authenticated === true) {
     return { ...base, state: 'done', detail: av.authMethod === 'subscription' ? 'Signed in with your subscription' : av.authMethod === 'api-key' ? 'Using an API key' : av.authMethod === 'sdk-account' ? 'Signed in with your Cursor account' : 'Signed in' };
   }
-  if (!login) return { ...base, state: 'unknown', detail: 'This agent handles its own sign-in. Vocs Code can’t check it; the agent asks when you start.' };
+  if (harness === 'vocs-harness' && install.state !== 'todo') {
+    return { ...base, state: 'todo', detail: 'Add a provider API key in Settings → Providers & keys, or run `ant auth login` for Anthropic.', action: { kind: 'recheck', label: 'Recheck' } };
+  }
+  if (!login) return { ...base, state: 'unknown', detail: install.state === 'todo' && harness === 'vocs-harness' ? 'Available after install' : 'This agent handles its own sign-in. Vocs Code can’t check it; the agent asks when you start.' };
   const action = { kind: 'login' as const, id: login, label: LOGIN_LABELS[login] };
   if (install.state === 'todo') return { ...base, state: 'unknown', detail: 'Available after install', action };
   return av.authenticated === false

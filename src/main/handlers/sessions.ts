@@ -263,7 +263,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:switchHarness', async (input) => {
     const parsed = z.strictObject({
       id: sessionIdSchema,
-      harness: z.enum(['claude', 'codex', 'codex-exec', 'cursor', 'pi', 'acp', 'antigravity', 'freehand']),
+      harness: z.enum(['claude', 'codex', 'codex-exec', 'cursor', 'pi', 'acp', 'antigravity', 'freehand', 'vocs-harness']),
       model: z.strictObject({ provider: z.string().min(1).max(200), model: z.string().min(1).max(400) }).optional(),
       acpAgent: z.string().min(1).max(120).optional()
     }).parse(input);

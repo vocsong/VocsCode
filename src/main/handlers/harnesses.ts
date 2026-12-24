@@ -30,7 +30,8 @@ const HARNESS_BINARY: Partial<Record<HarnessId, ToolName>> = {
   codex: 'codex',
   'codex-exec': 'codex',
   pi: 'pi',
-  antigravity: 'agy'
+  antigravity: 'agy',
+  'vocs-harness': 'vh'
 };
 
 export function registerHarnessHandlers(ctx: HandlerContext): void {

@@ -6,6 +6,7 @@ export type CliLoginHarnessId = 'claude' | 'codex' | 'pi' | 'antigravity' | 'fre
 export type LoginHarnessId = CliLoginHarnessId | 'cursor';
 export type HarnessLoginResult = { ok: true; kind?: 'completed'; error?: never } | { ok: false; error?: string };
 export const ANTIGRAVITY_INSTALL_URL = 'https://antigravity.google/docs/getting-started?tab=cli';
+export const VOCS_HARNESS_INSTALL_URL = 'https://github.com/vocsong/vocs-harness#quick-start';
 export const ANTIGRAVITY_MIN_VERSION = '1.5.12';
 
 export interface SetupRequirement {

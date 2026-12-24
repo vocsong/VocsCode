@@ -282,6 +282,7 @@ const REFS_BY_HARNESS: Record<HarnessId, HarnessRef> = {
   acp: { acpSessionId: 'acp-session-1' },
   antigravity: { acpSessionId: 'antigravity-session-1' },
   freehand: { acpSessionId: 'freehand-session-1' },
+  'vocs-harness': { acpSessionId: 'vocs-harness-session-1' },
   native: { nativeHistory: true }
 };
 

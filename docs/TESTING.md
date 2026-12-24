@@ -78,6 +78,8 @@ Coverage these areas must retain:
   APPDATA directories; no live OAuth or paid prompts.
 - **Google Antigravity:** every permission mode at dispatch (Plan denials, one-time grants only),
   stalled-prompt recovery, and a resumed signed-in Gemini session.
+- **Vocs Harness:** the vh mode sent for every tier, at start and mid-turn, and vh stopped when it isn't
+  confirmed; protected files prompting below Full access; plan review; a resumed session's spend counted once.
 - **pi harness:** steering keeps shell/foreground-child cancellation with no late write, successful
   exactly-once redirection, queued images/FIFO order, rapid steers, natural completion, late dialogs,
   disposal, and delayed stats. Desktop subagent Stop/Steer must reach the child through its

@@ -47,7 +47,7 @@ Pi bridge: `resources/pi/vocs-code-mcp.ts`. Codex suppression of app-owned names
 
 ### Merge request cards
 
-`vocs-merge` exposes only `request_pr_merge` in Pi, Claude, Codex app-server, FreeHand and
+`vocs-merge` exposes only `request_pr_merge` in Pi, Claude, Codex app-server, FreeHand, Vocs Harness and
 ACP clients (including Antigravity) that accept the server. Its runtime-scoped loopback
 capability posts a summary and reason with a canonical PR URL, reviewed head SHA and base, plus
 an optional preferred squash or merge-commit method. It cannot resolve cards, read GitHub
