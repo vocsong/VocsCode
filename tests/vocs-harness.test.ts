@@ -25,7 +25,8 @@ vi.mock('../src/main/harness/spawn', () => ({
     spawned.calls.push({ file, args, env: opts.env });
     return spawned.children.shift();
   },
-  shutdownChild: async () => undefined, killTree: async () => undefined, quoteWin: (arg: string) => arg, usesWindowsCommandShim: () => false
+  // As the real one does: whatever is not written by then never reaches vh.
+  shutdownChild: async (child: { stdin: PassThrough }) => { child.stdin.end(); }, killTree: async () => undefined, quoteWin: (arg: string) => arg, usesWindowsCommandShim: () => false
 }));
 
 /** Runs while the adapter checks a real path: the moment a tier change can slip in. */
@@ -461,6 +462,7 @@ describe('models and detection', () => {
   it('passes on the stored keys of every provider vh knows', async () => {
     for (const key of ['ZAI_API_KEY', 'CEREBRAS_API_KEY', 'MOONSHOT_API_KEY', 'GEMINI_API_KEY']) vi.stubEnv(key, '');
     vi.stubEnv('GROQ_API_KEY', 'from-environment');
+    vi.stubEnv('ZAI_API_KEY', ' ');
     expect(await vocsHarnessEnv(async (id) => `${id}-key`)).toMatchObject({ ZAI_API_KEY: 'zai-key', CEREBRAS_API_KEY: 'cerebras-key', MOONSHOT_API_KEY: 'moonshotai-key', GEMINI_API_KEY: 'gemini-key', GROQ_API_KEY: 'from-environment' });
   });
 

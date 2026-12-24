@@ -222,7 +222,7 @@ export class AcpAdapter implements HarnessAdapter {
       else await this.setPermissionMode(this.ctx.permissionMode());
       if (this.resumeUsage) {
         // The totals follow the reply. A session without messages has none, so what it spends counts from zero.
-        await Promise.race([this.resumeUsage.promise, sleep(500)]);
+        await Promise.race([this.resumeUsage.promise, sleep(2000)]);
         if (this.resumeUsage) this.usage.setCumulative({ costUsd: 0 });
         this.resumeUsage = undefined;
       }
@@ -770,11 +770,15 @@ export class AcpAdapter implements HarnessAdapter {
     }, ANTIGRAVITY_PROMPT_QUIET_MS).unref();
   }
 
-  private async recoverPrompt(turn: ActivePrompt, status: 'failed' | 'interrupted', detail: string): Promise<void> {
+  private async recoverPrompt(turn: ActivePrompt, status: 'failed' | 'interrupted', detail: string, cancel = false): Promise<void> {
     if (this.prompt !== turn || turn.recovering) return;
     turn.recovering = true;
     clearTimeout(turn.quietTimer);
     clearTimeout(turn.cancelTimer);
+    if (cancel && this.conn && this.sessionId) {
+      // It takes effect at once, where closing down takes a moment. It has to be written before stdin closes.
+      await withTimeout(this.conn.cancel({ sessionId: this.sessionId }), 1000, 'session/cancel').catch((e) => this.ctx.log('warn', `cancel failed: ${errorMessage(e)}`));
+    }
     // A prompt cannot be retried safely on a connection that may still be doing work.
     await this.killChild();
     if (this.prompt !== turn) return;
@@ -895,9 +899,7 @@ export class AcpAdapter implements HarnessAdapter {
     const stricter = this.vocsHarnessTier !== undefined && TIERS.indexOf(mode) < TIERS.indexOf(this.vocsHarnessTier);
     try {
       if (stricter && this.prompt && this.unstartedGrants.size) {
-        // The cancel takes effect at once, before vh has closed down.
-        if (this.sessionId) void this.conn?.cancel({ sessionId: this.sessionId }).catch((e) => this.ctx.log('warn', `cancel failed: ${errorMessage(e)}`));
-        return await this.recoverPrompt(this.prompt, 'interrupted', 'Vocs Harness was stopped, because a step allowed under the earlier permission mode had not started yet. Check the workspace, then send a message to go on.');
+        return await this.recoverPrompt(this.prompt, 'interrupted', 'Vocs Harness was stopped, because a step allowed under the earlier permission mode had not started yet. Check the workspace, then send a message to go on.', true);
       }
       await this.sendVocsHarnessMode(mode);
     } catch (error) {

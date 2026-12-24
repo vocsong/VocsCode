@@ -36,7 +36,7 @@ export const VOCS_HARNESS_ENV_KEYS: Readonly<Record<string, string>> = {
 export async function vocsHarnessEnv(getApiKey: (id: string) => Promise<string | undefined>): Promise<NodeJS.ProcessEnv> {
   const env = { ...process.env };
   for (const [provider, envKey] of Object.entries(VOCS_HARNESS_ENV_KEYS)) {
-    if (env[envKey]) continue;
+    if (env[envKey]?.trim()) continue;
     const key = await getApiKey(provider);
     if (key) env[envKey] = key;
   }
