@@ -896,7 +896,7 @@ export class AcpAdapter implements HarnessAdapter {
     try {
       if (stricter && this.prompt && this.unstartedGrants.size) {
         // The cancel takes effect at once, before vh has closed down.
-        if (this.sessionId) void this.conn?.cancel({ sessionId: this.sessionId }).catch(() => undefined);
+        if (this.sessionId) void this.conn?.cancel({ sessionId: this.sessionId }).catch((e) => this.ctx.log('warn', `cancel failed: ${errorMessage(e)}`));
         return await this.recoverPrompt(this.prompt, 'interrupted', 'Vocs Harness was stopped, because a step allowed under the earlier permission mode had not started yet. Check the workspace, then send a message to go on.');
       }
       await this.sendVocsHarnessMode(mode);
