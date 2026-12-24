@@ -1176,10 +1176,6 @@
   gap: 4px;
   min-width: 0;
 }
-.md [data-local-image] img {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
 .md ul,
 .md ol {
   padding-left: 1.35em;
