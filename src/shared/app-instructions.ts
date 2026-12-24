@@ -33,7 +33,7 @@ export const APP_INSTRUCTION_HINTS: Record<AppInstructionScope, string> = {
   claude: 'Added for Claude Agent SDK sessions only, after the shared text.',
   codex: 'Added for both Codex harnesses (app-server and exec), after the shared text.',
   cursor: 'Added for Cursor sessions only, after the shared text.',
-  acp: 'Added for ACP agents, FreeHand and Google Antigravity, after the shared text.',
+  acp: 'Added for ACP agents, FreeHand, Vocs Harness and Google Antigravity, after the shared text.',
   native: 'Retired. Not applied to new sessions.'
 };
 
@@ -44,6 +44,7 @@ export function appInstructionScope(harness: HarnessId): AppInstructionScope {
     case 'codex-exec':
       return 'codex';
     case 'freehand':
+    case 'vocs-harness':
     case 'antigravity':
       return 'acp';
     default:

@@ -341,9 +341,9 @@ export function rootsOf(rows: ProcessRow[]): TrackedProcess[] {
   return rows.filter((row) => row.depth === 0).map((row) => row.process);
 }
 
-const HARNESS_BINARIES = new Set(['claude', 'codex', 'agy', 'dsh', 'gemini', 'cursor-agent']);
+const HARNESS_BINARIES = new Set(['claude', 'codex', 'agy', 'dsh', 'gemini', 'cursor-agent', 'vh']);
 const HARNESS_SCRIPT_PATTERN = /(?:pi-coding-agent|@anthropic-ai\/claude-agent-sdk|@cursor\/sdk|@deepseek-ai\/dsh)/i;
-const HARNESS_WRAPPED_PATTERN = /(?:pi-coding-agent|claude(?:\.exe|\b)|codex(?:\.exe|\b)|@cursor\/sdk|\bagy\b|\bdsh\b|\bgemini\b|@anthropic-ai\/claude-agent-sdk)/i;
+const HARNESS_WRAPPED_PATTERN = /(?:pi-coding-agent|claude(?:\.exe|\b)|codex(?:\.exe|\b)|@cursor\/sdk|\bagy\b|\bdsh\b|\bvh\b|\bgemini\b|@anthropic-ai\/claude-agent-sdk)/i;
 const MCP_INFRA_PATTERN = /(?:vocs-memory|gitnexus-scope|cua-driver|@modelcontextprotocol|mcp[-_.]?(?:server|proxy|bridge)|--mcp\b|\bmcp\b)/i;
 
 /** True when the process itself is a harness CLI/runtime (e.g. spawned under a Windows cmd.exe shim). */

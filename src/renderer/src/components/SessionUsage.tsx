@@ -22,6 +22,7 @@ import {
 import { BarList, Meter, Segmented, Sparkline, StackedBar, type BarRow, type Segment } from './analytics/charts';
 import { fmtPct } from './analytics/model';
 import { contextWindowUsage } from '../../../shared/compaction';
+import { harnessShort } from '../../../shared/session-title';
 import { totalTokens } from '../../../shared/usage-rollup';
 import { SubscriptionUsage, SubscriptionUsageLinks } from './SubscriptionUsage';
 import { Icon } from './ui';
@@ -90,7 +91,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
         <div className="usage-hero-main">
           <div className="usage-hero-label">Session spend</div>
           <div className="usage-hero-value">{fmtSessionSpend(session.config.harness, u.costUsd)}</div>
-          {spendUnavailable && <div className="usage-hero-note">{session.config.harness === 'freehand' ? 'FreeHand reports charges only for models it can price.' : 'Cursor reports tokens here, not charges.'}</div>}
+          {spendUnavailable && <div className="usage-hero-note">{session.config.harness === 'cursor' ? 'Cursor reports tokens here, not charges.' : `${harnessShort(session.config.harness)} reports charges only for models it can price.`}</div>}
           <div className="usage-hero-sub">
             {turnCount} turn{turnCount === 1 ? '' : 's'} · {stats.tools.total} tool call{stats.tools.total === 1 ? '' : 's'}
             {stats.turns.totalMs > 0 ? ` · ${fmtDuration(stats.turns.totalMs)} working` : ''}

@@ -178,6 +178,32 @@ export const HARNESSES: HarnessDescriptor[] = [
     }
   },
   {
+    id: 'vocs-harness',
+    name: 'Vocs Harness',
+    tagline: 'A small, fast coding agent in Rust',
+    vendor: 'Vocs',
+    description: 'Runs the vh coding agent. Works with Anthropic, OpenAI, Gemini, OpenRouter, DeepSeek and other API keys, or local models. Bash commands aren’t sandboxed.',
+    docsUrl: 'https://github.com/vocsong/vocs-harness',
+    capabilities: {
+      streaming: true, approvals: true, steer: false, queue: true, interrupt: true,
+      liveModelSwitch: true, effort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      // vh leaves images out for a model that can't see them, and says so.
+      images: true, dropsUnsupportedImages: true,
+      // vh keeps no price for some models, so its spend is what was recorded (see hasSessionSpend).
+      resume: true, fork: false, plan: true, costReporting: false,
+      // `--append-system-prompt`. A first-message preamble would also hide its slash commands.
+      systemPrompt: true,
+      mcp: 'inject', slashCommands: 'listed', modelSource: 'harness',
+      permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
+      permissionModeNotes: {
+        plan: 'Closest match: vh still runs commands it recognises as read-only in the project.',
+        ask: 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules, hooks or agent files allow, without asking.',
+        'accept-edits': 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules, hooks or agent files allow, without asking.',
+        auto: 'Closest match: anything your own vh rules or hooks allow runs without asking, even a dangerous command. A command vh can’t check, such as a loop, still asks.'
+      }
+    }
+  },
+  {
     id: 'antigravity',
     name: 'Google Antigravity',
     tagline: 'Gemini through your Google account',

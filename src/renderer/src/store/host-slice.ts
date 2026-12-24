@@ -322,7 +322,8 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       const previous = get().modelCatalog[key];
       const put = (entry: ModelCatalogEntry) => set((s) => ({ modelCatalog: { ...s.modelCatalog, [key]: entry } }));
       // SDK probes use the live Pi profile. Never keep old SDK rows on a failed probe.
-      const cacheFallback = key !== 'pi-sdk';
+      // Vocs Harness lists only models whose credentials it has now, so old rows say nothing either.
+      const cacheFallback = key !== 'pi-sdk' && key !== 'vocs-harness';
       const pending: ModelCatalogEntry = { models: cacheFallback ? previous?.models ?? [] : [], loading: true };
       put(pending);
       let result: ModelCatalogEntry;

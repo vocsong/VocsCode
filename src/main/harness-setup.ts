@@ -5,10 +5,11 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { AppSettings, HarnessAvailability, HarnessId } from '../shared/types';
 import { HARNESSES } from '../shared/harness-meta';
-import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGIN_HARNESS, type CliLoginHarnessId, type HarnessLoginResult, type HarnessSetupStatus } from '../shared/harness-setup';
+import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGIN_HARNESS, VOCS_HARNESS_INSTALL_URL, type CliLoginHarnessId, type HarnessLoginResult, type HarnessSetupStatus } from '../shared/harness-setup';
 import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, which, type RuntimeResolver } from './runtime';
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
 import { freehandLaunch } from './harness/freehand';
+import { VOCS_HARNESS_ENV_KEYS } from './harness/vocs-harness';
 import { withProcessOwner } from './process-context';
 import { managedPiExecutable } from './pi/sdk-runtime';
 import { exists } from './util/fs';
@@ -28,6 +29,7 @@ export function withAppCredentials(harness: HarnessId, status: HarnessAvailabili
   if ((harness === 'codex' || harness === 'codex-exec') && status.authenticated !== true && (hasKey('openai') || process.env.CODEX_API_KEY?.trim())) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'OpenAI API credentials are configured for Codex. Key validity and model access have not been verified.' };
   if (harness === 'claude' && settings.claude.useProviderKey && hasKey('anthropic')) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'The Anthropic API-key setting is enabled. API usage is billed separately from a Claude subscription.' };
   if (harness === 'pi' && status.authenticated !== true && ['anthropic', 'openai', 'deepseek', 'openrouter', 'opencode-go', 'gemini', 'groq', 'xai', 'mistral'].some(hasKey)) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
+  if (harness === 'vocs-harness' && status.available && status.authenticated !== true && Object.entries(VOCS_HARNESS_ENV_KEYS).some(([id, envKey]) => settings.providers.some((p) => p.id === id && p.hasApiKey) || !!process.env[envKey]?.trim())) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
   return { ...status };
 }
 
@@ -50,6 +52,11 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
   if (harness === 'freehand') {
     return { harness, availability, providers: [], canInstall: true, installId: harness, loginId: harness,
       requirements: [{ id: 'runtime', name: 'FreeHand', available: availability.available, detail: availability.detail ?? 'Managed Python environment' }] };
+  }
+  if (harness === 'vocs-harness') {
+    return { harness, availability, providers, canInstall: false,
+      requirements: [{ id: 'runtime', name: 'Vocs Harness', available: availability.available,
+        detail: 'The vh program. Follow its quick start to build it, then recheck setup.', url: VOCS_HARNESS_INSTALL_URL }] };
   }
   if (harness === 'antigravity') {
     return {

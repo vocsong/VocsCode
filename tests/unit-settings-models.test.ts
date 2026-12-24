@@ -411,12 +411,12 @@ describe('model capability overrides', () => {
   });
 
   it('lists Pi first in the harness pickers', () => {
-    expect(HARNESSES.map((h) => h.id)).toEqual(['pi', 'claude', 'codex', 'codex-exec', 'cursor', 'freehand', 'antigravity', 'acp']);
+    expect(HARNESSES.map((h) => h.id)).toEqual(['pi', 'claude', 'codex', 'codex-exec', 'cursor', 'freehand', 'vocs-harness', 'antigravity', 'acp']);
   });
 
-  it('marks pi as the only harness that strips images itself', () => {
+  it('marks the harnesses that strip images themselves', () => {
     const dropping = HARNESSES.filter((h) => h.capabilities.dropsUnsupportedImages).map((h) => h.id);
-    expect(dropping).toEqual(['pi']);
+    expect(dropping).toEqual(['pi', 'vocs-harness']);
     // Every harness still accepts attachments from the composer.
     expect(HARNESSES.every((h) => h.capabilities.images)).toBe(true);
   });

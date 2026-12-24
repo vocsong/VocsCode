@@ -6,6 +6,7 @@ import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, 
 import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
 import { probeFreehand } from './harness/freehand';
+import { parseVocsHarnessModels } from './harness/vocs-harness-models';
 import { readClaudeAuthStatus } from './harness/claude-auth-status';
 import { killTree, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
@@ -30,7 +31,7 @@ export interface RuntimePaths {
   appRoot: string;
 }
 
-export type ToolName = 'claude' | 'codex' | 'pi' | 'dsh' | 'npx' | 'gemini' | 'agy';
+export type ToolName = 'claude' | 'codex' | 'pi' | 'dsh' | 'npx' | 'gemini' | 'agy' | 'vh';
 
 /**
  * Resolved PATH scans are memoized per command: one boot performs dozens of lookups (every git/gh
@@ -386,7 +387,9 @@ export class RuntimeResolver {
 
     const sys = which(tool, this.appRuntimeBin()) ?? (tool === 'agy' ? which(isWin
       ? path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe')
-      : path.join(homedir(), '.local', 'bin', 'agy')) : null);
+      : path.join(homedir(), '.local', 'bin', 'agy'))
+      // `cargo install` puts it in a folder that is often not on a desktop app's PATH.
+      : tool === 'vh' ? ['.cargo', '.local'].map((dir) => which(path.join(homedir(), dir, 'bin', isWin ? 'vh.exe' : 'vh'))).find(Boolean) ?? null : null);
     // The Claude Agent SDK spawns the executable directly; an npm .cmd/.bat shim cannot be
     // spawned without a shell on Windows. Never report it as available, even if the bundled
     // binary has gone missing or the user requested system-only mode.
@@ -493,6 +496,25 @@ export class RuntimeResolver {
       }
       case 'freehand':
         return probeFreehand(this);
+      case 'vocs-harness': {
+        const bin = this.resolve('vh');
+        const installHint = 'Install Vocs Harness, then recheck setup.';
+        if (!bin) return { available: false, detail: 'Vocs Harness (vh) was not found.', installHint };
+        const probe = await probeOnce(bin.path, ['--version'], 8_000);
+        const version = probe.code === 0 && /^vh\s/.test(probe.stdout.trim()) ? parseVersion(probe.stdout) : null;
+        const binary = { binaryPath: bin.path, source: bin.source, version: version ?? undefined };
+        if (!version) return { ...binary, available: false, detail: 'Vocs Harness could not start. Check the vh path.', installHint };
+        // Reports which providers have credentials; it asks no model anything.
+        const listed = await probeOnce(bin.path, ['models', '--json'], 20_000);
+        let authenticated: HarnessAvailability['authenticated'] = 'unknown';
+        try {
+          if (listed.code === 0) authenticated = parseVocsHarnessModels(listed.stdout).length > 0;
+        } catch { /* An unreadable list does not make vh missing. */ }
+        return {
+          ...binary, available: true, authenticated,
+          detail: authenticated === true ? 'Vocs Harness has models ready to use.' : authenticated === false ? 'Vocs Harness is installed but has no provider credentials.' : 'Vocs Harness is installed. Its providers could not be checked.'
+        };
+      }
       case 'antigravity': {
         const bin = this.resolve('agy');
         const installHint = `Install Google Antigravity CLI ${ANTIGRAVITY_MIN_VERSION} or newer.`;

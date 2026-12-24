@@ -4,13 +4,14 @@ import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk';
 import { assertPermissionModeOffered, isEffortLevel } from '../../shared/harness-meta';
 import type { AcpAgentPreset, ApprovalOption, EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
-import { errorMessage, shortId, withTimeout } from '../util/async';
+import { deferred, errorMessage, shortId, sleep, withTimeout } from '../util/async';
 import { makeFileChange } from '../util/file-changes';
 import { TurnUsageTracker, type TurnUsage } from '../util/turn-usage';
 import { acpModelCatalog, decodeAcpModelValue, findEffortOption, findModelOption, flattenSelect, type ConfigOptionLike } from './acp-config';
 import { buildAcpElicitationResponse, planAcpFormElicitation } from './acp-elicitation';
 import {
   acpChangesFromContent,
+  acpContentText,
   acpErrorUsage,
   acpHarnessCommands,
   acpToolHint,
@@ -29,6 +30,8 @@ import { reportHarnessCommands } from './commands';
 import { requiresPathApproval } from './permissions';
 import { shutdownChild, spawnTool } from './spawn';
 import { isDangerousCommand, type HarnessAdapter, type HarnessContext } from './types';
+import { VOCS_HARNESS_AGENT, VOCS_HARNESS_MODES, isPlainVocsHarnessCommand, isVocsHarnessReadOnlyMcp, vocsHarnessMcpTool, vocsHarnessPlan } from './vocs-harness';
+import { decodeVocsHarnessModel } from './vocs-harness-models';
 
 export { acpHarnessCommands };
 
@@ -36,6 +39,9 @@ export { acpHarnessCommands };
 // stream as failed, not completed, and allow an explicit interrupt even without prose.
 export const ANTIGRAVITY_PROMPT_QUIET_MS = 180_000;
 export const ANTIGRAVITY_CANCEL_GRACE_MS = 5_000;
+
+/** From strict to loose. */
+const TIERS: readonly PermissionMode[] = ['plan', 'ask', 'accept-edits', 'auto', 'full-auto'];
 
 type ActivePrompt = {
   startedAt: number;
@@ -60,7 +66,23 @@ export class AcpAdapter implements HarnessAdapter {
   private readonly usage: TurnUsageTracker;
   /** Set once the agent sends its own session cost, which then outranks any catalog estimate. */
   private agentReportsCost = false;
+  /** Approved for the session: the tool kind, or for Vocs Harness's one `mcp` tool the MCP tool it calls. */
   private sessionAllowedKinds = new Set<string>();
+  /** Counts tier changes, so an answer from before one is recognised even when the tier is back. */
+  private permissionRevision = 0;
+  /** The tier vh was last given, and the calls allowed to it that it has not started. */
+  private vocsHarnessTier?: PermissionMode;
+  private readonly unstartedGrants = new Set<string>();
+  /** Set on resume, until vh repeats the session's own totals. */
+  private resumeUsage?: ReturnType<typeof deferred<void>>;
+  /** Servers this session was given, by the name the agent knows them under. */
+  private injectedMcp: ReadonlySet<string> = new Set();
+  /** Vocs Harness tool calls whose plan is already shown for review. */
+  private readonly reviewedPlans = new Set<string>();
+  /** The `/compact` turn in progress. vh ends it normally whether or not there was enough to compact. */
+  private compaction?: { compacted: boolean; error?: string; reply: string; ended: ReturnType<typeof deferred<void>> };
+  /** Present only where it works: the session manager reads its absence as "not supported". */
+  readonly compact?: () => Promise<boolean>;
   private preset: AcpAgentPreset | null = null;
   private sessionModes?: acp.SessionModeState | null;
   private applyingMode = false;
@@ -68,8 +90,9 @@ export class AcpAdapter implements HarnessAdapter {
   private modelValues = new Map<string, string>();
   private readonly ongoing: AcpOngoingTracker;
 
-  constructor(private readonly ctx: HarnessContext, readonly id: 'acp' | 'antigravity' | 'freehand' = 'acp') {
+  constructor(private readonly ctx: HarnessContext, readonly id: 'acp' | 'antigravity' | 'freehand' | 'vocs-harness' = 'acp') {
     this.usage = new TurnUsageTracker(ctx.session().usage);
+    if (id === 'vocs-harness') this.compact = () => this.compactVocsHarness();
     this.ongoing = new AcpOngoingTracker({
       emit: (event) => this.ctx.emit(event),
       log: (level, message) => this.ctx.log(level, message),
@@ -138,7 +161,11 @@ export class AcpAdapter implements HarnessAdapter {
       const init = await withTimeout(
         this.conn.initialize({
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: false, elicitation: { form: {} } },
+          clientCapabilities: {
+            fs: { readTextFile: true, writeTextFile: true }, terminal: false, elicitation: { form: {} },
+            // Without these, Vocs Harness writes its warnings into the reply and its compactions into the thinking.
+            ...(this.id === 'vocs-harness' ? { session: { notices: {}, compaction: {} } } : {})
+          },
           clientInfo: { name: 'vocs-code', title: 'Vocs Code', version: '0.1.0' }
         } as unknown as acp.InitializeRequest),
         120_000,
@@ -149,11 +176,16 @@ export class AcpAdapter implements HarnessAdapter {
         throw new Error('FreeHand did not start its approval bridge. Repair the managed installation.');
       }
 
+      if (this.id === 'vocs-harness' && init.agentInfo?.name !== VOCS_HARNESS_AGENT) {
+        throw new Error('The configured vh program is not Vocs Harness. Check its path in Settings → Harnesses.');
+      }
+
       const sessionCaps = (this.caps.sessionCapabilities ?? {}) as { resume?: unknown; list?: unknown };
       // HTTP and SSE entries are dropped unless the agent said it understands them.
       const mcpCaps = (this.caps.mcpCapabilities ?? {}) as { http?: boolean; sse?: boolean };
       if (this.id === 'freehand') this.freehandMcp = new FreehandMcp(meta.cwd, await this.ctx.mcpServers());
       const mcpServers = this.freehandMcp?.bindings() ?? await resolveAcpMcpServers(this.ctx, mcpCaps, (msg) => this.info(msg, 'warn'));
+      this.injectedMcp = new Set(mcpServers.map((server) => server.name));
       let res: { sessionId: string; configOptions?: unknown[] | null; modes?: acp.SessionModeState | null } | null = null;
       if (this.id === 'freehand' && meta.harnessRef.acpSessionId) {
         // FreeHand loads the exact session or fails. Never silently start an empty conversation.
@@ -163,11 +195,16 @@ export class AcpAdapter implements HarnessAdapter {
         const r = await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
         res = { sessionId, configOptions: r.configOptions };
       } else if (meta.harnessRef.acpSessionId && sessionCaps.resume) {
+        if (this.id === 'vocs-harness') this.resumeUsage = deferred<void>();
         try {
           const r = await withTimeout(this.conn.resumeSession({ sessionId: meta.harnessRef.acpSessionId, cwd: meta.cwd, mcpServers } as acp.ResumeSessionRequest), 120_000, 'session/resume');
           res = { sessionId: meta.harnessRef.acpSessionId, configOptions: r.configOptions ?? null, modes: r.modes };
         } catch (e) {
           if (this.id === 'antigravity' && isAntigravityAuthRequired(e)) throw e;
+          this.resumeUsage = undefined;
+          // Only a session that is gone may be replaced. One that is still open elsewhere, or in a vh that
+          // is just ending, keeps its conversation.
+          if (this.id === 'vocs-harness' && !/there is no session/i.test(errorMessage(e))) throw new Error(`Vocs Harness could not reopen this conversation. Close it if it is open elsewhere, then try again. (${errorMessage(e)})`);
           this.info(`Could not resume ACP session (${errorMessage(e)}); starting a new one.`, 'warn');
         }
       }
@@ -181,12 +218,22 @@ export class AcpAdapter implements HarnessAdapter {
       this.sessionId = res.sessionId;
       this.sessionModes = res.modes;
       this.configOptions = (res.configOptions ?? []) as ConfigOptionLike[];
-      await this.setPermissionMode(this.ctx.permissionMode());
+      if (this.id === 'vocs-harness') await this.sendVocsHarnessMode(this.ctx.permissionMode());
+      else await this.setPermissionMode(this.ctx.permissionMode());
+      if (this.resumeUsage) {
+        // The totals follow the reply. A session without messages has none, so what it spends counts from zero.
+        await Promise.race([this.resumeUsage.promise, sleep(2000)]);
+        if (this.resumeUsage) this.usage.setCumulative({ costUsd: 0 });
+        this.resumeUsage = undefined;
+      }
       this.ctx.updateRef({ acpSessionId: this.sessionId });
       this.publishModels();
 
       // Apply the configured model / effort if the agent exposes them.
-      if (this.id !== 'freehand' && meta.config.model?.model) await this.setModel(meta.config.model).catch((e) => this.ctx.log('warn', `setModel: ${errorMessage(e)}`));
+      if (this.id === 'vocs-harness' && meta.config.model?.model) {
+        // vh would answer with its own default instead, on a provider the user did not pick.
+        await this.setModel(meta.config.model).catch((e) => { throw new Error(`Vocs Harness could not use ${meta.config.model?.model}: ${errorMessage(e)}`); });
+      } else if (this.id !== 'freehand' && meta.config.model?.model) await this.setModel(meta.config.model).catch((e) => this.ctx.log('warn', `setModel: ${errorMessage(e)}`));
       const effort = this.ctx.effort();
       // FreeHand selects its model at launch, so publishModels can't report its effort.
       // Read the saved choice before reporting the bridge default (including on load).
@@ -216,6 +263,14 @@ export class AcpAdapter implements HarnessAdapter {
     const opt = this.modelOption();
     if (!opt) return;
     const eff = this.effortOption();
+    if (this.id === 'vocs-harness') {
+      // Only the ids are here, and efforts only for the current model. The catalog from `vh models`
+      // knows every model's efforts, context, images and price, so the picker keeps using that.
+      const active = typeof opt.currentValue === 'string' ? decodeVocsHarnessModel(opt.currentValue) : null;
+      if (active) this.ctx.updateMeta({ activeModel: active });
+      if (eff && isEffortLevel(eff.currentValue)) this.ctx.updateMeta({ activeEffort: eff.currentValue });
+      return;
+    }
     this.modelValues.clear();
     const models: ModelInfo[] = acpModelCatalog(this.configOptions, this.preset?.id ?? 'acp').map(({ model, value }) => {
       this.modelValues.set(`${model.provider}\u0000${model.id}`, value);
@@ -239,6 +294,10 @@ export class AcpAdapter implements HarnessAdapter {
         try {
           const turn = this.prompt;
           const reply = await this.onRequestPermission(params);
+          if (this.id === 'vocs-harness' && reply.outcome.outcome === 'selected') {
+            const { optionId } = reply.outcome;
+            if (params.options.some((o) => o.optionId === optionId && o.kind.startsWith('allow'))) this.unstartedGrants.add(params.toolCall.toolCallId);
+          }
           if (this.id === 'freehand') {
             if (this.child !== child || !turn || this.prompt !== turn || turn.recovering || turn.cancelTimer) return { outcome: { outcome: 'cancelled' } };
             if (reply.outcome.outcome === 'selected' && reply.outcome.optionId === 'allow') this.freehandMcp?.authorize(params.toolCall.toolCallId);
@@ -328,7 +387,7 @@ export class AcpAdapter implements HarnessAdapter {
   }
 
   private async onRequestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
-    const tc = params.toolCall as unknown as { toolCallId: string; title?: string | null; kind?: string | null; rawInput?: unknown; content?: unknown[] | null; locations?: { path: string }[] | null };
+    const tc = params.toolCall as unknown as { toolCallId: string; name?: string | null; title?: string | null; kind?: string | null; rawInput?: unknown; content?: unknown[] | null; locations?: { path: string }[] | null };
     const options = params.options as { optionId: string; name: string; kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always' }[];
     const pick = (kinds: string[]): string | undefined => {
       for (const k of kinds) {
@@ -338,6 +397,7 @@ export class AcpAdapter implements HarnessAdapter {
       return undefined;
     };
     const mode = this.ctx.permissionMode();
+    const revision = this.permissionRevision;
     const kind = tc.kind ?? 'other';
     const isEdit = kind === 'edit' || kind === 'delete' || kind === 'move';
     const isRead = kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
@@ -361,32 +421,53 @@ export class AcpAdapter implements HarnessAdapter {
     };
     if (this.id === 'freehand' && (params.sessionId !== this.sessionId || !this.prompt || kind !== 'execute' || !command ||
         !['ask', 'plan', 'full-auto'].includes(mode) || options.some(o => !['allow_once', 'reject_once'].includes(o.kind)))) return cancelled;
-    if (isRead) return allow();
-    if (mode === 'plan') return reject();
+    const vocsHarness = this.id === 'vocs-harness';
+    if (vocsHarness && kind === 'switch_mode') {
+      const plan = vocsHarnessPlan(tc.rawInput);
+      if (plan) this.showPlan(tc.toolCallId, plan);
+      // Approving here would move vh out of plan mode while the session still says Plan. The user
+      // reads the plan, then picks the tier to carry it out in.
+      return reject();
+    }
+    const mcpTool = vocsHarness ? vocsHarnessMcpTool(tc) : undefined;
+    if (mcpTool && isVocsHarnessReadOnlyMcp(mcpTool, this.injectedMcp)) return allow();
+    // vh offers "always" twice (session and project). Vocs Code keeps one grant, and only where it would apply.
+    const lasting = options.find((option) => option.kind === 'allow_always');
+    // For a file tool, vh offers no lasting answer only for a protected file (.git, .npmrc, …) or one of
+    // the user's own `ask` rules. For a shell command the rule it offers has to show there is nothing else
+    // to it. What is left reaches the user in every tier that asks at all.
+    const insists = vocsHarness && (!lasting || (command !== undefined && !isPlainVocsHarnessCommand(command, acpContentText(tc.content), lasting.name)));
+    if (isRead && !insists) return allow();
+    if (mode === 'plan' && !isRead) return reject();
     if (mode === 'full-auto') return allow();
+    const grant = mcpTool ? `mcp:${mcpTool}` : kind;
     // Real-path check: a symlink or junction inside the project that leads out of it counts as outside.
     const outsideWorkspace = (await Promise.all((tc.locations ?? []).map((l) => requiresPathApproval(cwd, l.path)))).some(Boolean);
-    if (!dangerous && !outsideWorkspace) {
+    // The tier changed during the check, so everything decided above belongs to the old one.
+    if (this.permissionRevision !== revision || this.ctx.permissionMode() !== mode) return this.onRequestPermission(params);
+    if (!dangerous && !outsideWorkspace && !insists) {
       if (mode === 'auto') return allow();
       if (mode === 'accept-edits' && isEdit) return allow();
-      if (this.sessionAllowedKinds.has(kind)) return allow();
+      if (this.sessionAllowedKinds.has(grant)) return allow();
     }
 
-    const offered = this.id === 'antigravity' ? options.filter((option) => option.kind === 'allow_once' || option.kind === 'reject_once') : options;
+    const offered = this.id === 'antigravity' ? options.filter((option) => option.kind === 'allow_once' || option.kind === 'reject_once')
+      : vocsHarness ? options.filter((option) => option.kind !== 'allow_always' || (option === lasting && !dangerous && !outsideWorkspace && !insists))
+        : options;
     if (!offered.length) return cancelled;
     // The agent's "always allow" becomes an app-side "Allow for session": it is kept here, cleared on
     // any tier change, and never forwarded to the agent as a persistent rule.
     const ourOptions: ApprovalOption[] = offered.map((o) =>
       o.kind === 'allow_always'
-        ? { id: o.optionId, label: 'Allow for session', kind: 'allow_session', description: `Do not ask again for ${kind} actions in this session.` }
+        ? { id: o.optionId, label: 'Allow for session', kind: 'allow_session', description: `Do not ask again for ${mcpTool ?? `${kind} actions`} in this session.` }
         : { id: o.optionId, label: o.name, kind: o.kind === 'allow_once' ? 'allow' : o.kind === 'reject_once' ? 'deny' : 'deny_always' }
     );
     const changes = this.changesFromContent(tc.content ?? undefined);
     const decision = await this.ctx.requestApproval({
       kind: command ? 'command' : isEdit ? 'file_change' : 'tool',
       title: tc.title ?? `Allow ${kind}?`,
-      description: outsideWorkspace ? 'Touches paths outside the project directory.' : undefined,
-      toolName: kind,
+      description: outsideWorkspace ? 'Touches paths outside the project directory.' : insists ? acpContentText(tc.content) || undefined : undefined,
+      toolName: mcpTool ?? kind,
       command,
       cwd,
       input: tc.rawInput,
@@ -397,8 +478,14 @@ export class AcpAdapter implements HarnessAdapter {
     if (this.id === 'freehand' && (this.ctx.permissionMode() !== mode || !this.prompt)) return cancelled;
     const chosen = offered.find((o) => o.optionId === decision.optionId);
     if (!chosen) return { outcome: { outcome: 'cancelled' } };
+    if (vocsHarness && (this.permissionRevision !== revision || this.ctx.permissionMode() !== mode)) {
+      // The tier changed while the card was open. The answer still covers this one call, unless the
+      // user has since chosen Plan, and never becomes a grant under the new tier.
+      if (this.ctx.permissionMode() === 'plan' && !isRead) return reject();
+      return chosen.kind === 'allow_always' ? allow() : selected(chosen.optionId);
+    }
     if (chosen.kind === 'allow_always') {
-      this.sessionAllowedKinds.add(kind);
+      this.sessionAllowedKinds.add(grant);
       // Answer with the agent's one-time option. Only when it offered none is the chosen option sent,
       // since cancelling would refuse an action the user just allowed.
       return selected(pick(['allow_once']) ?? chosen.optionId);
@@ -445,6 +532,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (block.type === 'text' && block.text) {
           const a = this.ensureAssistant();
           a.text += block.text;
+          if (this.compaction) this.compaction.reply += block.text;
           this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: block.text });
         }
         return;
@@ -462,7 +550,12 @@ export class AcpAdapter implements HarnessAdapter {
         return;
       case 'tool_call':
       case 'tool_call_update': {
-        const t = u as unknown as AcpToolCallUpdate;
+        let t = u as unknown as AcpToolCallUpdate;
+        // vh reports the withheld approval as a failure, but presenting the plan is what the call was for.
+        if (this.reviewedPlans.has(t.toolCallId) && t.status === 'failed') {
+          t = { ...t, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Plan shown for review. Choose another permission mode to carry it out.' } }] };
+        }
+        if (t.status && t.status !== 'pending') this.unstartedGrants.delete(t.toolCallId);
         let item = this.toolItems.get(t.toolCallId);
         if (!item) {
           this.closeAssistant();
@@ -493,7 +586,12 @@ export class AcpAdapter implements HarnessAdapter {
       }
       case 'usage_update': {
         const p = u as unknown as { used?: unknown; size?: unknown; cost?: { amount?: number; total?: number; value?: number } | null };
-        const cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
+        let cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
+        // vh leaves out a cost of zero. Its first total after a resume is the baseline, so that has to be
+        // said, or the next one is compared with what other harnesses spent in this session.
+        if (this.resumeUsage) cost ??= 0;
+        this.resumeUsage?.resolve();
+        this.resumeUsage = undefined;
         if (typeof cost === 'number') this.agentReportsCost = true;
         const contextTokens = typeof p.used === 'number' && Number.isFinite(p.used) && p.used >= 0 ? p.used : undefined;
         const contextWindow = typeof p.size === 'number' && Number.isFinite(p.size) && p.size > 0 ? p.size : undefined;
@@ -525,8 +623,20 @@ export class AcpAdapter implements HarnessAdapter {
       case 'terminal_output_chunk':
         return;
       case 'compaction_update':
-        this.info('The agent compacted its context.');
+        if (u.status === 'in_progress') return;
+        if (this.compaction) {
+          if (u.status === 'failed') this.compaction.error = typeof u.error === 'string' && u.error ? u.error : 'Vocs Harness could not compact its context.';
+          else this.compaction.compacted = true;
+        }
+        if (u.status === 'failed') this.info(`The agent could not compact its context${typeof u.error === 'string' && u.error ? `: ${u.error}` : '.'}`, 'warn');
+        else this.info('The agent compacted its context.');
         return;
+      case 'notice': {
+        // The title is the start of the description, cut to a line.
+        const text = [u.description, u.title].find((value) => typeof value === 'string' && value.trim());
+        if (typeof text === 'string') this.info(text, u.severity === 'error' ? 'error' : u.severity === 'warning' ? 'warn' : 'info');
+        return;
+      }
       default:
         this.ctx.log('debug', `[acp:${this.preset?.id ?? this.id}] unhandled sessionUpdate: ${u.sessionUpdate}`);
         return;
@@ -546,6 +656,12 @@ export class AcpAdapter implements HarnessAdapter {
     this.currentAssistant.streaming = false;
     if (this.currentAssistant.text || this.currentAssistant.thinking) this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
     this.currentAssistant = null;
+  }
+
+  private showPlan(toolCallId: string, text: string): void {
+    this.closeAssistant();
+    this.reviewedPlans.add(toolCallId);
+    this.ctx.emit({ type: 'item.upsert', item: { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text, streaming: false, phase: 'plan' } });
   }
 
   private info(text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
@@ -569,6 +685,8 @@ export class AcpAdapter implements HarnessAdapter {
       blocks.splice(0, 1, { type: 'text', text: input.text.slice(0, -input.commandSuffix.length) }, { type: 'text', text: input.commandSuffix });
     }
     this.toolItems.clear();
+    this.reviewedPlans.clear();
+    this.unstartedGrants.clear();
     const turn: ActivePrompt = { startedAt: Date.now() };
     this.prompt = turn;
     this.usage.beginTurn();
@@ -610,6 +728,10 @@ export class AcpAdapter implements HarnessAdapter {
     this.ctx.emit({ type: 'item.upsert', item: { id: shortId('turn_'), kind: 'turn', ts: Date.now(), status, durationMs: Date.now() - turn.startedAt, usage, costUsd: usage?.costUsd, error } });
     this.prompt = null;
     this.ongoing.emitTasks();
+    if (this.compaction) {
+      if (status !== 'completed') this.compaction.error ??= error ?? 'Context compaction was interrupted.';
+      this.compaction.ended.resolve();
+    }
   }
 
   /**
@@ -648,11 +770,15 @@ export class AcpAdapter implements HarnessAdapter {
     }, ANTIGRAVITY_PROMPT_QUIET_MS).unref();
   }
 
-  private async recoverPrompt(turn: ActivePrompt, status: 'failed' | 'interrupted', detail: string): Promise<void> {
+  private async recoverPrompt(turn: ActivePrompt, status: 'failed' | 'interrupted', detail: string, cancel = false): Promise<void> {
     if (this.prompt !== turn || turn.recovering) return;
     turn.recovering = true;
     clearTimeout(turn.quietTimer);
     clearTimeout(turn.cancelTimer);
+    if (cancel && this.conn && this.sessionId) {
+      // It takes effect at once, where closing down takes a moment. It has to be written before stdin closes.
+      await withTimeout(this.conn.cancel({ sessionId: this.sessionId }), 1000, 'session/cancel').catch((e) => this.ctx.log('warn', `cancel failed: ${errorMessage(e)}`));
+    }
     // A prompt cannot be retried safely on a connection that may still be doing work.
     await this.killChild();
     if (this.prompt !== turn) return;
@@ -665,7 +791,7 @@ export class AcpAdapter implements HarnessAdapter {
     if (!this.conn || !this.sessionId) return;
     const turn = this.prompt;
     this.freehandMcp?.cancel();
-    if ((this.id === 'antigravity' || this.id === 'freehand') && turn && !turn.cancelTimer) {
+    if (this.id !== 'acp' && turn && !turn.cancelTimer) {
       clearTimeout(turn.quietTimer);
       turn.cancelTimer = setTimeout(() => {
         void this.recoverPrompt(turn, 'interrupted', `${this.preset?.name ?? 'Agent'} did not acknowledge the interrupt. Its CLI was stopped; check the workspace before retrying.`);
@@ -682,7 +808,7 @@ export class AcpAdapter implements HarnessAdapter {
     const opt = this.modelOption();
     if (!this.conn || !this.sessionId || !opt) throw new Error('This agent does not expose a model option.');
     // Send the agent's raw option value: tuple-advertising agents (dsh) key their choices by it.
-    const raw =
+    const raw = this.id === 'vocs-harness' ? `${model.provider}/${model.model}` :
       this.modelValues.get(`${model.provider}\u0000${model.model}`) ??
       [...this.modelValues.entries()].find(([k]) => k.endsWith(`\u0000${model.model}`))?.[1] ??
       model.model;
@@ -704,7 +830,9 @@ export class AcpAdapter implements HarnessAdapter {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     // A grant made under one tier must not outlive it, for every ACP agent.
+    this.permissionRevision++;
     this.sessionAllowedKinds.clear();
+    if (this.id === 'vocs-harness') return this.setVocsHarnessMode(mode);
     if (this.id !== 'antigravity') return; // Other ACP agents use client-side policy.
     assertPermissionModeOffered(this.id, mode);
     if (!this.conn || !this.sessionId) return;
@@ -728,11 +856,65 @@ export class AcpAdapter implements HarnessAdapter {
     }
   }
 
+  private async compactVocsHarness(): Promise<boolean> {
+    if (this.prompt || this.compaction) throw new Error('Wait for the current turn to end before compacting.');
+    const run: NonNullable<AcpAdapter['compaction']> = { compacted: false, reply: '', ended: deferred<void>() };
+    this.compaction = run;
+    try {
+      await this.send({ text: '/compact' });
+      await withTimeout(run.ended.promise, 180_000, 'Vocs Harness context compaction').catch(async (error) => {
+        // Messages sent meanwhile wait for this turn, so it can't be left open.
+        if (this.prompt) await this.recoverPrompt(this.prompt, 'failed', 'Vocs Harness did not finish compacting its context, so it was stopped.');
+        throw error;
+      });
+    } finally {
+      this.compaction = undefined;
+    }
+    if (run.error) throw new Error(run.error);
+    // vh refuses before it starts for two reasons. Only having nothing to summarize is worth waiting out;
+    // the other is one of the user's own hooks.
+    const refusal = run.compacted ? undefined : /^Not summarized: (.+)$/s.exec(run.reply.trim())?.[1];
+    if (refusal && !refusal.startsWith('there is nothing to summarize')) throw new Error(`Vocs Harness did not compact its context: ${refusal}`);
+    return run.compacted;
+  }
+
+  private async sendVocsHarnessMode(mode: PermissionMode): Promise<void> {
+    if (!this.conn || !this.sessionId) return;
+    const modeId = VOCS_HARNESS_MODES[mode];
+    if (!this.sessionModes?.availableModes.some((value) => value.id === modeId)) throw new Error('This Vocs Harness does not offer that permission mode. Update vh and retry.');
+    await withTimeout(this.conn.setSessionMode({ sessionId: this.sessionId, modeId }), 10_000, 'Vocs Harness permission mode');
+    this.vocsHarnessTier = mode;
+  }
+
+  /**
+   * vh runs what its own mode permits without asking, so the tier has to reach it, mid-turn too. When
+   * it isn't confirmed, vh is stopped: a looser mode must not go on under a stricter tier. The change
+   * still holds, because the next message starts a process that must accept it first.
+   *
+   * vh doesn't check an allowed call again when its turn comes behind another one. Under a stricter tier
+   * such a call must not start any more. Stopping vh takes it back, and closes the other open cards.
+   */
+  private async setVocsHarnessMode(mode: PermissionMode): Promise<void> {
+    const { child } = this;
+    const stricter = this.vocsHarnessTier !== undefined && TIERS.indexOf(mode) < TIERS.indexOf(this.vocsHarnessTier);
+    try {
+      if (stricter && this.prompt && this.unstartedGrants.size) {
+        return await this.recoverPrompt(this.prompt, 'interrupted', 'Vocs Harness was stopped, because a step allowed under the earlier permission mode had not started yet. Check the workspace, then send a message to go on.', true);
+      }
+      await this.sendVocsHarnessMode(mode);
+    } catch (error) {
+      if (this.child !== child) return;
+      this.ctx.log('warn', `vh permission mode: ${errorMessage(error)}`);
+      if (this.prompt) await this.recoverPrompt(this.prompt, 'interrupted', 'Vocs Harness did not confirm the permission change, so it was stopped. Check the workspace before retrying.');
+      else await this.killChild();
+    }
+  }
+
   async listModels(): Promise<ModelInfo[]> {
     const opt = this.modelOption();
     if (!opt) return [];
     return flattenSelect(opt).map((o) => {
-      const decoded = decodeAcpModelValue(o.value);
+      const decoded = this.id === 'vocs-harness' ? decodeVocsHarnessModel(o.value) : decodeAcpModelValue(o.value);
       return {
         id: decoded?.model ?? o.value,
         provider: decoded?.provider ?? this.preset?.id ?? 'acp',

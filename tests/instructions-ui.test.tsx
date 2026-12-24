@@ -36,7 +36,7 @@ describe('InstructionsSection saves', () => {
     render(<InstructionsSection />);
     expect(screen.getByText('Start a new session to pick up instruction changes.')).toBeTruthy();
     fireEvent.click(screen.getByText('How instructions are applied'));
-    expect(screen.getByText(/Pi and Claude Agent SDK take this in their system prompt at session start/)).toBeTruthy();
+    expect(screen.getByText(/Pi, Claude Agent SDK and Vocs Harness take this in their system prompt at session start/)).toBeTruthy();
     expect(screen.getByText(/Codex, Cursor, FreeHand and other ACP agents get it on the first message/)).toBeTruthy();
     expect(screen.queryByText(/The native loop reloads/)).toBeNull();
     expect(screen.queryByText('Changes apply to your next session, not one already running.')).toBeNull();

@@ -86,7 +86,7 @@ export function rejectedServers(globals: readonly McpServerDef[], repo: readonly
 function builtinDefs(settings: AppSettings): McpServerDef[] {
   return [gitnexusBaseDef(which(GITNEXUS_SERVER_ID)), vocsMemoryBaseDef(), cuaBaseDef(settings), {
     id: 'vocs-merge', builtin: 'vocs-merge', transport: 'stdio', command: 'node',
-    harnesses: ['pi', 'claude', 'codex', 'acp', 'antigravity', 'freehand'],
+    harnesses: ['pi', 'claude', 'codex', 'acp', 'antigravity', 'freehand', 'vocs-harness'],
     description: 'Post a pull request for human review in the transcript. Cannot merge.'
   }];
 }

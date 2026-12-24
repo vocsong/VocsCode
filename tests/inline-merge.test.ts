@@ -55,7 +55,7 @@ it('delivers the real MCP tool only to supported harnesses, scopes it and never 
       const response = await fetch(endpoint.url, { method: 'POST', headers: new Headers(Object.entries(headers)), body: JSON.stringify(suggestion) });
       expect(response.status).toBe(403);
     }
-    for (const harness of ['pi', 'claude', 'codex', 'acp', 'antigravity', 'freehand', 'cursor', 'codex-exec'] as const) {
+    for (const harness of ['pi', 'claude', 'codex', 'acp', 'antigravity', 'freehand', 'vocs-harness', 'cursor', 'codex-exec'] as const) {
       const server = (await resolveForSession({ ...scope, harness }, deps)).find(s => s.def.id === 'vocs-merge');
       if (harness === 'cursor' || harness === 'codex-exec') { expect(server).toBeUndefined(); continue; }
       expect(server?.secretEnvKeys).toContain('VOCS_MERGE_TOKEN');

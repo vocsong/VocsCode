@@ -41,8 +41,8 @@ describe('Shared Skill command contract', () => {
   it('validates Agent Skills names and allows only the eligible harnesses', () => {
     for (const name of ['0', '3d-model', 'a'.repeat(64)]) expect(SHARED_SKILL_NAME.test(name)).toBe(true);
     for (const name of ['', 'a'.repeat(65), 'a\n', '-a', 'a-', 'a--b', 'A', 'a_b', 'a.b', 'éclair']) expect(SHARED_SKILL_NAME.test(name)).toBe(false);
-    const harnesses: HarnessId[] = ['codex', 'codex-exec', 'claude', 'pi', 'antigravity', 'cursor', 'acp', 'native'];
-    expect(harnesses.filter(sharedSkillSupported)).toEqual(['codex', 'codex-exec', 'claude', 'pi', 'antigravity']);
+    const harnesses: HarnessId[] = ['codex', 'codex-exec', 'claude', 'pi', 'antigravity', 'freehand', 'vocs-harness', 'cursor', 'acp', 'native'];
+    expect(harnesses.filter(sharedSkillSupported)).toEqual(['codex', 'codex-exec', 'claude', 'pi', 'antigravity', 'freehand', 'vocs-harness']);
   });
 });
 

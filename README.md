@@ -1,6 +1,6 @@
 # Vocs Code
 
-**One desktop app for every coding agent.** Claude, Codex, Cursor, Google Antigravity, Pi, Microsoft FreeHand, DeepSeek and other ACP agents. Pick one per session and get the same interface, the same git workflow and the same safety rails every time.
+**One desktop app for every coding agent.** Claude, Codex, Cursor, Google Antigravity, Pi, Microsoft FreeHand, Vocs Harness, DeepSeek and other ACP agents. Pick one per session and get the same interface, the same git workflow and the same safety rails every time.
 
 [![Download latest](https://img.shields.io/github/v/release/vocsong/VocsCode?sort=semver&label=download)](https://github.com/vocsong/VocsCode/releases/latest)
 
@@ -20,7 +20,7 @@ Prefer to run from source? See [Run from source](docs/INSTALL.md#run-from-source
 
 ### Every agent, one workflow
 
-- **Eight engines, one interface.** Claude Agent SDK, Codex (app-server or exec), Cursor, Google Antigravity, Pi, [Microsoft FreeHand](https://github.com/microsoft/FreeHand), and [ACP](https://agentclientprotocol.com) agents such as DeepSeek Harness and Gemini CLI.
+- **Nine engines, one interface.** Claude Agent SDK, Codex (app-server or exec), Cursor, Google Antigravity, Pi, [Microsoft FreeHand](https://github.com/microsoft/FreeHand), [Vocs Harness](https://github.com/vocsong/vocs-harness), and [ACP](https://agentclientprotocol.com) agents such as DeepSeek Harness and Gemini CLI.
 - **Use the subscriptions you already pay for.** Sign in with your Claude, ChatGPT or Google account, or run Cursor on your Cursor plan, and see your remaining subscription limits right where you work.
 - **One set of permissions.** Ask, Accept edits, Plan, Auto and Full access mean the same thing on every harness. When an engine can only approximate a mode, the app tells you.
 - **Switch on the fly.** Change model, reasoning effort and Fast mode mid-session, steer a running turn or queue the next message, and use each harness's own slash commands.
@@ -63,6 +63,12 @@ API keys and tokens live in your OS keychain, never in a repository. A Vocs acco
 Choose **FreeHand** in New Session or Settings → Harnesses. Install the managed Python environment, connect ChatGPT or an API key in FreeHand’s terminal, then pick a model for the new session. Windows needs a default WSL2 Linux distribution with Python 3.10+ and `python3-venv`; macOS and Linux need Python 3.10+ with `venv`. Your project must be accessible from that environment.
 
 **Ask** prompts before each Bash command, including reads and MCP calls. **Plan** is chat-only. **Full** permits commands without review. Approved commands aren’t sandboxed. FreeHand uses its own login and trusted skills; Vocs Code keeps its MCP connections on the host.
+
+### Using Vocs Harness
+
+Vocs Harness (`vh`) has no download yet: follow its [quick start](https://github.com/vocsong/vocs-harness#quick-start) to build it with Rust. Vocs Code finds it on your PATH, in `~/.cargo/bin` or in `~/.local/bin`; anywhere else, set the path in **Settings → Harnesses → Vocs Harness**. It uses the provider keys saved in **Settings → Providers & keys**, its own environment, or a local model server. Models you define yourself are listed when they’re in your user-level `vh` settings, not in a project’s. Claude and ChatGPT subscriptions don’t work with it.
+
+In **Plan** it shows a plan and stops. Pick another permission mode, then tell it to go ahead. **Plan** also blocks edits. In every other mode except **Full** it asks before editing protected files such as `.git` and `.npmrc`, and before a command that redirects output into one. It can’t tell what a script or program writes, commands aren’t sandboxed, and what the allow rules, hooks and agent files in your own `vh` setup permit runs without a prompt.
 
 **Existing Native loop chats** remain readable. Use **Switch harness** in the session header to continue with a different harness. Review or discard the text handoff before sending. Old permissions, login details and scheduled work don’t transfer. If Native was your default, choose a replacement explicitly.
 

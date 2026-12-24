@@ -33,5 +33,5 @@ export function parseSharedSkillCommand(text: string): { name: string; args: str
 }
 
 export function sharedSkillSupported(harness: HarnessId): boolean {
-  return harness === 'codex' || harness === 'codex-exec' || harness === 'claude' || harness === 'pi' || harness === 'antigravity' || harness === 'freehand';
+  return harness === 'codex' || harness === 'codex-exec' || harness === 'claude' || harness === 'pi' || harness === 'antigravity' || harness === 'freehand' || harness === 'vocs-harness';
 }

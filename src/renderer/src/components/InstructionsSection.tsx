@@ -70,7 +70,7 @@ export function InstructionsSection() {
           Text this app adds to a session&rsquo;s system prompt, whichever harness runs it. The shared file applies to every harness; a harness tab is added after it, so nothing here replaces the shared text. This does not touch a harness&rsquo;s own global file (<code>APPEND_SYSTEM.md</code>, <code>~/.claude/CLAUDE.md</code>, <code>~/.codex/AGENTS.md</code>) — that keeps applying on its own, so put a rule in one place or the other, not both. Saving an empty file removes it.
         </p>
         <p className="muted small">
-          Pi and Claude Agent SDK take this in their system prompt at session start; Codex, Cursor, FreeHand and other ACP agents get it on the first message instead, because their engines own the prompt.
+          Pi, Claude Agent SDK and Vocs Harness take this in their system prompt at session start; Codex, Cursor, FreeHand and other ACP agents get it on the first message instead, because their engines own the prompt.
         </p>
       </details>
 
