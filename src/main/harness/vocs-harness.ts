@@ -15,20 +15,24 @@ const NOT_FOUND = 'Vocs Harness (vh) was not found. Install it, or set its path 
 
 /**
  * The vh mode behind each tier. vh has no mode that runs commands but still asks about dangerous
- * ones, so Auto uses `acceptEdits` and the client policy answers what vh asks.
+ * ones, so Auto uses `acceptEdits` and the client policy answers what vh asks. Accept edits uses
+ * `default`: under `acceptEdits` vh would also run a shell command that writes project files unasked.
  */
 export const VOCS_HARNESS_MODES: Readonly<Record<PermissionMode, string>> = {
   plan: 'plan',
   ask: 'default',
-  'accept-edits': 'acceptEdits',
+  'accept-edits': 'default',
   auto: 'acceptEdits',
   'full-auto': 'bypassPermissions'
 };
 
+/** Also providers vh knows by these names. The app has no preset for them, but a custom one can use the id. */
+const VOCS_HARNESS_ENV_KEYS = { ...PROVIDER_ENV_KEYS, cerebras: 'CEREBRAS_API_KEY', moonshotai: 'MOONSHOT_API_KEY', zai: 'ZAI_API_KEY' };
+
 /** The process environment plus the app's stored keys. A key already in the environment wins. */
 export async function vocsHarnessEnv(getApiKey: (id: string) => Promise<string | undefined>): Promise<NodeJS.ProcessEnv> {
   const env = { ...process.env };
-  for (const [provider, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
+  for (const [provider, envKey] of Object.entries(VOCS_HARNESS_ENV_KEYS)) {
     if (env[envKey]) continue;
     const key = await getApiKey(provider);
     if (key) env[envKey] = key;
@@ -88,6 +92,24 @@ export function isVocsHarnessReadOnlyMcp(tool: string, injected: ReadonlySet<str
   const slash = tool.indexOf('/');
   const server = tool.slice(0, slash);
   return slash > 0 && injected.has(server) && isBuiltinReadOnlyTool(server, tool.slice(slash + 1));
+}
+
+/**
+ * True when a shell request is about nothing but running commands (and, in the project, editing files).
+ * vh gives a reason only for the first problem it finds, and sends no locations, so `npm test && echo x
+ * >> .npmrc` looks like `npm test`. What gives it away is the rule it proposes: one rule per problem
+ * if rules can cover them all, else the whole command line. Everything not recognised here is false.
+ */
+export function isPlainVocsHarnessCommand(command: string, reason: string, lastingOption: string | undefined): boolean {
+  const rules = /^Allow (.+) in this session$/s.exec(lastingOption ?? '')?.[1];
+  if (!rules || rules.endsWith('…')) return false;
+  // Rules by prefix. vh never puts a `*` in a rule for one exact command, so none can pose as these.
+  if (rules.split(', ').every((rule) => rule === 'Edit(./**)' || /^Bash\([^()*]+:\*\)$/.test(rule))) return true;
+  // One exact command, such as `python x.py`. vh calls it "a command" only if nothing else came first.
+  const exact = /^Bash\(([^()*,]+)\)$/.exec(rules)?.[1];
+  if (!exact || !reason.startsWith('This runs a command.')) return false;
+  // A rule for the whole line proves nothing about its parts, so then there may be only one.
+  return exact !== command.trim() || !/[;&|<>`$\r\n]/.test(exact);
 }
 
 /** The plan a `switch_mode` request presents for review. */

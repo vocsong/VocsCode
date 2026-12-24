@@ -79,6 +79,13 @@ describe('shared model catalog refresh', () => {
     expect(useStore.getState().modelCatalog.pi).toEqual({ models: [old, fresh], error: undefined, loading: false });
   });
 
+  it('drops Vocs Harness models once it no longer has the credentials for them', async () => {
+    useStore.setState({ modelCatalog: { 'vocs-harness': { models: [old], loading: false } } });
+    invoke.mockResolvedValueOnce({ models: [], error: 'No model it can use yet' });
+    await useStore.getState().refreshModelCatalog('vocs-harness');
+    expect(useStore.getState().modelCatalog['vocs-harness']).toEqual({ models: [], error: 'No model it can use yet', loading: false });
+  });
+
   it('does not let an older probe overwrite a newer refresh or resurrect an invalidated catalog', async () => {
     const pending = deferred<{ models: ModelInfo[] }>();
     invoke.mockReturnValueOnce(pending.promise);

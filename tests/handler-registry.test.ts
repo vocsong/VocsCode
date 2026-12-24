@@ -2025,6 +2025,13 @@ describe('harness:models catalog cache', () => {
     expect(discover).toHaveBeenCalledTimes(2);
   });
 
+  it('asks Vocs Harness for its models every time, since they depend on credentials it has now', async () => {
+    const { registry } = rig(tmpDir('vh-models'));
+    vi.mocked(listHarnessModels).mockReset().mockResolvedValueOnce({ models: [opus] }).mockResolvedValue({ models: [], error: 'No model it can use yet' });
+    expect(ids(await registry.invoke('harness:models', { harness: 'vocs-harness' }))).toEqual(['claude-opus-5-5']);
+    expect(ids(await registry.invoke('harness:models', { harness: 'vocs-harness' }))).toEqual([]);
+  });
+
   it('never reads provider keys to refresh catalogs on behalf of an agent', async () => {
     const { registry, deps } = rig(tmpDir('agent-provider'));
     vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });

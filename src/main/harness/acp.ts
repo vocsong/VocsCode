@@ -30,7 +30,7 @@ import { reportHarnessCommands } from './commands';
 import { requiresPathApproval } from './permissions';
 import { shutdownChild, spawnTool } from './spawn';
 import { isDangerousCommand, type HarnessAdapter, type HarnessContext } from './types';
-import { VOCS_HARNESS_AGENT, VOCS_HARNESS_MODES, isVocsHarnessReadOnlyMcp, vocsHarnessMcpTool, vocsHarnessPlan } from './vocs-harness';
+import { VOCS_HARNESS_AGENT, VOCS_HARNESS_MODES, isPlainVocsHarnessCommand, isVocsHarnessReadOnlyMcp, vocsHarnessMcpTool, vocsHarnessPlan } from './vocs-harness';
 import { decodeVocsHarnessModel } from './vocs-harness-models';
 
 export { acpHarnessCommands };
@@ -39,6 +39,9 @@ export { acpHarnessCommands };
 // stream as failed, not completed, and allow an explicit interrupt even without prose.
 export const ANTIGRAVITY_PROMPT_QUIET_MS = 180_000;
 export const ANTIGRAVITY_CANCEL_GRACE_MS = 5_000;
+
+/** From strict to loose. */
+const TIERS: readonly PermissionMode[] = ['plan', 'ask', 'accept-edits', 'auto', 'full-auto'];
 
 type ActivePrompt = {
   startedAt: number;
@@ -65,12 +68,19 @@ export class AcpAdapter implements HarnessAdapter {
   private agentReportsCost = false;
   /** Approved for the session: the tool kind, or for Vocs Harness's one `mcp` tool the MCP tool it calls. */
   private sessionAllowedKinds = new Set<string>();
+  /** Counts tier changes, so an answer from before one is recognised even when the tier is back. */
+  private permissionRevision = 0;
+  /** The tier vh was last given, and the calls allowed to it that it has not started. */
+  private vocsHarnessTier?: PermissionMode;
+  private readonly unstartedGrants = new Set<string>();
+  /** Set on resume, until vh repeats the session's own totals. */
+  private awaitingResumeUsage = false;
   /** Servers this session was given, by the name the agent knows them under. */
   private injectedMcp: ReadonlySet<string> = new Set();
   /** Vocs Harness tool calls whose plan is already shown for review. */
   private readonly reviewedPlans = new Set<string>();
   /** The `/compact` turn in progress. vh ends it normally whether or not there was enough to compact. */
-  private compaction?: { compacted: boolean; error?: string; ended: ReturnType<typeof deferred<void>> };
+  private compaction?: { compacted: boolean; error?: string; reply: string; ended: ReturnType<typeof deferred<void>> };
   /** Present only where it works: the session manager reads its absence as "not supported". */
   readonly compact?: () => Promise<boolean>;
   private preset: AcpAgentPreset | null = null;
@@ -188,6 +198,7 @@ export class AcpAdapter implements HarnessAdapter {
         try {
           const r = await withTimeout(this.conn.resumeSession({ sessionId: meta.harnessRef.acpSessionId, cwd: meta.cwd, mcpServers } as acp.ResumeSessionRequest), 120_000, 'session/resume');
           res = { sessionId: meta.harnessRef.acpSessionId, configOptions: r.configOptions ?? null, modes: r.modes };
+          this.awaitingResumeUsage = this.id === 'vocs-harness';
         } catch (e) {
           if (this.id === 'antigravity' && isAntigravityAuthRequired(e)) throw e;
           this.info(`Could not resume ACP session (${errorMessage(e)}); starting a new one.`, 'warn');
@@ -273,6 +284,10 @@ export class AcpAdapter implements HarnessAdapter {
         try {
           const turn = this.prompt;
           const reply = await this.onRequestPermission(params);
+          if (this.id === 'vocs-harness' && reply.outcome.outcome === 'selected') {
+            const { optionId } = reply.outcome;
+            if (params.options.some((o) => o.optionId === optionId && o.kind.startsWith('allow'))) this.unstartedGrants.add(params.toolCall.toolCallId);
+          }
           if (this.id === 'freehand') {
             if (this.child !== child || !turn || this.prompt !== turn || turn.recovering || turn.cancelTimer) return { outcome: { outcome: 'cancelled' } };
             if (reply.outcome.outcome === 'selected' && reply.outcome.optionId === 'allow') this.freehandMcp?.authorize(params.toolCall.toolCallId);
@@ -371,14 +386,18 @@ export class AcpAdapter implements HarnessAdapter {
       }
       return undefined;
     };
+    const cwd = this.ctx.session().cwd;
+    // Real-path check: a symlink or junction inside the project that leads out of it counts as outside.
+    // It comes before the tier is read, so no tier change can fall between the policy and its answer.
+    const outsideWorkspace = (await Promise.all((tc.locations ?? []).map((l) => requiresPathApproval(cwd, l.path)))).some(Boolean);
     const mode = this.ctx.permissionMode();
+    const revision = this.permissionRevision;
     const kind = tc.kind ?? 'other';
     const isEdit = kind === 'edit' || kind === 'delete' || kind === 'move';
     const isRead = kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
     const raw = (tc.rawInput ?? {}) as Record<string, unknown>;
     const command = typeof raw.command === 'string' ? raw.command : Array.isArray(raw.command) ? raw.command.join(' ') : undefined;
     const dangerous = !!command && isDangerousCommand(command);
-    const cwd = this.ctx.session().cwd;
 
     const selected = (optionId: string): acp.RequestPermissionResponse => ({ outcome: { outcome: 'selected', optionId } });
     const cancelled: acp.RequestPermissionResponse = { outcome: { outcome: 'cancelled' } };
@@ -405,25 +424,24 @@ export class AcpAdapter implements HarnessAdapter {
     }
     const mcpTool = vocsHarness ? vocsHarnessMcpTool(tc) : undefined;
     if (mcpTool && isVocsHarnessReadOnlyMcp(mcpTool, this.injectedMcp)) return allow();
-    // vh offers no lasting answer only for a protected file (.git, .npmrc, …) or one of the user's own
-    // `ask` rules. Those reach the user in every tier that asks at all.
-    const insists = vocsHarness && !options.some((o) => o.kind === 'allow_always');
+    // vh offers "always" twice (session and project). Vocs Code keeps one grant, and only where it would apply.
+    const lasting = options.find((option) => option.kind === 'allow_always');
+    // For a file tool, vh offers no lasting answer only for a protected file (.git, .npmrc, …) or one of
+    // the user's own `ask` rules. For a shell command the rule it offers has to show there is nothing else
+    // to it. What is left reaches the user in every tier that asks at all.
+    const insists = vocsHarness && (!lasting || (command !== undefined && !isPlainVocsHarnessCommand(command, acpContentText(tc.content), lasting.name)));
     if (isRead && !insists) return allow();
     if (mode === 'plan' && !isRead) return reject();
     if (mode === 'full-auto') return allow();
     const grant = mcpTool ? `mcp:${mcpTool}` : kind;
-    // Real-path check: a symlink or junction inside the project that leads out of it counts as outside.
-    const outsideWorkspace = (await Promise.all((tc.locations ?? []).map((l) => requiresPathApproval(cwd, l.path)))).some(Boolean);
     if (!dangerous && !outsideWorkspace && !insists) {
       if (mode === 'auto') return allow();
       if (mode === 'accept-edits' && isEdit) return allow();
       if (this.sessionAllowedKinds.has(grant)) return allow();
     }
 
-    // vh offers "always" twice (session and project). Vocs Code keeps one grant, and only where it would apply.
-    const lasting = options.find((option) => option.kind === 'allow_always');
     const offered = this.id === 'antigravity' ? options.filter((option) => option.kind === 'allow_once' || option.kind === 'reject_once')
-      : vocsHarness ? options.filter((option) => option.kind !== 'allow_always' || (option === lasting && !dangerous && !outsideWorkspace))
+      : vocsHarness ? options.filter((option) => option.kind !== 'allow_always' || (option === lasting && !dangerous && !outsideWorkspace && !insists))
         : options;
     if (!offered.length) return cancelled;
     // The agent's "always allow" becomes an app-side "Allow for session": it is kept here, cleared on
@@ -449,7 +467,7 @@ export class AcpAdapter implements HarnessAdapter {
     if (this.id === 'freehand' && (this.ctx.permissionMode() !== mode || !this.prompt)) return cancelled;
     const chosen = offered.find((o) => o.optionId === decision.optionId);
     if (!chosen) return { outcome: { outcome: 'cancelled' } };
-    if (vocsHarness && this.ctx.permissionMode() !== mode) {
+    if (vocsHarness && (this.permissionRevision !== revision || this.ctx.permissionMode() !== mode)) {
       // The tier changed while the card was open. The answer still covers this one call, unless the
       // user has since chosen Plan, and never becomes a grant under the new tier.
       if (this.ctx.permissionMode() === 'plan' && !isRead) return reject();
@@ -503,6 +521,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (block.type === 'text' && block.text) {
           const a = this.ensureAssistant();
           a.text += block.text;
+          if (this.compaction) this.compaction.reply += block.text;
           this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: block.text });
         }
         return;
@@ -525,6 +544,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (this.reviewedPlans.has(t.toolCallId) && t.status === 'failed') {
           t = { ...t, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Plan shown for review. Choose another permission mode to carry it out.' } }] };
         }
+        if (t.status && t.status !== 'pending') this.unstartedGrants.delete(t.toolCallId);
         let item = this.toolItems.get(t.toolCallId);
         if (!item) {
           this.closeAssistant();
@@ -555,7 +575,11 @@ export class AcpAdapter implements HarnessAdapter {
       }
       case 'usage_update': {
         const p = u as unknown as { used?: unknown; size?: unknown; cost?: { amount?: number; total?: number; value?: number } | null };
-        const cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
+        let cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
+        // vh leaves out a cost of zero. Its first total after a resume is the baseline, so that has to be
+        // said, or the next one is compared with what other harnesses spent in this session.
+        if (this.awaitingResumeUsage) cost ??= 0;
+        this.awaitingResumeUsage = false;
         if (typeof cost === 'number') this.agentReportsCost = true;
         const contextTokens = typeof p.used === 'number' && Number.isFinite(p.used) && p.used >= 0 ? p.used : undefined;
         const contextWindow = typeof p.size === 'number' && Number.isFinite(p.size) && p.size > 0 ? p.size : undefined;
@@ -650,6 +674,7 @@ export class AcpAdapter implements HarnessAdapter {
     }
     this.toolItems.clear();
     this.reviewedPlans.clear();
+    this.unstartedGrants.clear();
     const turn: ActivePrompt = { startedAt: Date.now() };
     this.prompt = turn;
     this.usage.beginTurn();
@@ -789,6 +814,7 @@ export class AcpAdapter implements HarnessAdapter {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     // A grant made under one tier must not outlive it, for every ACP agent.
+    this.permissionRevision++;
     this.sessionAllowedKinds.clear();
     if (this.id === 'vocs-harness') return this.setVocsHarnessMode(mode);
     if (this.id !== 'antigravity') return; // Other ACP agents use client-side policy.
@@ -816,15 +842,23 @@ export class AcpAdapter implements HarnessAdapter {
 
   private async compactVocsHarness(): Promise<boolean> {
     if (this.prompt || this.compaction) throw new Error('Wait for the current turn to end before compacting.');
-    const run: NonNullable<AcpAdapter['compaction']> = { compacted: false, ended: deferred<void>() };
+    const run: NonNullable<AcpAdapter['compaction']> = { compacted: false, reply: '', ended: deferred<void>() };
     this.compaction = run;
     try {
       await this.send({ text: '/compact' });
-      await withTimeout(run.ended.promise, 180_000, 'Vocs Harness context compaction');
+      await withTimeout(run.ended.promise, 180_000, 'Vocs Harness context compaction').catch(async (error) => {
+        // Messages sent meanwhile wait for this turn, so it can't be left open.
+        if (this.prompt) await this.recoverPrompt(this.prompt, 'failed', 'Vocs Harness did not finish compacting its context, so it was stopped.');
+        throw error;
+      });
     } finally {
       this.compaction = undefined;
     }
     if (run.error) throw new Error(run.error);
+    // vh refuses before it starts for two reasons. Only having nothing to summarize is worth waiting out;
+    // the other is one of the user's own hooks.
+    const refusal = run.compacted ? undefined : /^Not summarized: (.+)$/s.exec(run.reply.trim())?.[1];
+    if (refusal && !refusal.startsWith('there is nothing to summarize')) throw new Error(`Vocs Harness did not compact its context: ${refusal}`);
     return run.compacted;
   }
 
@@ -833,16 +867,25 @@ export class AcpAdapter implements HarnessAdapter {
     const modeId = VOCS_HARNESS_MODES[mode];
     if (!this.sessionModes?.availableModes.some((value) => value.id === modeId)) throw new Error('This Vocs Harness does not offer that permission mode. Update vh and retry.');
     await withTimeout(this.conn.setSessionMode({ sessionId: this.sessionId, modeId }), 10_000, 'Vocs Harness permission mode');
+    this.vocsHarnessTier = mode;
   }
 
   /**
    * vh runs what its own mode permits without asking, so the tier has to reach it, mid-turn too. When
    * it isn't confirmed, vh is stopped: a looser mode must not go on under a stricter tier. The change
    * still holds, because the next message starts a process that must accept it first.
+   *
+   * vh doesn't check an allowed call again when its turn comes behind another one. Under a stricter tier
+   * such a call must not start any more, and only ending the turn takes it back.
    */
   private async setVocsHarnessMode(mode: PermissionMode): Promise<void> {
     const { child } = this;
+    const stricter = this.vocsHarnessTier !== undefined && TIERS.indexOf(mode) < TIERS.indexOf(this.vocsHarnessTier);
     try {
+      if (stricter && this.prompt && this.unstartedGrants.size) {
+        this.info('The turn was stopped: a step allowed under the earlier permission mode had not started yet.', 'warn');
+        await this.interrupt();
+      }
       await this.sendVocsHarnessMode(mode);
     } catch (error) {
       if (this.child !== child) return;

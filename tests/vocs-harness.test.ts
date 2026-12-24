@@ -10,7 +10,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAdapter } from '../src/main/harness/registry';
 import type { ApprovalDraft } from '../src/main/harness/types';
-import { VOCS_HARNESS_MODES, isVocsHarnessReadOnlyMcp, listVocsHarnessModels } from '../src/main/harness/vocs-harness';
+import { isPlainVocsHarnessCommand, isVocsHarnessReadOnlyMcp, listVocsHarnessModels, vocsHarnessEnv } from '../src/main/harness/vocs-harness';
 import { decodeVocsHarnessModel, parseVocsHarnessModels } from '../src/main/harness/vocs-harness-models';
 import { emptyUsage } from '../src/main/models/static-models';
 import { RuntimeResolver } from '../src/main/runtime';
@@ -27,6 +27,13 @@ vi.mock('../src/main/harness/spawn', () => ({
   },
   shutdownChild: async () => undefined, killTree: async () => undefined, quoteWin: (arg: string) => arg, usesWindowsCommandShim: () => false
 }));
+
+/** Runs while the adapter checks a real path: the moment a tier change can slip in. */
+const pathCheck = vi.hoisted(() => ({ during: undefined as (() => void) | undefined }));
+vi.mock('../src/main/harness/permissions', async (original) => {
+  const real = await original<typeof import('../src/main/harness/permissions')>();
+  return { ...real, requiresPathApproval: async (cwd: string, file: string) => { const outside = await real.requiresPathApproval(cwd, file); pathCheck.during?.(); return outside; } };
+});
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 const select = (id: string, category: string, currentValue: string, values: string[]) =>
@@ -48,6 +55,8 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
+  pathCheck.during = undefined;
   await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -130,6 +139,11 @@ async function harness(mode: PermissionMode, opts: { decide?: (draft: ApprovalDr
 
 const edit = (file: string) => ({ name: 'write', title: `Write ${path.basename(file)}`, kind: 'edit', locations: [{ path: file }], rawInput: { path: file } });
 const bash = (command: string) => ({ name: 'bash', title: command, kind: 'execute', locations: [], rawInput: { command } });
+/** A shell request as vh words it: the first problem only, and the rules that would cover the line. */
+const shell = (command: string, rules: string, reason = 'runs a command') => ({
+  toolCall: { toolCallId: 't1', status: 'pending', ...bash(command), content: [{ type: 'content', content: { type: 'text', text: `This ${reason}.` } }] },
+  options: [ONCE, ...['session', 'project'].map((scope) => ({ optionId: scope, name: `Allow ${rules} in this ${scope}`, kind: 'allow_always' })), DECLINE]
+});
 const mcp = (tool: string) => ({ name: 'mcp', title: tool, kind: 'other', locations: [], rawInput: { tool, arguments: {} } });
 
 describe('launch', () => {
@@ -162,8 +176,12 @@ describe('launch', () => {
 });
 
 describe('permission tiers', () => {
-  it.each(Object.entries(VOCS_HARNESS_MODES) as [PermissionMode, string][])('%s runs vh in %s', async (tier, modeId) => {
+  const modes: [PermissionMode, string][] = [['plan', 'plan'], ['ask', 'default'], ['accept-edits', 'default'], ['auto', 'acceptEdits'], ['full-auto', 'bypassPermissions']];
+  it.each(modes)('%s runs vh in %s, from the start and when changed to', async (tier, modeId) => {
     expect((await harness(tier)).modes()).toEqual([modeId]);
+    const other = await harness(tier === 'plan' ? 'ask' : 'plan');
+    await other.setTier(tier);
+    expect(other.modes().at(-1)).toBe(modeId);
   });
 
   it('passes a tier change on during a turn', async () => {
@@ -205,8 +223,9 @@ describe('permission tiers', () => {
       ['project edit', ask(edit(path.join(dir, 'a.txt'))), { plan: 'decline', ask: 'asks', 'accept-edits': 'once', auto: 'once', 'full-auto': 'once' }],
       ['outside edit', ask(edit(outside)), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'asks', 'full-auto': 'once' }],
       ['protected edit', ask(edit(path.join(dir, '.npmrc')), false), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'asks', 'full-auto': 'once' }],
-      ['command', ask(bash('npm test')), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'once', 'full-auto': 'once' }],
-      ['dangerous command', ask(bash('rm -rf build')), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'asks', 'full-auto': 'once' }],
+      ['command', shell('npm test', 'Bash(npm test:*)'), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'once', 'full-auto': 'once' }],
+      ['command that also writes a protected file', shell('npm test && echo x >> .npmrc', 'Bash(npm test && echo x >> .npmrc)'), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'asks', 'full-auto': 'once' }],
+      ['dangerous command', shell('rm -rf build', 'Bash(rm -rf build)'), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'asks', 'full-auto': 'once' }],
       ['MCP tool', ask(mcp('github/create_issue')), { plan: 'decline', ask: 'asks', 'accept-edits': 'asks', auto: 'once', 'full-auto': 'once' }]
     ];
     for (const tier of ['plan', 'ask', 'accept-edits', 'auto', 'full-auto'] as const) {
@@ -221,11 +240,71 @@ describe('permission tiers', () => {
 
   it('offers one session grant, only where it would apply, and says why vh insists', async () => {
     const h = await harness('ask');
-    await h.permission(ask(bash('npm test')));
-    await h.permission(ask(bash('rm -rf build')));
+    await h.permission(shell('npm test', 'Bash(npm test:*)'));
+    await h.permission(shell('rm -rf build', 'Bash(rm -rf build)'));
     await h.permission(ask({ ...edit(path.join(dir, '.npmrc')), content: [{ type: 'content', content: { type: 'text', text: 'This changes .npmrc, a protected file.' } }] }, false));
     expect(h.approvals.map((a) => a.options.map((o) => o.kind))).toEqual([['allow', 'allow_session', 'deny'], ['allow', 'deny'], ['allow', 'deny']]);
     expect(h.approvals[2].description).toBe('This changes .npmrc, a protected file.');
+  });
+
+  // Recorded from vh 0.1.0.
+  it.each([
+    ['npm test', 'Bash(npm test:*)', 'runs a command', true],
+    ['python x.py', 'Bash(python x.py)', 'runs a command', true],
+    ['cd src && python x.py', 'Bash(python x.py)', 'runs a command', true],
+    ['npm test 2>&1 | tail -20', 'Bash(npm test:*)', 'runs a command', true],
+    ['git add -A && git commit -m "x, y"', 'Bash(git add:*), Bash(git commit:*)', 'runs a command', true],
+    ['echo x > a.txt', 'Edit(./**)', 'changes a.txt', true],
+    ['echo x >> .npmrc', 'Bash(echo x >> .npmrc)', 'changes C:/p/.npmrc, a protected file', false],
+    ['npm test && echo x >> .npmrc', 'Bash(npm test && echo x >> .npmrc)', 'runs a command', false],
+    ['npm test && echo x > ../y.txt', 'Bash(npm test:*), Edit(C:/**)', 'runs a command', false],
+    ['echo $OPENAI_API_KEY', 'Bash(echo $OPENAI_API_KEY)', 'can show $OPENAI_API_KEY, which could be a secret', false],
+    ['npm test && echo $OPENAI_API_KEY', 'Bash(npm test:*), Bash(echo $OPENAI_API_KEY)', 'runs a command', false],
+    ['for i in 1 2; do echo $i > .npmrc; done', 'Bash(for i in 1 2; do echo $i > .npmrc; done)', 'runs a command that is too complex to check', false],
+    ['npm test && npm run lint && cargo test', 'Bash(npm test:*), Bash(npm run lint:*), Bash(cargo te…', 'runs a command', false],
+    ['git log', 'Git(C:/p)', 'runs git in a repository that starts other programs', false]
+  ])('takes %s as a plain command only when nothing else is in it', (command, rules, reason, plain) => {
+    expect(isPlainVocsHarnessCommand(command, `This ${reason}.`, `Allow ${rules} in this session`)).toBe(plain);
+    expect(isPlainVocsHarnessCommand(command, `This ${reason}.`, undefined)).toBe(false);
+  });
+
+  it('does not let a session grant for commands cover one that writes a protected file', async () => {
+    const h = await harness('ask', { decide: (draft) => draft.options.find((o) => o.kind === 'allow_session')?.id ?? 'decline' });
+    expect(await h.permission(shell('npm test', 'Bash(npm test:*)'))).toBe('once');
+    expect(await h.permission(shell('npm run lint', 'Bash(npm run lint:*)'))).toBe('once');
+    expect(h.approvals).toHaveLength(1);
+    expect(await h.permission(shell('npm test && echo x >> .npmrc', 'Bash(npm test && echo x >> .npmrc)'))).toBe('decline');
+  });
+
+  it('judges by the tier in force once the path is checked', async () => {
+    const h = await harness('auto');
+    pathCheck.during = () => { h.meta.config.permissionMode = 'plan'; };
+    expect(await h.permission(ask(edit(path.join(dir, 'a.txt'))))).toBe('decline');
+  });
+
+  it('makes no session grant from a card opened before the tier changed, even when it changed back', async () => {
+    const h = await harness('ask', { decide: () => { void h.setTier('accept-edits'); void h.setTier('ask'); return 'session'; } });
+    expect(await h.permission(ask(mcp('github/create_issue')))).toBe('once');
+    await h.permission(ask(mcp('github/create_issue')));
+    expect(h.approvals).toHaveLength(2);
+  });
+
+  it('stops the turn when a stricter tier finds an allowed call that has not started', async () => {
+    const cancels = (h: Awaited<ReturnType<typeof harness>>) => h.requests.filter((r) => r.method === 'session/cancel').length;
+    const waiting = await harness('auto');
+    expect(await waiting.permission(shell('npm test', 'Bash(npm test:*)'))).toBe('once');
+    await waiting.setTier('full-auto');
+    expect(cancels(waiting)).toBe(0);
+    await waiting.setTier('plan');
+    // The cancel goes first: once vh has the new mode, it may already be starting the call.
+    expect(waiting.requests.map((r) => r.method).slice(-2)).toEqual(['session/cancel', 'session/set_mode']);
+
+    const started = await harness('auto');
+    await started.permission(shell('npm test', 'Bash(npm test:*)'));
+    started.update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'in_progress' });
+    await vi.waitFor(() => expect(started.items.has('t1')).toBe(true));
+    await started.setTier('plan');
+    expect(cancels(started)).toBe(0);
   });
 
   it('keeps a session grant to the one MCP tool, answers vh once, and drops it with the tier', async () => {
@@ -251,7 +330,7 @@ describe('permission tiers', () => {
 
   it('does not carry out an answer given after the user moved to Plan', async () => {
     const h = await harness('ask', { decide: () => { h.meta.config.permissionMode = 'plan'; return 'once'; } });
-    expect(await h.permission(ask(bash('npm test')))).toBe('decline');
+    expect(await h.permission(shell('npm test', 'Bash(npm test:*)'))).toBe('decline');
   });
 
   it('shows a plan for review and leaves vh in plan mode', async () => {
@@ -301,7 +380,21 @@ describe('transcript and usage', () => {
     expect(await compact([{ status: 'in_progress' }, { status: 'completed' }])).toBe(true);
     expect(await compact([])).toBe(false);
     expect(await compact([{ status: 'failed', error: 'too long' }])).toBe('too long');
-    expect(h.prompts().slice(1)).toEqual(['/compact', '/compact', '/compact']);
+    const say = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+    expect(await compact([say('Not summarized: there is nothing to summarize yet.')])).toBe(false);
+    expect(await compact([say('Not summarized: a hook blocked it: keep it all.')])).toMatch(/a hook blocked it: keep it all/);
+    expect(new Set(h.prompts().slice(1))).toEqual(new Set(['/compact']));
+  });
+
+  it('ends a compaction vh never answers, so later messages are not stuck behind it', async () => {
+    const h = await harness('ask');
+    await h.finish();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const result = h.adapter.compact?.().catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(await result).toMatch(/timed out/);
+    expect(h.adapter.busy).toBe(false);
+    expect(h.events.at(-1)).toMatchObject({ type: 'status', status: 'stopped' });
   });
 
   it('does not count spend twice when a session resumes', async () => {
@@ -316,7 +409,24 @@ describe('transcript and usage', () => {
   });
 });
 
+describe('spend after another harness', () => {
+  it('counts the first priced turn after resuming a session vh has no spend for', async () => {
+    const h = await harness('ask', { meta: { harnessRef: { acpSessionId: 'vh-1' }, usage: { ...emptyUsage(), costUsd: 1 } } });
+    // vh leaves a cost of zero out.
+    h.update({ sessionUpdate: 'usage_update', used: 100, size: 1000 });
+    h.update({ sessionUpdate: 'usage_update', used: 200, size: 1000, cost: { amount: 0.1, currency: 'USD' } });
+    await h.finish();
+    expect(h.events.filter((event) => event.type === 'usage').at(-1)?.totals.costUsd).toBeCloseTo(1.1, 10);
+  });
+});
+
 describe('models and detection', () => {
+  it('passes on the stored keys of every provider vh knows', async () => {
+    vi.stubEnv('ZAI_API_KEY', '');
+    vi.stubEnv('GROQ_API_KEY', 'from-environment');
+    expect(await vocsHarnessEnv(async (id) => `${id}-key`)).toMatchObject({ ZAI_API_KEY: 'zai-key', CEREBRAS_API_KEY: 'cerebras-key', MOONSHOT_API_KEY: 'moonshotai-key', GROQ_API_KEY: 'from-environment' });
+  });
+
   const row = (model: string, ready: boolean) => ({ model, name: model, context: 1000, maxOutput: 100, price: { input: 1, output: 2 }, images: false, efforts: ['low', 'max', 'odd'], defaultEffort: 'low', ready });
   const catalog = JSON.stringify([row('anthropic/claude-opus-5-6', false), row('openrouter/z-ai/glm-5', true), { ...row('ollama/tiny', true), price: null, efforts: [] }]);
 

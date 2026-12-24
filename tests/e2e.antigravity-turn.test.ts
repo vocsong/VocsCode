@@ -209,8 +209,10 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Vocs Harness
 
       await openNewSession(win);
       await newSessionHarness(win, 'Vocs Harness (ACP)').click();
-      await pickModel(win, 'deepseek/scripted-model');
+      // Before pickModel, whose search would hide it anyway.
+      await win.locator('.ns-col-model .mp-name[title="deepseek/scripted-model"]').waitFor({ state: 'visible' });
       expect(await win.locator('.ns-col-model .mp-name[title="anthropic/not-ready"]').count()).toBe(0);
+      await pickModel(win, 'deepseek/scripted-model');
       await win.getByRole('button', { name: /^Start session/ }).click();
       const composer = win.locator('.composer');
       const say = async (text: string) => {
@@ -234,7 +236,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Vocs Harness
       await card.getByRole('button', { name: 'Allow once', exact: true }).click();
       await win.locator('.msg-assistant .md').getByText('The write was answered with once.').waitFor({ state: 'visible' });
       await expect.poll(() => complete.count()).toBe(2);
-      expect((await fs.readFile(log, 'utf8')).trim().split('\n')).toEqual(['mode plan', 'model deepseek/scripted-model', 'answer decline', 'mode acceptEdits', 'answer once']);
+      expect((await fs.readFile(log, 'utf8')).trim().split('\n')).toEqual(['mode plan', 'model deepseek/scripted-model', 'answer decline', 'mode default', 'answer once']);
     } finally {
       await app?.close();
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

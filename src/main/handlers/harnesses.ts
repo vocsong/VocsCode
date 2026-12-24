@@ -293,7 +293,8 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
       fingerprint,
       () => discover(force),
       {
-        refresh: force,
+        // `vh models` is quick, and what it lists depends on credentials the fingerprint can't see.
+        refresh: force || harness === 'vocs-harness',
         onRevalidated: (fresh) => pushFresh(fresh)
       }
     );
