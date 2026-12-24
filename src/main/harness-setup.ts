@@ -29,7 +29,7 @@ export function withAppCredentials(harness: HarnessId, status: HarnessAvailabili
   if ((harness === 'codex' || harness === 'codex-exec') && status.authenticated !== true && (hasKey('openai') || process.env.CODEX_API_KEY?.trim())) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'OpenAI API credentials are configured for Codex. Key validity and model access have not been verified.' };
   if (harness === 'claude' && settings.claude.useProviderKey && hasKey('anthropic')) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'The Anthropic API-key setting is enabled. API usage is billed separately from a Claude subscription.' };
   if (harness === 'pi' && status.authenticated !== true && ['anthropic', 'openai', 'deepseek', 'openrouter', 'opencode-go', 'gemini', 'groq', 'xai', 'mistral'].some(hasKey)) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
-  if (harness === 'vocs-harness' && status.available && status.authenticated !== true && Object.keys(VOCS_HARNESS_ENV_KEYS).some(hasKey)) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
+  if (harness === 'vocs-harness' && status.available && status.authenticated !== true && Object.entries(VOCS_HARNESS_ENV_KEYS).some(([id, envKey]) => settings.providers.some((p) => p.id === id && p.hasApiKey) || !!process.env[envKey]?.trim())) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
   return { ...status };
 }
 

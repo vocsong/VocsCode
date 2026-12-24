@@ -91,12 +91,17 @@ describe('setup requirements', () => {
     expect(cli.authenticated).toBe('unknown'); // the shared probe snapshot was not mutated
   });
   it('counts a stored key for Vocs Harness only when vh can use that provider', async () => {
+    for (const key of ['ANTHROPIC', 'OPENAI', 'DEEPSEEK', 'OPENROUTER', 'GEMINI', 'GROQ', 'XAI', 'MISTRAL', 'CEREBRAS', 'MOONSHOT', 'ZAI']) vi.stubEnv(`${key}_API_KEY`, undefined);
+    vi.stubEnv('MY_OWN_KEY', 'fixture');
     vi.mocked(runtime.availability).mockResolvedValue({ available: true, authenticated: false, source: 'system' });
     const withKey = async (id: string) => {
       settings.providers = [{ id, name: id, kind: 'openai', enabled: true, models: [], hasApiKey: true }];
       return (await readHarnessSetup(runtime, settings, 'vocs-harness')).availability.authenticated;
     };
     expect([await withKey('zai'), await withKey('openrouter'), await withKey('opencode-go')]).toEqual([true, true, false]);
+    // vh reads its own variable name, not the one a custom provider names.
+    settings.providers = [{ id: 'zai', name: 'zai', kind: 'openai', enabled: true, models: [], hasApiKey: false, envKey: 'MY_OWN_KEY' }];
+    expect((await readHarnessSetup(runtime, settings, 'vocs-harness')).availability.authenticated).toBe(false);
   });
   it('checks Cursor’s unexpired SDK account locally and keeps configured keys distinct', async () => {
     vi.stubEnv('CURSOR_API_KEY', undefined);

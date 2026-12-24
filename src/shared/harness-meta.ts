@@ -196,10 +196,10 @@ export const HARNESSES: HarnessDescriptor[] = [
       mcp: 'inject', slashCommands: 'listed', modelSource: 'harness',
       permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
       permissionModeNotes: {
-        plan: 'Closest match: vh still runs commands it recognises as read-only.',
-        ask: 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules or agent files allow, without asking.',
-        'accept-edits': 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules or agent files allow, without asking.',
-        auto: 'Closest match: anything your own vh rules allow runs without asking, even a dangerous command. A command vh can’t check, such as a loop, still asks.'
+        plan: 'Closest match: vh still runs commands it recognises as read-only in the project.',
+        ask: 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules, hooks or agent files allow, without asking.',
+        'accept-edits': 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules, hooks or agent files allow, without asking.',
+        auto: 'Closest match: anything your own vh rules or hooks allow runs without asking, even a dangerous command. A command vh can’t check, such as a loop, still asks.'
       }
     }
   },

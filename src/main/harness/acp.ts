@@ -4,7 +4,7 @@ import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk';
 import { assertPermissionModeOffered, isEffortLevel } from '../../shared/harness-meta';
 import type { AcpAgentPreset, ApprovalOption, EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
-import { deferred, errorMessage, shortId, withTimeout } from '../util/async';
+import { deferred, errorMessage, shortId, sleep, withTimeout } from '../util/async';
 import { makeFileChange } from '../util/file-changes';
 import { TurnUsageTracker, type TurnUsage } from '../util/turn-usage';
 import { acpModelCatalog, decodeAcpModelValue, findEffortOption, findModelOption, flattenSelect, type ConfigOptionLike } from './acp-config';
@@ -74,7 +74,7 @@ export class AcpAdapter implements HarnessAdapter {
   private vocsHarnessTier?: PermissionMode;
   private readonly unstartedGrants = new Set<string>();
   /** Set on resume, until vh repeats the session's own totals. */
-  private awaitingResumeUsage = false;
+  private resumeUsage?: ReturnType<typeof deferred<void>>;
   /** Servers this session was given, by the name the agent knows them under. */
   private injectedMcp: ReadonlySet<string> = new Set();
   /** Vocs Harness tool calls whose plan is already shown for review. */
@@ -195,13 +195,16 @@ export class AcpAdapter implements HarnessAdapter {
         const r = await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
         res = { sessionId, configOptions: r.configOptions };
       } else if (meta.harnessRef.acpSessionId && sessionCaps.resume) {
-        this.awaitingResumeUsage = this.id === 'vocs-harness';
+        if (this.id === 'vocs-harness') this.resumeUsage = deferred<void>();
         try {
           const r = await withTimeout(this.conn.resumeSession({ sessionId: meta.harnessRef.acpSessionId, cwd: meta.cwd, mcpServers } as acp.ResumeSessionRequest), 120_000, 'session/resume');
           res = { sessionId: meta.harnessRef.acpSessionId, configOptions: r.configOptions ?? null, modes: r.modes };
         } catch (e) {
           if (this.id === 'antigravity' && isAntigravityAuthRequired(e)) throw e;
-          this.awaitingResumeUsage = false;
+          this.resumeUsage = undefined;
+          // Only a session that is gone may be replaced. One that is still open elsewhere, or in a vh that
+          // is just ending, keeps its conversation.
+          if (this.id === 'vocs-harness' && !/there is no session/i.test(errorMessage(e))) throw new Error(`Vocs Harness could not reopen this conversation. Close it if it is open elsewhere, then try again. (${errorMessage(e)})`);
           this.info(`Could not resume ACP session (${errorMessage(e)}); starting a new one.`, 'warn');
         }
       }
@@ -217,6 +220,12 @@ export class AcpAdapter implements HarnessAdapter {
       this.configOptions = (res.configOptions ?? []) as ConfigOptionLike[];
       if (this.id === 'vocs-harness') await this.sendVocsHarnessMode(this.ctx.permissionMode());
       else await this.setPermissionMode(this.ctx.permissionMode());
+      if (this.resumeUsage) {
+        // The totals follow the reply. A session without messages has none, so what it spends counts from zero.
+        await Promise.race([this.resumeUsage.promise, sleep(500)]);
+        if (this.resumeUsage) this.usage.setCumulative({ costUsd: 0 });
+        this.resumeUsage = undefined;
+      }
       this.ctx.updateRef({ acpSessionId: this.sessionId });
       this.publishModels();
 
@@ -580,8 +589,9 @@ export class AcpAdapter implements HarnessAdapter {
         let cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
         // vh leaves out a cost of zero. Its first total after a resume is the baseline, so that has to be
         // said, or the next one is compared with what other harnesses spent in this session.
-        if (this.awaitingResumeUsage) cost ??= 0;
-        this.awaitingResumeUsage = false;
+        if (this.resumeUsage) cost ??= 0;
+        this.resumeUsage?.resolve();
+        this.resumeUsage = undefined;
         if (typeof cost === 'number') this.agentReportsCost = true;
         const contextTokens = typeof p.used === 'number' && Number.isFinite(p.used) && p.used >= 0 ? p.used : undefined;
         const contextWindow = typeof p.size === 'number' && Number.isFinite(p.size) && p.size > 0 ? p.size : undefined;
@@ -677,9 +687,6 @@ export class AcpAdapter implements HarnessAdapter {
     this.toolItems.clear();
     this.reviewedPlans.clear();
     this.unstartedGrants.clear();
-    // vh repeats no totals for a session without messages, so what it spends counts from zero.
-    if (this.awaitingResumeUsage) this.usage.setCumulative({ costUsd: 0 });
-    this.awaitingResumeUsage = false;
     const turn: ActivePrompt = { startedAt: Date.now() };
     this.prompt = turn;
     this.usage.beginTurn();
@@ -888,6 +895,8 @@ export class AcpAdapter implements HarnessAdapter {
     const stricter = this.vocsHarnessTier !== undefined && TIERS.indexOf(mode) < TIERS.indexOf(this.vocsHarnessTier);
     try {
       if (stricter && this.prompt && this.unstartedGrants.size) {
+        // The cancel takes effect at once, before vh has closed down.
+        if (this.sessionId) void this.conn?.cancel({ sessionId: this.sessionId }).catch(() => undefined);
         return await this.recoverPrompt(this.prompt, 'interrupted', 'Vocs Harness was stopped, because a step allowed under the earlier permission mode had not started yet. Check the workspace, then send a message to go on.');
       }
       await this.sendVocsHarnessMode(mode);

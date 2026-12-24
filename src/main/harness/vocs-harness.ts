@@ -111,10 +111,11 @@ export function isPlainVocsHarnessCommand(command: string, reason: string, lasti
   // One exact command, such as `python x.py`. vh calls it "a command" only if nothing else came first.
   const exact = /^Bash\(([^()*,]+)\)$/.exec(rules)?.[1];
   if (!exact || !reason.startsWith('This runs a command.')) return false;
-  if (exact !== command.trim()) return true;
+  // A variable can change which program runs (`PATH=. ls`).
+  if (/(?:^|\s)\w+\+?=/.test(exact)) return false;
   // A rule for the whole line is also what vh falls back to, so it proves nothing by itself. Then it has
-  // to be a single command, without a variable that could change which program runs (`PATH=. ls`).
-  return !/[;&|<>`$\r\n]|(?:^|\s)\w+\+?=/.test(exact);
+  // to be a single command.
+  return exact !== command.trim() || !/[;&|<>`$\r\n]/.test(exact);
 }
 
 /** The plan a `switch_mode` request presents for review. */

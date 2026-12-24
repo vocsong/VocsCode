@@ -60,7 +60,7 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-async function harness(mode: PermissionMode, opts: { decide?: (draft: ApprovalDraft) => string; meta?: Partial<SessionMeta>; agentName?: string; refuseMode?: string; resumeUsage?: Json; servers?: string[]; start?: boolean } = {}) {
+async function harness(mode: PermissionMode, opts: { decide?: (draft: ApprovalDraft) => string; meta?: Partial<SessionMeta>; agentName?: string; refuseMode?: string; resumeUsage?: Json; resumeError?: string; servers?: string[]; start?: boolean } = {}) {
   const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, pid: 1, kill: vi.fn() });
   spawned.children.push(child);
   const requests: { method: string; params: Json }[] = [];
@@ -74,8 +74,10 @@ async function harness(mode: PermissionMode, opts: { decide?: (draft: ApprovalDr
     if (method === 'initialize') return { protocolVersion: 1, agentInfo: { name: opts.agentName ?? 'vocs-harness', version: '0.1.0' }, agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {} } } };
     if (method === 'session/new') return { sessionId: 'vh-1', modes, configOptions };
     if (method === 'session/resume') {
-      // vh repeats the totals before it answers, unless the session has no messages.
-      if (opts.resumeUsage) write({ method: 'session/update', params: { sessionId: 'vh-1', update: { sessionUpdate: 'usage_update', used: 100, size: 1000, ...opts.resumeUsage } } });
+      if (opts.resumeError) throw new Error(opts.resumeError);
+      // vh repeats the totals after its answer, unless the session has no messages. Late on purpose:
+      // nothing may be sent before they are in.
+      if (opts.resumeUsage) setTimeout(() => write({ method: 'session/update', params: { sessionId: 'vh-1', update: { sessionUpdate: 'usage_update', used: 100, size: 1000, ...opts.resumeUsage } } }), 50);
       return { modes, configOptions };
     }
     if (method === 'session/set_mode' && params.modeId === opts.refuseMode) throw new Error('no such mode');
@@ -257,6 +259,7 @@ describe('permission tiers', () => {
     ['python x.py', 'Bash(python x.py)', 'runs a command', true],
     ['PATH=. ls', 'Bash(PATH=. ls)', 'runs a command', false],
     ['env PATH=. ls', 'Bash(env PATH=. ls)', 'runs a command', false],
+    ['env PATH="." ls', 'Bash(env PATH=. ls)', 'runs a command', false],
     ['cd src && python x.py', 'Bash(python x.py)', 'runs a command', true],
     ['npm test 2>&1 | tail -20', 'Bash(npm test:*)', 'runs a command', true],
     ['git add -A && git commit -m "x, y"', 'Bash(git add:*), Bash(git commit:*)', 'runs a command', true],
@@ -299,13 +302,17 @@ describe('permission tiers', () => {
     const waiting = await harness('auto');
     expect(await waiting.permission(shell('npm test', 'Bash(npm test:*)'))).toBe('once');
     await waiting.setTier('full-auto');
-    expect(waiting.adapter.busy).toBe(true);
+    expect(waiting.requests.at(-1)?.method).toBe('session/set_mode');
+    await waiting.adapter.send({ text: 'and then this' });
     await waiting.setTier('plan');
     // A stopped session also settles its open cards. The mode is never sent: vh would start the call first.
     expect(waiting.adapter.busy).toBe(false);
     expect(waiting.events.at(-1)).toMatchObject({ type: 'status', status: 'stopped', detail: expect.stringMatching(/had not started/) });
     expect([...waiting.items.values()].filter((i) => i.kind === 'turn')).toMatchObject([{ status: 'interrupted' }]);
     expect(waiting.modes()).toEqual(['acceptEdits', 'bypassPermissions']);
+    expect(waiting.requests.at(-1)?.method).toBe('session/cancel');
+    expect(waiting.meta.queued).toBe(0);
+    expect([...waiting.items.values()].some((i) => i.kind === 'info' && /Queued messages were not sent/.test(i.text))).toBe(true);
 
     const started = await harness('auto');
     await started.permission(shell('npm test', 'Bash(npm test:*)'));
@@ -313,6 +320,7 @@ describe('permission tiers', () => {
     await vi.waitFor(() => expect(started.items.has('t1')).toBe(true));
     await started.setTier('plan');
     expect(started.adapter.busy).toBe(true);
+    expect(started.requests.some((r) => r.method === 'session/cancel')).toBe(false);
     expect(started.modes().at(-1)).toBe('plan');
   });
 
@@ -414,6 +422,21 @@ describe('transcript and usage', () => {
     const totals = h.events.filter((event) => event.type === 'usage').at(-1)?.totals;
     expect(totals?.costUsd).toBeCloseTo(0.7, 10);
     expect(totals).toMatchObject({ inputTokens: 10, outputTokens: 5, contextTokens: 100, contextWindow: 1000 });
+  });
+});
+
+describe('reopening a conversation', () => {
+  const resume = (resumeError: string) => harness('ask', { meta: { harnessRef: { acpSessionId: 'vh-0' } }, resumeError, start: false });
+
+  it('starts over only when vh no longer has it, never when it is open somewhere else', async () => {
+    const locked = await resume('this session is open in another process; use --fork to continue a copy');
+    await expect(locked.adapter.start()).rejects.toThrow(/could not reopen this conversation.*another process/);
+    expect(locked.requests.some((r) => r.method === 'session/new')).toBe(false);
+    expect(locked.meta.harnessRef.acpSessionId).toBe('vh-0');
+
+    const gone = await resume('there is no session "vh-0"');
+    await gone.adapter.start();
+    expect(gone.meta.harnessRef.acpSessionId).toBe('vh-1');
   });
 });
 
