@@ -23,6 +23,9 @@ export interface ToolImage {
   at: number;
 }
 
+/** Stands in for a picture the reader steps to before its thumbnail has loaded. */
+const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
 const PATH_KEYS = ['file_path', 'path', 'filePath', 'absolute_path', 'target_file'] as const;
 
 function openedImages(item: ToolItem): string[] {
@@ -130,11 +133,9 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
   const cwd = ctx?.cwd ?? storeCwd;
   const canRead = useCanInvoke('fs:readImage');
   const [refresh, setRefresh] = useState(0);
-  const copies = useRef(new Map<string, LoadedCopy>());
-  const noteCopy = useCallback((path: string, copy: LoadedCopy | null) => {
-    if (copy) copies.current.set(path, copy);
-    else copies.current.delete(path);
-  }, []);
+  /** Null once a picture proved unreadable; absent while it is still loading. */
+  const copies = useRef(new Map<string, LoadedCopy | null>());
+  const noteCopy = useCallback((path: string, copy: LoadedCopy | null) => { copies.current.set(path, copy); }, []);
   const all = cwd && canRead ? toolImages(tools, cwd) : [];
   if (!all.length) return null;
   const shown = all.slice(-MAX_TOOL_IMAGES);
@@ -143,13 +144,13 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
   const open = (clicked: LocalImageTarget) => {
     const images = shown.flatMap(({ target }) => {
       const copy = copies.current.get(target.path);
-      if (!copy) return [];
+      if (copy === null) return [];
       const original = async () => {
         const read = await readLocalImage(sessionId, target);
-        if (read.src !== null && read.modifiedAt !== copy.modifiedAt) setRefresh((n) => n + 1);
+        if (copy && read.src !== null && read.modifiedAt !== copy.modifiedAt) setRefresh((n) => n + 1);
         return read.src;
       };
-      return [{ target, src: copy.src, name: baseName(target.path), original }];
+      return [{ target, src: copy?.src ?? BLANK, name: baseName(target.path), original }];
     });
     const index = images.findIndex((candidate) => candidate.target === clicked);
     if (index >= 0) onImageExpand(images.map(({ src, name, original }) => ({ src, name, original })), index);
@@ -158,7 +159,7 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
     <div className="tool-images" role="group" aria-label="Images from these steps">
       {shown.map((image) => (
         // Opening a file again starts over, so one that was missing the first time can appear.
-        <Thumb key={`${sessionId}:${image.target.path}:${image.at}`} image={image} sessionId={sessionId} refresh={refresh} onLoad={noteCopy} onOpen={() => open(image.target)} />
+        <Thumb key={`${image.target.path}:${image.at}`} image={image} sessionId={sessionId} refresh={refresh} onLoad={noteCopy} onOpen={() => open(image.target)} />
       ))}
       {hidden > 0 && <span className="tool-images-more">+{hidden} earlier</span>}
     </div>

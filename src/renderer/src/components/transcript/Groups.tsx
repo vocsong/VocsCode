@@ -151,7 +151,8 @@ export function WorkGroup({ chunk, sessionId, canEdit = false, showThinking, onI
         <Icon name={expanded ? 'chevron' : 'chevronRight'} size={12} className="work-chevron" />
       </button>
       {plan && <PlanCard item={plan} />}
-      <ToolImages tools={tools} sessionId={sessionId} onImageExpand={onImageExpand} />
+      {/* A fork keeps its source's step ids, so this row can outlive a session switch in the same pane. */}
+      <ToolImages key={sessionId} tools={tools} sessionId={sessionId} onImageExpand={onImageExpand} />
       {expanded && (
         <div className="work-body">
           {groupCommands(entries).map((c) =>

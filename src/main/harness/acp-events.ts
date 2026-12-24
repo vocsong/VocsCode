@@ -103,8 +103,8 @@ export function applyAcpToolUpdate(
   // A list that does arrive replaces the last one, even when it is empty.
   if (t.locations) {
     const images = t.locations.map((l) => l.path).filter((p) => imageMimeType(p));
-    if (images.length) item.imagePaths = images;
-    else delete item.imagePaths;
+    // An emptied list stays as such: dropping the field would fall back to the original input.
+    if (images.length || item.imagePaths) item.imagePaths = images;
   }
   if (item.imagePaths && item.hint && item.hint !== 'read' && item.hint !== 'other') delete item.imagePaths;
 }

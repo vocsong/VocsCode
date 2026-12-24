@@ -41,9 +41,11 @@ describe('pictures an agent opened', () => {
   it('opens the original files in the viewer, in strip order', async () => {
     invoke.mockImplementation(async (_channel: string, { path }: { path: string }) => picture(path === 'b.png' ? 'bmV3' : 'aGVsbG8='));
     mount([read('r1', 'a.png'), read('r2', 'b.png')]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Preview b.png' }));
+    const thumb = await screen.findByRole('button', { name: 'Preview b.png' });
+    invoke.mockImplementation(async (_channel: string, { path }: { path: string }) => picture(path === 'b.png' ? 'ZnVsbA==' : 'aGVsbG8='));
+    fireEvent.click(thumb);
     const dialog = await screen.findByRole('dialog', { name: 'Image preview' });
-    await waitFor(() => expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,bmV3'));
+    await waitFor(() => expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,ZnVsbA=='));
     expect(within(dialog).getByText('b.png (2/2)')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(within(dialog).getByText('a.png (1/2)')).toBeTruthy();
@@ -132,6 +134,38 @@ describe('pictures an agent opened', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     await act(async () => { finish(picture('bmV3')); });
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('closes the viewer with its session, so a late original never covers the next one', async () => {
+    const view = mount([read('r1', 'slow.png')]);
+    const thumb = await screen.findByRole('button', { name: 'Preview slow.png' });
+    let finish!: (value: WorkspaceImage) => void;
+    invoke.mockImplementation(() => new Promise<WorkspaceImage>((done) => { finish = done; }));
+    fireEvent.click(thumb);
+    const other = { ...session, id: 'other' };
+    act(() => useStore.setState({ sessions: [session, other], transcripts: { game: [read('r1', 'slow.png')], other: [] }, loaded: { game: true, other: true } }));
+    view.rerender(<Transcript session={other} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => { finish(picture('bmV3')); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    view.rerender(<Transcript session={session} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('never opens a fork\'s viewer on a copy cached from its source session', async () => {
+    const steps = [read('r1', 'a.png'), read('r2', 'b.png')];
+    const view = mount(steps);
+    await waitFor(() => expect(strip()?.querySelectorAll('img')).toHaveLength(2));
+    invoke.mockImplementation((_channel: string, { path }: { path: string }) => path === 'a.png' ? new Promise(() => undefined) : Promise.resolve(picture('bmV3')));
+    const fork = { ...session, id: 'fork' };
+    act(() => useStore.setState({ sessions: [fork], transcripts: { fork: steps.map((step) => ({ ...step })) }, loaded: { fork: true } }));
+    view.rerender(<Transcript session={fork} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview b.png' }));
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    const dialog = screen.getByRole('dialog', { name: 'Image preview' });
+    // Still loading, so it can be stepped to, but it shows nothing of the other session.
+    expect(within(dialog).getByText('a.png (1/2)')).toBeTruthy();
+    expect(within(dialog).getByRole('img').getAttribute('src')).toMatch(/^data:image\/gif/);
   });
 
   it('shows the other session\'s own picture when a fork reuses the same step id', async () => {

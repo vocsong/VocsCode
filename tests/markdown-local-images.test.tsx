@@ -183,6 +183,7 @@ describe('assistant workspace markdown images', () => {
     // An escaped underscore is still Markdown, not a folder separator.
     ['shots/a\\_b.png', 'shots/a_b.png', session()],
     ['G:/project/.vocs-code/worktrees/fast%20mode/a\\_b.png', 'a_b.png', session()],
+    ['G:/project/.vocs-code/worktrees/fast%20mode/shots\\\\a\\_1.png', 'shots/a_1.png', session()],
     ['G:/project/other\\_shots\\shot.png', null, session()]
   ])('shows the picture for the link form agents write: %s', async (href, path, scope) => {
     const { container } = mount(`![Titles](${href})`, scope);

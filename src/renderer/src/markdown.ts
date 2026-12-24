@@ -125,7 +125,7 @@ function rawImagePath(src: string): Tokens.Image | undefined {
   const href = match?.[2]?.trim();
   // Otherwise it is ordinary Markdown, where `a\_b.png` is an escaped underscore. A backslash before
   // a letter is never an escape, so with a drive in front it marks the whole target as a path.
-  if (!match || !href || !(/^[A-Za-z]:(?:\\|\/.*\\[A-Za-z0-9])/.test(href) || href.includes(' ')) || !imageMimeType(href)) return undefined;
+  if (!match || !href || !(/^[A-Za-z]:(?:\\|\/.*(?<!\\)\\[A-Za-z0-9])/.test(href) || href.includes(' ')) || !imageMimeType(href)) return undefined;
   return { type: 'image', raw: match[0], href, title: null, text: match[1] ?? '', tokens: [] };
 }
 
