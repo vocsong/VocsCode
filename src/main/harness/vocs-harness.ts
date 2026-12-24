@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isBuiltinReadOnlyTool } from '../../shared/builtin-tools';
 import type { ModelInfo, PermissionMode } from '../../shared/types';
 import { runCapture, type RuntimeResolver } from '../runtime';
+import { writeText } from '../util/fs';
 import { PROVIDER_ENV_KEYS } from './provider-env';
 import { sessionAppendPrompt } from './system-prompt';
 import type { HarnessContext } from './types';
@@ -52,7 +53,7 @@ export async function vocsHarnessLaunch(ctx: HarnessContext): Promise<{ command:
     // A file, not an argument: Windows limits the command line, and process lists show it.
     const file = path.join(ctx.sessionDir, 'append-system-prompt.txt');
     await fs.mkdir(ctx.sessionDir, { recursive: true });
-    await fs.writeFile(file, append, 'utf8');
+    await writeText(file, append);
     args.push('--append-system-prompt', `@${file}`);
   }
   return { command: binary.path, args, env: await vocsHarnessEnv(ctx.getApiKey) };
