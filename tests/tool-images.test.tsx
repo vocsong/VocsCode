@@ -86,6 +86,44 @@ describe('pictures an agent opened', () => {
     expect(invoke.mock.calls.filter(([channel]) => String(channel).startsWith('fs:readImage'))).toEqual([]);
   });
 
+  it('treats every spelling of one file as one picture', () => {
+    const images = toolImages([read('r1', 'shots/a.png'), read('r2', `${WIN_CWD}\\Shots\\A.png`), read('r3', 'b.png')], CWD);
+    expect(images.map((image) => image.target.path)).toEqual(['Shots/A.png', 'b.png']);
+    expect(toolImages([read('r1', 'a.png'), read('r2', 'A.png')], '/work')).toHaveLength(2);
+  });
+
+  it('shows a picture that was missing once the agent opens it successfully', async () => {
+    invoke.mockResolvedValue(null);
+    mount([read('r1', 'late.png')]);
+    await waitFor(() => expect(strip()?.querySelector('.tool-image')).toBeNull());
+    invoke.mockResolvedValue(picture());
+    act(() => useStore.setState({ transcripts: { game: [read('r1', 'late.png'), read('r2', 'late.png', { ts: 9000 })] } }));
+    expect(await screen.findByRole('button', { name: 'Preview late.png' })).toBeTruthy();
+  });
+
+  it('refreshes the thumbnail when a click finds the file has changed', async () => {
+    mount([read('r1', 'live.png')]);
+    const thumb = await screen.findByRole('button', { name: 'Preview live.png' });
+    invoke.mockResolvedValue(picture('bmV3', 60_000));
+    fireEvent.click(thumb);
+    await screen.findByRole('dialog', { name: 'Image preview' });
+    expect(await screen.findByText('live.png · newer version')).toBeTruthy();
+    expect(strip()!.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,bmV3');
+  });
+
+  it('does not open a picture over another session when the read finishes late', async () => {
+    const view = mount([read('r1', 'slow.png')]);
+    const thumb = await screen.findByRole('button', { name: 'Preview slow.png' });
+    let finish!: (value: WorkspaceImage) => void;
+    invoke.mockImplementation(() => new Promise<WorkspaceImage>((done) => { finish = done; }));
+    fireEvent.click(thumb);
+    const other = { ...session, id: 'other' };
+    act(() => useStore.setState({ sessions: [other], transcripts: { other: [] }, loaded: { other: true } }));
+    view.rerender(<Transcript session={other} />);
+    await act(async () => { finish(picture()); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('drops the thumbnail of a file that can no longer be read', async () => {
     invoke.mockResolvedValue(null);
     mount([read('r1', 'gone.png')]);
@@ -102,6 +140,6 @@ describe('which pictures a step names', () => {
     ['a generated image', { hint: 'other', input: undefined, imagePaths: ['a.png'] }],
     ['a written SVG', { hint: 'edit', input: {}, changes: [{ path: 'a.svg', kind: 'add' }] }]
   ])('finds the picture reported by %s', (_name, extra) => {
-    expect(toolImages([read('r', 'ignored', extra)]).map((image) => image.path)).toEqual([extra.changes?.[0]?.path ?? 'a.png']);
+    expect(toolImages([read('r', 'ignored', extra)], CWD).map((image) => image.target.path)).toEqual([extra.changes?.[0]?.path ?? 'a.png']);
   });
 });

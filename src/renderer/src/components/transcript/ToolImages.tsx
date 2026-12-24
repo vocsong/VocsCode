@@ -2,10 +2,10 @@
  * Thumbnails of the pictures an agent opened or wrote during a stretch of work. They stay on screen
  * while the steps are collapsed, so the reader sees what the agent saw without asking for it.
  */
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { imageMimeType } from '../../../../shared/image-files';
 import { useCanInvoke } from '../../capabilities';
-import { readLocalImage, resolveLocalImage, type LocalImageTarget } from '../../local-images';
+import { fitsRetained, readLocalImage, reduceImage, resolveLocalImage, type LocalImageTarget } from '../../local-images';
 import { useStore } from '../../store';
 import type { ToolItem } from './grouping';
 import { TranscriptSessionContext, type OnImageExpand } from './shared';
@@ -18,7 +18,7 @@ const THUMB_PIXELS = 320;
 const CHANGED_AFTER_MS = 2000;
 
 export interface ToolImage {
-  path: string;
+  target: LocalImageTarget;
   /** When the agent last opened or wrote it in this stretch of work. */
   at: number;
 }
@@ -34,59 +34,58 @@ function openedImages(item: ToolItem): string[] {
   return path && imageMimeType(path) ? [path] : [];
 }
 
-/** Distinct pictures in the order they were last touched, oldest first. */
-export function toolImages(tools: readonly ToolItem[]): ToolImage[] {
+/** Distinct readable pictures in the order they were last touched, oldest first. */
+export function toolImages(tools: readonly ToolItem[], cwd: string): ToolImage[] {
   const found = new Map<string, ToolImage>();
+  const windows = /^[A-Za-z]:/.test(cwd);
   for (const item of tools) {
     if (item.status !== 'done') continue;
-    const written = item.changes?.filter((change) => change.kind !== 'delete' && imageMimeType(change.path)).map((change) => change.path) ?? [];
+    const written = item.changes?.filter((change) => change.kind !== 'delete').map((change) => change.path) ?? [];
     for (const path of [...openedImages(item), ...written]) {
-      const key = path.replace(/\\/g, '/');
+      const target = resolveLocalImage(cwd, path);
+      if (!target) continue;
+      // One file has many spellings: relative, absolute, either slash, and any case on Windows.
+      const name = target.path.replace(/\\/g, '/');
+      const key = windows ? name.toLowerCase() : name;
       found.delete(key);
-      found.set(key, { path, at: item.ts + (item.durationMs ?? 0) });
+      found.set(key, { target, at: item.ts + (item.durationMs ?? 0) });
     }
   }
   return [...found.values()];
-}
-
-/** Keeps a thumbnail-sized copy instead of megabytes of source per picture for the whole session. */
-async function shrink(src: string): Promise<string> {
-  try {
-    const image = new Image();
-    image.src = src;
-    await image.decode();
-    const scale = Math.min(1, THUMB_PIXELS / Math.max(image.naturalWidth, image.naturalHeight));
-    if (!(scale < 1)) return src;
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const context = canvas.getContext('2d');
-    if (!context) return src;
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/webp', 0.85);
-  } catch {
-    return src;
-  }
 }
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
 
 type ThumbState = { src: string; changed: boolean } | 'loading' | 'unavailable';
 
-function Thumb({ image, target, sessionId, onOpen }: { image: ToolImage; target: LocalImageTarget; sessionId: string; onOpen: () => void }) {
+interface ThumbProps {
+  image: ToolImage;
+  sessionId: string;
+  /** Raised when the file turned out to differ from the copy on screen. */
+  refresh: number;
+  onLoad: (path: string, modifiedAt: number | undefined) => void;
+  onOpen: () => void;
+}
+
+function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
   const box = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<ThumbState>('loading');
-  const { path, inside } = target;
+  const { path, inside } = image.target;
   useEffect(() => {
     const el = box.current;
     if (!el) return;
     let live = true;
     const load = async () => {
       const read = await readLocalImage(sessionId, { path, inside });
-      const src = read.src === null ? null : await shrink(read.src);
       if (!live) return;
-      setState(src === null || read.src === null ? 'unavailable' : { src, changed: (read.modifiedAt ?? 0) > image.at + CHANGED_AFTER_MS });
+      if (read.src === null) {
+        setState('unavailable');
+        return;
+      }
+      const src = await reduceImage(read.src, THUMB_PIXELS) ?? (fitsRetained(read.src) ? read.src : null);
+      if (!live) return;
+      onLoad(path, read.modifiedAt);
+      setState(src === null ? 'unavailable' : { src, changed: (read.modifiedAt ?? 0) > image.at + CHANGED_AFTER_MS });
     };
     // Opening a long session must not read every picture in it: wait until the strip is near.
     if (typeof IntersectionObserver === 'undefined') {
@@ -103,7 +102,7 @@ function Thumb({ image, target, sessionId, onOpen }: { image: ToolImage; target:
       live = false;
       observer.disconnect();
     };
-  }, [sessionId, path, inside, image.at]);
+  }, [sessionId, path, inside, image.at, refresh, onLoad]);
   // The step that named it is still listed; a deleted or oversized file needs no empty frame.
   if (state === 'unavailable') return null;
   const name = baseName(path);
@@ -124,17 +123,24 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
   const storeCwd = useStore((s) => ctx ? undefined : s.sessions.find((candidate) => candidate.id === sessionId)?.cwd);
   const cwd = ctx?.cwd ?? storeCwd;
   const canRead = useCanInvoke('fs:readImage');
-  if (!cwd || !canRead) return null;
-  const all = toolImages(tools).flatMap((image) => {
-    const target = resolveLocalImage(cwd, image.path);
-    return target ? [{ image, target }] : [];
-  });
+  const [refresh, setRefresh] = useState(0);
+  const mounted = useRef(false);
+  const versions = useRef(new Map<string, number | undefined>());
+  const noteVersion = useCallback((path: string, modifiedAt: number | undefined) => { versions.current.set(path, modifiedAt); }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const all = cwd && canRead ? toolImages(tools, cwd) : [];
   if (!all.length) return null;
   const shown = all.slice(-MAX_TOOL_IMAGES);
   const hidden = all.length - shown.length;
   // The strip holds small copies, so the viewer reads the originals when it is asked for.
   const open = async (clicked: LocalImageTarget) => {
     const full = await Promise.all(shown.map(async ({ target }) => ({ target, read: await readLocalImage(sessionId, target) })));
+    // The reader may have moved to another session meanwhile; its transcript shares the viewer.
+    if (!mounted.current) return;
+    if (full.some(({ target, read }) => read.src !== null && versions.current.has(target.path) && versions.current.get(target.path) !== read.modifiedAt)) setRefresh((n) => n + 1);
     const images = full.flatMap(({ target, read }) => read.src === null ? [] : [{ target, src: read.src, name: baseName(target.path) }]);
     const index = images.findIndex((candidate) => candidate.target === clicked);
     if (index < 0) {
@@ -145,8 +151,9 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
   };
   return (
     <div className="tool-images" role="group" aria-label="Images from these steps">
-      {shown.map(({ image, target }) => (
-        <Thumb key={target.path} image={image} target={target} sessionId={sessionId} onOpen={() => void open(target)} />
+      {shown.map((image) => (
+        // Opening a file again starts over, so one that was missing the first time can appear.
+        <Thumb key={`${image.target.path}:${image.at}`} image={image} sessionId={sessionId} refresh={refresh} onLoad={noteVersion} onOpen={() => void open(image.target)} />
       ))}
       {hidden > 0 && <span className="tool-images-more">+{hidden} earlier</span>}
     </div>

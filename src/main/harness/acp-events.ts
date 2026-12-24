@@ -99,10 +99,10 @@ export function applyAcpToolUpdate(
     item.changes = t.locations.map((l) => ({ path: l.path, kind: 'update' as const }));
   }
   // ACP leaves `rawInput` to each agent, so a viewed picture is named reliably only by its location.
-  if (t.locations?.length && item.hint === 'read') {
-    const images = t.locations.map((l) => l.path).filter((p) => imageMimeType(p));
-    if (images.length) item.imagePaths = images;
-  }
+  // Updates carry only what changed, so the locations can arrive before the kind that explains them.
+  const images = t.locations?.map((l) => l.path).filter((p) => imageMimeType(p));
+  if (images?.length) item.imagePaths = images;
+  if (item.imagePaths && item.hint && item.hint !== 'read' && item.hint !== 'other') delete item.imagePaths;
 }
 
 export function buildAcpPromptBlocks(

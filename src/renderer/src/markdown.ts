@@ -118,20 +118,33 @@ const ALERT_PREFIX = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[
  * An image whose target CommonMark would mangle: a path with spaces is not a link target at all,
  * and a Windows path loses the backslash in `\.vocs-code`. Agents write both, so take the path as is.
  */
-const RAW_IMAGE_PATH = /^!\[([^\]\n]*)\]\(([^()<>"'\n]*[ \\][^()<>"'\n]*\.[A-Za-z]{3,4})\)/;
+const RAW_IMAGE_PATH = /^!\[([^\]\n]*)\]\(((?:[^()<>"\n]|\([^()<>"\n]*\))*?\.[A-Za-z]{3,4})\)/;
 
 function rawImagePath(src: string): Tokens.Image | undefined {
   const match = RAW_IMAGE_PATH.exec(src);
   const href = match?.[2]?.trim();
-  if (!match || !href || !imageMimeType(href)) return undefined;
+  // Without a drive or a space it is ordinary Markdown, where `a\_b.png` is an escaped underscore.
+  if (!match || !href || !(/^[A-Za-z]:\\/.test(href) || href.includes(' ')) || !imageMimeType(href)) return undefined;
   return { type: 'image', raw: match[0], href, title: null, text: match[1] ?? '', tokens: [] };
 }
 
-/** Pictures written together (`![A](a.png)` on adjacent lines) are a comparison, shown as a grid. */
-function galleryImages(token: Tokens.Paragraph): Tokens.Generic[] | null {
-  const images = token.tokens.filter((child) => child.type === 'image');
-  const only = token.tokens.every((child) => child.type === 'image' || child.type === 'br' || (child.type === 'text' && !child.raw.trim()));
-  return only && images.length > 1 ? images : null;
+/**
+ * Pictures written together (`![A](a.png)` on adjacent lines) are a comparison, shown as a grid.
+ * A line of prose directly above them stays a paragraph over the grid.
+ */
+function splitGallery(token: Tokens.Paragraph): { lead: Tokens.Generic[]; images: Tokens.Generic[] } | null {
+  const tokens: Tokens.Generic[] = token.tokens;
+  const gap = (child: Tokens.Generic) => child.type === 'br' || (child.type === 'text' && !child.raw.trim());
+  let start = tokens.length;
+  while (start > 0) {
+    const child = tokens[start - 1];
+    if (!child || !(child.type === 'image' || gap(child))) break;
+    start--;
+  }
+  const images = tokens.slice(start).filter((child) => child.type === 'image');
+  const lead = tokens.slice(0, start);
+  const startsLine = !lead.length || /\n\s*$/.test(lead.at(-1)?.raw ?? '') || tokens[start]?.type === 'br' || /^\s*\n/.test(tokens[start]?.raw ?? '');
+  return images.length > 1 && startsLine ? { lead, images } : null;
 }
 
 function buildRenderer(fileLinks: boolean): RendererObject {
@@ -165,8 +178,11 @@ function buildRenderer(fileLinks: boolean): RendererObject {
       return Renderer.prototype.blockquote.call(this, token);
     },
     paragraph(token) {
-      const images = fileLinks ? galleryImages(token) : null;
-      if (images) return `<div class="md-gallery">${this.parser.parseInline(images)}</div>\n`;
+      const gallery = fileLinks ? splitGallery(token) : null;
+      if (gallery) {
+        const lead = gallery.lead.length ? `<p>${this.parser.parseInline(gallery.lead)}</p>\n` : '';
+        return `${lead}<div class="md-gallery">${this.parser.parseInline(gallery.images)}</div>\n`;
+      }
       return Renderer.prototype.paragraph.call(this, token);
     },
     table(token) {

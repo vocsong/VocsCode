@@ -178,7 +178,10 @@ describe('assistant workspace markdown images', () => {
     // CommonMark does not take a target with spaces, and drops the backslash in `\\.vocs-code`.
     ['G:/project/.vocs-code/worktrees/fast mode/shot one.png', 'shot one.png', session()],
     ['G:\\project\\.vocs-code\\worktrees\\fast mode\\_shots\\a.png', '_shots/a.png', session()],
-    ['shots/title screen.png', 'shots/title screen.png', session()]
+    ['shots/title screen.png', 'shots/title screen.png', session()],
+    ['shots/title screen (2).png', 'shots/title screen (2).png', session()],
+    // An escaped underscore is still Markdown, not a folder separator.
+    ['shots/a\\_b.png', 'shots/a_b.png', session()]
   ])('shows the picture for the link form agents write: %s', async (href, path, scope) => {
     const { container } = mount(`![Titles](${href})`, scope);
     await waitFor(() => expect(container.querySelector('img')?.alt).toBe('Titles'));
@@ -201,10 +204,19 @@ describe('assistant workspace markdown images', () => {
     expect(within(screen.getByRole('dialog')).getByText('Sunrise (2/5)')).toBeTruthy();
   });
 
+  it('keeps a line of prose above a grid, and leaves pictures inside a sentence alone', async () => {
+    const { container } = mount('Before and after:\n![Before](one.png)\n![After](two.png)\n\nCompare ![Left](three.png) ![Right](four.png)');
+    await waitFor(() => expect(container.querySelectorAll('.md img')).toHaveLength(4));
+    expect(container.querySelectorAll('.md-gallery')).toHaveLength(1);
+    expect(container.querySelector('.md-gallery')?.previousElementSibling?.textContent?.trim()).toBe('Before and after:');
+  });
+
   it.each([
     [null, 'the file is missing', false],
-    [{ ...image, tooLarge: true, data: '', size: 20_000_001 }, 'over 8 MB', true]
-  ])('says why a picture is not shown and offers a large one as a link', async (response, reason, link) => {
+    // The Files preview has the same cap, so a link there would only repeat the refusal.
+    [{ ...image, tooLarge: true, data: '', size: 20_000_001 }, 'over 20 MB', false],
+    [{ ...image, data: 'A'.repeat(5_600_000), size: 4_200_000 }, 'too large to show here', true]
+  ])('says why a picture is not shown and links one the Files preview can still open', async (response, reason, link) => {
     invoke.mockResolvedValue(response);
     const { container } = mount('![Sheet](sheet.png)');
     await waitFor(() => expect(container.textContent).toContain(reason));
@@ -225,7 +237,7 @@ describe('assistant workspace markdown images', () => {
     { ...image, tooLarge: true, data: '', size: 20_000_001 },
     { ...image, mimeType: 'text/html' },
     { ...image, data: 'not base64!' },
-    { ...image, data: 'A'.repeat(11_200_000), size: 8_400_000 }
+    { ...image, data: 'A'.repeat(5_600_000), size: 4_200_000 }
   ])('shows a visible unavailable fallback for missing, capped or invalid responses', async (response) => {
     invoke.mockResolvedValue(response);
     const { container } = mount('![Unavailable screenshot](shot.png)');
@@ -302,8 +314,8 @@ describe('assistant workspace markdown images', () => {
   });
 
   it('bounds retained image data as well as request count', async () => {
-    const data = 'A'.repeat(9_999_996) + 'AAA=';
-    invoke.mockResolvedValue({ ...image, data, size: 7_499_999 });
+    const data = 'A'.repeat(2_796_200) + 'AAA=';
+    invoke.mockResolvedValue({ ...image, data, size: 2_097_152 });
     const { container } = mount('![First](one.png)\n\n![Second](two.png)\n\n![Third](three.png)');
     await waitFor(() => expect(reads()).toHaveLength(3));
     await act(async () => {});

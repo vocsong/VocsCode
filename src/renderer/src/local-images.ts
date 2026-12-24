@@ -7,8 +7,8 @@ import { imageMimeType, type WorkspaceImage } from '../../shared/image-files';
 import { invoke } from './api';
 import { workspaceRelativePath } from './file-refs';
 
-/** Smaller than the manual Files preview's 20 MB cap: these reads happen without a click. */
-export const PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
+/** What one picture may keep in memory while it is on screen. Larger files are shown reduced. */
+export const RETAINED_MAX_BYTES = 4 * 1024 * 1024;
 
 /** `inside` paths are workspace-relative and read through the session; others are absolute. */
 export interface LocalImageTarget {
@@ -18,7 +18,7 @@ export interface LocalImageTarget {
 
 export type LocalImageRead =
   | { src: string; modifiedAt?: number }
-  | { src: null; reason: 'missing' | 'large' };
+  | { src: null; reason: 'missing' | 'refused' };
 
 /** A plain filesystem path, as a tool call reports it. Network, device and URL forms are refused. */
 export function resolveLocalImage(cwd: string, raw: string): LocalImageTarget | null {
@@ -47,20 +47,49 @@ export function resolveImageLink(cwd: string, href: string): LocalImageTarget | 
 
 function dataSource(image: WorkspaceImage, path: string): string | null {
   if (image.mimeType !== imageMimeType(path) || !Number.isFinite(image.size) || image.size <= 0) return null;
-  if (!image.data || image.data.length > Math.ceil(PREVIEW_MAX_BYTES / 3) * 4 || image.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data)) return null;
+  if (!image.data || image.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data)) return null;
   return `data:${image.mimeType};base64,${image.data}`;
 }
 
+/** The original file, up to the host's own size cap. Callers decide how much of it to keep. */
 export async function readLocalImage(sessionId: string, { path, inside }: LocalImageTarget): Promise<LocalImageRead> {
   try {
     const image = inside
       ? await invoke('fs:readImage', { sessionId, path })
       : await invoke('fs:readImageExternal', { path });
     if (!image) return { src: null, reason: 'missing' };
-    if (image.tooLarge || image.size > PREVIEW_MAX_BYTES) return { src: null, reason: 'large' };
+    if (image.tooLarge) return { src: null, reason: 'refused' };
     const src = dataSource(image, path);
     return src ? { src, modifiedAt: image.modifiedAt } : { src: null, reason: 'missing' };
   } catch {
     return { src: null, reason: 'missing' };
   }
+}
+
+/**
+ * A copy at most `maxPixels` on its long side, or null when this picture cannot be redrawn. The
+ * transcript keeps these instead of the originals: a day of game screenshots is gigabytes.
+ */
+export async function reduceImage(src: string, maxPixels: number): Promise<string | null> {
+  try {
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    const scale = Math.min(1, maxPixels / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/webp', 0.9);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether an unreduced source is small enough to stay in memory. */
+export function fitsRetained(src: string): boolean {
+  return src.length <= Math.ceil(RETAINED_MAX_BYTES / 3) * 4 + 64;
 }

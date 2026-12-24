@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
+import { randomFillSync } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
@@ -148,8 +149,8 @@ async function copyHistoricalReply(win: Page, mode: 'standard' | 'zen') {
   }
 }
 
-/** A solid-colour RGB picture large enough to look like a screenshot. */
-function solidPng(width: number, height: number, rgb: [number, number, number]): Buffer {
+/** An RGB picture the size of a screenshot: one colour, or noise that PNG cannot compress. */
+function testPng(width: number, height: number, rgb: [number, number, number] | 'noise'): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
     const length = Buffer.alloc(4);
@@ -162,8 +163,9 @@ function solidPng(width: number, height: number, rgb: [number, number, number]):
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
   header.set([8, 2, 0, 0, 0], 8);
-  const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array.from({ length: width }, () => Buffer.from(rgb)))]);
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: height }, () => row)))), chunk('IEND', Buffer.alloc(0))]);
+  const row = () => Buffer.concat([Buffer.from([0]), rgb === 'noise' ? randomFillSync(Buffer.alloc(width * 3)) : Buffer.concat(Array.from({ length: width }, () => Buffer.from(rgb)))]);
+  const flat = rgb === 'noise' ? null : row();
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: height }, () => flat ?? row())))), chunk('IEND', Buffer.alloc(0))]);
 }
 
 describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
@@ -985,8 +987,12 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     const shotDir = path.join(project, 'scratch', 'shots');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(shotDir, { recursive: true });
-    const colours: Record<string, [number, number, number]> = { stone: [38, 48, 92], mountain: [214, 126, 66], yours: [72, 140, 88], sheet: [120, 80, 150] };
-    for (const [name, rgb] of Object.entries(colours)) await fs.writeFile(path.join(shotDir, `${name}.png`), solidPng(960, 540, rgb));
+    const colours: Record<string, [number, number, number]> = { stone: [38, 48, 92], mountain: [214, 126, 66], yours: [72, 140, 88] };
+    for (const [name, rgb] of Object.entries(colours)) await fs.writeFile(path.join(shotDir, `${name}.png`), testPng(960, 540, rgb));
+    // Over the 4 MB a message may keep per picture, as a detailed game screenshot is.
+    const sheet = testPng(1920, 1080, 'noise');
+    expect(sheet.length).toBeGreaterThan(6_000_000);
+    await fs.writeFile(path.join(shotDir, 'sheet.png'), sheet);
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { theme: 'dark', windowBounds: RUNNER_WINDOW }));
 
     const sid = 's_images_e2e';
@@ -1063,11 +1069,23 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await win.locator('.transcript').evaluate((el) => { el.scrollTop = 0; });
     await win.screenshot({ path: path.join(shots, 'transcript-13-images.png') });
 
-    // The viewer opens the original, not the small copy, and steps through the strip.
-    await strip.getByRole('button', { name: 'Preview stone.png' }).click();
+    // The big sheet is shown as a lighter copy, and the viewer still opens the original pixels.
     const viewer = win.getByRole('dialog', { name: 'Image preview' });
+    const viewed = () => viewer.locator('img').evaluate((el) => (el as HTMLImageElement).naturalWidth);
+    const big = win.getByRole('button', { name: 'Preview Comparison sheet' });
+    const copy = await big.locator('img').evaluate((el) => ({ width: (el as HTMLImageElement).naturalWidth, type: (el as HTMLImageElement).src.slice(0, 16), chars: (el as HTMLImageElement).src.length }));
+    expect(copy).toMatchObject({ width: 1600, type: 'data:image/webp;' });
+    expect(copy.chars).toBeLessThan(sheet.length);
+    await big.click();
     await viewer.waitFor({ state: 'visible' });
-    await expect.poll(() => viewer.locator('img').evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(960);
+    await expect.poll(viewed).toBe(1920);
+    await win.keyboard.press('Escape');
+    await expect.poll(() => viewer.count()).toBe(0);
+
+    // The strip's viewer opens the originals too, and steps through them.
+    await strip.getByRole('button', { name: 'Preview stone.png' }).click();
+    await viewer.waitFor({ state: 'visible' });
+    await expect.poll(viewed).toBe(960);
     await win.keyboard.press('ArrowRight');
     await viewer.getByText('mountain.png (2/2)').waitFor({ state: 'visible' });
     await win.keyboard.press('Escape');

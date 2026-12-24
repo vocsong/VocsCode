@@ -1,21 +1,32 @@
 /** Desktop-only hydration of inert transcript image placeholders; never changes cached HTML. */
 import { useLayoutEffect, useRef } from 'react';
-import { readLocalImage, resolveImageLink, PREVIEW_MAX_BYTES } from './local-images';
+import { fitsRetained, readLocalImage, reduceImage, resolveImageLink, type LocalImageTarget } from './local-images';
 import type { LightboxImage } from './components/ImageLightbox';
 
 // Keep failures too: a growing stream must not repeatedly read the same oversized file.
 const MAX_IMAGES = 8;
-/** Room for three full-size game or app screenshots, the usual side-by-side comparison. */
-const MAX_DATA_CHARS = 24 * 1024 * 1024;
+const MAX_DATA_CHARS = 8 * 1024 * 1024;
+/** Sources above this are shown as a copy sized for the message column; the viewer reads the original. */
+const REDUCE_ABOVE_CHARS = 1024 * 1024;
+const DISPLAY_PIXELS = 1600;
+/** Redrawing these would freeze an animation or rasterize a vector. */
+const KEEP_AS_IS = /^data:image\/(?:gif|webp|svg\+xml);/;
 
-type Unavailable = 'unsupported' | 'missing' | 'large' | 'limit';
+type Unavailable = 'unsupported' | 'missing' | 'refused' | 'large' | 'limit';
 const REASON: Record<Unavailable, string> = {
   unsupported: 'only image files on this computer can be shown',
   missing: 'the file is missing or is not a readable image',
-  large: `the file is over ${PREVIEW_MAX_BYTES / 1024 / 1024} MB`,
+  refused: 'the file is over 20 MB',
+  large: 'the file is too large to show here',
   limit: 'too many or too large images in one message'
 };
-type Hydrated = { src: string } | { src: null; reason: Unavailable };
+type Hydrated = { src: string; reduced: boolean } | { src: null; reason: Unavailable };
+
+async function displayCopy(src: string): Promise<{ src: string; reduced: boolean } | null> {
+  const copy = src.length > REDUCE_ABOVE_CHARS && !KEEP_AS_IS.test(src) ? await reduceImage(src, DISPLAY_PIXELS) : null;
+  if (copy && copy.length < src.length) return { src: copy, reduced: true };
+  return fitsRetained(src) ? { src, reduced: false } : null;
+}
 
 type ImageScope = {
   cache: Map<string, Promise<Hydrated>>;
@@ -47,6 +58,7 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
     const scope = scopeRef.current;
     if (!body || !cwd || !scope) return;
     let live = true;
+    const originals = new WeakMap<HTMLImageElement, LocalImageTarget>();
     for (const placeholder of body.querySelectorAll<HTMLElement>('[data-local-image]')) {
       const alt = placeholder.getAttribute('data-image-alt') || 'Image';
       const unavailable = (reason: Unavailable, path?: string) => {
@@ -103,9 +115,12 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
           if (scope.chars >= MAX_DATA_CHARS) return { src: null, reason: 'limit' };
           const read = await readLocalImage(sessionId, target);
           if (read.src === null || !scope.active || scope.generation !== generation) return { src: null, reason: read.src === null ? read.reason : 'missing' };
-          if (scope.chars + read.src.length > MAX_DATA_CHARS) return { src: null, reason: 'limit' };
-          scope.chars += read.src.length;
-          return { src: read.src };
+          const shown = await displayCopy(read.src);
+          if (!scope.active || scope.generation !== generation) return { src: null, reason: 'missing' };
+          if (!shown) return { src: null, reason: 'large' };
+          if (scope.chars + shown.src.length > MAX_DATA_CHARS) return { src: null, reason: 'limit' };
+          scope.chars += shown.src.length;
+          return shown;
         });
         scope.cache.set(key, pending);
         scope.queue = pending.then(() => undefined);
@@ -124,6 +139,7 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
           unavailable('missing');
         };
         image.src = result.src;
+        if (result.reduced) originals.set(image, target);
         image.draggable = false;
         const button = document.createElement('button');
         button.type = 'button';
@@ -139,7 +155,14 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
           // Read the current DOM order, not async completion order or an older streaming prefix.
           const images = Array.from(body.querySelectorAll<HTMLImageElement>('[data-local-image] .msg-image-btn img'));
           const index = images.indexOf(image);
-          if (index >= 0) onImageExpand(images.map((img) => ({ src: img.src, name: img.alt })), index);
+          if (index < 0) return;
+          const expand = (sources: string[]) => onImageExpand(images.map((img, i) => ({ src: sources[i] ?? img.src, name: img.alt })), index);
+          if (!images.some((img) => originals.has(img))) { expand([]); return; }
+          // Zooming a reduced copy would only magnify its blur. A file gone since keeps the copy.
+          void Promise.all(images.map(async (img) => {
+            const original = originals.get(img);
+            return original ? (await readLocalImage(sessionId, original)).src ?? img.src : img.src;
+          })).then((sources) => { if (live && scope.active) expand(sources); });
         };
         button.onkeydown = (event) => {
           // Keep native button activation, but bypass delegated file-link keyboard handlers.

@@ -36,4 +36,16 @@ describe('pictures named by a harness', () => {
     applyAcpToolUpdate('/work', item, { toolCallId: 't', kind: 'read', status: 'completed', locations: [{ path: '/work/a.png' }, { path: '/work/a.ts' }] });
     expect(item.imagePaths).toEqual(['/work/a.png']);
   });
+
+  it('keeps an ACP picture whose location arrives before the tool kind, and drops one a search listed', () => {
+    const start = (): Extract<TranscriptItem, { kind: 'tool' }> => ({ id: 't', kind: 'tool', ts: 1, name: 'tool', status: 'running' });
+    const viewed = start();
+    applyAcpToolUpdate('/work', viewed, { toolCallId: 't', title: 'View screenshot', locations: [{ path: '/work/shot.png' }] });
+    applyAcpToolUpdate('/work', viewed, { toolCallId: 't', kind: 'read', status: 'completed' });
+    expect(viewed.imagePaths).toEqual(['/work/shot.png']);
+    const searched = start();
+    applyAcpToolUpdate('/work', searched, { toolCallId: 't', locations: [{ path: '/work/shot.png' }] });
+    applyAcpToolUpdate('/work', searched, { toolCallId: 't', kind: 'search', status: 'completed' });
+    expect(searched).not.toHaveProperty('imagePaths');
+  });
 });
