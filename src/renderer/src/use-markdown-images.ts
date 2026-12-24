@@ -68,7 +68,7 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         why.textContent = ` — ${REASON[reason]}`;
         placeholder.append(why);
         // The picture exists, it is only too much to load unasked: the usual file link opens it.
-        if (path && (reason === 'large' || reason === 'limit') && !placeholder.closest('a')) {
+        if (path && (reason === 'refused' || reason === 'large' || reason === 'limit') && !placeholder.closest('a')) {
           const open = document.createElement('a');
           open.className = 'file-ref';
           open.setAttribute('role', 'link');
@@ -156,13 +156,11 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
           const images = Array.from(body.querySelectorAll<HTMLImageElement>('[data-local-image] .msg-image-btn img'));
           const index = images.indexOf(image);
           if (index < 0) return;
-          const expand = (sources: string[]) => onImageExpand(images.map((img, i) => ({ src: sources[i] ?? img.src, name: img.alt })), index);
-          if (!images.some((img) => originals.has(img))) { expand([]); return; }
-          // Zooming a reduced copy would only magnify its blur. A file gone since keeps the copy.
-          void Promise.all(images.map(async (img) => {
-            const original = originals.get(img);
-            return original ? (await readLocalImage(sessionId, original)).src ?? img.src : img.src;
-          })).then((sources) => { if (live && scope.active) expand(sources); });
+          // Zooming a reduced copy would only magnify its blur, so the viewer reads the original.
+          onImageExpand(images.map((img) => {
+            const full = originals.get(img);
+            return { src: img.src, name: img.alt, ...(full ? { original: async () => (await readLocalImage(sessionId, full)).src } : {}) };
+          }), index);
         };
         button.onkeydown = (event) => {
           // Keep native button activation, but bypass delegated file-link keyboard handlers.

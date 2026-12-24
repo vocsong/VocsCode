@@ -43,7 +43,7 @@ describe('pictures an agent opened', () => {
     mount([read('r1', 'a.png'), read('r2', 'b.png')]);
     fireEvent.click(await screen.findByRole('button', { name: 'Preview b.png' }));
     const dialog = await screen.findByRole('dialog', { name: 'Image preview' });
-    expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,bmV3');
+    await waitFor(() => expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,bmV3'));
     expect(within(dialog).getByText('b.png (2/2)')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(within(dialog).getByText('a.png (1/2)')).toBeTruthy();
@@ -111,17 +111,38 @@ describe('pictures an agent opened', () => {
     expect(strip()!.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,bmV3');
   });
 
-  it('does not open a picture over another session when the read finishes late', async () => {
-    const view = mount([read('r1', 'slow.png')]);
+  it('opens at once on the small copy while the original is still being read', async () => {
+    mount([read('r1', 'slow.png')]);
     const thumb = await screen.findByRole('button', { name: 'Preview slow.png' });
     let finish!: (value: WorkspaceImage) => void;
     invoke.mockImplementation(() => new Promise<WorkspaceImage>((done) => { finish = done; }));
     fireEvent.click(thumb);
-    const other = { ...session, id: 'other' };
-    act(() => useStore.setState({ sessions: [other], transcripts: { other: [] }, loaded: { other: true } }));
-    view.rerender(<Transcript session={other} />);
-    await act(async () => { finish(picture()); });
+    const dialog = screen.getByRole('dialog', { name: 'Image preview' });
+    expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,aGVsbG8=');
+    await act(async () => { finish(picture('bmV3')); });
+    expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,bmV3');
+  });
+
+  it('stays closed when the original arrives after the reader dismissed the viewer', async () => {
+    mount([read('r1', 'slow.png')]);
+    const thumb = await screen.findByRole('button', { name: 'Preview slow.png' });
+    let finish!: (value: WorkspaceImage) => void;
+    invoke.mockImplementation(() => new Promise<WorkspaceImage>((done) => { finish = done; }));
+    fireEvent.click(thumb);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await act(async () => { finish(picture('bmV3')); });
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shows the other session\'s own picture when a fork reuses the same step id', async () => {
+    const view = mount([read('r1', 'shot.png')]);
+    await screen.findByRole('button', { name: 'Preview shot.png' });
+    invoke.mockResolvedValue(picture('bmV3'));
+    const fork = { ...session, id: 'fork' };
+    act(() => useStore.setState({ sessions: [fork], transcripts: { fork: [read('r1', 'shot.png')] }, loaded: { fork: true } }));
+    view.rerender(<Transcript session={fork} />);
+    await waitFor(() => expect(strip()?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,bmV3'));
+    expect(invoke).toHaveBeenLastCalledWith('fs:readImage', { sessionId: 'fork', path: 'shot.png' });
   });
 
   it('drops the thumbnail of a file that can no longer be read', async () => {

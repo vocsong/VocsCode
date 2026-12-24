@@ -43,6 +43,10 @@ describe('pictures named by a harness', () => {
     applyAcpToolUpdate('/work', viewed, { toolCallId: 't', title: 'View screenshot', locations: [{ path: '/work/shot.png' }] });
     applyAcpToolUpdate('/work', viewed, { toolCallId: 't', kind: 'read', status: 'completed' });
     expect(viewed.imagePaths).toEqual(['/work/shot.png']);
+    const replaced = start();
+    applyAcpToolUpdate('/work', replaced, { toolCallId: 't', locations: [{ path: '/work/shot.png' }] });
+    applyAcpToolUpdate('/work', replaced, { toolCallId: 't', kind: 'read', status: 'completed', locations: [] });
+    expect(replaced).not.toHaveProperty('imagePaths');
     const searched = start();
     applyAcpToolUpdate('/work', searched, { toolCallId: 't', locations: [{ path: '/work/shot.png' }] });
     applyAcpToolUpdate('/work', searched, { toolCallId: 't', kind: 'search', status: 'completed' });

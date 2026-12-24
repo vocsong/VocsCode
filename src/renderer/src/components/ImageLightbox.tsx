@@ -7,6 +7,8 @@ import { Icon } from './ui';
 export interface LightboxImage {
   src: string;
   name?: string;
+  /** Set when `src` is a reduced copy: reads the full picture, or null to keep the copy. */
+  original?: () => Promise<string | null>;
 }
 
 /** Pure helper so navigation math is testable without a DOM. */
@@ -49,7 +51,19 @@ export const ImageLightbox = memo(function ImageLightbox({
   const count = images.length;
   const [current, setCurrent] = useState(() => navigateLightbox(index, count, 0));
   const image = images[current];
-  const imageSrc = image?.src;
+  const [originals, setOriginals] = useState<Record<number, string>>({});
+  const imageSrc = originals[current] ?? image?.src;
+  // Open at once on the copy, then sharpen. Closing or stepping away drops a read still in flight,
+  // so a slow file can never open or replace a picture the reader has left.
+  const readOriginal = image?.original;
+  useEffect(() => {
+    if (!readOriginal) return;
+    let live = true;
+    void readOriginal().then((src) => {
+      if (live && src) setOriginals({ [current]: src });
+    });
+    return () => { live = false; };
+  }, [current, readOriginal]);
   const dialog = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLImageElement>(null);
@@ -203,7 +217,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           key={current}
           ref={picture}
           className="lightbox-img"
-          src={image.src}
+          src={imageSrc}
           alt={image.name ?? 'attachment'}
           style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
           data-can-pan={canPan || undefined}

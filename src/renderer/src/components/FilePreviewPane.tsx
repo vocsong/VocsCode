@@ -240,6 +240,12 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const image = preview?.image;
   const imageSrc = useMemo(() => (image && !image.tooLarge ? `data:${image.mimeType};base64,${image.data}` : ''), [image]);
   const title = preview?.path ?? target.path;
+  const showInFolderButton = (p: string) => canInvoke('app:showInFolder') && (
+    <Button size="sm" icon="folder" onClick={() => void invoke('app:showInFolder', { sessionId, path: absolutePath(p) }).then((r) => !r.ok && toast(r.error ?? 'Could not show the file', 'error'))}>
+      Show in {fileManagerName()}
+    </Button>
+  );
+
   return (
     <section
       className="file-pane"
@@ -327,21 +333,18 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       {preview && (
         <div className="file-preview">
           {preview.image !== undefined ? (
-            <div className="file-image">
+            <div className={image?.tooLarge ? 'file-binary' : 'file-image'}>
               {imageSrc ? <img src={imageSrc} alt={preview.path} onContextMenu={showImageContextMenu} /> : (
                 <span className="muted small">
                   {image?.tooLarge ? `Image is ${(image.size / 1_000_000).toFixed(1)} MB, too large to preview.` : 'This image could not be previewed.'}
                 </span>
               )}
+              {image?.tooLarge && showInFolderButton(preview.path)}
             </div>
           ) : preview.binary ? (
             <div className="file-binary">
               <span className="muted small">Binary file, no text preview.</span>
-              {canInvoke('app:showInFolder') && (
-                <Button size="sm" icon="folder" onClick={() => void invoke('app:showInFolder', { sessionId, path: absolutePath(preview.path) }).then((r) => !r.ok && toast(r.error ?? 'Could not show the file', 'error'))}>
-                  Show in {fileManagerName()}
-                </Button>
-              )}
+              {showInFolderButton(preview.path)}
             </div>
           ) : isMd && mdView ? (
             <div ref={mdBody} className="md file-md" dangerouslySetInnerHTML={{ __html: mdHtml }} />

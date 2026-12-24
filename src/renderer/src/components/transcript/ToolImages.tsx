@@ -58,12 +58,17 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
 
 type ThumbState = { src: string; changed: boolean } | 'loading' | 'unavailable';
 
+interface LoadedCopy {
+  src: string;
+  modifiedAt: number | undefined;
+}
+
 interface ThumbProps {
   image: ToolImage;
   sessionId: string;
   /** Raised when the file turned out to differ from the copy on screen. */
   refresh: number;
-  onLoad: (path: string, modifiedAt: number | undefined) => void;
+  onLoad: (path: string, copy: LoadedCopy | null) => void;
   onOpen: () => void;
 }
 
@@ -78,14 +83,15 @@ function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
     const load = async () => {
       const read = await readLocalImage(sessionId, { path, inside });
       if (!live) return;
-      if (read.src === null) {
+      const src = read.src === null ? null : await reduceImage(read.src, THUMB_PIXELS) ?? (fitsRetained(read.src) ? read.src : null);
+      if (!live) return;
+      if (src === null || read.src === null) {
+        onLoad(path, null);
         setState('unavailable');
         return;
       }
-      const src = await reduceImage(read.src, THUMB_PIXELS) ?? (fitsRetained(read.src) ? read.src : null);
-      if (!live) return;
-      onLoad(path, read.modifiedAt);
-      setState(src === null ? 'unavailable' : { src, changed: (read.modifiedAt ?? 0) > image.at + CHANGED_AFTER_MS });
+      onLoad(path, { src, modifiedAt: read.modifiedAt });
+      setState({ src, changed: (read.modifiedAt ?? 0) > image.at + CHANGED_AFTER_MS });
     };
     // Opening a long session must not read every picture in it: wait until the strip is near.
     if (typeof IntersectionObserver === 'undefined') {
@@ -110,7 +116,7 @@ function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
     <div className="tool-image" ref={box}>
       {state === 'loading' ? <div className="tool-image-loading" aria-hidden /> : (
         <button type="button" className="msg-image-btn" aria-label={`Preview ${name}`} title={state.changed ? `${path}\nThe file changed after this step; this is the newer version.` : path} onClick={onOpen}>
-          <img src={state.src} alt={name} draggable={false} onError={() => setState('unavailable')} />
+          <img src={state.src} alt={name} draggable={false} onError={() => { onLoad(path, null); setState('unavailable'); }} />
         </button>
       )}
       <span className="tool-image-name" title={path}>{name}{state !== 'loading' && state.changed ? ' · newer version' : ''}</span>
@@ -124,36 +130,35 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
   const cwd = ctx?.cwd ?? storeCwd;
   const canRead = useCanInvoke('fs:readImage');
   const [refresh, setRefresh] = useState(0);
-  const mounted = useRef(false);
-  const versions = useRef(new Map<string, number | undefined>());
-  const noteVersion = useCallback((path: string, modifiedAt: number | undefined) => { versions.current.set(path, modifiedAt); }, []);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
+  const copies = useRef(new Map<string, LoadedCopy>());
+  const noteCopy = useCallback((path: string, copy: LoadedCopy | null) => {
+    if (copy) copies.current.set(path, copy);
+    else copies.current.delete(path);
   }, []);
   const all = cwd && canRead ? toolImages(tools, cwd) : [];
   if (!all.length) return null;
   const shown = all.slice(-MAX_TOOL_IMAGES);
   const hidden = all.length - shown.length;
-  // The strip holds small copies, so the viewer reads the originals when it is asked for.
-  const open = async (clicked: LocalImageTarget) => {
-    const full = await Promise.all(shown.map(async ({ target }) => ({ target, read: await readLocalImage(sessionId, target) })));
-    // The reader may have moved to another session meanwhile; its transcript shares the viewer.
-    if (!mounted.current) return;
-    if (full.some(({ target, read }) => read.src !== null && versions.current.has(target.path) && versions.current.get(target.path) !== read.modifiedAt)) setRefresh((n) => n + 1);
-    const images = full.flatMap(({ target, read }) => read.src === null ? [] : [{ target, src: read.src, name: baseName(target.path) }]);
+  // The strip holds small copies: the viewer opens on them and reads each original as it is shown.
+  const open = (clicked: LocalImageTarget) => {
+    const images = shown.flatMap(({ target }) => {
+      const copy = copies.current.get(target.path);
+      if (!copy) return [];
+      const original = async () => {
+        const read = await readLocalImage(sessionId, target);
+        if (read.src !== null && read.modifiedAt !== copy.modifiedAt) setRefresh((n) => n + 1);
+        return read.src;
+      };
+      return [{ target, src: copy.src, name: baseName(target.path), original }];
+    });
     const index = images.findIndex((candidate) => candidate.target === clicked);
-    if (index < 0) {
-      useStore.getState().toast('That image is no longer available', 'error');
-      return;
-    }
-    onImageExpand(images.map(({ src, name }) => ({ src, name })), index);
+    if (index >= 0) onImageExpand(images.map(({ src, name, original }) => ({ src, name, original })), index);
   };
   return (
     <div className="tool-images" role="group" aria-label="Images from these steps">
       {shown.map((image) => (
         // Opening a file again starts over, so one that was missing the first time can appear.
-        <Thumb key={`${image.target.path}:${image.at}`} image={image} sessionId={sessionId} refresh={refresh} onLoad={noteVersion} onOpen={() => void open(image.target)} />
+        <Thumb key={`${sessionId}:${image.target.path}:${image.at}`} image={image} sessionId={sessionId} refresh={refresh} onLoad={noteCopy} onOpen={() => open(image.target)} />
       ))}
       {hidden > 0 && <span className="tool-images-more">+{hidden} earlier</span>}
     </div>

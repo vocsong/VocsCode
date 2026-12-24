@@ -181,11 +181,14 @@ describe('assistant workspace markdown images', () => {
     ['shots/title screen.png', 'shots/title screen.png', session()],
     ['shots/title screen (2).png', 'shots/title screen (2).png', session()],
     // An escaped underscore is still Markdown, not a folder separator.
-    ['shots/a\\_b.png', 'shots/a_b.png', session()]
+    ['shots/a\\_b.png', 'shots/a_b.png', session()],
+    ['G:/project/.vocs-code/worktrees/fast%20mode/a\\_b.png', 'a_b.png', session()],
+    ['G:/project/other\\_shots\\shot.png', null, session()]
   ])('shows the picture for the link form agents write: %s', async (href, path, scope) => {
     const { container } = mount(`![Titles](${href})`, scope);
     await waitFor(() => expect(container.querySelector('img')?.alt).toBe('Titles'));
-    expect(reads()).toEqual([['fs:readImage', { sessionId: scope.id, path }]]);
+    if (path === null) expect(invoke.mock.calls).toEqual([['fs:readImageExternal', { path: href }]]);
+    else expect(reads()).toEqual([['fs:readImage', { sessionId: scope.id, path }]]);
   });
 
   it('reads a file: picture outside the session through the external channel', async () => {
@@ -213,10 +216,9 @@ describe('assistant workspace markdown images', () => {
 
   it.each([
     [null, 'the file is missing', false],
-    // The Files preview has the same cap, so a link there would only repeat the refusal.
-    [{ ...image, tooLarge: true, data: '', size: 20_000_001 }, 'over 20 MB', false],
+    [{ ...image, tooLarge: true, data: '', size: 20_000_001 }, 'over 20 MB', true],
     [{ ...image, data: 'A'.repeat(5_600_000), size: 4_200_000 }, 'too large to show here', true]
-  ])('says why a picture is not shown and links one the Files preview can still open', async (response, reason, link) => {
+  ])('says why a picture is not shown and links one that is only too large', async (response, reason, link) => {
     invoke.mockResolvedValue(response);
     const { container } = mount('![Sheet](sheet.png)');
     await waitFor(() => expect(container.textContent).toContain(reason));
