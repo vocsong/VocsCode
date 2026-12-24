@@ -260,7 +260,7 @@ async function readImage(absolute: string, mimeType: ReturnType<typeof imageMime
     if (!stat.isFile() || (policy && await policy.blocks(absolute, await handle.stat({ bigint: true })))) return null;
     if (stat.size > MAX_IMAGE_BYTES) return { mimeType, data: '', size: stat.size, tooLarge: true };
     const bytes = await handle.readFile();
-    return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false };
+    return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false, modifiedAt: stat.mtimeMs };
   } finally {
     await handle.close();
   }

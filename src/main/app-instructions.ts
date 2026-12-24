@@ -38,10 +38,10 @@ export const TRANSCRIPT_LINK_PROMPT = [
  */
 export const TRANSCRIPT_VISUALS_PROMPT = [
   'Show, don\'t just tell (skip one-liners):',
-  '- ```mermaid structure/flow/state/plans: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt, timeline, mindmap.',
+  '- Images: changed visuals (UI, game, art)? Show them inline every round; adjacent lines = side by side.',
+  '- ```mermaid structure/flow/state/plans: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt.',
   '- ```chart measured/sourced comparisons only. JSON: {"type":"bar","x":["A","B"],"series":[{"name":"ms","data":[12,18]}]}. ≤6 series; null=gap. Optional title, unit, xLabel, yLabel. bar/area (stacked optional), line, scatter ([[x,y],…], omit x), pie/donut (1 series, 6 slices then Other).',
-  '- ```html-preview UI: static HTML/CSS, inline SVG/data: images; no scripts, network or external images. Theme: --fg, --fg-muted, --bg-elev, --border, --accent, --chart-1…6. ```html shows code.',
-  '- Markdown tables: comparisons; task lists: checklists.'
+  '- ```html-preview UI: static HTML/CSS/SVG, data: images; no scripts/network. Theme: --fg, --fg-muted, --bg-elev, --border, --accent, --chart-1…6. ```html shows code.'
 ].join('\n');
 
 /** Every built-in block the app layer adds ahead of user-authored instructions. */

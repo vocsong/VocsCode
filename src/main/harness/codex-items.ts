@@ -29,6 +29,8 @@ export type ThreadItem =
   | { type: 'mcpToolCall'; id: string; server: string; tool: string; status: string; arguments: unknown; result: { content: unknown[]; structuredContent: unknown } | null; error: { message: string } | null; durationMs: number | null }
   | { type: 'dynamicToolCall'; id: string; tool: string; arguments: unknown; status: string; contentItems: unknown[] | null; success: boolean | null }
   | { type: 'webSearch'; id: string; query?: string }
+  | { type: 'imageView'; id: string; path: string }
+  | { type: 'imageGeneration'; id: string; status: string; revisedPrompt: string | null; failure: unknown; savedPath?: string }
   | { type: 'contextCompaction'; id: string }
   | { type: 'subAgentActivity'; id: string; [k: string]: unknown }
   | { type: 'collabAgentToolCall'; id: string; tool: string; [k: string]: unknown }
@@ -238,10 +240,27 @@ export class CodexItemTracker {
       case 'exitedReviewMode':
         out = { id: item.id, kind: 'info', ts, level: 'info', text: 'Codex exited review mode.' };
         break;
-      case 'imageGeneration':
-      case 'imageView':
-        out = { id: item.id, kind: 'info', ts, level: 'info', text: `${item.type} item (not rendered).` };
+      case 'imageGeneration': {
+        const it = item as Extract<ThreadItem, { type: 'imageGeneration' }>;
+        out = {
+          id: it.id,
+          kind: 'tool',
+          ts,
+          name: 'image_generation',
+          title: formatToolTitle('image_generation'),
+          hint: 'other',
+          summary: truncate(it.revisedPrompt ?? it.savedPath ?? '', 200, '…'),
+          // `result` is the picture itself as base64: the saved file is what the transcript keeps.
+          ...(it.savedPath ? { imagePaths: [it.savedPath] } : {}),
+          status: it.failure ? 'error' : completed ? 'done' : 'running'
+        };
         break;
+      }
+      case 'imageView': {
+        const it = item as Extract<ThreadItem, { type: 'imageView' }>;
+        out = { id: it.id, kind: 'tool', ts, name: 'view_image', title: formatToolTitle('view_image'), hint: 'read', input: { path: it.path }, summary: it.path, imagePaths: [it.path], status: completed ? 'done' : 'running' };
+        break;
+      }
       default:
         out = { id: item.id, kind: 'info', ts, level: 'info', text: `${item.type}: ${truncate(JSON.stringify(item), 500, '…')}` };
     }

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
+import { crc32, deflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { Routine } from '../src/shared/routines';
@@ -145,6 +146,24 @@ async function copyHistoricalReply(win: Page, mode: 'standard' | 'zen') {
   } finally {
     await writes.dispose();
   }
+}
+
+/** A solid-colour RGB picture large enough to look like a screenshot. */
+function solidPng(width: number, height: number, rgb: [number, number, number]): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array.from({ length: width }, () => Buffer.from(rgb)))]);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: height }, () => row)))), chunk('IEND', Buffer.alloc(0))]);
 }
 
 describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
@@ -956,5 +975,102 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await expect.poll(() => dialog.count()).toBe(0);
 
     expect(blocked).toEqual([]);
+  }, 120_000);
+
+  it('shows pictures the agent opened as thumbnails, and linked pictures side by side', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-images-'));
+    const userData = path.join(tmp, 'userData');
+    // Spaces and a dot folder: the two things Markdown breaks in a real game project's path.
+    const project = path.join(tmp, 'Vocs Game Dev', '.vocs-code', 'title screen');
+    const shotDir = path.join(project, 'scratch', 'shots');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.mkdir(shotDir, { recursive: true });
+    const colours: Record<string, [number, number, number]> = { stone: [38, 48, 92], mountain: [214, 126, 66], yours: [72, 140, 88], sheet: [120, 80, 150] };
+    for (const [name, rgb] of Object.entries(colours)) await fs.writeFile(path.join(shotDir, `${name}.png`), solidPng(960, 540, rgb));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { theme: 'dark', windowBounds: RUNNER_WINDOW }));
+
+    const sid = 's_images_e2e';
+    const session: SessionMeta = {
+      id: sid,
+      title: 'Title screens',
+      createdAt: T,
+      updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      cwd: project,
+      status: 'idle',
+      harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 1 }
+    };
+    const file = (name: string) => path.join(shotDir, `${name}.png`);
+    const uri = `file:///${file('sheet').replace(/\\/g, '/').replace(/^\//, '').replace(/ /g, '%20')}`;
+    const seen = Date.now() + 60_000;
+    const text = [
+      'Three directions for the title screen:',
+      '',
+      `![1. The stone waits](${file('stone')})`,
+      '![2. One small monkey](scratch/shots/mountain.png)',
+      '![3. Where you left off](scratch/shots/yours.png)',
+      '',
+      'And the whole sheet:',
+      '',
+      `![Comparison sheet](${uri})`,
+      '',
+      '![Lost](scratch/shots/lost.png)'
+    ].join('\n');
+    const items: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T, text: 'Rework the starting screen.' },
+      { id: 'r1', kind: 'tool', ts: seen, name: 'Read', hint: 'read', input: { file_path: file('stone') }, summary: file('stone'), status: 'done' },
+      // Opened long before the file was last written, so the strip must not pass it off as the same.
+      { id: 'r2', kind: 'tool', ts: T, name: 'Read', hint: 'read', input: { file_path: file('mountain') }, summary: file('mountain'), status: 'done' },
+      { id: 'a1', kind: 'assistant', ts: T + 3, text },
+      { id: 't1', kind: 'turn', ts: T + 4, status: 'completed', durationMs: 2000 }
+    ];
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    await fs.mkdir(path.join(userData, 'sessions', sid), { recursive: true });
+    await fs.writeFile(path.join(userData, 'sessions', sid, 'transcript.jsonl'), items.map((i) => JSON.stringify(i)).join('\n') + '\n');
+
+    await app?.close().catch(() => undefined);
+    const packaged = process.env.HARNESS_E2E_EXE;
+    app = await electron.launch({
+      executablePath: packaged || (require('electron') as string),
+      args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+      env: isolatedEnv(userData),
+      timeout: 60_000
+    });
+    const win: Page = await app.firstWindow();
+    await win.waitForSelector('.brand', { timeout: 60_000 });
+    await expectQuietWindow(app);
+    await fs.mkdir(shots, { recursive: true });
+
+    // The steps are collapsed, yet both pictures are on screen as small copies of the originals.
+    const strip = win.getByRole('group', { name: 'Images from these steps' });
+    const thumbs = strip.locator('img');
+    await expect.poll(() => thumbs.count(), { timeout: 30_000 }).toBe(2);
+    expect(await win.locator('.work-head').getAttribute('aria-expanded')).toBe('false');
+    expect(await thumbs.evaluateAll((els) => els.map((el) => (el as HTMLImageElement).naturalWidth))).toEqual([320, 320]);
+    expect(await strip.innerText()).toContain('mountain.png · newer version');
+    expect(await strip.innerText()).not.toContain('stone.png · newer version');
+
+    // Linked variants share a row even in this narrow column, each under its own name.
+    const gallery = win.locator('.md-gallery');
+    await expect.poll(() => gallery.locator('img').count(), { timeout: 10_000 }).toBe(3);
+    await expect.poll(() => win.locator('.md img').count(), { timeout: 10_000 }).toBe(4);
+    const boxes = await gallery.locator('img').evaluateAll((els) => els.map((el) => { const { top, width } = el.getBoundingClientRect(); return { top, width }; }));
+    expect(boxes[1]!.top).toBe(boxes[0]!.top);
+    expect(boxes[0]!.width).toBeGreaterThan(120);
+    expect(await gallery.locator('.md-image-caption').allInnerTexts()).toEqual(['1. The stone waits', '2. One small monkey', '3. Where you left off']);
+    await win.getByText('the file is missing or is not a readable image').waitFor({ state: 'visible' });
+    await win.locator('.transcript').evaluate((el) => { el.scrollTop = 0; });
+    await win.screenshot({ path: path.join(shots, 'transcript-13-images.png') });
+
+    // The viewer opens the original, not the small copy, and steps through the strip.
+    await strip.getByRole('button', { name: 'Preview stone.png' }).click();
+    const viewer = win.getByRole('dialog', { name: 'Image preview' });
+    await viewer.waitFor({ state: 'visible' });
+    await expect.poll(() => viewer.locator('img').evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(960);
+    await win.keyboard.press('ArrowRight');
+    await viewer.getByText('mountain.png (2/2)').waitFor({ state: 'visible' });
+    await win.keyboard.press('Escape');
+    await expect.poll(() => viewer.count()).toBe(0);
   }, 120_000);
 });

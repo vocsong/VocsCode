@@ -2,6 +2,7 @@
 import DOMPurify from 'dompurify';
 import { Marked, Renderer, type RendererObject, type Tokens } from 'marked';
 import { isGithubRepoSlug, matchPullRequestShorthand } from '../../shared/github-pull-request';
+import { imageMimeType } from '../../shared/image-files';
 import { joinRelative, parseFileLink, parseFileRef, type FileRef } from './file-refs';
 import { installMermaidDiagrams } from './mermaid-diagrams';
 import { installVisualBlocks } from './visual-blocks';
@@ -113,6 +114,26 @@ const ALERT_LABELS: Record<string, string> = {
 // (`> [!NOTE] body`) because models frequently emit the inline form in chat transcripts.
 const ALERT_PREFIX = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]+|$)/i;
 
+/**
+ * An image whose target CommonMark would mangle: a path with spaces is not a link target at all,
+ * and a Windows path loses the backslash in `\.vocs-code`. Agents write both, so take the path as is.
+ */
+const RAW_IMAGE_PATH = /^!\[([^\]\n]*)\]\(([^()<>"'\n]*[ \\][^()<>"'\n]*\.[A-Za-z]{3,4})\)/;
+
+function rawImagePath(src: string): Tokens.Image | undefined {
+  const match = RAW_IMAGE_PATH.exec(src);
+  const href = match?.[2]?.trim();
+  if (!match || !href || !imageMimeType(href)) return undefined;
+  return { type: 'image', raw: match[0], href, title: null, text: match[1] ?? '', tokens: [] };
+}
+
+/** Pictures written together (`![A](a.png)` on adjacent lines) are a comparison, shown as a grid. */
+function galleryImages(token: Tokens.Paragraph): Tokens.Generic[] | null {
+  const images = token.tokens.filter((child) => child.type === 'image');
+  const only = token.tokens.every((child) => child.type === 'image' || child.type === 'br' || (child.type === 'text' && !child.raw.trim()));
+  return only && images.length > 1 ? images : null;
+}
+
 function buildRenderer(fileLinks: boolean): RendererObject {
   return {
     blockquote(token: Tokens.Blockquote) {
@@ -142,6 +163,11 @@ function buildRenderer(fileLinks: boolean): RendererObject {
         }
       }
       return Renderer.prototype.blockquote.call(this, token);
+    },
+    paragraph(token) {
+      const images = fileLinks ? galleryImages(token) : null;
+      if (images) return `<div class="md-gallery">${this.parser.parseInline(images)}</div>\n`;
+      return Renderer.prototype.paragraph.call(this, token);
     },
     table(token) {
       // Keep Marked's native table (including alignments and inline tokens) inside a scrollport.
@@ -217,6 +243,7 @@ function renderer(fileLinks: boolean): Marked {
   if (!instance) {
     instance = new Marked({ gfm: true, breaks: false });
     instance.use({ renderer: buildRenderer(fileLinks) });
+    if (fileLinks) instance.use({ tokenizer: { link: (src) => rawImagePath(src) ?? false } });
     instances.set(key, instance);
   }
   return instance;

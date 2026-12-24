@@ -1,5 +1,6 @@
 /** Pure ACP event/item translation helpers: commands, tool hints/diffs, prompt blocks, and stop-reason mapping. */
 import type { HarnessCommand } from '../../shared/harness-commands';
+import { imageMimeType } from '../../shared/image-files';
 import type { FileChange, TranscriptItem, UserInput } from '../../shared/types';
 import { truncate } from '../util/async';
 import { makeFileChange } from '../util/file-changes';
@@ -96,6 +97,11 @@ export function applyAcpToolUpdate(
   }
   if (!item.changes && t.locations?.length && item.hint === 'edit') {
     item.changes = t.locations.map((l) => ({ path: l.path, kind: 'update' as const }));
+  }
+  // ACP leaves `rawInput` to each agent, so a viewed picture is named reliably only by its location.
+  if (t.locations?.length && item.hint === 'read') {
+    const images = t.locations.map((l) => l.path).filter((p) => imageMimeType(p));
+    if (images.length) item.imagePaths = images;
   }
 }
 

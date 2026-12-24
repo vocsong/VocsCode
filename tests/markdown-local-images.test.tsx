@@ -161,13 +161,54 @@ describe('assistant workspace markdown images', () => {
   });
 
   it('denies non-images, traversal, URLs and custom schemes before IPC', async () => {
-    const hrefs = ['notes.txt', '../secret.png', 'shots/%2e%2e/secret.png', '//server/share/a.png', 'file:///G:/project/a.png', 'https://example.com/a.png', 'data:image/png;base64,aGVsbG8=', 'custom:shot.png', 'bad%ZZ.png', 'shot.png?query', 'shot%00.png'];
+    const hrefs = ['notes.txt', '../secret.png', 'shots/%2e%2e/secret.png', '//server/share/a.png', 'file://server/share/a.png', 'file:////server/share/a.png', 'https://example.com/a.png', 'data:image/png;base64,aGVsbG8=', 'custom:shot.png', 'bad%ZZ.png', 'shot.png?query', 'shot%00.png'];
     const { container } = mount(hrefs.map((href, i) => `![denied ${i}](${href})`).join('\n\n'));
     await act(async () => {});
     expect(reads()).toHaveLength(0);
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).toContain('denied 0');
     expect(container.textContent).toContain('unavailable');
+  });
+
+  it.each([
+    // The built-in prompt teaches this form for files, so agents use it for pictures too.
+    ['file:///G:/project/.vocs-code/worktrees/fast%20mode/scratch/shots/compare_titles.png', 'scratch/shots/compare_titles.png', session()],
+    ['file://localhost/G:/project/.vocs-code/worktrees/fast%20mode/shot.png', 'shot.png', session()],
+    ['file:///srv/worktree/fast%20mode/shot.png', 'shot.png', session('posix', '/srv/worktree/fast mode')],
+    // CommonMark does not take a target with spaces, and drops the backslash in `\\.vocs-code`.
+    ['G:/project/.vocs-code/worktrees/fast mode/shot one.png', 'shot one.png', session()],
+    ['G:\\project\\.vocs-code\\worktrees\\fast mode\\_shots\\a.png', '_shots/a.png', session()],
+    ['shots/title screen.png', 'shots/title screen.png', session()]
+  ])('shows the picture for the link form agents write: %s', async (href, path, scope) => {
+    const { container } = mount(`![Titles](${href})`, scope);
+    await waitFor(() => expect(container.querySelector('img')?.alt).toBe('Titles'));
+    expect(reads()).toEqual([['fs:readImage', { sessionId: scope.id, path }]]);
+  });
+
+  it('reads a file: picture outside the session through the external channel', async () => {
+    const { container } = mount('![Outside](file:///G:/elsewhere/a.png)');
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    expect(invoke.mock.calls).toEqual([['fs:readImageExternal', { path: 'G:/elsewhere/a.png' }]]);
+  });
+
+  it('puts pictures on adjacent lines side by side with captions, and leaves separate ones alone', async () => {
+    const { container } = mount('![Night](one.png)\n![Sunrise](two.png)\n\n![Alone](three.png)\n\nText with ![Inline](four.png) and ![Other](five.png)');
+    await waitFor(() => expect(container.querySelectorAll('.md img')).toHaveLength(5));
+    expect(container.querySelectorAll('.md-gallery')).toHaveLength(1);
+    expect(container.querySelectorAll('.md-gallery img')).toHaveLength(2);
+    expect([...container.querySelectorAll('.md-image-caption')].map((el) => el.textContent)).toEqual(['Night', 'Sunrise']);
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Sunrise' }));
+    expect(within(screen.getByRole('dialog')).getByText('Sunrise (2/5)')).toBeTruthy();
+  });
+
+  it.each([
+    [null, 'the file is missing', false],
+    [{ ...image, tooLarge: true, data: '', size: 20_000_001 }, 'over 8 MB', true]
+  ])('says why a picture is not shown and offers a large one as a link', async (response, reason, link) => {
+    invoke.mockResolvedValue(response);
+    const { container } = mount('![Sheet](sheet.png)');
+    await waitFor(() => expect(container.textContent).toContain(reason));
+    expect(container.querySelector('[data-file="sheet.png"]')?.textContent).toBe(link ? 'Open' : undefined);
   });
 
   it('reads a picture outside the session folder through the external channel only', async () => {
@@ -184,7 +225,7 @@ describe('assistant workspace markdown images', () => {
     { ...image, tooLarge: true, data: '', size: 20_000_001 },
     { ...image, mimeType: 'text/html' },
     { ...image, data: 'not base64!' },
-    { ...image, data: 'A'.repeat(5_600_000), size: 4_200_000 }
+    { ...image, data: 'A'.repeat(11_200_000), size: 8_400_000 }
   ])('shows a visible unavailable fallback for missing, capped or invalid responses', async (response) => {
     invoke.mockResolvedValue(response);
     const { container } = mount('![Unavailable screenshot](shot.png)');
@@ -261,8 +302,8 @@ describe('assistant workspace markdown images', () => {
   });
 
   it('bounds retained image data as well as request count', async () => {
-    const data = 'A'.repeat(2_796_200) + 'AAA=';
-    invoke.mockResolvedValue({ ...image, data, size: 2_097_152 });
+    const data = 'A'.repeat(9_999_996) + 'AAA=';
+    invoke.mockResolvedValue({ ...image, data, size: 7_499_999 });
     const { container } = mount('![First](one.png)\n\n![Second](two.png)\n\n![Third](three.png)');
     await waitFor(() => expect(reads()).toHaveLength(3));
     await act(async () => {});

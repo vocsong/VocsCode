@@ -11,6 +11,7 @@ import { groupCommands, isRunningEntry, sameChunk, type ToolItem } from './group
 import { AssistantMessage, UserMessage } from './MessageViews';
 import { Stamp, type OnImageExpand } from './shared';
 import { PlanCard, ToolCard } from './ToolCards';
+import { ToolImages } from './ToolImages';
 
 /** One transcript row; `dataItemId` anchors deep-search jumps to the exact item. */
 export const Item = memo(function Item({
@@ -150,6 +151,7 @@ export function WorkGroup({ chunk, sessionId, canEdit = false, showThinking, onI
         <Icon name={expanded ? 'chevron' : 'chevronRight'} size={12} className="work-chevron" />
       </button>
       {plan && <PlanCard item={plan} />}
+      <ToolImages tools={tools} sessionId={sessionId} onImageExpand={onImageExpand} />
       {expanded && (
         <div className="work-body">
           {groupCommands(entries).map((c) =>

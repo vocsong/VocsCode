@@ -1,44 +1,24 @@
 /** Desktop-only hydration of inert transcript image placeholders; never changes cached HTML. */
 import { useLayoutEffect, useRef } from 'react';
-import { imageMimeType, type WorkspaceImage } from '../../shared/image-files';
-import { invoke } from './api';
-import { workspaceRelativePath } from './file-refs';
+import { readLocalImage, resolveImageLink, PREVIEW_MAX_BYTES } from './local-images';
 import type { LightboxImage } from './components/ImageLightbox';
 
-// Automatic previews are deliberately smaller than the manual Files preview's 20 MB cap.
 // Keep failures too: a growing stream must not repeatedly read the same oversized file.
 const MAX_IMAGES = 8;
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_DATA_CHARS = 8 * 1024 * 1024;
+/** Room for three full-size game or app screenshots, the usual side-by-side comparison. */
+const MAX_DATA_CHARS = 24 * 1024 * 1024;
 
-function localPath(cwd: string, raw: string): string | null {
-  let path: string;
-  try { path = decodeURIComponent(raw).trim().replace(/\\/g, '/'); } catch { return null; }
-  if (!path || path.length > 4096 || /[\x00-\x1f\x7f%?#]/.test(path) || path.startsWith('//')) return null;
-  // Only a drive prefix may contain a colon; URL/custom schemes and drive-relative paths fail.
-  if ((/^[a-z]:\//i.test(path) ? path.slice(2) : path).includes(':')) return null;
-  const rel = workspaceRelativePath(cwd, path);
-  return rel && imageMimeType(rel) ? rel : null;
-}
-
-/** An absolute local picture outside the session folder, read read-only on demand. */
-function externalPath(raw: string): string | null {
-  let path: string;
-  try { path = decodeURIComponent(raw).trim(); } catch { return null; }
-  if (!path || path.length > 4096 || /[\x00-\x1f\x7f%?#]/.test(path) || /^[\\/]{2}/.test(path)) return null;
-  if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(path)) return null;
-  if ((/^[a-z]:[\\/]/i.test(path) ? path.slice(2) : path).includes(':')) return null;
-  return imageMimeType(path) ? path : null;
-}
-
-function dataSource(image: WorkspaceImage | null, path: string): string | null {
-  if (!image || image.tooLarge || image.mimeType !== imageMimeType(path) || !Number.isFinite(image.size) || image.size <= 0 || image.size > MAX_IMAGE_BYTES) return null;
-  if (!image.data || image.data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || image.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data)) return null;
-  return `data:${image.mimeType};base64,${image.data}`;
-}
+type Unavailable = 'unsupported' | 'missing' | 'large' | 'limit';
+const REASON: Record<Unavailable, string> = {
+  unsupported: 'only image files on this computer can be shown',
+  missing: 'the file is missing or is not a readable image',
+  large: `the file is over ${PREVIEW_MAX_BYTES / 1024 / 1024} MB`,
+  limit: 'too many or too large images in one message'
+};
+type Hydrated = { src: string } | { src: null; reason: Unavailable };
 
 type ImageScope = {
-  cache: Map<string, Promise<string | null>>;
+  cache: Map<string, Promise<Hydrated>>;
   chars: number;
   active: boolean;
   generation: number;
@@ -69,8 +49,25 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
     let live = true;
     for (const placeholder of body.querySelectorAll<HTMLElement>('[data-local-image]')) {
       const alt = placeholder.getAttribute('data-image-alt') || 'Image';
-      const unavailable = () => { placeholder.textContent = `${alt} (image unavailable)`; };
-      unavailable();
+      const unavailable = (reason: Unavailable, path?: string) => {
+        placeholder.textContent = `${alt} (image unavailable)`;
+        const why = document.createElement('span');
+        why.className = 'md-image-why';
+        why.textContent = ` — ${REASON[reason]}`;
+        placeholder.append(why);
+        // The picture exists, it is only too much to load unasked: the usual file link opens it.
+        if (path && (reason === 'large' || reason === 'limit') && !placeholder.closest('a')) {
+          const open = document.createElement('a');
+          open.className = 'file-ref';
+          open.setAttribute('role', 'link');
+          open.tabIndex = 0;
+          open.dataset.file = path;
+          open.title = `Preview ${path}`;
+          open.textContent = 'Open';
+          placeholder.append(' ', open);
+        }
+      };
+      unavailable('unsupported');
       const raw = placeholder.getAttribute('data-local-image') ?? '';
       // A remote picture is not fetched (that would leak the page view to its host); the name
       // becomes a link that opens it in the browser instead of a line of dead text.
@@ -92,45 +89,41 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         }
         continue;
       }
-      const inside = localPath(cwd, raw);
-      const outside = inside ? null : externalPath(raw);
-      const key = inside ?? outside;
-      if (!key) continue;
+      const target = resolveImageLink(cwd, raw);
+      if (!target) continue;
+      const key = target.path;
       let pending = scope.cache.get(key);
       if (!pending) {
-        if (scope.cache.size >= MAX_IMAGES) continue;
-        // Serialize reads so a message cannot have eight 20 MB IPC responses in flight.
+        if (scope.cache.size >= MAX_IMAGES) { unavailable('limit', key); continue; }
+        // Serialize reads so a message cannot have eight large IPC responses in flight.
         // React can replay a mount; a revived scope must not revive its retired queue entries.
         const generation = scope.generation;
-        pending = scope.queue.then(async () => {
-          if (!scope.active || scope.generation !== generation || scope.chars >= MAX_DATA_CHARS) return null;
-          try {
-            const image = inside
-              ? await invoke('fs:readImage', { sessionId, path: inside })
-              : await invoke('fs:readImageExternal', { path: key });
-            const src = dataSource(image, key);
-            if (!scope.active || scope.generation !== generation || !src || scope.chars + src.length > MAX_DATA_CHARS) return null;
-            scope.chars += src.length;
-            return src;
-          } catch { return null; }
+        pending = scope.queue.then(async (): Promise<Hydrated> => {
+          if (!scope.active || scope.generation !== generation) return { src: null, reason: 'missing' };
+          if (scope.chars >= MAX_DATA_CHARS) return { src: null, reason: 'limit' };
+          const read = await readLocalImage(sessionId, target);
+          if (read.src === null || !scope.active || scope.generation !== generation) return { src: null, reason: read.src === null ? read.reason : 'missing' };
+          if (scope.chars + read.src.length > MAX_DATA_CHARS) return { src: null, reason: 'limit' };
+          scope.chars += read.src.length;
+          return { src: read.src };
         });
         scope.cache.set(key, pending);
         scope.queue = pending.then(() => undefined);
       }
       placeholder.textContent = `${alt} (Loading image…)`;
-      void pending.then((src) => {
+      void pending.then((result) => {
         if (!live || !scope.active || root.current !== body || !body.contains(placeholder)) return;
-        if (!src) { unavailable(); return; }
+        if (result.src === null) { unavailable(result.reason, key); return; }
         const image = document.createElement('img');
         image.alt = alt;
         image.style.maxWidth = '100%';
         image.style.height = 'auto';
         image.onerror = () => {
           if (!live || !scope.active) return;
-          scope.cache.set(key, Promise.resolve(null));
-          unavailable();
+          scope.cache.set(key, Promise.resolve({ src: null, reason: 'missing' }));
+          unavailable('missing');
         };
-        image.src = src;
+        image.src = result.src;
         image.draggable = false;
         const button = document.createElement('button');
         button.type = 'button';
@@ -154,6 +147,13 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         };
         button.append(image);
         placeholder.replaceChildren(button);
+        // Side by side, the pictures need their names to be told apart.
+        if (placeholder.parentElement?.classList.contains('md-gallery')) {
+          const caption = document.createElement('span');
+          caption.className = 'md-image-caption';
+          caption.textContent = alt;
+          placeholder.append(caption);
+        }
       });
     }
     return () => { live = false; };

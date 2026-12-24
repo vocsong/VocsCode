@@ -24,4 +24,6 @@ export interface WorkspaceImage {
   data: string;
   size: number;
   tooLarge: boolean;
+  /** File modification time, so a preview can say it is newer than the step that opened it. */
+  modifiedAt?: number;
 }

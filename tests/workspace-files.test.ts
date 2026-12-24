@@ -231,7 +231,7 @@ describe('readWorkspaceImage', () => {
     await fs.writeFile(path.join(root, 'runs', 'chart.PNG'), PNG);
 
     const image = await readWorkspaceImage(root, path.join('runs', 'chart.PNG'));
-    expect(image).toEqual({ mimeType: 'image/png', data: PNG.toString('base64'), size: PNG.length, tooLarge: false });
+    expect(image).toEqual({ mimeType: 'image/png', data: PNG.toString('base64'), size: PNG.length, tooLarge: false, modifiedAt: expect.any(Number) });
     expect(Buffer.from(image!.data, 'base64').equals(PNG)).toBe(true);
   });
 
