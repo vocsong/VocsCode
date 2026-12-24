@@ -9,6 +9,8 @@ export interface LightboxImage {
   name?: string;
   /** Set when `src` is a reduced copy: reads the full picture, or null to keep the copy. */
   original?: () => Promise<string | null>;
+  /** `src` is an empty stand-in: without the original there is nothing to show. */
+  pending?: boolean;
 }
 
 /** Pure helper so navigation math is testable without a DOM. */
@@ -56,14 +58,18 @@ export const ImageLightbox = memo(function ImageLightbox({
   // Open at once on the copy, then sharpen. Closing or stepping away drops a read still in flight,
   // so a slow file can never open or replace a picture the reader has left.
   const readOriginal = image?.original;
+  const pending = !!image?.pending;
+  const [missing, setMissing] = useState<number | null>(null);
   useEffect(() => {
     if (!readOriginal) return;
     let live = true;
     void readOriginal().then((src) => {
-      if (live && src) setOriginals({ [current]: src });
+      if (!live) return;
+      if (src) setOriginals({ [current]: src });
+      setMissing(!src && pending ? current : null);
     });
     return () => { live = false; };
-  }, [current, readOriginal]);
+  }, [current, readOriginal, pending]);
   const dialog = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLImageElement>(null);
@@ -213,7 +219,7 @@ export const ImageLightbox = memo(function ImageLightbox({
         </button>
       )}
       <div ref={viewport} className="image-lightbox-viewport" data-dragging={dragging || undefined}>
-        <img
+        {missing === current ? <p className="lightbox-missing" role="status">This image is missing or can’t be read.</p> : <img
           key={current}
           ref={picture}
           className="lightbox-img"
@@ -242,7 +248,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
           onLostPointerCapture={endDrag}
-        />
+        />}
       </div>
       {count > 1 && (
         <button type="button" className="lightbox-btn lightbox-next" aria-label="Next image" onClick={() => step(1)}>

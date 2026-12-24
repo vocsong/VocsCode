@@ -150,10 +150,10 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
         if (copy && read.src !== null && read.modifiedAt !== copy.modifiedAt) setRefresh((n) => n + 1);
         return read.src;
       };
-      return [{ target, src: copy?.src ?? BLANK, name: baseName(target.path), original }];
+      return [{ target, src: copy?.src ?? BLANK, pending: !copy, name: baseName(target.path), original }];
     });
     const index = images.findIndex((candidate) => candidate.target === clicked);
-    if (index >= 0) onImageExpand(images.map(({ src, name, original }) => ({ src, name, original })), index);
+    if (index >= 0) onImageExpand(images.map(({ target: _target, ...image }) => image), index);
   };
   return (
     <div className="tool-images" role="group" aria-label="Images from these steps">

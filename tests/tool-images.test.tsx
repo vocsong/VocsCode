@@ -152,6 +152,24 @@ describe('pictures an agent opened', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it.each([
+    ['shows it once it is read', picture('bmV3')],
+    ['says so when it turns out to be missing', null]
+  ])('steps to a picture that was still loading when the viewer opened, and %s', async (_name, late) => {
+    const waiting: ((value: WorkspaceImage | null) => void)[] = [];
+    invoke.mockImplementation((_channel: string, { path }: { path: string }) => path === 'b.png' ? new Promise((done) => { waiting.push(done); }) : Promise.resolve(picture()));
+    mount([read('r1', 'a.png'), read('r2', 'b.png')]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview a.png' }));
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    const dialog = screen.getByRole('dialog', { name: 'Image preview' });
+    expect(within(dialog).getByText('b.png (2/2)')).toBeTruthy();
+    await act(async () => { for (const done of waiting) done(late); });
+    if (late) expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,bmV3');
+    else expect(within(dialog).getByRole('status').textContent).toContain('missing');
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(within(dialog).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,aGVsbG8=');
+  });
+
   it('never opens a fork\'s viewer on a copy cached from its source session', async () => {
     const steps = [read('r1', 'a.png'), read('r2', 'b.png')];
     const view = mount(steps);
