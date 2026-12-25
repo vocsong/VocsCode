@@ -563,3 +563,26 @@ describe('VoiceSection settings', () => {
     expect(invokeMock).toHaveBeenCalledWith('settings:update', { dictation: { ...DEFAULT_DICTATION, engine: 'cloud' } });
   });
 });
+
+describe('Freefall desktop handoff', () => {
+  afterEach(() => { delete window.vocsMacControl; });
+
+  it('opens the companion without sending or passing the draft and preserves native dictation', async () => {
+    const launch = vi.fn(async () => ({ ok: true as const }));
+    window.vocsMacControl = { launch };
+    const { ta, mic, getByRole } = mount();
+    fireEvent.change(ta, { target: { value: 'keep this private draft' } });
+    fireEvent.click(getByRole('button', { name: 'Composer options' }));
+    fireEvent.click(getByRole('menuitem', { name: /Open Freefall/ }));
+    await waitFor(() => expect(launch).toHaveBeenCalledExactlyOnceWith());
+    expect(ta.value).toBe('keep this private draft');
+    expect(mic).toBeTruthy();
+    expect(invokeMock).not.toHaveBeenCalledWith('sessions:send', expect.anything());
+  });
+
+  it('does not offer the handoff without the desktop preload bridge', () => {
+    const { getByRole, queryByRole } = mount();
+    fireEvent.click(getByRole('button', { name: 'Composer options' }));
+    expect(queryByRole('menuitem', { name: /Open Freefall/ })).toBeNull();
+  });
+});
