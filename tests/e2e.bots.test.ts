@@ -214,6 +214,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await suggestion(ideas.first!.title).getByRole('button', { name: 'Not now' }).waitFor(soon);
     await shot('suggestion');
     await suggestion(ideas.first!.title).getByRole('button', { name: 'Not now' }).click();
+    // The answer reads like the button did; it is saved once the button is gone.
+    await suggestion(ideas.first!.title).getByRole('button', { name: 'Not now' }).waitFor({ state: 'detached' });
     await suggestion(ideas.first!.title).getByText('Not now', { exact: true }).waitFor();
     await say(win, 'Suggest the second thing');
     await suggestion(ideas.second!.title).getByRole('button', { name: 'Don’t suggest this' }).click(soon);

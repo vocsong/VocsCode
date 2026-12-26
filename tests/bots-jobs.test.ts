@@ -319,6 +319,29 @@ describe('hearing back', () => {
     }
   });
 
+  it.each(['one after the other', 'in one go'])('B-07: passes on everything a job said while its bot was busy, when it said it %s', async (how) => {
+    const world = await makeWorld();
+    world.job = ({ text, say }) => say(text === 'Check the style' ? 'Style checked.' : text === 'Check the data' ? 'Don’t merge this: it deletes data.' : 'Done.');
+    const { chat, job } = await withJob(world);
+    let go: () => void = () => undefined;
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Done.'), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    world.chat = async ({ text }) => { if (text.endsWith('Think')) await new Promise<void>((resolve) => { go = resolve; }); };
+    await world.manager.send(chat, { text: 'Think' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Think'), soon);
+    const saved = () => world.state().events.map((event) => event.text).join('\n');
+    for (const [text, reply] of [['Check the data', 'it deletes data'], ['Check the style', 'Style checked.']] as const) {
+      await world.manager.send(job.sessionIds[0]!, { text });
+      await vi.waitFor(() => { expect(world.jobTurns.at(-1)).toBe(text); expect(world.sessionOf(job).status).toBe('idle'); }, soon);
+      if (how === 'one after the other') await vi.waitFor(() => expect(saved()).toContain(reply), soon);
+    }
+    await vi.waitFor(() => expect(saved()).toContain('Style checked.'), soon);
+    go();
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Style checked.'), soon);
+    expect(world.chatTurns.at(-1)!.split('it deletes data')).toHaveLength(2);
+    expect(world.chatTurns.at(-1), 'heard before').not.toContain('Done.');
+  });
+
   it('B-08: waits for the bot to be free, then hands over everything together', async () => {
     const world = await makeWorld();
     let finishChat: () => void = () => undefined;
@@ -1509,11 +1532,10 @@ describe('ending a job', () => {
 
   it('B-15: a pull request closed on GitHub ends the job with a restore point', async () => {
     const world = await makeWorld();
-    world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'fix.txt', 'fixed\n'); say('PR is up.'); };
+    world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'fix.txt', 'fixed\n'); world.openPr(world.jobOf('Fix the flicker')); say('PR is up.'); };
     const { job } = await withJob(world);
-    const pr = world.openPr(job);
-    await world.manager.send(job.sessionIds[0]!, { text: 'Look again' });
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.state).toBe('open'), soon);
+    const [pr] = [...world.prs.values()] as [PrFacts];
     world.prs.set(pr.url, { ...pr, head: git(world.repo, 'rev-parse', job.worktree!.branch), state: 'closed' });
     world.clock.now += 10 * 60_000;
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').cleanup?.state).toBe('done'), soon);

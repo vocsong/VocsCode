@@ -171,19 +171,32 @@ function flaggedFiles(cwd: string): Promise<string[] | null> {
   });
 }
 
+type GitCommand = (args: string[], input?: string) => Promise<string>;
+
+/** Files Git was told not to look at: the ones that are there, and the ones a sparse checkout leaves out, which is no change. Null when Git could not say. */
+async function hiddenFiles(cwd: string): Promise<{ there: string[]; absent: string[] } | null> {
+  const flagged = await flaggedFiles(cwd);
+  if (!flagged) return null;
+  const present = new Set((await Promise.all(flagged.map(async (name) => await exists(path.join(cwd, name)) ? [name] : []))).flat());
+  return { there: [...present], absent: flagged.filter((name) => !present.has(name)) };
+}
+
+/** Stages files whatever Git was told about them. */
+async function addHidden(command: GitCommand, index: string, names: readonly string[]): Promise<void> {
+  if (!names.length) return;
+  const list = `${index}.files`;
+  await writeText(list, names.join('\0'));
+  await command(['--literal-pathspecs', '-c', 'core.sparseCheckout=false', 'add', `--pathspec-from-file=${list}`, '--pathspec-file-nul']);
+}
+
 /** Edits in files Git was told not to look at. `git status` says nothing about them. Null when Git could not say. */
 async function hiddenEdits(cwd: string): Promise<string[] | null> {
-  const flagged = await flaggedFiles(cwd);
-  if (!flagged?.length) return flagged;
-  // A sparse checkout leaves files out, which is no change.
-  const present = (await Promise.all(flagged.map(async (name) => await exists(path.join(cwd, name)) ? [name] : []))).flat();
-  if (!present.length) return [];
+  const hidden = await hiddenFiles(cwd);
+  if (!hidden?.there.length) return hidden && [];
   try {
     return await withOwnIndex(async (command, index) => {
-      const list = `${index}.files`;
-      await writeText(list, present.join('\0'));
       await command(['read-tree', 'HEAD']);
-      await command(['--literal-pathspecs', '-c', 'core.sparseCheckout=false', 'add', `--pathspec-from-file=${list}`, '--pathspec-file-nul']);
+      await addHidden(command, index, hidden.there);
       return (await command(['diff-index', '--cached', '--name-only', '--no-renames', '-z', 'HEAD'])).split('\0').filter(Boolean);
     }, cwd);
   } catch (error) {
@@ -218,12 +231,12 @@ export async function checkoutState(cwd: string): Promise<CheckoutState> {
 }
 
 /** Runs Git against an index of its own, leaving the checkout's staging area alone. */
-async function withOwnIndex<T>(run: (command: (args: string[]) => Promise<string>, index: string) => Promise<T>, cwd: string): Promise<T> {
+async function withOwnIndex<T>(run: (command: GitCommand, index: string) => Promise<T>, cwd: string): Promise<T> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-snapshot-'));
   const identity = { GIT_AUTHOR_NAME: 'Vocs Code', GIT_AUTHOR_EMAIL: 'vocs-code@localhost', GIT_COMMITTER_NAME: 'Vocs Code', GIT_COMMITTER_EMAIL: 'vocs-code@localhost' };
   try {
-    return await run(async (args) => {
-      const out = await runCapture(gitBin(), args, { cwd, timeoutMs: 60_000, env: { ...process.env, ...identity, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: path.join(dir, 'index') } });
+    return await run(async (args, input) => {
+      const out = await runCapture(gitBin(), args, { cwd, timeoutMs: 60_000, ...(input === undefined ? {} : { input }), env: { ...process.env, ...identity, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: path.join(dir, 'index') } });
       if (out.code !== 0 || out.truncated) throw new Error('Could not save the uncommitted files.');
       return out.stdout.trim();
     }, path.join(dir, 'index'));
@@ -239,9 +252,14 @@ interface Snapshot {
 }
 
 async function snapshot(cwd: string, head: string): Promise<Snapshot> {
-  const files = await withOwnIndex(async (command) => {
+  const hidden = await hiddenFiles(cwd);
+  if (!hidden) throw new Error('Could not save the uncommitted files.');
+  const files = await withOwnIndex(async (command, own) => {
     await command(['read-tree', head]);
-    await command(['add', '--all']);
+    // Also outside what a sparse checkout shows, but the files it leaves out are not deleted ones.
+    if (hidden.absent.length) await command(['update-index', '--skip-worktree', '-z', '--stdin'], hidden.absent.join('\0'));
+    await command(['-c', 'core.sparseCheckout=false', 'add', '--all']);
+    await addHidden(command, own, hidden.there);
     return command(['write-tree']);
   }, cwd);
   const index = (await git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])).stdout.trim();

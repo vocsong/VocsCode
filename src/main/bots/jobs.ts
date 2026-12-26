@@ -112,6 +112,16 @@ export function lastReply(items: readonly TranscriptItem[]): string {
   return reply?.kind === 'assistant' ? reply.text.trim() : '';
 }
 
+/** What the agent said to finish each turn since the one its bot last heard of. */
+export function repliesSince(items: readonly TranscriptItem[], seen: string | undefined): string[] {
+  const turns: TranscriptItem[][] = [[]];
+  for (const item of items.slice(seen ? items.findIndex(({ id }) => id === seen) + 1 : 0)) {
+    turns.at(-1)?.push(item);
+    if (item.kind === 'turn') turns.push([]);
+  }
+  return turns.map(lastReply).filter(Boolean);
+}
+
 export class BotJobs {
   private readonly lanes = new Lanes();
   /** Adding, moving and removing worktrees takes locks in the shared repository, so those take turns. */
@@ -500,13 +510,13 @@ export class BotJobs {
     }
     const current = this.ctx.findJob(id);
     if (!current || current.ended) { await this.ctx.update(heard); return; }
-    const reply = shorten(lastReply(await this.ctx.deps.sessions.transcript(meta.id)), 6000);
+    const replies = repliesSince(await this.ctx.deps.sessions.transcript(meta.id), job.seenTurns[meta.id]);
     const which = meta.id === current.sessionIds[0] ? 'Its session' : `Session ${current.sessionIds.indexOf(meta.id) + 1}`;
     const left = leftRunning(this.ctx.deps.sessions.get(meta.id) ?? meta);
     const how = turn.status === 'completed' ? 'finished a turn' : turn.status === 'failed' ? `stopped with an error: ${turn.error ?? 'unknown'}` : 'was stopped';
     await this.tell({
-      botId: job.botId, jobId: id, key: `turn:${meta.id}`, title: `${id} · ${job.title}`, ...(turn.status === 'interrupted' && !asked ? { quiet: true } : {}),
-      text: `${which} ${how}.${current.pr?.state === 'open' ? ` Pull request ${current.pr.url}, checks ${current.pr.checks}.` : ''}${left.length ? ` It left this running in the background: ${some(left)}.` : ''}${reply ? `\nIts reply:\n${reply}` : ''}`
+      botId: job.botId, jobId: id, key: `turn:${turn.id}`, title: `${id} · ${job.title}`, ...(turn.status === 'interrupted' && !asked ? { quiet: true } : {}),
+      text: `${which} ${how}.${current.pr?.state === 'open' ? ` Pull request ${current.pr.url}, checks ${current.pr.checks}.` : ''}${left.length ? ` It left this running in the background: ${some(left)}.` : ''}${replies.length ? `\n${replies.length > 1 ? 'What it said, oldest first' : 'Its reply'}:\n${replies.map((reply) => shorten(reply, Math.max(1000, 6000 / replies.length))).join('\n---\n')}` : ''}`
     }, heard);
     this.launchNext();
   }
@@ -739,7 +749,7 @@ export class BotJobs {
     // Its report takes back what was asked, and the bot decides then.
     if (leave === 'busy' || leave === 'changed' && this.reports(job)) return 'Nothing was merged, because the job is at work again or has only just finished. You’ll be told when it reports.';
     if (leave === 'changed') {
-      await this.tell(again ? [] : { ...this.mergeNews(job, `${pr.url} is ready to merge, but the user wrote to you, or Vocs Code was restarted, after you asked for that. If it still stands, call request_merge again.`), quiet: false },
+      await this.tell(again ? [] : { ...this.mergeNews(job, `${pr.url} is ready to merge, but the user wrote to you, or Vocs Code was restarted, after you asked for that. If it still stands, call request_merge again.`), key: `ready:${id}`, quiet: false },
         this.ctx.jobChange(id, withdraw));
       return CHANGED;
     }

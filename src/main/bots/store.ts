@@ -14,7 +14,7 @@ export interface BotEvent {
   id: string;
   botId: string;
   jobId?: string;
-  /** A newer event with the same key replaces an older one the bot has not read. */
+  /** A newer event with the same key replaces an older one the bot has not read, so only news that is outdated by it may share one. */
   key: string;
   title: string;
   text: string;

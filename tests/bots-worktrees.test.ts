@@ -134,13 +134,20 @@ describe('removing a checkout', () => {
 
   it('does not take files a sparse checkout leaves out for deleted ones', async () => {
     await commit(root, 'other.txt', 'x\n');
+    await commit(root, 'third.txt', 'x\n');
     const dir = await worktree('sparse');
     git(dir, 'sparse-checkout', 'set', '--no-cone', '/app.txt');
     expect(await there(path.join(dir, 'other.txt'))).toBe(false);
     expect((await checkoutState(dir)).changed).toEqual([]);
+    // Work inside the selection, and outside it: a file put back and edited, and a new one.
     await write(dir, 'app.txt', 'edited\n');
-    const { point, tree } = await saveRestorePoint({ root, head: head(dir), branch: 'job/sparse', label: 'Sparse', checkout: dir, changed: ['app.txt'] });
-    expect(git(root, 'diff', '--name-status', `${point.sha}^`, point.sha)).toBe('M\tapp.txt');
+    await write(dir, 'third.txt', 'only here\n');
+    await write(dir, 'new.txt', 'new\n');
+    const { changed } = await checkoutState(dir);
+    expect(changed!.toSorted()).toEqual(['app.txt', 'new.txt', 'third.txt']);
+    const { point, tree } = await saveRestorePoint({ root, head: head(dir), branch: 'job/sparse', label: 'Sparse', checkout: dir, changed: changed! });
+    expect(git(root, 'diff', '--name-status', `${point.sha}^`, point.sha).split('\n')).toEqual(['M\tapp.txt', 'A\tnew.txt', 'M\tthird.txt']);
+    expect(git(root, 'show', `${point.sha}:third.txt`)).toBe('only here');
     await removeCheckout(root, dir, { head: head(dir), tree: tree! });
     expect(await there(dir)).toBe(false);
   });
