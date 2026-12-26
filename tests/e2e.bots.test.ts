@@ -241,6 +241,11 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const landed = add('landed');
     await fs.mkdir(path.join(landed, 'node_modules'));
     await fs.writeFile(path.join(landed, 'node_modules', 'big.js'), 'x');
+    // Three days old: one made today is listed but not ticked.
+    const admin = git(landed, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    for (const name of ['HEAD', 'index', path.join('logs', 'HEAD')]) await fs.utimes(path.join(admin, name), past, past);
+    add('today');
     const unique = add('unique');
     await fs.writeFile(path.join(unique, 'idea.txt'), 'only here\n');
     git(unique, 'add', '-A');
@@ -253,13 +258,20 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const row = (name: string) => dialog.getByTestId('leftover').filter({ has: win.getByRole('checkbox', { name, exact: true }) });
     await row('landed').waitFor(soon);
     expect(await row('landed').getByRole('checkbox').isChecked()).toBe(true);
-    expect(await row('unique').getByRole('checkbox').isChecked()).toBe(false);
+    for (const name of ['today', 'unique']) expect(await row(name).getByRole('checkbox').isChecked(), name).toBe(false);
     await shot('leftovers');
     await dialog.getByRole('button', { name: 'Remove 1' }).click();
     await win.getByRole('button', { name: 'Remove', exact: true }).click();
     await dialog.getByText(/^Removed 1\./).waitFor(soon);
     expect(await there(landed)).toBe(false);
     expect(await there(path.join(unique, 'idea.txt'))).toBe(true);
-    expect(git(world!.project, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['main', 'vocscode/unique']);
+    expect(git(world!.project, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['main', 'vocscode/today', 'vocscode/unique']);
+
+    // Zen's narrow rail keeps each bot's face and every list's name.
+    await win.keyboard.press('Escape');
+    await world!.invoke('settings:update', { uiMode: 'zen' });
+    await win.locator('.sidebar').hover();
+    await win.getByTestId('bot-row').locator('.bot-avatar').waitFor();
+    await shot('zen');
   }, 120_000);
 });
