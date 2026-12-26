@@ -159,6 +159,17 @@ describe('cards', () => {
     answers['bots:restore'] = () => ({ branch: 'vocscode/x' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore branch' })); });
     expect(useStore.getState().toasts.at(-1)?.text).toBe('Back as vocscode/x');
+    const [first] = useBots.getState().restore;
+    act(() => useBots.setState({ restore: [first!, { ...first!, id: 'restore_2', branch: 'second-try' }, { ...first!, id: 'restore_3', jobId: 'job_other0' }] }));
+    expect(within(screen.getByRole('article')).getAllByRole('button').map((button) => button.textContent), 'each branch it had, and only its own').toEqual(['Open session', 'Restore vocscode/x', 'Restore second-try']);
+  });
+
+  it('says what dropping really does in a plain folder', async () => {
+    render(<><JobCard job={job({ plain: true })} /><ConfirmHost /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Drop' }));
+    expect(await screen.findByText(/already changed in the folder stays as it is/)).toBeTruthy();
+    expect(screen.queryByText(/restore point/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   });
 
   it('B-21: a suggestion takes one of three answers, then shows which', async () => {
@@ -323,4 +334,11 @@ it('B-23: starts with only the safe leftovers ticked, warns about the rest, and 
   await waitFor(() => expect(within(dialog).getByRole('status').textContent).toContain('Removed 1. 1 stayed'));
   expect(dialog.textContent).toContain('Something is still using this folder.');
   expect(within(dialog).queryByRole('checkbox', { name: 'done' })).toBeNull();
+  // What went can come back, from here: no job card shows it.
+  const point = { id: 'rp_1', root: 'C:/work/app', ref: 'r', sha: 'a', branch: 'job/squashed', uncommitted: false, label: 'x', at: Date.now(), expiresAt: Date.now() + 1e9 };
+  act(() => useBots.setState({ restore: [point, { ...point, id: 'rp_2', jobId: 'job_aaaaaa', branch: 'job/of-a-job' }, { ...point, id: 'rp_3', root: 'C:/work/site', branch: 'job/elsewhere' }] }));
+  expect(within(dialog).getByText(/^Removed in the last 30 days/).textContent).toContain('1');
+  answers['bots:restore'] = () => ({ branch: 'job/squashed' });
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Restore branch' })); });
+  expect(calls('bots:restore')).toEqual([{ id: 'rp_1' }]);
 });

@@ -25,6 +25,9 @@ Defaults:
 - **Limits.** Three jobs work at once per bot; the rest queue.
 - **No preview flag.** Nothing runs until you create a bot. Profiles made in the v0.4 preview are carried over.
 - **Remote branches stay.** The app removes local worktrees and branches only.
+- **Repeating work.** You can ask a bot for a schedule, which runs with your authority. A follow-up it sets itself runs with none.
+- **Order.** A job can wait for another, and can start from a branch other than the project's default.
+- **Bounds.** Check-ins look at a bot's first five projects. A bot keeps up to 100 memories. Ended jobs stay listed for 90 days.
 
 ## Behaviour
 
@@ -35,24 +38,24 @@ Defaults:
 | B-03 | Bot chat | The bot tries to edit a file or run a command there | Refused before it runs, in every permission mode; reading and the bot's own tools work |
 | B-04 | Bot covers project A only | It starts a job in project B | Refused; no session or worktree is created |
 | B-05 | Bot chat | The bot starts a job | One worktree, branch and session; a live job card in the chat; the job session starts on the brief at the chosen effort |
-| B-06 | Three jobs working | A fourth starts | It queues, then starts when a slot frees |
-| B-07 | Job session finishes, fails or asks something | — | The bot is woken once with every pending update; you get no notification from the job session itself |
+| B-06 | Three jobs working | A fourth starts, or the bot follows up on another | It waits, then goes ahead when a slot frees. In a plain folder jobs take turns, because no worktree keeps them apart |
+| B-07 | Job session finishes, fails or asks something | — | The bot is woken once with every pending update; you get no notification from the job session itself. A permission prompt goes to you in the bot's name, because only you can answer it |
 | B-08 | You are mid-conversation with the bot | A job finishes | The update waits until the bot is idle; your turn is not interrupted |
 | B-09 | A wake finds nothing worth saying | The bot reports nothing | No notification or unread mark |
 | B-10 | The same check fails three times, or ten automatic follow-ups pass without you | The bot tries again | The app refuses further automatic work on that job and marks it **Needs you** |
 | B-11 | A job's PR is ready | The bot asks to merge | A merge card appears in the bot's chat; nothing merges without your click |
-| B-12 | You told the bot to merge this job, or turned the switch on | Checks pass on the reviewed head | The app merges that exact head; a changed head, failed check or blocked PR falls back to asking |
-| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat, no earlier than the request that started the job |
+| B-12 | You told the bot to merge this job, or turned the switch on | Checks pass on the reviewed head, or none appear within 90 seconds | The app merges that exact head. A changed head or failed check goes back to the bot; a pull request GitHub blocks falls back to asking |
+| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat, clearly about this job, no earlier than the request that started it, and not taken back since. "Don't merge" also overrides the switch |
 | B-14 | PR merged, nothing extra locally | — | Sessions archived, worktree and local branch removed, without anyone asking |
-| B-15 | Job dropped, or its PR closed | — | A restore point is kept for 30 days, then the worktree and branch go; **Restore** brings the branch back |
-| B-16 | Uncommitted files, or commits that never landed | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |
+| B-15 | Job dropped, or its PR closed | — | Every branch and uncommitted file it had is kept for 30 days, then the worktree and branches go; **Restore** brings each back. In a plain folder its changes stay |
+| B-16 | Uncommitted files, commits that never landed, or another session in the job's folder | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |
 | B-17 | Cleanup is interrupted at any step | Restart | It resumes from the recorded step and never repeats or guesses at a finished one |
 | B-18 | An agent made its own worktree during a job | The job ends | It is cleaned with the job if that job's transcript names it; otherwise it is left for review |
 | B-19 | You return after 30 minutes away, or a job lands | Facts changed since the last check-in | One read-only check-in, at most every 4 hours and inside the bot's hours; it may suggest one thing |
 | B-20 | Same, but nothing changed | — | No model runs |
 | B-21 | A suggestion is shown | Start / Not now / Don't suggest this | Starts it as your request / hides it / hides it and adds an editable memory |
 | B-22 | A check-in is running | The bot tries to start, continue or merge work | Refused |
-| B-23 | Old worktrees exist | Review leftovers | Each shows what it holds; only ones proven to hold nothing unique are preselected; removal is your click and leaves a restore point |
+| B-23 | Old worktrees exist | Review leftovers | Each shows what it holds; only ones proven to hold nothing unique and not used in the last day are preselected; sessions of another copy of the app count as in use. Removal is your click, and whatever isn't in the project as commits can be brought back for 30 days |
 | B-24 | An update is waiting | The bot's turn fails, its harness can't start, or the app closes midway | It stays unread and is told again after 1, 5 and 15 minutes, then with your next message; a finished turn is never repeated |
 | B-25 | A bot with a running conversation | You change its role, memory or projects | Its next turn knows, in the same conversation; a turn under way finishes first |
 

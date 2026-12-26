@@ -82,17 +82,19 @@ describe('the stdio server', () => {
 describe('Pi', () => {
   it('blocks every change in a conversation and lets the bot’s own tools through', async () => {
     const own = new Set(BUILTIN_READ_ONLY_TOOLS['vocs-bots']!.map((tool) => `mcp__vocs_bots__${tool}`));
-    const decide = (tool: string, input = {}) => decideToolCall({ tool, input, cwd: os.tmpdir(), mode: 'plan', sessionAllowed: new Set(['bash', 'edit']), readOnlyMcp: own });
-    for (const tool of ['bash', 'powershell', 'edit', 'write', 'mcp__github__create_issue']) expect((await decide(tool, { command: 'git status', path: 'a' })).action, tool).toBe('block');
-    for (const tool of ['read', 'grep', 'find', 'ls', 'mcp__vocs_bots__start_job']) expect((await decide(tool)).action, tool).toBe('allow');
+    const decide = (tool: string, conversationOnly = true) => decideToolCall({ tool, input: { command: 'git status', path: 'a' }, cwd: os.tmpdir(), mode: 'full-auto', sessionAllowed: new Set(['bash', 'edit']), readOnlyMcp: own, conversationOnly });
+    // `deploy` stands for a tool a user's own Pi extension adds: nothing says what it does, so it stays out.
+    for (const tool of ['bash', 'powershell', 'edit', 'write', 'deploy', 'subagent', 'mcp__github__create_issue', 'read_mcp_resource']) expect((await decide(tool)).action, tool).toBe('block');
+    for (const tool of ['read', 'grep', 'find', 'ls', 'rg', 'glob', 'ask_user', 'mcp__vocs_bots__start_job']) expect((await decide(tool)).action, tool).toBe('allow');
+    expect((await decide('deploy', false)).action, 'an ordinary session keeps its extensions').toBe('allow');
   });
 
   it('starts a conversation without the extensions that delegate or schedule on their own', async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bot-pi-'));
     const settings = defaultSettings();
-    const launch = (conversationOnly: boolean) => preparePiLaunch(makeTestHarnessContext({
+    const launch = (conversationOnly: boolean, reportsToBot = false) => preparePiLaunch(makeTestHarnessContext({
       session: () => ({ cwd, config: { projectRoot: cwd, harness: 'pi' }, harnessRef: {} }) as SessionMeta,
-      settings: () => settings, mcpServers: async () => [], permissionMode: () => 'plan', ...(conversationOnly ? { conversationOnly } : {}),
+      settings: () => settings, mcpServers: async () => [], permissionMode: () => 'plan', ...(conversationOnly ? { conversationOnly } : {}), ...(reportsToBot ? { reportsToBot } : {}),
       runtime: { resolve: () => ({ path: process.execPath }), resource: (...parts: string[]) => path.join(cwd, ...parts) }, sessionDir: cwd
     }), { extensionNonce: 'nonce', fastModeRequested: false });
     try {
@@ -106,6 +108,8 @@ describe('Pi', () => {
       expect(chat.args.join('\n')).not.toContain('builder-wake.ts');
       expect(chat.args.join('\n')).toContain('vocs-code-approvals.ts');
       expect([chat.env.VOCS_CODE_CONVERSATION_ONLY, ordinary.env.VOCS_CODE_CONVERSATION_ONLY]).toEqual(['1', '0']);
+      // A job's questions go in its reply, so it isn't given the tool that asks the user.
+      expect([(await launch(false, true)).env.VOCS_CODE_REPORTS_TO_BOT, ordinary.env.VOCS_CODE_REPORTS_TO_BOT]).toEqual(['1', '0']);
     } finally {
       await fs.rm(cwd, { recursive: true, force: true });
     }

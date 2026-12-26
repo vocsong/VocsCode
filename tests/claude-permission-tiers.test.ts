@@ -45,7 +45,7 @@ afterEach(async () => {
 const builtin = (id: string): ResolvedServer => ({ def: { id, transport: 'stdio', command: 'node', builtin: id } as ResolvedServer['def'], missing: [], secretEnvKeys: [], secretHeaderKeys: [] });
 const thirdParty: ResolvedServer = { def: { id: 'github', transport: 'stdio', command: 'gh-mcp' } as ResolvedServer['def'], missing: [], secretEnvKeys: [], secretHeaderKeys: [] };
 
-async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision = { optionId: 'allow' }, conversationOnly = false) {
+async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision = { optionId: 'allow' }, conversationOnly = false, reportsToBot = false) {
   let mode = initial;
   const events: SessionEvent[] = [];
   const requestApproval = vi.fn(async (_draft: ApprovalDraft) => decision);
@@ -60,6 +60,7 @@ async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision =
     runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     permissionMode: () => mode,
     ...(conversationOnly ? { conversationOnly } : {}),
+    ...(reportsToBot ? { reportsToBot } : {}),
     effort: () => undefined,
     getApiKey: async () => undefined,
     mcpServers: async () => conversationOnly ? [builtin('vocs-bots')] : [builtin('vocs-memory'), thirdParty],
@@ -101,7 +102,7 @@ describe('a bot conversation', () => {
     // Claude otherwise keeps the prompt a conversation began with, and an edited role or memory never arrives.
     expect(options.systemPrompt).toMatchObject({ snapshot: false });
     expect(options.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'EnterPlanMode']));
-    for (const [tool, input] of [['Bash', { command: 'git status' }], ['PowerShell', { command: 'ls' }], ['Edit', inside()], ['Write', { file_path: path.join(ROOT, 'x'), content: '' }], ['mcp__github__create_issue', {}]] as const) {
+    for (const [tool, input] of [['Bash', { command: 'git status' }], ['PowerShell', { command: 'ls' }], ['Edit', inside()], ['Write', { file_path: path.join(ROOT, 'x'), content: '' }], ['SomeToolFromNextYear', {}], ['mcp__github__create_issue', {}]] as const) {
       expect(await decide(tool, input, tool.startsWith('mcp__') ? GITHUB : undefined), tool).toBe('deny');
       expect(await use(tool, input, tool.startsWith('mcp__') ? GITHUB : undefined), tool).toEqual({ behavior: 'deny', message: CONVERSATION_DENIAL });
     }
@@ -111,6 +112,12 @@ describe('a bot conversation', () => {
     expect(await decide('mcp__vocs-bots__start_job', { project: 'x' }, { name: 'vocs-bots', source: 'project' })).toBe('deny');
     expect(requestApproval).not.toHaveBeenCalled();
   });
+});
+
+it('leaves a bot’s job no tool to ask the user with, so its questions reach the bot in its reply', async () => {
+  const { options } = await makeAdapter('full-auto', undefined, false, true);
+  expect(options.disallowedTools).toEqual(['AskUserQuestion']);
+  expect(options.systemPrompt).not.toHaveProperty('snapshot');
 });
 
 describe('Claude tier contract: PreToolUse re-gates every call in ordinary sessions', () => {

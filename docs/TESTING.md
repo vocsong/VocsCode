@@ -101,7 +101,8 @@ Coverage these areas must retain:
 - **Web dashboard:** review `tests/artifacts/web-dashboard-*.png` after web visual changes.
 - **Vocs Bots:** a bot's chat changes nothing in any mode; who started a turn decides what it may do; a merge needs your
   click, your own words or the bot's switch, and only at the reviewed commit; an update survives a failed turn or a closed app
-  and is told once; cleanup never removes work that didn't land without a restore point. `tests/e2e.bots.test.ts` runs real
+  and is told once; a queued message never changes whose turn is running; cleanup never removes work that didn't land without a
+  restore point, or a folder another session works in. `tests/e2e.bots.test.ts` runs real
   Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey on an installed Pi.
 
 Opt-in runs:
