@@ -216,7 +216,11 @@ export class BotWakes {
 
   private async pump(botId: string): Promise<void> {
     const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
-    if (!this.reachable(bot)) return;
+    if (!this.reachable(bot)) {
+      // It is over in a moment what keeps it from hearing, such as a failed start being cleared away, and nobody says when.
+      if (bot?.chatSessionId && this.hasNews(botId) && this.ctx.deps.sessions.isPassing(bot.chatSessionId)) this.schedule(botId, this.ctx.waits.pauseMs);
+      return;
+    }
     if (!this.hasNews(botId)) {
       if (this.afterNews.delete(botId)) this.checkInSoon(botId);
       return;
@@ -242,9 +246,10 @@ export class BotWakes {
       if (handedOver) await this.turnEnded(bot.id, 'failed');
       else {
         if (this.origins.get(bot.id) === origin && before) this.origins.set(bot.id, before);
-        const state = this.ctx.deps.sessions.routineState(bot.chatSessionId);
-        // Someone got there first: it hears when that turn ends. Otherwise its harness could not start.
-        if (state === 'idle' || state === 'stopped') this.retryLater(bot.id);
+        const { sessions } = this.ctx.deps;
+        const state = sessions.routineState(bot.chatSessionId);
+        // Someone got there first: it hears when that turn ends. Otherwise its harness could not start, and may still be on its way out.
+        if (state === 'idle' || state === 'stopped' || sessions.get(bot.chatSessionId)?.status === 'error') this.retryLater(bot.id);
       }
       this.ctx.deps.log('warn', `bots: ${bot.id} did not get an update: ${errorMessage(error)}`);
     } finally {

@@ -185,6 +185,23 @@ describe('when the bot cannot answer', () => {
     expect(world.state().events, 'and it is not lost').toHaveLength(1);
   });
 
+  it('does not keep starting a harness that will not start while the last try is still on its way out', async () => {
+    const world = await makeWorld();
+    let finish: () => void = () => undefined;
+    world.job = ({ say }) => new Promise<void>((resolve) => { finish = () => { say('Done.'); resolve(); }; });
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    // Its harness has to start again for the update, and clearing away what is left of a failed start takes a while each time.
+    await world.manager.stop(chat);
+    world.chatRefuses = 'Please sign in';
+    Object.defineProperty(world, 'interrupting', { get: () => pause(30) });
+    const starts = world.chatStarts.length;
+    finish();
+    await vi.waitFor(() => expect(world.chatStarts).toHaveLength(starts + 4), soon);
+    await pause(500);
+    expect(world.chatStarts).toHaveLength(starts + 4);
+  });
+
   it('tells an update again when the harness refused it, though its turn had begun', async () => {
     const world = await makeWorld();
     let refusals = 0;

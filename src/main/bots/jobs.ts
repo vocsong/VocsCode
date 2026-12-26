@@ -41,6 +41,7 @@ export type TurnEnd = Pick<Extract<TranscriptItem, { kind: 'turn' }>, 'id' | 'st
 /** Its session is at work on something else right now, so what was to be sent stays where it is saved. */
 class AtWork extends Error {}
 const WAITS = 'It is at work, so it gets your message once this turn is over. You’ll be told when it reports.';
+const NEVER_TOLD = 'It was stopped before it was told what to do.';
 
 export interface JobInput {
   projectRoot: string;
@@ -128,8 +129,8 @@ export function repliesSince(items: readonly TranscriptItem[], seen: string | un
 }
 
 /** What the user wrote to a job themselves, past its bot. */
-const writtenSince = (items: readonly TranscriptItem[], seen: string | undefined): string[] =>
-  since(items, seen).flatMap((item) => item.kind === 'user' && !item.bot && !item.routine ? [item.text.trim() || '(something without words)'] : []);
+const writtenSince = (items: readonly TranscriptItem[], seen: string | undefined, lost: ReadonlySet<string>): string[] =>
+  since(items, seen).flatMap((item) => item.kind === 'user' && !item.bot && !item.routine && !lost.has(item.id) ? [item.text.trim() || '(something without words)'] : []);
 
 /** Where a job's transcript shows that it made a worktree. Not every place that names one: a list of them names everybody's. */
 function madeWorktrees(items: readonly TranscriptItem[]): string {
@@ -154,6 +155,10 @@ export class BotJobs {
   private readonly holds = new Set<{ job: string }>();
   /** What the user wrote in a job's own session, until its session is at work on it. */
   private readonly typing = new Map<string, { job: string; sent?: boolean }>();
+  /** What the user wrote to a job before the app closed that never got there. Its bot hears of that on its own. */
+  private readonly lost = new Set<string>();
+  /** How often each job was stopped, for a session that is being opened for it meanwhile. */
+  private readonly stops = new Map<string, number>();
   /** Rises with everything that can change whether a job should merge: what the user writes and clicks, and what the job itself does. */
   private readonly changes = new Map<string, number>();
   private readonly run = randomUUID();
@@ -236,8 +241,8 @@ export class BotJobs {
   /** Its sessions that have not got what they are for. */
   private unbriefed(job: BotJob): SessionMeta[] { return this.ctx.sessionsOf(job).filter((meta) => job.briefs?.[meta.id] !== undefined); }
 
-  /** At work, or about to be: a follow-up is on its way, or waits for a place. */
-  private hasWork(job: BotJob): boolean { return this.isWorking(job) || !!job.outbox?.length; }
+  /** At work, or about to be: something for it is on its way, or waits for a place. */
+  private hasWork(job: BotJob): boolean { return this.isWorking(job) || !!job.outbox?.length || !job.attention && !!this.unbriefed(job).length; }
 
   /** Its place is taken from here on, not only once its session runs. */
   private async holding<T>(job: string, step: () => Promise<T>): Promise<T> {
@@ -299,6 +304,7 @@ export class BotJobs {
   private async launch(id: string): Promise<void> {
     const job = this.ctx.findJob(id);
     if (!job || job.ended || job.sessionIds.length) return;
+    const stops = this.stops.get(id);
     try {
       const bot = this.ctx.bot(job.botId);
       if (!(await exists(job.projectRoot))) throw new Error('The project folder is missing.');
@@ -315,7 +321,8 @@ export class BotJobs {
         draft.briefs = { [meta.id]: job.brief };
         if (meta.worktreeBranch) draft.worktree = { path: meta.cwd, branch: meta.worktreeBranch, base: base?.sha ?? null };
       });
-      this.brief(this.ctx.job(id), meta);
+      if (this.stops.get(id) === stops) this.brief(this.ctx.job(id), meta);
+      else await this.stopped(id);
     } catch (error) {
       await this.needsUser(id, 'start', `It could not start: ${errorMessage(error)}`);
     }
@@ -335,6 +342,11 @@ export class BotJobs {
       harness: bot.harness, ...(bot.model ? { model: bot.model } : {}), ...(effort ? { effort } : {}), projectRoot: job.projectRoot,
       permissionMode: closestPermissionMode(bot.harness, bot.permissionMode), branchPrefix: resolveNewSessionDefaults(settings, job.projectRoot).branchPrefix
     };
+  }
+
+  /** It was stopped while a session was being opened for it, so that one waits for the user. */
+  private stopped(id: string): Promise<unknown> {
+    return this.ctx.editJob(id, (draft) => { draft.attention ??= { kind: 'start', text: NEVER_TOLD, at: this.ctx.now() }; });
   }
 
   private pause(id: string): void {
@@ -369,6 +381,7 @@ export class BotJobs {
   /** Another session in the same worktree, such as a fresh reviewer. */
   async addSession(id: string, brief: string, { effort, byUser }: { effort?: EffortLevel; byUser: boolean }): Promise<void> {
     this.touch(id);
+    const stops = this.stops.get(id);
     await this.lanes.run(id, async () => {
       const job = this.ctx.job(id);
       if (job.ended || !job.sessionIds.length) throw new Error('That job is not open.');
@@ -385,7 +398,11 @@ export class BotJobs {
         withdraw(draft);
         if (!byUser) draft.autoTurns++;
       });
-      this.brief(this.ctx.job(id), meta);
+      if (this.stops.get(id) === stops) this.brief(this.ctx.job(id), meta);
+      else {
+        await this.stopped(id);
+        throw new Error('The job was stopped.');
+      }
     });
   }
 
@@ -478,10 +495,12 @@ export class BotJobs {
 
   /** Stops its sessions, and takes back what the bot asked to merge and what was still to be sent. Says whether it was going to merge by itself. */
   async stop(id: string, byUser = false): Promise<boolean> {
+    this.stops.set(id, (this.stops.get(id) ?? 0) + 1);
     const held = await this.askFirst([this.ctx.job(id)], byUser, (job) => {
       withdraw(job);
       delete job.outbox;
-      if (Object.keys(job.briefs ?? {}).length) job.attention ??= { kind: 'start', text: 'It was stopped before it was told what to do.', at: this.ctx.now() };
+      job.halted = true;
+      if (Object.keys(job.briefs ?? {}).length) job.attention ??= { kind: 'start', text: NEVER_TOLD, at: this.ctx.now() };
     });
     for (const sessionId of this.ctx.job(id).sessionIds) await this.ctx.deps.sessions.stop(sessionId);
     // Nothing that was on its way there arrives any more, even if a harness that hangs never says so.
@@ -495,6 +514,20 @@ export class BotJobs {
 
   /** Called the moment something happens, so a merge that is being prepared right then doesn't go out either. */
   touch(id: string): void { this.changes.set(id, (this.changes.get(id) ?? 0) + 1); }
+
+  /** Someone stopped one of its sessions. Saved too, so that nobody carries it on after a restart. */
+  halt(id: string): void {
+    this.touch(id);
+    const job = this.ctx.findJob(id);
+    if (job && !job.ended && !job.halted) void this.ctx.editJob(id, (draft) => { draft.halted = true; }).catch(this.warn(`${id} stop`));
+  }
+
+  /** One of its sessions is at work again. */
+  began(id: string): void {
+    if (this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
+  }
+
+  neverArrived(item: string): void { this.lost.add(item); }
 
   /** GitHub has its merge right now, so nothing can stop that any more. */
   isSending(id: string): boolean { return this.sending.has(id); }
@@ -631,6 +664,7 @@ export class BotJobs {
     const heard = this.ctx.jobChange(id, (draft) => {
       // One that was cut off has no end to remember, so that is everything there is by now.
       draft.seenTurns[meta.id] = turn.cut ? items.at(-1)?.id ?? turn.id : turn.id;
+      delete draft.halted;
       // It went out just before the app closed, and that was not noted down any more.
       if (turn.cut === 'closed' && draft.briefs && items.some((item) => item.kind === 'user' && item.bot?.kind === 'brief')) delete draft.briefs[meta.id];
       // It works after all.
@@ -653,7 +687,7 @@ export class BotJobs {
     }
     const current = this.ctx.findJob(id);
     if (!current || current.ended) { await this.ctx.update(heard); return; }
-    const written = writtenSince(items, job.seenTurns[meta.id]);
+    const written = writtenSince(items, job.seenTurns[meta.id], this.lost);
     const replies = repliesSince(items, job.seenTurns[meta.id]);
     const which = meta.id === current.sessionIds[0] ? 'its session' : `session ${current.sessionIds.indexOf(meta.id) + 1}`;
     const left = leftRunning(this.ctx.deps.sessions.get(meta.id) ?? meta);
@@ -1210,7 +1244,8 @@ export class BotJobs {
     for (const job of this.ctx.state.jobs) {
       if (job.ended) continue;
       for (const meta of this.ctx.sessionsOf(job)) {
-        this.ctx.watchBackground(meta);
+        // Nothing else happens when it turns out not to go on by itself.
+        if (this.ctx.watchBackground(meta)) setTimeout(() => this.launchNext(), this.ctx.waits.continueMs + 50).unref?.();
         if (!job.worktree) continue;
         const { url, head, checks, merge } = meta.pullRequest ?? {};
         const signature = JSON.stringify([meta.status === 'merged', url, head, checks, merge]);
@@ -1290,7 +1325,16 @@ export class BotJobs {
       // Its harness had refused the brief before that, and the user is still being asked about it.
       if (open && job.attention?.kind === 'start' && brief !== undefined) continue;
       // Some harnesses still close the turn when the app does.
-      if (open || turn?.kind === 'turn' && end > seen && turn.status === 'interrupted') await this.turnEnded(id, meta, { id: `closed:${meta.id}:${items.at(-1)?.id}`, status: 'interrupted', cut: 'closed' });
+      const cut = open || turn?.kind === 'turn' && end > seen && turn.status === 'interrupted';
+      const told = items.findLastIndex((item) => item.kind === 'user' && item.bot?.kind === 'brief');
+      const last = items[told];
+      if (cut && !job.halted && last?.kind === 'user' && !items.slice(told + 1).some(({ kind }) => kind === 'assistant' || kind === 'tool')) {
+        // It had not said or done anything yet, so it may not have got this. Telling it again does no harm.
+        await this.ctx.editJob(id, (draft) => {
+          draft.briefs = { ...draft.briefs, [meta.id]: last.text };
+          draft.seenTurns[meta.id] = items.at(-1)?.id ?? last.id;
+        });
+      } else if (cut) await this.turnEnded(id, meta, { id: `cut:${meta.id}:${items.at(-1)?.id}`, status: 'interrupted', cut: job.halted ? 'stopped' : 'closed' });
       else if (turn?.kind === 'turn' && end > seen) await this.turnEnded(id, meta, turn);
       // One that has yet to be told what to do is, once there is room.
       else if (items.some((item) => item.kind === 'user') || heard || brief !== undefined) continue;

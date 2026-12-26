@@ -169,7 +169,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
         void Promise.resolve().then(() => (chat ? world.chat : world.job)({ text: input.text, meta, ctx, say, ran, call }))
           .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
-      interrupt: async () => { await world.interrupting; finish('interrupted'); }, dispose: async () => { if (world.leavesOpen) busy = false; else finish('interrupted'); },
+      interrupt: async () => { await world.interrupting; finish('interrupted'); }, dispose: async () => { await world.interrupting; if (world.leavesOpen) busy = false; else finish('interrupted'); },
       compact: async () => { await world.compacting; }, setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => { await world.rewinding; return true; }
     };
     return adapter;

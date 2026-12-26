@@ -120,11 +120,13 @@ export class BotContext {
     return over === undefined || Date.now() - over >= this.waits.continueMs;
   }
 
-  /** Call whenever a session changed. */
-  watchBackground({ id, ongoing = [] }: SessionMeta): void {
+  /** Call whenever a session changed. Says whether some of its work in the background has just ended. */
+  watchBackground({ id, ongoing = [] }: SessionMeta): boolean {
     const ids = ongoing.flatMap((item) => item.kind === 'hook' ? [] : [item.id]);
     const before = this.background.get(id);
-    if (ids.length || before) this.background.set(id, { ids, over: before?.ids.some((was) => !ids.includes(was)) ? Date.now() : before?.over });
+    const ended = !!before?.ids.some((was) => !ids.includes(was));
+    if (ids.length || before) this.background.set(id, { ids, over: ended ? Date.now() : before?.over });
+    return ended;
   }
 
   /** Its next turn has begun. */

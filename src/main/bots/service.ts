@@ -85,6 +85,7 @@ export class BotService implements SessionBots {
     await this.wakes.tell(unread.flatMap(({ botId, jobId, item, text }) => {
       if (!jobId) return [{ botId, key: `unread:${item}`, title: 'A message from the user', text: `The user wrote this to you, and Vocs Code closed before you got it:\n${text}\nAnswer it now. If it asks for something only the user can allow, check with them first.` }];
       const job = this.ctx.findJob(jobId);
+      this.jobs.neverArrived(item);
       return job && !job.ended ? [{ botId, jobId, key: `unread:${item}`, title: `${jobId} · ${job.title}`, text: `The user wrote this to the job themselves, and Vocs Code closed before it got there:\n${text}\nIf it still makes sense, pass it on with message_job.` }] : [];
     }), (draft) => { draft.unread = []; });
     for (const botId of new Set(unread.flatMap((entry) => entry.jobId ? [] : [entry.botId]))) {
@@ -232,7 +233,7 @@ export class BotService implements SessionBots {
     this.ctx.forgetBackground(id);
     const turn = this.turning.get(id);
     if (turn) turn.stopped = true;
-    if (bot?.role === 'job') this.jobs.touch(bot.jobId);
+    if (bot?.role === 'job') this.jobs.halt(bot.jobId);
     else if (bot) this.jobs.reconsider(bot.botId);
   }
 
@@ -251,6 +252,7 @@ export class BotService implements SessionBots {
       if (event.status !== 'running') return;
       if (!this.turning.has(sessionId)) this.turning.set(sessionId, { stopped: false });
       this.ctx.wentOn(sessionId);
+      if (owner.role === 'job') this.jobs.began(owner.jobId);
       return;
     }
     const { item } = event;

@@ -151,6 +151,8 @@ export interface BotJob {
   mergeRequest?: BotMergeRequest;
   /** What the user decided for this job alone: merge without asking once it is ready, or ask. Absent, it goes by the bot's own setting. */
   mayMerge?: boolean;
+  /** Someone stopped it, and nothing of it has worked since. */
+  halted?: boolean;
   /** Something only the user can settle. */
   attention?: { kind: 'limit' | 'start' | 'merge' | 'cleanup'; text: string; at: number };
   /** Follow-ups the bot sent since the user last wrote. */
@@ -217,7 +219,7 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
   if (!job.sessionIds.length) return 'queued';
   if (sessions.some((session) => isWorking(session))) return 'working';
-  if (job.outbox?.length) return 'queued';
+  if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   return job.pr?.state === 'open' ? 'review' : 'deciding';
 }

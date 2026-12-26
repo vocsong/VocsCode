@@ -1988,13 +1988,23 @@ export class SessionManager {
     this.showHeld(id);
   }
 
+  /** Resolves once a compaction that is under way is over, well or not. */
+  private async compacted({ compactionInFlight }: ActiveSession): Promise<void> {
+    if (compactionInFlight) await compactionInFlight.catch(() => undefined);
+  }
+
   private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission, onSend?: () => void): Promise<void> {
-    if (this.active.get(id)?.botRevision !== undefined) await this.renewConversation(id);
+    const conversation = this.active.get(id);
+    if (conversation?.botRevision !== undefined) {
+      // It can't be renewed while it compacts.
+      await this.compacted(conversation);
+      await this.renewConversation(id);
+    }
     const active = await this.ensureActive(id, shared?.assertCurrent ?? routine?.check);
     routine?.check();
     // Compaction can run without marking an adapter busy. Keep a new turn from reading or
     // mutating its context until that operation has settled.
-    if (active.compactionInFlight) await active.compactionInFlight.catch(() => undefined);
+    if (active.compactionInFlight) await this.compacted(active);
     const assertCurrent = () => {
       if (this.active.get(id) !== active || active.tearingDown || active.uncertain) throw new Error('Session stopped before the message could be sent.');
     };
