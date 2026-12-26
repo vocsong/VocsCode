@@ -17,6 +17,7 @@ export {
   gitPullRequests,
   repoSlug,
   type BranchGitState,
+  type PrComment,
   type PrFacts,
   type PrInfo,
   type PrRef,

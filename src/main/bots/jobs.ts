@@ -11,7 +11,7 @@ import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
 import type { EffortLevel, GitMergeRequest, MergeCard, SessionMeta, TranscriptItem } from '../../shared/types';
 import { git, gitRoot } from '../git/exec';
-import type { PrFacts } from '../git/github';
+import type { PrComment, PrFacts } from '../git/github';
 import { errorMessage } from '../util/async';
 import { exists } from '../util/fs';
 import { isWithin, samePath } from '../util/paths';
@@ -74,6 +74,9 @@ export function shorten(text: string, limit: number): string {
   const trimmed = text.trim();
   return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit / 2)}\n[…]\n${trimmed.slice(-limit / 2)}`;
 }
+
+/** What somebody wrote on a pull request, and where. */
+export const commentText = ({ author = 'Someone', where, body }: PrComment, limit: number): string => `${author}${where ? ` on ${where}` : ''}: ${shorten(body, limit)}`;
 
 /** What the agent said to finish its last turn. */
 export function lastReply(items: readonly TranscriptItem[]): string {
@@ -295,10 +298,10 @@ export class BotJobs {
     const job = this.ctx.job(id);
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
     if (!this.ctx.sessionsOf(job).length) throw new Error('It has not started yet.');
+    this.touch(id);
     await this.spend(job, byUser);
     const waits = this.mustWait(job);
     const entry = { text, ...(effort ? { effort } : {}) };
-    this.touch(id);
     const deliver = async (): Promise<string> => {
       try {
         // Open again before it hears: a quick turn is over before this returns, and an ended job reports nothing.
@@ -388,11 +391,13 @@ export class BotJobs {
     return { botId, jobId: id, key: `merge:${id}`, title: `${id} · ${title}`, quiet: true, text };
   }
 
-  /** The user wrote to the bot, so it has to decide again about every merge. A no counts at once, whatever it makes of it. */
+  /** The user told the bot something, in its chat or its settings, so it has to decide again about every merge. */
+  reconsider(botId: string): void { for (const { id } of this.openJobs(botId)) this.touch(id); }
+
+  /** The user wrote to the bot. A no counts at once, whatever it makes of it. */
   async userSaid(botId: string, text: string): Promise<void> {
-    const jobs = this.openJobs(botId);
-    for (const { id } of jobs) this.touch(id);
-    const refused = refusedJobs(text, jobs);
+    this.reconsider(botId);
+    const refused = refusedJobs(text, this.openJobs(botId));
     if (refused.length) await this.askFirst(refused, false);
   }
 
@@ -448,9 +453,10 @@ export class BotJobs {
       // It works after all.
       if (draft.attention?.kind === 'start') delete draft.attention;
     });
+    const asked = !!job.mergeRequest && !job.mergeRequest.cardId;
     if (!job.ended) {
       // What the bot asked for before it hears of this may not stand any more.
-      if (job.mergeRequest) await this.ctx.editJob(id, withdraw);
+      if (asked) await this.ctx.editJob(id, withdraw);
       await this.traceWorktrees(id);
       await this.syncPr(id, 'turn');
     }
@@ -461,7 +467,7 @@ export class BotJobs {
     const left = leftRunning(this.ctx.deps.sessions.get(meta.id) ?? meta);
     const how = turn.status === 'completed' ? 'finished a turn' : turn.status === 'failed' ? `stopped with an error: ${turn.error ?? 'unknown'}` : 'was stopped';
     await this.tell({
-      botId: job.botId, jobId: id, key: `turn:${meta.id}`, title: `${id} · ${job.title}`, ...(turn.status === 'interrupted' ? { quiet: true } : {}),
+      botId: job.botId, jobId: id, key: `turn:${meta.id}`, title: `${id} · ${job.title}`, ...(turn.status === 'interrupted' && !asked ? { quiet: true } : {}),
       text: `${which} ${how}.${current.pr?.state === 'open' ? ` Pull request ${current.pr.url}, checks ${current.pr.checks}.` : ''}${left.length ? ` It left this running in the background: ${some(left)}.` : ''}${reply ? `\nIts reply:\n${reply}` : ''}`
     }, heard);
     this.launchNext();
@@ -524,11 +530,11 @@ export class BotJobs {
 
   /** Comments the job wrote itself come from the user's own GitHub account; its transcript tells them apart. */
   private async newComments(job: BotJob, facts: PrFacts): Promise<string[]> {
-    const fresh = facts.comments.slice(job.seenReview?.comments ?? 0).flatMap(({ author = 'Someone', body }) => body?.trim() ? [{ author, body: body.trim() }] : []);
+    const fresh = facts.comments.filter(({ id }) => !job.seenReview?.comments.includes(id));
     if (!fresh.length) return [];
     const own = (await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat()
       .flatMap((item) => item.kind === 'tool' ? [JSON.stringify(item.input ?? '')] : []).join('\n');
-    return fresh.filter(({ body }) => !own.includes(JSON.stringify(body.slice(0, 60)).slice(1, -1))).map(({ author, body }) => `${author}: ${shorten(body, 1500)}`);
+    return fresh.filter(({ body }) => !own.includes(JSON.stringify(body.slice(0, 60)).slice(1, -1))).map((comment) => commentText(comment, 1500));
   }
 
   /** `why`: a turn of the job is over and gets reported, or the bot is about to ask for a merge, which decides about an older request too. */
@@ -573,7 +579,8 @@ export class BotJobs {
     const change = this.ctx.jobChange(id, (draft) => {
       draft.pr = next;
       draft.checkFailures = failures;
-      draft.seenReview = { comments: facts.comments.length, ...(facts.decision ? { decision: facts.decision } : {}) };
+      // One that couldn't be read this time is not new the next.
+      draft.seenReview = { comments: [...new Set([...draft.seenReview?.comments ?? [], ...facts.comments.map(({ id }) => id)])], ...(facts.decision ? { decision: facts.decision } : {}) };
       if (outdated || failed || !open) delete draft.mergeRequest;
       else if (onHold) withdraw(draft);
       if (stuck) draft.attention = { kind: 'limit', text: `Its checks failed ${failures} times in a row.`, at: now };
@@ -618,6 +625,7 @@ export class BotJobs {
     const { botId } = this.ctx.job(id);
     if (this.talk(botId)?.queued) return Promise.resolve(UNREAD);
     const asOf = this.asOf(id);
+    const read = new Set(this.shown);
     return this.lanes.run(id, async () => {
       await this.syncPr(id, 'asking');
       const allowed = await told;
@@ -630,7 +638,7 @@ export class BotJobs {
       if (notReady && !go) throw new Error(notReady);
       const failed = !notReady && pr?.checks === 'failed';
       // Not its checks: whether they pass is looked at anyway.
-      const news = this.unheard(botId).filter((event) => event.jobId === id && !event.key.startsWith('checks:') && !this.shown.has(event.id));
+      const news = this.unheard(botId).filter((event) => event.jobId === id && !event.key.startsWith('checks:') && !read.has(event.id));
       const ask = !notReady && !failed && !news.length && pr?.head && pr.base ? { head: pr.head, base: pr.base } : undefined;
       // Something the user clicks from here on is saved after this, so it wins.
       await this.ctx.editJob(id, (draft) => {
@@ -741,7 +749,9 @@ export class BotJobs {
 
   /** The user answered a merge card in the bot's conversation. A card settled for them has no open request behind it. */
   onMergeCard(cardId: string, card: MergeCard): void {
-    const job = this.ctx.state.jobs.find((entry) => !entry.ended && entry.mergeRequest?.cardId === cardId);
+    const job = this.ctx.state.jobs.find(({ ended, pr, mergeRequest: request }) => !ended && !!request
+      // The card is up a moment before its id is saved.
+      && (request.cardId ? request.cardId === cardId : pr?.url === card.url && request.head === card.head));
     if (!job || !card.outcome) return;
     if (card.outcome === 'merged') {
       this.lane(job.id, 'merge', () => this.confirmMerged(job.id, 'you'));
@@ -758,6 +768,7 @@ export class BotJobs {
 
   /** The bot says a job is over; this checks that it is. */
   finish(id: string, outcome: 'done' | 'dropped', summary: string, byUser: boolean): Promise<string> {
+    this.touch(id);
     return this.lanes.run(id, async () => {
       if (outcome === 'dropped') return this.drop(id, summary, byUser);
       if (this.isBusy(this.ctx.job(id))) throw new Error('It is still working. Wait for its update, or stop it.');
@@ -777,6 +788,7 @@ export class BotJobs {
 
   private async drop(id: string, summary: string, byUser: boolean): Promise<string> {
     const job = this.ctx.job(id);
+    if (job.ended && job.cleanup?.state !== 'blocked') return `It already ended: ${job.ended.summary}`;
     if (!byUser && (job.pr || await this.changedAnything(job) || job.worktree && (await checkoutState(job.worktree.path)).changed?.length)) {
       throw new Error('It has work in it, so only the user can drop it. Ask them.');
     }
@@ -928,7 +940,8 @@ export class BotJobs {
     }
     const saved = await saveRestorePoint({ root, head: tip.head, branch: tip.name, label: job.title, jobId: job.id, ...files, now: this.ctx.now() });
     const same: BotRestorePoint[] = [];
-    for (const point of known) if (saved.tree && point.uncommitted && await at(`${point.sha}^`) === tip.head && await at(`${point.sha}^{tree}`) === saved.tree) same.push(point);
+    const treesOf = async (sha: string) => [await at(`${sha}^{tree}`), await at(`${sha}^2^{tree}`)].filter(Boolean).join('+');
+    for (const point of known) if (saved.tree && point.uncommitted && await at(`${point.sha}^`) === tip.head && await treesOf(point.sha) === saved.tree) same.push(point);
     await this.ctx.update((draft) => { draft.restore = [...draft.restore.filter((point) => !same.some((old) => old.id === point.id)), saved.point]; });
     for (const point of same) await dropRestorePoint(point);
     return saved.tree;

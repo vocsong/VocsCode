@@ -232,9 +232,14 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await third.getByRole('button', { name: 'Ask me first' }).click();
     await third.getByText('asks you when its checks pass').waitFor(soon);
     expect(await jobs()).toMatchObject([{ mayMerge: false, pr: { state: 'open' } }]);
-    await world!.setGithub((state) => { state.checking = false; });
+    await world!.setGithub((state) => {
+      state.checking = false;
+      state.prs[0]!.lineComments = [{ id: 5, user: { login: 'mika' }, body: 'Is this needed?', path: 'speed.ts', line: 1, created_at: new Date().toISOString() }];
+    });
     await third.getByRole('button', { name: 'Merge when ready' }).click();
+    // The bot reads the review first, and asks again.
     await third.and(win.locator('[data-status="done"]')).waitFor(soon);
+    expect(world!.model.turns.some((turn) => isBot(turn) && turn.prompt.includes('mika on speed.ts:1: Is this needed?'))).toBe(true);
     expect(await jobs()).toMatchObject([{ mergedBy: 'bot', ended: { outcome: 'landed' }, cleanup: { state: 'done' } }]);
     expect(await win.getByRole('button', { name: 'Confirm squash and merge' }).count(), 'nobody was asked').toBe(0);
     expect(git(world!.origin, 'show', '--name-only', '--format=', 'main')).toBe('speed.ts');

@@ -153,7 +153,7 @@ export interface BotJob {
   /** Merge requests the user turned down. */
   sentBack: number;
   /** Comments and review state on the pull request the bot has already been told about. */
-  seenReview?: { comments: number; decision?: string };
+  seenReview?: { comments: string[]; decision?: string };
   /** Last turn each session finished that the bot has been told about. */
   seenTurns: Record<string, string>;
   ended?: { outcome: BotJobOutcome; summary: string; at: number };

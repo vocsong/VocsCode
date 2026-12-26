@@ -22,7 +22,7 @@ const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1
 const view = (pr) => {
   const head = pr.state === 'OPEN' ? remote('rev-parse', `refs/heads/${pr.headRefName}`) : pr.headRefOid;
   return {
-    comments: [], isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', additions: 3, deletions: 1, author: { login: 'octocat' }, labels: [],
+    comments: [], reviews: [], isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', additions: 3, deletions: 1, author: { login: 'octocat' }, labels: [],
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', ...(state.checking ? { status: 'IN_PROGRESS', conclusion: '' } : { status: 'COMPLETED', conclusion: 'SUCCESS' }) }], ...pr, headRefOid: head
   };
 };
@@ -48,6 +48,8 @@ if (command === 'pr create') {
   print(state.issues);
 } else if (command === 'auth status') {
   print('Logged in to github.com account octocat (keyring)');
+} else if (args[0] === 'api' && args.some((arg) => /\/pulls\/\d+\/comments$/.test(arg))) {
+  print(find(/\/pulls\/(\d+)\/comments$/.exec(args.find((arg) => arg.endsWith('/comments')))[1])?.lineComments ?? []);
 } else if (args[0] === 'api' && args.at(-1) === 'user') {
   print({ login: 'octocat', id: 1 });
 } else if (args[0] === 'api' && args.includes('graphql')) {

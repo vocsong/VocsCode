@@ -484,9 +484,19 @@ async function gitComments(cwd: string, kind: 'issue' | 'pr', number: number): P
   }
 }
 
-const PR_FACTS_FIELDS = 'number,url,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,comments';
+const PR_FACTS_FIELDS = 'number,url,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,comments,reviews';
 
-/** One pull request as a bot follows it: its exact head, checks, readiness and conversation. */
+/** What a person or a review bot wrote on a pull request: in its conversation, as a review, or on a line of code. */
+export interface PrComment {
+  id: string;
+  author?: string;
+  body: string;
+  /** The file and line it is about. */
+  where?: string;
+  createdAt?: number;
+}
+
+/** One pull request as a bot follows it: its exact head, checks, readiness and everything written on it. */
 export interface PrFacts extends Omit<SessionPullRequest, 'head'> {
   state: 'open' | 'merged' | 'closed';
   head?: string;
@@ -494,7 +504,40 @@ export interface PrFacts extends Omit<SessionPullRequest, 'head'> {
   branch?: string;
   conflicts: boolean;
   decision?: string;
-  comments: GitComment[];
+  comments: PrComment[];
+}
+
+const written = (comments: readonly PrComment[]): PrComment[] => comments.filter(({ body }) => body.trim()).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+
+/** `gh pr view --json reviews`. One without words of its own comes with comments on lines, or with the review decision. */
+function prReviews(v: unknown): PrComment[] {
+  if (!Array.isArray(v)) return [];
+  return (v as { id?: unknown; author?: { login?: unknown } | null; body?: unknown; submittedAt?: unknown }[]).flatMap((review) => {
+    if (typeof review?.id !== 'string' || typeof review.body !== 'string') return [];
+    const createdAt = isoMs(review.submittedAt);
+    return [{ id: review.id, body: review.body, ...(typeof review.author?.login === 'string' ? { author: review.author.login } : {}), ...(createdAt === undefined ? {} : { createdAt }) }];
+  });
+}
+
+/** Comments on lines of code, which `gh pr view` leaves out: the newest hundred, or none when they could not be read. */
+async function lineComments(url: string): Promise<PrComment[]> {
+  const [owner, repo, , number] = new URL(url).pathname.split('/').slice(1);
+  const r = await gh(undefined, ['api', '-X', 'GET', `repos/${owner}/${repo}/pulls/${number}/comments`, '-f', 'per_page=100', '-f', 'sort=created', '-f', 'direction=desc'], 20_000);
+  if (r.code !== 0 || r.truncated || timedOut(r)) return [];
+  try {
+    const parsed: unknown = JSON.parse(r.stdout);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as { id?: unknown; user?: { login?: unknown } | null; body?: unknown; path?: unknown; line?: unknown; created_at?: unknown }[]).flatMap((comment) => {
+      if (typeof comment?.id !== 'number' || typeof comment.body !== 'string') return [];
+      const createdAt = isoMs(comment.created_at);
+      return [{
+        id: `line-${comment.id}`, body: comment.body, ...(typeof comment.user?.login === 'string' ? { author: comment.user.login } : {}),
+        ...(typeof comment.path === 'string' ? { where: `${comment.path}${typeof comment.line === 'number' ? `:${comment.line}` : ''}` } : {}), ...(createdAt === undefined ? {} : { createdAt })
+      }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 function prFactsOf(raw: Record<string, unknown> | null | undefined): PrFacts | undefined {
@@ -506,7 +549,8 @@ function prFactsOf(raw: Record<string, unknown> | null | undefined): PrFacts | u
     url: link.url, number: link.number, state: raw.state === 'OPEN' ? 'open' : raw.state === 'MERGED' ? 'merged' : 'closed',
     ...(head ? { head } : {}), ...(typeof raw.baseRefName === 'string' ? { base: raw.baseRefName } : {}), ...(typeof raw.headRefName === 'string' ? { branch: raw.headRefName } : {}),
     checks, merge: githubPrReadiness(raw, checks), conflicts: raw.mergeable === 'CONFLICTING',
-    ...(typeof raw.reviewDecision === 'string' && raw.reviewDecision ? { decision: raw.reviewDecision } : {}), comments: ghComments(raw.comments)
+    ...(typeof raw.reviewDecision === 'string' && raw.reviewDecision ? { decision: raw.reviewDecision } : {}),
+    comments: written([...ghComments(raw.comments).map(({ author, body = '', createdAt, url = '' }) => ({ id: url.split('#')[1] ?? `${author}-${createdAt}`, body, ...(author ? { author } : {}), ...(createdAt === undefined ? {} : { createdAt }) })), ...prReviews(raw.reviews)])
   };
 }
 
@@ -520,7 +564,8 @@ export async function gitPrFacts(target: { url: string } | { root: string; branc
   try {
     const parsed: unknown = JSON.parse(r.stdout);
     const found = (Array.isArray(parsed) ? parsed : [parsed]).map(prFactsOf).filter((pr) => pr !== undefined).sort((a, b) => b.number - a.number);
-    return found.find((pr) => pr.state === 'open') ?? found[0] ?? null;
+    const pr = found.find((candidate) => candidate.state === 'open') ?? found[0] ?? null;
+    return pr?.state === 'open' ? { ...pr, comments: written([...pr.comments, ...await lineComments(pr.url)]) } : pr;
   } catch {
     return;
   }

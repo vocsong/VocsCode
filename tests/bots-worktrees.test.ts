@@ -94,6 +94,36 @@ describe('what counts as landed', () => {
 });
 
 describe('removing a checkout', () => {
+  it('keeps a version that was staged and then changed again', async () => {
+    const dir = await worktree('staged');
+    await commit(dir, 'work.txt', 'first\n');
+    await write(dir, 'work.txt', 'staged\n');
+    git(dir, 'add', 'work.txt');
+    await write(dir, 'work.txt', 'later\n');
+    const input = { root, head: head(dir), branch: 'job/staged', label: 'Staged', checkout: dir, changed: ['work.txt'] };
+    const { point, tree } = await saveRestorePoint(input);
+    // Staging something else after that is a change, even though no file is different.
+    git(dir, 'add', 'work.txt');
+    await expect(removeCheckout(root, dir, { head: head(dir), tree: tree! })).rejects.toThrow('uncommitted');
+    git(dir, 'reset', '-q');
+    await write(dir, 'work.txt', 'staged\n');
+    git(dir, 'add', 'work.txt');
+    await write(dir, 'work.txt', 'later\n');
+    await removeCheckout(root, dir, { head: head(dir), tree: tree! });
+    await deleteBranch(root, 'job/staged', point.sha === '' ? '' : git(root, 'rev-parse', 'job/staged'));
+    const back = await restoreBranch(point);
+    expect(git(root, 'show', `${back}:work.txt`)).toBe('later');
+    expect(git(root, 'show', `${back}^2:work.txt`)).toBe('staged');
+    expect(git(root, 'show', `${back}^:work.txt`)).toBe('first');
+
+    // Where the file still is what was staged, there is nothing more to keep.
+    const plain = await worktree('plain');
+    await write(plain, 'new.txt', 'x\n');
+    git(plain, 'add', 'new.txt');
+    const saved = await saveRestorePoint({ ...input, head: head(plain), branch: 'job/plain', checkout: plain, changed: ['new.txt'] });
+    expect(git(root, 'rev-list', '--parents', '-n', '1', saved.point.sha).split(' ')).toHaveLength(2);
+  });
+
   it('deletes the folder but never what a junction inside it points at', async () => {
     const outside = path.join(base, 'shared-modules');
     await fs.mkdir(path.join(outside, 'left-pad'), { recursive: true });

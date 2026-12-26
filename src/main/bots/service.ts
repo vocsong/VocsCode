@@ -131,9 +131,11 @@ export class BotService implements SessionBots {
 
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
-  userTurn(meta: SessionMeta, { item, withState, joined }: { item: string; withState: boolean; joined: boolean }): string | undefined {
+  userTurn(meta: SessionMeta, { item, text, withState, joined }: { item: string; text: string; withState: boolean; joined: boolean }): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
+    // Heard as it was typed, but not when an earlier message was edited.
+    void this.jobs.userSaid(bot.id, text).catch(this.warn(`${bot.id} message`));
     const news = this.wakes.userTurn(bot.id, item, { withNews: withState, joined });
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
@@ -213,6 +215,7 @@ export class BotService implements SessionBots {
 
   async update(botId: string, profile: BotProfile): Promise<Bot> {
     const before = this.ctx.bot(botId);
+    this.jobs.reconsider(botId);
     const moved = before.harness !== profile.harness || JSON.stringify(before.model) !== JSON.stringify(profile.model);
     const chat = before.chatSessionId ? this.deps.sessions.get(before.chatSessionId) : undefined;
     if (moved && chat && !this.ctx.settled(chat)) throw new Error('This bot is in the middle of a turn. Change its harness or model once it is idle.');
@@ -233,6 +236,7 @@ export class BotService implements SessionBots {
   /** A clean conversation; what the bot remembers stays. */
   async startFresh(botId: string): Promise<string> {
     const { chatSessionId } = this.ctx.bot(botId);
+    this.jobs.reconsider(botId);
     if (chatSessionId && this.deps.sessions.get(chatSessionId)) await this.deps.sessions.archiveForBot(chatSessionId);
     await this.ctx.editBot(botId, (draft) => { draft.chatSessionId = null; });
     return this.openChat(botId);
@@ -262,6 +266,7 @@ export class BotService implements SessionBots {
 
   /** `id` absent adds; empty text removes. */
   async setMemory(botId: string, text: string, id?: string): Promise<void> {
+    this.jobs.reconsider(botId);
     await this.ctx.editBot(botId, (draft) => {
       const entry = draft.memory.find((memory) => memory.id === id);
       if (id && !entry) throw new Error('That memory is already gone.');
@@ -287,8 +292,10 @@ export class BotService implements SessionBots {
         await this.jobs.askFirst([this.ctx.job(jobId)], true);
         return 'It will ask you first';
       case 'drop': {
-        await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
-        const { cleanup } = this.ctx.job(jobId);
+        const said = await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
+        const { cleanup, ended } = this.ctx.job(jobId);
+        // It landed a moment before.
+        if (ended?.outcome !== 'dropped') return said;
         if (cleanup?.state === 'blocked') return `Dropped, but nothing was removed: ${cleanup.reason}`;
         return this.ctx.state.restore.some((point) => point.jobId === jobId) ? 'Dropped and cleaned up. What it had is kept for 30 days.' : 'Dropped and cleaned up.';
       }

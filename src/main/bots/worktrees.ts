@@ -156,9 +156,11 @@ export async function checkoutState(cwd: string): Promise<CheckoutState> {
   const changed: string[] = [];
   const ignored: string[] = [];
   if (status.code !== 0 || status.truncated || status.timedOut || admin.code !== 0) return { changed: null, ignored, midOperation: false };
+  let unmerged = false;
   const records = status.stdout.split('\0').filter(Boolean);
   for (let record = records.shift(); record; record = records.shift()) {
     const code = record.slice(0, 2);
+    if (/^(?:DD|AA|.U|U.)$/.test(code)) unmerged = true;
     if (code === '!!') ignored.push(record.slice(3));
     else {
       changed.push(record.slice(3));
@@ -166,12 +168,12 @@ export async function checkoutState(cwd: string): Promise<CheckoutState> {
     }
   }
   const names = await fs.readdir(admin.stdout.trim()).catch(absent) ?? [];
-  const midOperation = names.some((name) => ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START'].includes(name));
+  const midOperation = unmerged || names.some((name) => ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START'].includes(name));
   return { changed, ignored, midOperation };
 }
 
 /** Runs Git against an index of its own, leaving the checkout's staging area alone. */
-async function withOwnIndex<T>(run: (command: (args: string[]) => Promise<string>) => Promise<T>, cwd: string): Promise<T> {
+async function withOwnIndex<T>(run: (command: (args: string[]) => Promise<string>, index: string) => Promise<T>, cwd: string): Promise<T> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-snapshot-'));
   const identity = { GIT_AUTHOR_NAME: 'Vocs Code', GIT_AUTHOR_EMAIL: 'vocs-code@localhost', GIT_COMMITTER_NAME: 'Vocs Code', GIT_COMMITTER_EMAIL: 'vocs-code@localhost' };
   try {
@@ -179,17 +181,36 @@ async function withOwnIndex<T>(run: (command: (args: string[]) => Promise<string
       const out = await runCapture(gitBin(), args, { cwd, timeoutMs: 60_000, env: { ...process.env, ...identity, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: path.join(dir, 'index') } });
       if (out.code !== 0 || out.truncated) throw new Error('Could not save the uncommitted files.');
       return out.stdout.trim();
-    });
+    }, path.join(dir, 'index'));
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
 
-const workingTree = (cwd: string, head: string): Promise<string> => withOwnIndex(async (command) => {
-  await command(['read-tree', head]);
-  await command(['add', '--all']);
-  return command(['write-tree']);
-}, cwd);
+/** The uncommitted files as a Git tree. `staged` is a second one, only when a file was staged and then changed again. */
+interface Snapshot {
+  files: string;
+  staged?: string;
+}
+
+async function snapshot(cwd: string, head: string): Promise<Snapshot> {
+  const files = await withOwnIndex(async (command) => {
+    await command(['read-tree', head]);
+    await command(['add', '--all']);
+    return command(['write-tree']);
+  }, cwd);
+  const index = (await git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])).stdout.trim();
+  if (!index || !await exists(index)) return { files };
+  const staged = await withOwnIndex(async (command, copy) => {
+    await fs.copyFile(index, copy);
+    return command(['write-tree']);
+  }, cwd);
+  const changed = async (from: string, to: string) => new Set((await git(cwd, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', from, to])).stdout.split('\0').filter(Boolean));
+  const [added, since] = await Promise.all([changed(`${head}^{tree}`, staged), changed(staged, files)]);
+  return [...added].some((name) => since.has(name)) ? { files, staged } : { files };
+}
+
+const nameOf = ({ files, staged }: Snapshot): string => staged ? `${files}+${staged}` : files;
 
 /**
  * Keeps a commit, and any uncommitted files on top of it, reachable after its branch is gone.
@@ -205,8 +226,12 @@ export async function saveRestorePoint(input: { root: string; head: string; bran
     let bytes = 0;
     for (const name of changed) bytes += (await fs.lstat(path.join(checkout, name)).catch(absent))?.size ?? 0;
     if (bytes > MAX_SNAPSHOT_BYTES) throw new Error('Its uncommitted files are too large to keep a copy of. Commit or remove them first.');
-    const files = tree = await workingTree(checkout, head);
-    sha = await withOwnIndex((command) => command(['commit-tree', files, '-p', head, '-m', `Uncommitted files when Vocs Code cleaned up ${label}`]), checkout);
+    const { files, staged } = await snapshot(checkout, head);
+    tree = nameOf({ files, ...(staged ? { staged } : {}) });
+    sha = await withOwnIndex(async (command) => {
+      const before = staged ? await command(['commit-tree', staged, '-p', head, '-m', `What was staged in ${label}, from before it was changed again`]) : undefined;
+      return command(['commit-tree', files, '-p', head, ...(before ? ['-p', before] : []), '-m', `Uncommitted files when Vocs Code cleaned up ${label}`, ...(before ? ['-m', 'What was staged before that is in the second parent.'] : [])]);
+    }, checkout);
   }
   const ref = `${RESTORE_REFS}${id}`;
   const saved = await git(root, ['update-ref', ref, sha, '']);
@@ -274,7 +299,7 @@ export class RemovalCutShort extends Error {}
  */
 export async function removeCheckout(root: string, target: string, expect: {
   head: string;
-  /** The uncommitted files that were saved, as a Git tree. Without it there must be none. */
+  /** The uncommitted files that were saved, by the name saving them returned. Without it there must be none. */
   tree?: string;
   dispose?: (dir: string) => Promise<void>;
   /** Told where the folder is about to be moved, before it is. */
@@ -297,7 +322,7 @@ export async function removeCheckout(root: string, target: string, expect: {
       const unchanged = async (place: string): Promise<boolean> => {
         const [state, tip] = await Promise.all([checkoutState(place), git(place, ['rev-parse', 'HEAD'])]);
         if (!state.changed) throw new Error('Git could not check the worktree for uncommitted files.');
-        return tip.stdout.trim() === expect.head && (expect.tree ? await workingTree(place, expect.head) === expect.tree : !state.changed.length);
+        return tip.stdout.trim() === expect.head && (expect.tree ? nameOf(await snapshot(place, expect.head)) === expect.tree : !state.changed.length);
       };
       if (isHeld(entry.path)) {
         if (!await unchanged(entry.path)) throw new Error(`It changed while it was being removed. It is in ${entry.path} now.`);

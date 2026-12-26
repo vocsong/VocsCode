@@ -151,7 +151,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
           .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
       interrupt: async () => finish('interrupted'), dispose: async () => finish('interrupted'),
-      setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined
+      setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => true
     };
     return adapter;
   });

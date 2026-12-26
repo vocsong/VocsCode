@@ -654,6 +654,24 @@ describe('pull requests and merging', () => {
     }
   });
 
+  it('B-13: editing what you wrote counts as writing it', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    const mine = (await world.items(chat)).findLast((item) => item.kind === 'user' && item.text === 'Ready?')!;
+    await world.manager.editAndResend(chat, mine.id, { text: 'Is it ready? Don’t merge it yet.' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mayMerge).toBe(false), soon);
+    world.prs.set(pr.url, { ...pr, checks: 'passed' });
+    world.clock.now += 60_000;
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
   it('B-13: a merge cannot be asked for while the bot has not read your last message', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });
@@ -677,9 +695,8 @@ describe('pull requests and merging', () => {
   });
 
   it.each([
-    ['stop the job', 'Nothing was merged', undefined], ['press “Ask me first”', 'Nothing was merged', undefined], ['write anything', 'Nothing was merged', undefined], ['write “don’t merge”', 'Nothing was merged', undefined],
-    ['turn the switch off', 'The user was asked', 'This bot is set to always ask.']
-  ] as const)('B-13: a merge doesn’t go through when you %s while GitHub is still answering', async (what, answered, card) => {
+    'stop the job', 'drop the job', 'press “Ask me first”', 'write anything', 'write “don’t merge”', 'turn the switch off', 'tell the bot to remember something'
+  ])('B-13: a merge doesn’t go through when you %s while GitHub is still answering', async (what) => {
     const world = await makeWorld();
     const { botId, chat, job } = await withPr(world, { merge: 'auto' });
     world.openPr(job);
@@ -688,18 +705,23 @@ describe('pull requests and merging', () => {
     const answering = new Promise<void>((resolve) => { answer = resolve; });
     world.github.preview.mockImplementation(async (url) => { await answering; return preview(url); });
     const answers: string[] = [];
+    let dropped: Promise<string> | undefined;
     world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
     await world.manager.send(chat, { text: 'Ready?', mode: 'queue' });
     await vi.waitFor(() => expect(world.github.preview).toHaveBeenCalled(), soon);
     if (what === 'stop the job') expect(await world.service.jobAction(job.id, 'stop')).toBe('Stopped. It will ask before it merges.');
     else if (what === 'press “Ask me first”') expect(await world.service.jobAction(job.id, 'ask')).toBe('It will ask you first');
     else if (what === 'turn the switch off') await world.service.update(botId, world.profile({ merge: 'ask' }));
+    else if (what === 'tell the bot to remember something') await world.service.setMemory(botId, 'Never merge on a Friday.');
+    else if (what === 'drop the job') dropped = world.service.jobAction(job.id, 'drop');
     else await world.manager.send(chat, { text: what === 'write anything' ? 'nice colour' : 'Don’t merge it yet', mode: 'queue' });
     answer();
     await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
-    expect(answers[0]).toContain(answered);
-    const asked = (await world.items(chat)).flatMap((item) => item.kind === 'info' && item.mergeRequest ? [item.mergeRequest.reason] : []);
-    expect(asked).toEqual(card ? [card] : []);
+    expect(answers[0]).toContain('Nothing was merged');
+    if (dropped) {
+      expect(await dropped).toContain('Dropped and cleaned up');
+      expect(world.jobOf('Fix the flicker').ended?.outcome).toBe('dropped');
+    }
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
@@ -737,14 +759,14 @@ describe('pull requests and merging', () => {
     await ask();
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
     // It comes in while the checks run.
-    const mika = { author: 'mika', body: 'This breaks the narrow layout.' };
+    const mika = { id: 'c1', author: 'mika', body: 'This breaks the narrow layout.' };
     world.prs.set(pr.url, { ...pr, checks: 'passed', comments: [mika] });
     world.clock.now += 60_000;
     await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('This breaks the narrow layout.'), soon);
     expect(world.chatTurns.join('\n')).toContain('Checks passed');
     expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
     // It comes in just before the bot asks.
-    world.prs.set(pr.url, { ...pr, checks: 'passed', comments: [mika, { author: 'mika', body: 'Never mind, that was another branch.' }] });
+    world.prs.set(pr.url, { ...pr, checks: 'passed', comments: [mika, { id: 'c2', author: 'mika', body: 'Never mind, that was another branch.' }] });
     await ask();
     await vi.waitFor(() => expect(answers[1]).toContain('Never mind, that was another branch.'), soon);
     expect(world.github.merge).not.toHaveBeenCalled();
@@ -761,7 +783,9 @@ describe('pull requests and merging', () => {
     world.chat = async ({ text, call }) => {
       if (!text.endsWith('Have a look')) return;
       await new Promise<void>((resolve) => { go = resolve; });
-      for (let i = 0; i < 2; i++) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text);
+      const ask = async () => (await call('request_merge', { job: job.id, summary: 'x' })).text;
+      answers.push(...await Promise.all([ask(), ask()]));
+      answers.push(await ask());
     };
     await vi.waitFor(() => expect(world.chatTurns.join()).toContain('Opened a pull request.'), soon);
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.state).toBe('open'), soon).catch(() => undefined);
@@ -771,13 +795,13 @@ describe('pull requests and merging', () => {
     // The app hears of the pull request, and of a comment on it, while the bot is in the middle of this turn.
     await world.service.jobAction(job.id, 'stop');
     await world.manager.send(job.sessionIds[0]!, { text: 'Look again' });
-    world.prs.set(pr.url, { ...pr, comments: [{ author: 'mika', body: 'This breaks the narrow layout.' }] });
+    world.prs.set(pr.url, { ...pr, comments: [{ id: 'c3', author: 'mika', body: 'This breaks the narrow layout.' }] });
     await vi.waitFor(() => expect(world.state().events.map((event) => event.text).join()).toContain('This breaks the narrow layout.'), soon);
     await world.service.jobAction(job.id, 'merge');
     go();
-    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
-    expect(answers[0]).toContain('This breaks the narrow layout.');
-    expect(answers[1], 'it has read it now').toBe('Merged.');
+    await vi.waitFor(() => expect(answers).toHaveLength(3), soon);
+    for (const answer of answers.slice(0, 2)) expect(answer, 'asked twice at once, before it could read either answer').toContain('This breaks the narrow layout.');
+    expect(answers[2], 'it has read it now').toBe('Merged.');
     expect(world.github.merge).toHaveBeenCalledTimes(1);
   });
 
@@ -905,6 +929,21 @@ describe('pull requests and merging', () => {
     expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
   });
 
+  it('B-13: a waiting merge is not forgotten when you cut the job off yourself', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job, { checks: 'none' });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?') || text.includes('was stopped')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    world.job = () => new Promise<void>(() => undefined);
+    await world.manager.send(job.sessionIds[0]!, { text: 'One more thing' });
+    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('One more thing'), soon);
+    await world.manager.interrupt(job.sessionIds[0]!);
+    world.clock.now += 120_000;
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
+  });
+
   it('B-13: a restart makes the bot decide again about a merge that was waiting', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });
@@ -951,6 +990,22 @@ describe('pull requests and merging', () => {
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
+  it('B-13: a card counts as dismissed even in the moment before the app has noted it down', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world);
+    world.openPr(job);
+    const post = world.manager.postCard.bind(world.manager);
+    vi.spyOn(world.manager, 'postCard').mockImplementation((id, card) => {
+      const item = post(id, card);
+      if (card.mergeRequest) world.manager.resolveMergeCard(chat, { id: item, kind: 'info', ts: 1, level: 'info', text: '', mergeRequest: card.mergeRequest }, 'dismissed');
+      return item;
+    });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker')).toMatchObject({ sentBack: 1, mayMerge: false }), soon);
+    expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
+  });
+
   it('B-13: a card you dismissed is not followed by a merge without one', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });
@@ -982,7 +1037,9 @@ describe('pull requests and merging', () => {
     await world.manager.send(chat, { text: 'Ready?', mode: 'queue' });
     await vi.waitFor(() => expect(world.github.merge).toHaveBeenCalled(), soon);
     expect(await world.service.jobAction(job.id, 'stop')).toBe('Stopped');
+    const dropped = world.service.jobAction(job.id, 'drop');
     answer();
+    expect(await dropped).toContain('already ended: Pull request 1 was merged');
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker')).toMatchObject({ mergedBy: 'bot', ended: { outcome: 'landed' } }), soon);
   });
 
@@ -1024,10 +1081,10 @@ describe('pull requests and merging', () => {
     vi.spyOn(BotStore.prototype, 'update').mockImplementation(async function (this: BotStore, change) {
       const result = await update.call(this, change);
       const saved = this.current.jobs[0];
-      seen.push([saved?.pr?.checks, saved?.seenReview?.comments ?? 0, this.current.events.some((event) => event.text.includes('Checks failed') && event.text.includes(pr.url))]);
+      seen.push([saved?.pr?.checks, saved?.seenReview?.comments.length ?? 0, this.current.events.some((event) => event.text.includes('Checks failed') && event.text.includes(pr.url))]);
       return result as never;
     });
-    world.prs.set(pr.url, { ...pr, checks: 'failed', comments: [{ author: 'mika', body: 'Please rename this.' }] as never });
+    world.prs.set(pr.url, { ...pr, checks: 'failed', comments: [{ id: 'c4', author: 'mika', body: 'Please rename this.' }] });
     world.chat = () => new Promise(() => undefined);
     await world.service.jobAction(job.id, 'stop');
     await world.manager.send(job.sessionIds[0]!, { text: 'Look again' });
@@ -1058,11 +1115,26 @@ describe('pull requests and merging', () => {
     await world.service.jobAction(job.id, 'stop');
     await world.manager.send(job.sessionIds[0]!, { text: 'Leave a comment' });
     await vi.waitFor(() => expect(world.jobTurns).toContain('Leave a comment'), soon);
-    world.prs.set(pr.url, { ...pr, comments: [{ author: 'me', body: 'Rebased onto main.' }, { author: 'you', body: 'Please rename the helper.' }] });
+    world.prs.set(pr.url, { ...pr, comments: [{ id: 'c5', author: 'me', body: 'Rebased onto main.' }, { id: 'c6', author: 'you', body: 'Please rename the helper.' }] });
     world.clock.now += 10 * 60_000;
     await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Please rename the helper.'), soon);
     expect(world.chatTurns.join('\n')).not.toContain('Rebased onto main.');
     expect(world.chatTurns.filter((text) => text.includes('Please rename the helper.'))).toHaveLength(1);
+  });
+
+  it('names the line a comment is about, and does not call it new after GitHub failed to list it once', async () => {
+    const world = await makeWorld();
+    const { job } = await withPr(world, {}, undefined, {});
+    const [pr] = [...world.prs.values()] as [PrFacts];
+    const [summary, line] = [{ id: 'PRR_1', author: 'mika', body: 'Two things.' }, { id: 'line-1', author: 'review-bot', body: 'This can be null here.', where: 'src/sidebar.ts:12' }];
+    const look = async (comments: PrFacts['comments']) => { world.prs.set(pr.url, { ...pr, comments }); world.clock.now += 10 * 60_000; await vi.waitFor(() => expect(world.jobOf('Fix the flicker').seenReview?.comments).toEqual(expect.arrayContaining(comments.map(({ id }) => id))), soon); };
+    await look([summary, line]);
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('review-bot on src/sidebar.ts:12: This can be null here.'), soon);
+    await look([summary]);
+    await look([summary, line, { id: 'c9', author: 'mika', body: 'Thanks.' }]);
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Thanks.'), soon);
+    expect(world.chatTurns.join('\n').split('This can be null here.')).toHaveLength(2);
+    expect(world.jobOf('Fix the flicker').id).toBe(job.id);
   });
 
   it('ignores an old merged pull request that happens to share the branch name', async () => {

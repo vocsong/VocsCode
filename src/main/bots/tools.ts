@@ -7,7 +7,7 @@ import { git, gitFolderBranch } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { newId, type BotContext } from './context';
-import { shorten, type BotJobs, type Said } from './jobs';
+import { commentText, shorten, type BotJobs, type Said } from './jobs';
 import { mentionsMerge, normal, refusesMerge } from './merge-words';
 import { jobLine } from './prompts';
 import type { BotWakes, TurnOrigin } from './wakes';
@@ -204,7 +204,7 @@ export class BotTools {
     }
     if (job.pr) {
       const facts = await this.ctx.deps.github.facts({ url: job.pr.url });
-      if (facts) parts.push(`Pull request ${facts.url}: ${facts.state}, checks ${facts.checks}${facts.conflicts ? ', has conflicts' : ''}${facts.decision ? `, review ${facts.decision}` : ''}.${facts.comments.length ? `\nLast comments:\n${facts.comments.slice(-5).map((comment) => `${comment.author}: ${shorten(comment.body ?? '', 1000)}`).join('\n')}` : ''}`);
+      if (facts) parts.push(`Pull request ${facts.url}: ${facts.state}, checks ${facts.checks}${facts.conflicts ? ', has conflicts' : ''}${facts.decision ? `, review ${facts.decision}` : ''}.${facts.comments.length ? `\nLast comments:\n${facts.comments.slice(-5).map((comment) => commentText(comment, 1000)).join('\n')}` : ''}`);
     }
     return parts.join('\n\n');
   }
