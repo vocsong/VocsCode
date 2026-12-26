@@ -1013,6 +1013,7 @@ body.resizing {
   min-height: 0;
 }
 .file-preview-head {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1020,6 +1021,11 @@ body.resizing {
   min-width: 0;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
+}
+@container (max-width: 480px) {
+  .file-preview-folder-label {
+    display: none;
+  }
 }
 .file-preview-path {
   min-width: 0;

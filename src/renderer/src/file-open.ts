@@ -8,12 +8,19 @@
  * network and device forms), an HTML page opens in the browser, and a transport without those
  * channels falls back to showing the file in the system file manager.
  */
-import { canInvoke, invoke, invokeErrorMessage, isMac, platform } from './api';
+import { canInvoke, invoke, invokeErrorMessage } from './api';
 
-/** What `app:showInFolder` opens, named the way the platform names it. Read on use, not at import:
- *  the store imports this module, and many tests stub `api` without the platform fields. */
-export function fileManagerName(): string {
-  return isMac ? 'Finder' : platform === 'win32' ? 'File Explorer' : 'the file manager';
+type Toast = (text: string, kind: 'info' | 'error') => void;
+
+export async function showInFolder(sessionId: string, path: string, toast: Toast): Promise<boolean> {
+  try {
+    const result = await invoke('app:showInFolder', { sessionId, path });
+    if (!result.ok) toast(result.error ?? `Could not show ${path}`, 'error');
+    return result.ok;
+  } catch (err) {
+    toast(invokeErrorMessage(err), 'error');
+    return false;
+  }
 }
 
 /**
@@ -21,16 +28,12 @@ export function fileManagerName(): string {
  * nothing read or launched. Desktop sessions preview these through `revealFile` instead and only
  * land here when the read channels are unavailable or the path is not absolute.
  */
-export async function showOutsideFile(sessionId: string, root: string, target: string, toast: (text: string, kind: 'info' | 'error') => void): Promise<void> {
+export async function showOutsideFile(sessionId: string, root: string, target: string, toast: Toast): Promise<void> {
   if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(target) || !canInvoke('app:showInFolder')) {
     toast(`Cannot open files outside ${root}`, 'error');
     return;
   }
-  try {
-    const r = await invoke('app:showInFolder', { sessionId, path: target });
-    if (!r.ok) toast(r.error ?? `Could not show ${target}`, 'error');
-    else toast(`Showing ${target.split(/[\\/]/).pop()} in ${fileManagerName()}: files outside this session cannot be previewed here`, 'info');
-  } catch (err) {
-    toast(invokeErrorMessage(err), 'error');
+  if (await showInFolder(sessionId, target, toast)) {
+    toast(`Showing ${target.split(/[\\/]/).pop()} in its folder: files outside this session cannot be previewed here`, 'info');
   }
 }

@@ -7,6 +7,7 @@ import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
 import type { KeepAwake } from './keep-awake';
+import { tryVocsExplorer } from './file-manager';
 import { createHandlerRegistry, type DesktopBridge, type HandlerDeps, type HandlerRegistry } from './handlers';
 import type { AnalyticsStore } from './analytics';
 import type { KnowledgeService } from './knowledge/service';
@@ -114,9 +115,11 @@ function desktopBridge(deps: IpcDeps): DesktopBridge {
     electronVersion: () => process.versions.electron ?? 'unknown',
     openExternal: (url) => shell.openExternal(url),
     openPath: async (p) => {
-      await shell.openPath(p);
+      if (!await tryVocsExplorer(p, 'open')) await shell.openPath(p);
     },
-    showItemInFolder: (p) => shell.showItemInFolder(p),
+    showItemInFolder: async (p) => {
+      if (!await tryVocsExplorer(p, 'select')) shell.showItemInFolder(p);
+    },
     trashItem: (p) => shell.trashItem(p),
     showOpenDialog: (opts) => dialog.showOpenDialog(deps.getWindow() ?? (undefined as unknown as BrowserWindow), opts as unknown as Electron.OpenDialogOptions),
     showSaveDialog: (opts) => dialog.showSaveDialog(deps.getWindow() ?? (undefined as unknown as BrowserWindow), opts as unknown as Electron.SaveDialogOptions),

@@ -5,7 +5,7 @@ import { imageMimeType, type WorkspaceImage } from '../../../shared/image-files'
 import { FILE_PREVIEW_MAX_BYTES } from '../../../shared/ipc';
 import type { SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke, invokeErrorMessage, modKey } from '../api';
-import { fileManagerName } from '../file-open';
+import { showInFolder } from '../file-open';
 import { installMarkdownHandlers, renderMarkdown } from '../markdown';
 import type { FilePreviewTarget } from '../panes';
 import { useStore } from '../store';
@@ -17,6 +17,7 @@ const FileSourceEditor = lazy(() => import('./FileSourceEditor').then(({ FileSou
 
 interface Preview {
   path: string;
+  external?: boolean;
   content: string;
   editorRevision: number;
   truncated: boolean;
@@ -129,7 +130,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       if (discard) updateDraft(key);
       // Don't carry undo history across files, an explicit discard, or a changed disk baseline.
       setPreview((prior) => ({
-        path, ...r, line,
+        path, ...r, line, external: target.external,
         editorRevision: discard || prior?.path !== path || prior.content !== r.content ? seq : prior.editorRevision,
       }));
       setMdView(false);
@@ -196,8 +197,8 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const editable = isText && !preview.truncated && !preview.readOnly && canInvoke('fs:writeText');
   const blocked = reading || resolving || !!matches;
   const pathKey = keyFor(preview?.path ?? '');
-  /** An external target is already absolute; joining it to the session root invents a path. */
-  const absolutePath = (p: string) => target.external ? p : `${root.replace(/[\\/]+$/, '')}/${p}`;
+  // A failed lookup can leave the previous file on screen, with a different scope from target.
+  const absolutePath = (p: string, external: boolean | undefined) => external ? p : `${root.replace(/[\\/]+$/, '')}/${p}`;
   const draft = drafts.get(pathKey);
   const text = draft?.text ?? (preview ? editorText(preview.content) : '');
   const dirty = !!draft;
@@ -240,11 +241,6 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const image = preview?.image;
   const imageSrc = useMemo(() => (image && !image.tooLarge ? `data:${image.mimeType};base64,${image.data}` : ''), [image]);
   const title = preview?.path ?? target.path;
-  const showInFolderButton = (p: string) => canInvoke('app:showInFolder') && (
-    <Button size="sm" icon="folder" onClick={() => void invoke('app:showInFolder', { sessionId, path: absolutePath(p) }).then((r) => !r.ok && toast(r.error ?? 'Could not show the file', 'error'))}>
-      Show in {fileManagerName()}
-    </Button>
-  );
 
   return (
     <section
@@ -272,7 +268,13 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
         {isMd && (
           <Button size="sm" variant="ghost" icon={mdView ? 'file' : 'eye'} onClick={() => setMdView((v) => !v)} title={mdView ? 'Show source' : 'Show markdown preview'} aria-label={mdView ? 'Show source' : 'Show markdown preview'} />
         )}
-        {preview && !target.external && canInvoke('app:openInEditor') && (
+        {preview && canInvoke('app:showInFolder') && (
+          <Button size="sm" variant="ghost" icon="folder" title="Show in folder" aria-label="Show in folder"
+            onClick={() => void showInFolder(sessionId, absolutePath(preview.path, preview.external), toast)}>
+            <span className="file-preview-folder-label">Show in folder</span>
+          </Button>
+        )}
+        {preview && !preview.external && canInvoke('app:openInEditor') && (
           <Button
             size="sm"
             variant="ghost"
@@ -317,7 +319,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
             <Button size="sm" icon="refresh" onClick={failure.retry}>Retry</Button>
             <Button size="sm" icon="copy" onClick={async () => {
               const seq = readSeq.current;
-              const path = absolutePath(failure.path);
+              const path = absolutePath(failure.path, target.external);
               try {
                 await navigator.clipboard.writeText(/^[A-Za-z]:/.test(root) ? path.replace(/\//g, '\\') : path);
                 if (current(seq)) setCopyStatus('Path copied');
@@ -339,12 +341,10 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
                   {image?.tooLarge ? `Image is ${(image.size / 1_000_000).toFixed(1)} MB, too large to preview.` : 'This image could not be previewed.'}
                 </span>
               )}
-              {image?.tooLarge && showInFolderButton(preview.path)}
             </div>
           ) : preview.binary ? (
             <div className="file-binary">
               <span className="muted small">Binary file, no text preview.</span>
-              {showInFolderButton(preview.path)}
             </div>
           ) : isMd && mdView ? (
             <div ref={mdBody} className="md file-md" dangerouslySetInnerHTML={{ __html: mdHtml }} />
