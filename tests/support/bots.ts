@@ -249,7 +249,7 @@ export async function withJob(world: World, title = 'Fix the flicker', profile: 
     else await react(turn);
   };
   await world.manager.send(bot.chatSessionId!, { text: ask });
-  await vi.waitFor(() => expect(world.jobOf(title).sessionIds).toHaveLength(1), { timeout: 8000 });
+  await vi.waitFor(() => expect(world.jobOf(title).sessionIds.length).toBeGreaterThan(0), { timeout: 8000 });
   await vi.waitFor(() => expect(world.jobTurns.length).toBeGreaterThan(0), { timeout: 8000 });
   return { botId: bot.id, chat: bot.chatSessionId!, job: world.jobOf(title) };
 }

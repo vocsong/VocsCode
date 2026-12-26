@@ -10,6 +10,25 @@ import {
 } from '../src/main/bots/worktrees';
 import type { BotRestorePoint } from '../src/shared/bots';
 
+/** Something that happens the moment Git has moved a worktree, once. */
+const { moved } = vi.hoisted(() => ({ moved: {} as { once?: ((to: string) => Promise<void>) | undefined } }));
+vi.mock('../src/main/git/exec', async (original) => {
+  const real = await original<typeof import('../src/main/git/exec')>();
+  return {
+    ...real,
+    git: async (...call: Parameters<typeof real.git>) => {
+      const result = await real.git(...call);
+      const [, args] = call;
+      const { once } = moved;
+      if (once && args[0] === 'worktree' && args[1] === 'move' && result.code === 0) {
+        moved.once = undefined;
+        await once(args.at(-1)!);
+      }
+      return result;
+    }
+  };
+});
+
 let base: string;
 let root: string;
 
@@ -163,43 +182,23 @@ describe('removing a checkout', () => {
 
   it('puts a folder back whole when something was written to it while it was being removed', async () => {
     const dir = await worktree('written-to');
-    const parent = path.dirname(dir);
-    let watching = true;
-    const writer = (async () => {
-      while (watching) {
-        const staged = (await fs.readdir(parent)).find((name) => name.startsWith('.vocs-removing-'));
-        if (staged && await fs.writeFile(path.join(parent, staged, 'written-to', 'late.txt'), 'late\n').then(() => true, () => false)) return;
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    })();
-    try {
-      await expect(removeCheckout(root, dir, { head: head(dir) })).rejects.toThrow('changed while it was being removed');
-    } finally { watching = false; await writer; }
+    moved.once = (to) => fs.writeFile(path.join(to, 'late.txt'), 'late\n');
+    await expect(removeCheckout(root, dir, { head: head(dir) })).rejects.toThrow('changed while it was being removed');
     expect(await fs.readFile(path.join(dir, 'late.txt'), 'utf8')).toBe('late\n');
     expect((await listWorktrees(root))?.map((entry) => entry.path)).toEqual([dir]);
   });
 
   it('never takes a folder it could not put back for one that was already checked', async () => {
     const dir = await worktree('occupied');
-    const parent = path.dirname(dir);
-    let watching = true;
     let staged = '';
-    const writer = (async () => {
-      while (watching) {
-        const holding = (await fs.readdir(parent)).find((name) => name.startsWith('.vocs-removing-'));
-        const target = holding && path.join(parent, holding, 'occupied');
-        if (target && await fs.writeFile(path.join(target, 'late.txt'), 'late\n').then(() => true, () => false)) {
-          staged = target;
-          await fs.writeFile(dir, 'something else is here now');
-          return;
-        }
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    })();
+    // Somebody writes in the folder right after it was moved aside, and puts something else where it was.
+    moved.once = async (to) => {
+      staged = to;
+      await fs.writeFile(path.join(to, 'late.txt'), 'late\n');
+      await fs.writeFile(dir, 'something else is here now');
+    };
     const checked = head(dir);
-    try {
-      await expect(removeCheckout(root, dir, { head: checked })).rejects.toThrow('It is in');
-    } finally { watching = false; await writer; }
+    await expect(removeCheckout(root, dir, { head: checked })).rejects.toThrow('It is in');
     await expect(removeCheckout(root, staged, { head: checked })).rejects.toThrow('changed');
     expect(await fs.readFile(path.join(staged, 'late.txt'), 'utf8')).toBe('late\n');
   });

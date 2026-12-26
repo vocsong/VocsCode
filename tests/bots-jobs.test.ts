@@ -967,6 +967,12 @@ describe('pull requests and merging', () => {
     world.job = () => new Promise<void>(() => undefined);
     await world.manager.send(job.sessionIds[0]!, { text: 'One more thing' });
     await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('One more thing'), soon);
+    // The app looks at the pull request while it works, as it would within a minute.
+    world.github.facts.mockClear();
+    world.clock.now += 120_000;
+    await vi.waitFor(() => expect(world.github.facts).toHaveBeenCalled(), soon);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(world.github.merge).not.toHaveBeenCalled();
     await world.manager.interrupt(job.sessionIds[0]!);
     world.clock.now += 120_000;
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
@@ -1012,9 +1018,12 @@ describe('pull requests and merging', () => {
     await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Rename it too'), soon);
     world.prs.set(pr.url, { ...pr, checks: 'passed' });
     world.clock.now += 60_000;
-    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined(), soon);
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(world.github.merge).not.toHaveBeenCalled();
     finish();
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Also renamed it.'), soon);
+    expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 

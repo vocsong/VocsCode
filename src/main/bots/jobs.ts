@@ -702,11 +702,12 @@ export class BotJobs {
         }
       }
     }
-    if (leave === 'changed' || leave === 'busy') {
-      // A job that is at work, or just was, reports by itself, and the bot decides then.
-      await this.tell(again || leave === 'busy' || this.reports(job) ? [] : { ...this.mergeNews(job, `${pr.url} is ready to merge, but the user wrote to you, or Vocs Code was restarted, after you asked for that. If it still stands, call request_merge again.`), quiet: false },
+    // Its report takes back what was asked, and the bot decides then.
+    if (leave === 'busy' || leave === 'changed' && this.reports(job)) return 'Nothing was merged, because the job is at work again or has only just finished. You’ll be told when it reports.';
+    if (leave === 'changed') {
+      await this.tell(again ? [] : { ...this.mergeNews(job, `${pr.url} is ready to merge, but the user wrote to you, or Vocs Code was restarted, after you asked for that. If it still stands, call request_merge again.`), quiet: false },
         this.ctx.jobChange(id, withdraw));
-      return leave === 'busy' ? 'Nothing was merged, because the job is at work again. You’ll be told when it reports.' : CHANGED;
+      return CHANGED;
     }
     if (request.cardId) return failure ? `It could not be merged: ${failure} The user still has the card for it.` : ASKED;
     const bot = this.ctx.bot(job.botId);
