@@ -69,15 +69,19 @@ export class BotWakes {
   /** The user's message this turn answers, by its transcript item. */
   answering(botId: string): string | undefined { return this.origin(botId) === 'user' ? this.answers.get(botId) : undefined; }
 
-  /** The user's message goes out now, and the turn is theirs. Returns the unread updates to put in front of it. */
+  /** The user's message is about to go out. Returns the unread updates to put in front of it. */
   userTurn(botId: string, item: string, { withNews, joined }: { withNews: boolean; joined: boolean }): BotEvent[] {
+    const events = withNews ? this.pending(botId) : [];
+    this.hand(botId, { item, events: new Set(events.map((event) => event.id)), ...(joined ? { joined } : {}) });
+    return events;
+  }
+
+  /** It is with the bot now, and only from here on does the bot answer the user. */
+  delivered(botId: string, item: string): void {
     this.origins.set(botId, 'user');
     this.answers.set(botId, item);
     this.silent.delete(botId);
     this.trouble.delete(botId);
-    const events = withNews ? this.pending(botId) : [];
-    this.hand(botId, { item, events: new Set(events.map((event) => event.id)), ...(joined ? { joined } : {}) });
-    return events;
   }
 
   routineFired(botId: string, routineId: string): void {

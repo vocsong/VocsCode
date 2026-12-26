@@ -152,14 +152,55 @@ export interface CheckoutState {
   midOperation: boolean;
 }
 
+/** Files Git was told not to look at, one letter and a name each; a big repository lists more than a captured command allows. */
+function flaggedFiles(cwd: string): Promise<string[] | null> {
+  return new Promise((resolve) => {
+    const child = spawnTool(gitBin(), ['ls-files', '-v', '-z'], { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+    const timer = setTimeout(() => child.kill(), 60_000);
+    const found: string[] = [];
+    let rest = '';
+    child.stderr?.resume();
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      const lines = (rest + chunk).split('\0');
+      rest = lines.pop() ?? '';
+      // `S` skips it for good; a small letter takes it for unchanged.
+      for (const line of lines) if (/^(?:S|[a-z]) /.test(line)) found.push(line.slice(2));
+    });
+    child.on('error', () => { clearTimeout(timer); resolve(null); });
+    child.on('close', (code) => { clearTimeout(timer); resolve(code === 0 ? found : null); });
+  });
+}
+
+/** Edits in files Git was told not to look at. `git status` says nothing about them. Null when Git could not say. */
+async function hiddenEdits(cwd: string): Promise<string[] | null> {
+  const flagged = await flaggedFiles(cwd);
+  if (!flagged?.length) return flagged;
+  // A sparse checkout leaves files out, which is no change.
+  const present = (await Promise.all(flagged.map(async (name) => await exists(path.join(cwd, name)) ? [name] : []))).flat();
+  if (!present.length) return [];
+  try {
+    return await withOwnIndex(async (command, index) => {
+      const list = `${index}.files`;
+      await writeText(list, present.join('\0'));
+      await command(['read-tree', 'HEAD']);
+      await command(['--literal-pathspecs', '-c', 'core.sparseCheckout=false', 'add', `--pathspec-from-file=${list}`, '--pathspec-file-nul']);
+      return (await command(['diff-index', '--cached', '--name-only', '--no-renames', '-z', 'HEAD'])).split('\0').filter(Boolean);
+    }, cwd);
+  } catch (error) {
+    logGit('warn', `could not look at the hidden files in ${cwd}: ${errorMessage(error)}`);
+    return null;
+  }
+}
+
 export async function checkoutState(cwd: string): Promise<CheckoutState> {
-  const [status, admin] = await Promise.all([
+  const [hidden, status, admin] = await Promise.all([
+    hiddenEdits(cwd),
     git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none'], 60_000),
     git(cwd, ['rev-parse', '--path-format=absolute', '--git-dir'])
   ]);
   const changed: string[] = [];
   const ignored: string[] = [];
-  if (status.code !== 0 || status.truncated || status.timedOut || admin.code !== 0) return { changed: null, ignored, midOperation: false };
+  if (!hidden || status.code !== 0 || status.truncated || status.timedOut || admin.code !== 0) return { changed: null, ignored, midOperation: false };
   let unmerged = false;
   const records = status.stdout.split('\0').filter(Boolean);
   for (let record = records.shift(); record; record = records.shift()) {
@@ -173,7 +214,7 @@ export async function checkoutState(cwd: string): Promise<CheckoutState> {
   }
   const names = await fs.readdir(admin.stdout.trim()).catch(absent) ?? [];
   const midOperation = unmerged || names.some((name) => ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START'].includes(name));
-  return { changed, ignored, midOperation };
+  return { changed: [...new Set([...changed, ...hidden])], ignored, midOperation };
 }
 
 /** Runs Git against an index of its own, leaving the checkout's staging area alone. */

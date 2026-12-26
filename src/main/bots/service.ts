@@ -154,11 +154,15 @@ export class BotService implements SessionBots {
 
   private typed(botId: string, item: string): void { this.unread.set(botId, (this.unread.get(botId) ?? new Set()).add(item)); }
 
-  delivered(meta: SessionMeta, item: string): void { if (meta.bot) this.unread.get(meta.bot.botId)?.delete(item); }
+  delivered(meta: SessionMeta, item: string): void {
+    if (!meta.bot) return;
+    this.unread.get(meta.bot.botId)?.delete(item);
+    this.wakes.delivered(meta.bot.botId, item);
+  }
 
   undelivered(meta: SessionMeta, item: string): void {
     if (!meta.bot) return;
-    this.delivered(meta, item);
+    this.unread.get(meta.bot.botId)?.delete(item);
     this.wakes.undelivered(meta.bot.botId, item);
   }
 

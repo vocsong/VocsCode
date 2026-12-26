@@ -120,6 +120,31 @@ describe('what counts as landed', () => {
 });
 
 describe('removing a checkout', () => {
+  it.each(['--skip-worktree', '--assume-unchanged'])('sees an edit Git was told to hide with %s', async (flag) => {
+    const dir = await worktree('hidden');
+    git(dir, 'update-index', flag, 'app.txt');
+    expect((await checkoutState(dir)).changed, 'hidden, but as it was').toEqual([]);
+    await write(dir, 'app.txt', 'only here\n');
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+    expect((await checkoutState(dir)).changed).toEqual(['app.txt']);
+    await expect(removeCheckout(root, dir, { head: head(dir) })).rejects.toThrow('uncommitted');
+    const { point } = await saveRestorePoint({ root, head: head(dir), branch: 'job/hidden', label: 'Hidden', checkout: dir, changed: ['app.txt'] });
+    expect(git(root, 'show', `${point.sha}:app.txt`)).toBe('only here');
+  });
+
+  it('does not take files a sparse checkout leaves out for deleted ones', async () => {
+    await commit(root, 'other.txt', 'x\n');
+    const dir = await worktree('sparse');
+    git(dir, 'sparse-checkout', 'set', '--no-cone', '/app.txt');
+    expect(await there(path.join(dir, 'other.txt'))).toBe(false);
+    expect((await checkoutState(dir)).changed).toEqual([]);
+    await write(dir, 'app.txt', 'edited\n');
+    const { point, tree } = await saveRestorePoint({ root, head: head(dir), branch: 'job/sparse', label: 'Sparse', checkout: dir, changed: ['app.txt'] });
+    expect(git(root, 'diff', '--name-status', `${point.sha}^`, point.sha)).toBe('M\tapp.txt');
+    await removeCheckout(root, dir, { head: head(dir), tree: tree! });
+    expect(await there(dir)).toBe(false);
+  });
+
   it('keeps a version that was staged and then changed again', async () => {
     const dir = await worktree('staged');
     await commit(dir, 'work.txt', 'first\n');

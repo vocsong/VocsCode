@@ -84,17 +84,22 @@ const textsIn = (value: unknown): string[] => typeof value === 'string' ? [value
 /** However a command quoted it. */
 const bare = (text: string): string => text.replace(/[\s\\"'`]+/g, '');
 const POSTS = /\bgh\b[^]*\b(?:comment|review|api|create|edit)\b/;
+const FROM_FILE = /(?:--body-file|--input|-F)\b|=@/;
 
 /**
  * Whether a job wrote this comment itself. It posts from the user's own GitHub account, so its own are
- * the ones from that account that one of its commands posted around then, word for word.
+ * the ones from that account that a command of its own posted around then, word for word: in the command,
+ * or in a file it had just written.
  */
-function postedBy(inputs: readonly { at: number; text: string }[], { author, body, createdAt }: PrComment, account: string | undefined): boolean {
+function postedBy(inputs: readonly { at: number; texts: string[] }[], { author, body, createdAt }: PrComment, account: string | undefined): boolean {
   if (!author || author !== account || createdAt === undefined) return false;
-  const around = inputs.filter(({ at }) => createdAt > at - 60_000 && createdAt < at + 10 * 60_000).map(({ text }) => text);
-  if (!around.some((text) => POSTS.test(text))) return false;
+  const around = inputs.filter(({ at }) => createdAt > at - 60_000 && createdAt < at + 10 * 60_000).flatMap(({ texts }) => texts);
+  const posting = around.filter((text) => POSTS.test(text));
+  const words = bare(body);
   // A few letters turn up in any command, so a short one has to stand there on its own.
-  return body.length < 20 ? around.some((text) => text.includes(`"${body}"`) || text.includes(`'${body}'`)) : around.some((text) => bare(text).includes(bare(body)));
+  if (posting.some((text) => body.length < 20 ? text.includes(`"${body}"`) || text.includes(`'${body}'`) : bare(text).includes(words))) return true;
+  const written = (text: string) => bare(text) === words || bare(/<<-?\s*(["']?)(\w+)\1[^\n]*\n([^]*?)\n\s*\2/.exec(text)?.[3] ?? '') === words;
+  return posting.some((text) => FROM_FILE.test(text)) && around.some(written);
 }
 
 /** A comment as it reads now. Edited, it is news again. */
@@ -545,6 +550,15 @@ export class BotJobs {
     return facts.head === tip || await isAncestor(root, facts.head, tip) || await isAncestor(root, tip, facts.head);
   }
 
+  /** Whether this commit is on one of the job's own branches. */
+  private async isOwn(job: BotJob, head: string | undefined): Promise<boolean> {
+    if (!head) return true;
+    for (const { branch } of [...(job.worktree ? [job.worktree] : []), ...job.extras]) {
+      if (branch && await isAncestor(job.projectRoot, head, `refs/heads/${branch}`)) return true;
+    }
+    return false;
+  }
+
   private async findPr(job: BotJob): Promise<PrFacts | undefined> {
     if (!job.worktree) return;
     const targets = [
@@ -565,7 +579,7 @@ export class BotJobs {
     const fresh = facts.comments.filter((comment) => !seen.includes(versionOf(comment)));
     if (!fresh.length) return [];
     const inputs = (await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat()
-      .flatMap((item) => item.kind === 'tool' ? [{ at: item.ts, text: textsIn(item.input).join('\n') }] : []);
+      .flatMap((item) => item.kind === 'tool' ? [{ at: item.ts, texts: textsIn(item.input) }] : []);
     return fresh.filter((comment) => !postedBy(inputs, comment, facts.author)).map((comment) => commentText(comment, 1500, seen.some((version) => version.startsWith(`${comment.id}:`))));
   }
 
@@ -590,8 +604,9 @@ export class BotJobs {
     const comments = open ? await this.newComments(job, facts) : [];
     const changesAsked = open && facts.decision === 'CHANGES_REQUESTED' && job.seenReview?.decision !== facts.decision;
     const outdated = !!job.mergeRequest && open && job.mergeRequest.head !== next.head;
-    // Commits of its own come with the job's report; somebody else's come with nothing.
-    const foreign = open && moved && why !== 'turn' && !this.isBusy(job) && !this.reports(job);
+    // Commits of its own come with the job's report. Those somebody else pushed come with nothing.
+    const theirs = open && before?.head !== next.head && !await this.isOwn(job, next.head);
+    const unreported = open && moved && why !== 'turn' && !this.isBusy(job) && !this.reports(job);
     const failures = failed ? job.checkFailures + 1 : passed ? 0 : job.checkFailures;
     const stuck = failed && failures >= MAX_CHECK_FAILURES;
 
@@ -606,7 +621,7 @@ export class BotJobs {
     }
     if (facts.conflicts && open && (moved || !before)) say('conflicts', `${next.url} conflicts with ${next.base}.`);
     if (outdated) say('commits', `${next.url} has new commits since you asked to merge it. Look at them and ask again.`);
-    else if (foreign) say('commits', `${next.url} has new commits that this job didn’t report. Look at them before you ask to merge it.`);
+    else if (theirs || unreported) say('commits', `${next.url} has ${theirs ? 'commits that this job didn’t make' : 'new commits that this job didn’t report'}. Look at them before you ask to merge it.`);
     if (passed && !asking && (!job.mergeRequest || onHold || outdated)) say('checks', `Checks passed on ${next.url}.`);
     const change = this.ctx.jobChange(id, (draft) => {
       draft.pr = next;
