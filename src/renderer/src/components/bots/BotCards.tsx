@@ -18,7 +18,7 @@ export function JobCard({ job }: { job: BotJob }) {
   const bot = useBots((s) => s.bots.find((entry) => entry.id === job.botId));
   const merges = !!bot && mergesItself(job, bot);
   // Saved before anything goes, but there is nothing to bring back until it has gone.
-  const kept = job.cleanup?.state === 'done' ? points.filter((point) => point.jobId === job.id) : [];
+  const kept = job.cleanup?.state === 'done' ? points.filter((point) => point.jobId === job.id && !point.landed) : [];
   const [busy, setBusy] = useState(false);
   const own = sessionsOf(job, sessions);
   const status = jobStatus(job, own);

@@ -104,6 +104,8 @@ export interface BotRestorePoint {
   branch: string;
   /** The last commit holds files that were never committed. */
   uncommitted: boolean;
+  /** Its content is on the target branch, only its own commits are not. Kept without a word, in case the two were not the same after all. */
+  landed?: boolean;
   label: string;
   at: number;
   expiresAt: number;

@@ -54,6 +54,8 @@ export interface Said {
 interface Tip {
   name: string;
   head: string;
+  /** Its content is on the target branch already. */
+  landed?: boolean;
 }
 
 /** One checkout and its branches, looked at and cleared to go. */
@@ -62,7 +64,7 @@ interface CleanupStep {
   head: string;
   changed: string[];
   branches: Tip[];
-  /** Commits that are nowhere else, and the name to bring each back under. */
+  /** Commits that are not on the target branch, and the name to bring each back under. */
   keep: Tip[];
 }
 
@@ -77,6 +79,23 @@ export function shorten(text: string, limit: number): string {
 
 /** What somebody wrote on a pull request, and where. */
 export const commentText = ({ author = 'Someone', where, body }: PrComment, limit: number, edited = false): string => `${author}${where ? ` on ${where}` : ''}${edited ? ' (edited)' : ''}: ${shorten(body, limit)}`;
+
+const textsIn = (value: unknown): string[] => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : [];
+/** However a command quoted it. */
+const bare = (text: string): string => text.replace(/[\s\\"'`]+/g, '');
+const POSTS = /\bgh\b[^]*\b(?:comment|review|api|create|edit)\b/;
+
+/**
+ * Whether a job wrote this comment itself. It posts from the user's own GitHub account, so its own are
+ * the ones from that account that one of its commands posted around then, word for word.
+ */
+function postedBy(inputs: readonly { at: number; text: string }[], { author, body, createdAt }: PrComment, account: string | undefined): boolean {
+  if (!author || author !== account || createdAt === undefined) return false;
+  const around = inputs.filter(({ at }) => createdAt > at - 60_000 && createdAt < at + 10 * 60_000).map(({ text }) => text);
+  if (!around.some((text) => POSTS.test(text))) return false;
+  // A few letters turn up in any command, so a short one has to stand there on its own.
+  return body.length < 20 ? around.some((text) => text.includes(`"${body}"`) || text.includes(`'${body}'`)) : around.some((text) => bare(text).includes(bare(body)));
+}
 
 /** A comment as it reads now. Edited, it is news again. */
 const versionOf = ({ id, body }: PrComment): string => `${id}:${createHash('sha256').update(body).digest('hex').slice(0, 12)}`;
@@ -118,6 +137,8 @@ export class BotJobs {
     private readonly tell: (news: NewEvent | readonly NewEvent[], change?: (draft: BotState) => void) => Promise<void>,
     /** News a bot has not been given yet. */
     private readonly unheard: (botId: string) => readonly BotEvent[],
+    /** Whether the user wrote something that has not reached the bot yet. */
+    private readonly unread: (botId: string) => boolean,
     private readonly onLanded: (botId: string) => void
   ) {}
 
@@ -538,16 +559,14 @@ export class BotJobs {
     return undefined;
   }
 
-  /** Comments the job wrote itself come from the user's own GitHub account; its transcript tells them apart. */
+  /** What was written on the pull request since the bot last heard, except by the job itself. */
   private async newComments(job: BotJob, facts: PrFacts): Promise<string[]> {
     const seen = job.seenReview?.comments ?? [];
     const fresh = facts.comments.filter((comment) => !seen.includes(versionOf(comment)));
     if (!fresh.length) return [];
-    const wrote = (value: unknown): string[] => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(wrote) : [];
-    // However a command quoted it. All of it, so what somebody added under a job's comment still counts.
-    const bare = (text: string) => text.replace(/[\s\\"'`]+/g, '');
-    const own = bare((await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat().flatMap((item) => item.kind === 'tool' ? wrote(item.input) : []).join('\n'));
-    return fresh.filter(({ body }) => !own.includes(bare(body))).map((comment) => commentText(comment, 1500, seen.some((version) => version.startsWith(`${comment.id}:`))));
+    const inputs = (await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat()
+      .flatMap((item) => item.kind === 'tool' ? [{ at: item.ts, text: textsIn(item.input).join('\n') }] : []);
+    return fresh.filter((comment) => !postedBy(inputs, comment, facts.author)).map((comment) => commentText(comment, 1500, seen.some((version) => version.startsWith(`${comment.id}:`))));
   }
 
   /** `why`: a turn of the job is over and gets reported, or the bot is about to ask for a merge, which decides about an older request too. */
@@ -617,11 +636,6 @@ export class BotJobs {
 
   // ---- merging --------------------------------------------------------------------------------
 
-  private talk(botId: string): SessionMeta | undefined {
-    const { chatSessionId } = this.ctx.bot(botId);
-    return chatSessionId ? this.ctx.deps.sessions.get(chatSessionId) : undefined;
-  }
-
   /** A message that says only "merge it" lets one job through; one that says "merge both" lets every job through that the bot asks about in that turn. */
   private isTold(job: BotJob, said: Said | undefined): boolean {
     const command = said && mergeCommand(said.text, job);
@@ -636,7 +650,7 @@ export class BotJobs {
   requestMerge(id: string, summary: string, said?: Promise<Said | undefined>): Promise<string> {
     const told = said?.catch((error: unknown): undefined => { this.warn(`${id} could not read the user’s message`)(error); });
     const { botId } = this.ctx.job(id);
-    if (this.talk(botId)?.queued) return Promise.resolve(UNREAD);
+    if (this.unread(botId)) return Promise.resolve(UNREAD);
     const asOf = this.asOf(id);
     const read = new Set(this.shown);
     return this.lanes.run(id, async () => {
@@ -831,7 +845,7 @@ export class BotJobs {
     let cleanup: NonNullable<BotJob['cleanup']>;
     try {
       await this.tidy(job);
-      const kept = this.ctx.state.restore.some((point) => point.jobId === id);
+      const kept = this.ctx.state.restore.some((point) => point.jobId === id && !point.landed);
       cleanup = { state: 'done', at: this.ctx.now() };
       message = `${job.ended?.summary ?? ''} ${job.worktree ? 'Its sessions, worktree and local branch are cleaned up.' : 'Its session is filed away.'}${kept ? ' A restore point is kept for 30 days.' : ''}`.trim();
     } catch (error) {
@@ -920,6 +934,8 @@ export class BotJobs {
         }
         // Uncommitted files are saved on top of the commit they belong to.
         if (!spare || index === 0 && changed.length) keep.push(tip);
+        // The same content, but not the same commits: those would be gone for good.
+        else if (!base || !await isAncestor(root, tip.head, base.sha)) keep.push({ ...tip, landed: true });
       }
       plan.push({ ...(entry ? { path: entry.path } : {}), head, changed, branches, keep });
     }
@@ -952,7 +968,7 @@ export class BotJobs {
     if (!files.checkout) {
       for (const point of known) if (point.sha === tip.head || point.uncommitted && await at(`${point.sha}^`) === tip.head) return undefined;
     }
-    const saved = await saveRestorePoint({ root, head: tip.head, branch: tip.name, label: job.title, jobId: job.id, ...files, now: this.ctx.now() });
+    const saved = await saveRestorePoint({ root, head: tip.head, branch: tip.name, label: job.title, jobId: job.id, ...files, ...(tip.landed ? { landed: true } : {}), now: this.ctx.now() });
     const same: BotRestorePoint[] = [];
     const treesOf = async (sha: string) => [await at(`${sha}^{tree}`), await at(`${sha}^2^{tree}`)].filter(Boolean).join('+');
     for (const point of known) if (saved.tree && point.uncommitted && await at(`${point.sha}^`) === tip.head && await treesOf(point.sha) === saved.tree) same.push(point);

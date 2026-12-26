@@ -85,7 +85,7 @@ const stateSchema = z.object({
     state: z.enum(['open', 'started', 'later', 'never']), at: time
   })),
   restore: z.array(z.object({
-    id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), label: z.string(), at: time, expiresAt: time
+    id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), landed: z.boolean().optional(), label: z.string(), at: time, expiresAt: time
   })),
   events: z.array(z.object({
     id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time

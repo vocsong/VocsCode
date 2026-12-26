@@ -96,7 +96,9 @@ export interface SessionBots {
   release(sessionId: string): void;
   /** The user's message goes out now, and the turn is theirs. Returns where its jobs stand, to put in front of what they typed. */
   userTurn(meta: SessionMeta, turn: { item: string; text: string; withState: boolean; joined: boolean }): string | undefined;
-  /** That message could not be sent, so the bot never saw what was put in front of it. */
+  /** That message is handed to the bot now. */
+  delivered(meta: SessionMeta, item: string): void;
+  /** That message could not be sent, so the bot never saw it or what was put in front of it. */
   undelivered(meta: SessionMeta, item: string): void;
   /** Its bot's name, which a job's session is announced under. */
   nameOf(meta: SessionMeta): string | undefined;

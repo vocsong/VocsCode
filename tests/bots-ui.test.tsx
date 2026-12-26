@@ -198,7 +198,7 @@ describe('cards', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore branch' })); });
     expect(useStore.getState().toasts.at(-1)?.text).toBe('Back as vocscode/x');
     const [first] = useBots.getState().restore;
-    act(() => useBots.setState({ restore: [first!, { ...first!, id: 'restore_2', branch: 'second-try' }, { ...first!, id: 'restore_3', jobId: 'job_other0' }] }));
+    act(() => useBots.setState({ restore: [first!, { ...first!, id: 'restore_2', branch: 'second-try' }, { ...first!, id: 'restore_3', jobId: 'job_other0' }, { ...first!, id: 'restore_4', branch: 'on-main-already', landed: true }] }));
     expect(within(screen.getByRole('article')).getAllByRole('button').map((button) => button.textContent), 'each branch it had, and only its own').toEqual(['Open session', 'Restore vocscode/x', 'Restore second-try']);
   });
 

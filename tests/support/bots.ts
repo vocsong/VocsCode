@@ -215,7 +215,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       const number = prs.size + 1;
       const pr: PrFacts = {
         url: `https://github.com/o/r/pull/${number}`, number, state: 'open', head: git(repo, 'rev-parse', job.worktree!.branch), base: 'main', branch: job.worktree!.branch,
-        checks: 'passed', merge: 'ready', conflicts: false, comments: [], ...extra
+        checks: 'passed', merge: 'ready', conflicts: false, author: 'me', comments: [], ...extra
       };
       prs.set(pr.url, pr);
       return pr;

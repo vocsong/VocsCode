@@ -37,13 +37,15 @@ export class BotService implements SessionBots {
   private readonly endpoints = new SessionEndpoints({ bytes: 256 * 1024, answerMs: 110_000 });
   /** The last thing the user typed to each bot; its transcript item can be saved more than once. */
   private readonly lastSaid = new Map<string, string>();
+  /** What the user typed to each bot that has not reached it yet. */
+  private readonly unread = new Map<string, Set<string>>();
   private pruneTimer?: NodeJS.Timeout;
   private ready?: Promise<void>;
 
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
     this.wakes = new BotWakes(this.ctx);
-    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => this.wakes.checkInSoon(botId));
+    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.wakes.checkInSoon(botId));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes);
     this.spare = new Leftovers({
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
@@ -140,7 +142,8 @@ export class BotService implements SessionBots {
   userTurn(meta: SessionMeta, { item, text, withState, joined }: { item: string; text: string; withState: boolean; joined: boolean }): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
-    // Heard as it was typed, but not when an earlier message was edited.
+    // Both happened as it was typed, but not when an earlier message was edited.
+    this.typed(bot.id, item);
     void this.jobs.userSaid(bot.id, text).catch(this.warn(`${bot.id} message`));
     const news = this.wakes.userTurn(bot.id, item, { withNews: withState, joined });
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
@@ -149,7 +152,15 @@ export class BotService implements SessionBots {
     return stateText(lines, news);
   }
 
-  undelivered(meta: SessionMeta, item: string): void { if (meta.bot) this.wakes.undelivered(meta.bot.botId, item); }
+  private typed(botId: string, item: string): void { this.unread.set(botId, (this.unread.get(botId) ?? new Set()).add(item)); }
+
+  delivered(meta: SessionMeta, item: string): void { if (meta.bot) this.unread.get(meta.bot.botId)?.delete(item); }
+
+  undelivered(meta: SessionMeta, item: string): void {
+    if (!meta.bot) return;
+    this.delivered(meta, item);
+    this.wakes.undelivered(meta.bot.botId, item);
+  }
 
   nameOf(meta: SessionMeta): string | undefined { return this.botOf(meta)?.name; }
 
@@ -172,6 +183,7 @@ export class BotService implements SessionBots {
       if (item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
       else if (!item.bot && !item.origin && this.lastSaid.get(owner.botId) !== item.id) {
         this.lastSaid.set(owner.botId, item.id);
+        this.typed(owner.botId, item.id);
         void this.jobs.userSaid(owner.botId, item.text).catch(this.warn(`${owner.botId} message`));
       }
     } else if (item.kind === 'turn') void this.wakes.turnEnded(owner.botId, item.status, item.id).catch(this.warn(`${owner.botId} turn`));

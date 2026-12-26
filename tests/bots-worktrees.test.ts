@@ -71,6 +71,13 @@ afterEach(async () => {
 });
 
 describe('what counts as landed', () => {
+  it('tells apart two versions that differ only in their spaces', async () => {
+    const dir = await worktree('spaces');
+    const ours = await commit(dir, 'app.txt', 'one\nkey = "ab"\nthree\n');
+    await commit(root, 'app.txt', 'one\nkey = "a b"\nthree\n');
+    expect(await new LandedChanges(root).contains(ours, head(root))).toBe(false);
+  });
+
   it('recognises a merged branch, a squash of several commits and a copied commit, and nothing else', async () => {
     const squashed = await worktree('squashed');
     await commit(squashed, 'a.txt', 'first\n');

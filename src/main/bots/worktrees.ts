@@ -78,12 +78,16 @@ export async function isAncestor(root: string, commit: string, of: string): Prom
   return (await git(root, ['merge-base', '--is-ancestor', commit, of])).code === 0;
 }
 
+/** Git before 2.39 can only compare patches with their spaces left out. */
+let exact: Promise<boolean> | undefined;
+
 /** Runs `producer | git patch-id`, which can be far larger than a captured command allows. */
-function patchIds(root: string, producer: string[], timeoutMs: number): Promise<Set<string> | null> {
+async function patchIds(root: string, producer: string[], timeoutMs: number): Promise<Set<string> | null> {
+  const mode = await (exact ??= git(root, ['patch-id', '--verbatim']).then(({ code }) => code === 0)) ? '--verbatim' : '--stable';
   return new Promise((resolve) => {
     const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
     const from = spawnTool(gitBin(), producer, { cwd: root, env });
-    const to = spawnTool(gitBin(), ['patch-id', '--stable'], { cwd: root, env });
+    const to = spawnTool(gitBin(), ['patch-id', mode], { cwd: root, env });
     const ids = new Set<string>();
     let rest = '';
     let failed = false;
@@ -216,8 +220,8 @@ const nameOf = ({ files, staged }: Snapshot): string => staged ? `${files}+${sta
  * Keeps a commit, and any uncommitted files on top of it, reachable after its branch is gone.
  * Ignored files are not part of it.
  */
-export async function saveRestorePoint(input: { root: string; head: string; branch: string; label: string; jobId?: string; checkout?: string; changed?: readonly string[]; now?: number }): Promise<{ point: BotRestorePoint; tree?: string }> {
-  const { root, head, branch, label, jobId, checkout, changed = [], now = Date.now() } = input;
+export async function saveRestorePoint(input: { root: string; head: string; branch: string; label: string; jobId?: string; checkout?: string; changed?: readonly string[]; landed?: boolean; now?: number }): Promise<{ point: BotRestorePoint; tree?: string }> {
+  const { root, head, branch, label, jobId, checkout, changed = [], landed, now = Date.now() } = input;
   const id = `rp_${randomBytes(5).toString('hex')}`;
   let sha = head;
   let tree: string | undefined;
@@ -236,7 +240,7 @@ export async function saveRestorePoint(input: { root: string; head: string; bran
   const ref = `${RESTORE_REFS}${id}`;
   const saved = await git(root, ['update-ref', ref, sha, '']);
   if (saved.code !== 0 || (await git(root, ['rev-parse', '--verify', '--quiet', ref])).stdout.trim() !== sha) throw new Error('Could not save a restore point.');
-  return { point: { id, ...(jobId ? { jobId } : {}), root, ref, sha, branch, uncommitted: !!tree, label, at: now, expiresAt: now + RESTORE_DAYS * DAY_MS }, ...(tree ? { tree } : {}) };
+  return { point: { id, ...(jobId ? { jobId } : {}), root, ref, sha, branch, uncommitted: !!tree, ...(landed ? { landed } : {}), label, at: now, expiresAt: now + RESTORE_DAYS * DAY_MS }, ...(tree ? { tree } : {}) };
 }
 
 export async function dropRestorePoint(point: Pick<BotRestorePoint, 'root' | 'ref'>): Promise<void> {

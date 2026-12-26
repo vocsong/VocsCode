@@ -124,7 +124,7 @@ export class SessionManager {
   /** Count ordinary operations across awaits; callers do not exclude one another. */
   private configDispatches = new Map<string, number>();
   /** Messages for a bot's conversation that came while it was answering. Each starts a turn of its own once that one is over. */
-  private held = new Map<string, (() => Promise<void>)[]>();
+  private held = new Map<string, { item: string; send: () => Promise<void> }[]>();
   /** Exclusive admission across in-place harness switch and handoff discard persistence. */
   private harnessSwitches = new Map<string, symbol>();
   /** Sessions whose previous runtime disposal failed or left writers unproven; cleared on explicit Stop or deletion. */
@@ -1789,7 +1789,7 @@ export class SessionManager {
         record: () => this.emit(id, { type: 'item.upsert', item: userItem }),
         reportFailure: (error) => this.note(id, `${receipt.label} could not be delivered: ${errorMessage(error)}`, 'warn')
       });
-      if (waits) this.hold(id, dispatch);
+      if (waits) this.hold(id, userItem.id, dispatch);
       else await dispatch();
       return;
     }
@@ -1812,7 +1812,7 @@ export class SessionManager {
     this.pushSessions();
     const text = promptWithFiles(input.text, files);
     const dispatch = () => this.dispatchUserInput(meta, { ...input, mode, files: undefined, text, transcriptItemId: userItem.id }, { command: input.text.startsWith('/'), joined: busy && !waits });
-    if (waits) this.hold(id, dispatch);
+    if (waits) this.hold(id, userItem.id, dispatch);
     else await dispatch();
   }
 
@@ -1821,15 +1821,15 @@ export class SessionManager {
     const item = input.transcriptItemId;
     const state = meta.bot?.role === 'chat' ? this.deps.bots?.userTurn(meta, { item, text: input.text, withState: !command, joined }) : undefined;
     try {
-      await this.dispatchInput(meta.id, state ? { ...input, text: `${state}\n\n${input.text}` } : input);
+      await this.dispatchInput(meta.id, state ? { ...input, text: `${state}\n\n${input.text}` } : input, undefined, undefined, () => this.deps.bots?.delivered(meta, item));
     } catch (error) {
       if (meta.bot?.role === 'chat') this.deps.bots?.undelivered(meta, item);
       throw error;
     }
   }
 
-  private hold(id: string, dispatch: () => Promise<void>): void {
-    this.held.set(id, [...this.held.get(id) ?? [], dispatch]);
+  private hold(id: string, item: string, send: () => Promise<void>): void {
+    this.held.set(id, [...this.held.get(id) ?? [], { item, send }]);
     this.showHeld(id);
   }
 
@@ -1852,7 +1852,7 @@ export class SessionManager {
     if (rest.length) this.held.set(id, rest);
     else this.held.delete(id);
     this.showHeld(id);
-    void next().catch((error: unknown) => {
+    void next.send().catch((error: unknown) => {
       this.emit(id, { type: 'error', message: errorMessage(error) });
       this.releaseHeld(id);
     });
@@ -1860,8 +1860,11 @@ export class SessionManager {
   }
 
   private dropHeld(id: string): void {
-    const waiting = this.held.get(id)?.length;
+    const dropped = this.held.get(id) ?? [];
+    const waiting = dropped.length;
     this.held.delete(id);
+    const meta = this.get(id);
+    if (meta) for (const { item } of dropped) this.deps.bots?.undelivered(meta, item);
     if (waiting) this.note(id, `${waiting === 1 ? 'A waiting message was' : `${waiting} waiting messages were`} not sent, because the session stopped.`, 'warn');
   }
 
@@ -1928,10 +1931,10 @@ export class SessionManager {
     return this.transcript(id);
   }
 
-  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
+  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission, onSend?: () => void): Promise<void> {
     this.assertNotSwitchingHarness(id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
-    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared, routine));
+    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared, routine, onSend));
   }
 
   /** A runtime reads who its bot is once. After an edit the next turn starts a new one; a turn under way finishes first. */
@@ -1944,7 +1947,7 @@ export class SessionManager {
     this.showHeld(id);
   }
 
-  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
+  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission, onSend?: () => void): Promise<void> {
     if (this.active.get(id)?.botRevision !== undefined) await this.renewConversation(id);
     const active = await this.ensureActive(id, shared?.assertCurrent ?? routine?.check);
     routine?.check();
@@ -1980,6 +1983,7 @@ export class SessionManager {
       // An adapter can emit its turn before acknowledging the send.
       routine?.record();
       routine?.handOff?.();
+      onSend?.();
       await active.adapter.send(prepared);
     } catch (e) {
       if (active.routineQueuedBehindClaudeTurn === pending) active.routineQueuedBehindClaudeTurn = undefined;
