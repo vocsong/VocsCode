@@ -309,6 +309,7 @@ export class BotJobs {
 
   /** Another session in the same worktree, such as a fresh reviewer. */
   async addSession(id: string, brief: string, { effort, byUser }: { effort?: EffortLevel; byUser: boolean }): Promise<void> {
+    this.touch(id);
     await this.lanes.run(id, async () => {
       const job = this.ctx.job(id);
       if (job.ended || !job.sessionIds.length) throw new Error('That job is not open.');
@@ -321,6 +322,7 @@ export class BotJobs {
       }, { botId: bot.id, role: 'job', jobId: id });
       await this.ctx.editJob(id, (draft) => {
         draft.sessionIds.push(meta.id);
+        withdraw(draft);
         if (!byUser) draft.autoTurns++;
       });
       this.brief(this.ctx.job(id), meta, brief);
@@ -460,8 +462,12 @@ export class BotJobs {
   private async needsUser(id: string, kind: NonNullable<BotJob['attention']>['kind'], text: string, announce = true): Promise<void> {
     const job = this.ctx.findJob(id);
     if (!job) return;
+    this.touch(id);
     await this.tell(announce ? { botId: job.botId, jobId: id, key: `attention:${id}`, title: `${id} · ${job.title}`, text: `This job needs the user. ${text}` } : [],
-      this.ctx.jobChange(id, (draft) => { draft.attention = { kind, text, at: this.ctx.now() }; }));
+      this.ctx.jobChange(id, (draft) => {
+        draft.attention = { kind, text, at: this.ctx.now() };
+        withdraw(draft);
+      }));
   }
 
   onTurn(sessionId: string, turn: Turn): void {

@@ -1274,6 +1274,34 @@ describe('pull requests and merging', () => {
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
+  it.each(['works', 'cannot start'])('B-13: asking for another pair of eyes puts a waiting merge on hold, also when that session %s', async (how) => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    let go: () => void = () => undefined;
+    world.job = ({ say }) => say('Reviewed: it deletes data.');
+    world.chat = async ({ text, call }) => {
+      if (!text.endsWith('Ready?')) return;
+      await call('request_merge', { job: job.id, summary: 'x' });
+      if (how === 'cannot start') world.jobRefuses = () => 'Please sign in';
+      await call('add_session', { job: job.id, brief: 'Review it before it merges' });
+      await new Promise<void>((resolve) => { go = resolve; });
+    };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').sessionIds).toHaveLength(2), soon);
+    // What came of it is on file, but the bot is still in the middle of its turn.
+    await vi.waitFor(() => expect(world.state().events.map((event) => event.text).join()).toContain(how === 'works' ? 'it deletes data' : 'Please sign in'), soon);
+    world.prs.set(pr.url, { ...pr, checks: 'passed' });
+    world.clock.now += 60_000;
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(world.github.merge).not.toHaveBeenCalled();
+    expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
+    go();
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain(how === 'works' ? 'it deletes data' : 'Please sign in'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
   it('B-13: a card counts as dismissed even in the moment before the app has noted it down', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world);
