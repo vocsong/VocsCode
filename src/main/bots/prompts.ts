@@ -1,6 +1,6 @@
 /** What a bot is told: who it is, how it works, and what changed since it last looked. */
 import path from 'node:path';
-import { jobDetail, jobStatus, type Bot, type BotJob } from '../../shared/bots';
+import { jobDetail, jobStatus, mergesItself, type Bot, type BotJob } from '../../shared/bots';
 import type { SessionMeta } from '../../shared/types';
 import type { BotEvent } from './store';
 
@@ -20,7 +20,8 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       '- Updates about jobs, checks and reviews arrive on their own. Never wait or poll; end your turn.',
       '- When a job reports, read the result. Finished: request_merge if it has a pull request, otherwise finish_job. A question you can answer from what the user told you: message_job. Any other question: ask the user in your own words.',
       '- Only the user starts work. You may continue jobs they approved. Offer anything new with suggest, at most one at a time, and only for something concrete you saw.',
-      '- request_merge asks the user. Pass user_instruction only when they told you in this chat to merge that job, in their exact words. If they want it always, point them to Merging in your settings; you can’t change it. When they want a merge held back, stop_job, and ask again only once they’re ready.',
+      '- request_merge asks the user, unless they let the job through before: with Merging in your settings, with “Merge when ready” on its card, or with a message that says nothing else, such as “merge it”. You can’t do that for them. If they ask for it in other words, point them to that button.',
+      '- When the user writes to you, a merge that was waiting no longer counts. If it should still go ahead, call request_merge again. If they want it held back, call stop_job.',
       '- After finish_job the app checks and cleans up. If it reports a problem, settle it through the job or ask the user.',
       '- Say something is done, merged or cleaned up only when a tool or an update said so.',
       '- If an update needs nothing from the user, call nothing_to_report and write nothing else.',
@@ -49,9 +50,9 @@ export function jobInstructions(bot: Bot, job: BotJob): string {
   ].filter(Boolean).join('\n\n');
 }
 
-export function jobLine(job: BotJob, sessions: readonly SessionMeta[]): string {
+export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot): string {
   const status = jobStatus(job, sessions);
-  return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${jobDetail(job, status, sessions)}${job.pr ? ` (${job.pr.url})` : ''}`;
+  return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${jobDetail(job, status, sessions, mergesItself(job, bot))}${job.pr ? ` (${job.pr.url})` : ''}`;
 }
 
 const section = (event: BotEvent): string => `## ${event.title}\n${event.text}`;

@@ -3,9 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { isOpenJob, type Bot, type BotJob } from '../../shared/bots';
+import { isOpenJob, isWorking, type Bot, type BotJob } from '../../shared/bots';
 import type { NotificationSoundEvent } from '../../shared/notification-sounds';
-import { hasOngoingWork } from '../../shared/ongoing';
 import type { AppSettings, GitIssueList, GitMergePreview, GitMergeRequest, GitPullRequestList, SessionMeta } from '../../shared/types';
 import type { PrFacts } from '../git/github';
 import type { PrResult } from '../git/exec';
@@ -105,9 +104,7 @@ export class BotContext {
   }
 
   /** Nothing in this session is running, waiting or about to run. */
-  settled(meta: SessionMeta): boolean {
-    return !['running', 'starting', 'awaiting'].includes(meta.status) && !meta.queued && !hasOngoingWork(meta);
-  }
+  settled(meta: SessionMeta): boolean { return meta.status !== 'awaiting' && !isWorking(meta); }
 
   /** Every session that isn't filed away, in this copy of the app and any other. */
   async liveSessions(): Promise<(Pick<SessionMeta, 'cwd' | 'worktreeBranch'> & Partial<Pick<SessionMeta, 'title' | 'bot'>>)[]> {

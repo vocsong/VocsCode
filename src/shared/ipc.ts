@@ -254,7 +254,7 @@ export interface IpcContract {
   /** Without `memoryId` it adds; empty text removes. */
   'bots:memory': [{ id: string; memoryId?: string; text: string }, void];
   /** `clean` retries a cleanup that was held up; `start` stops waiting and tries again. */
-  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' }, { message: string }];
+  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' }, { message: string }];
   'bots:suggestion': [{ id: string; answer: 'started' | 'later' | 'never' }, void];
   /** Brings a cleaned-up branch back and names it. */
   'bots:restore': [{ id: string }, { branch: string }];

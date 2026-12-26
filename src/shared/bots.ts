@@ -3,6 +3,7 @@
  * the sessions, worktree, branch and pull request behind one outcome. Shared by main and renderer.
  */
 import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
+import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
 
 /** Harnesses that accept the app's tools and host-authored turns. */
@@ -86,8 +87,8 @@ export interface BotMergeRequest {
   base: string;
   summary: string;
   at: number;
-  /** The user's own words allowing this merge, checked against what they typed. */
-  allowedBy?: string;
+  /** When the user had last written when the bot asked. Once they write again, it has to ask again. */
+  heard?: number;
   /** The card that asks, once it is posted. */
   cardId?: string;
 }
@@ -124,8 +125,6 @@ export interface BotJob {
   effort?: EffortLevel;
   createdAt: number;
   updatedAt: number;
-  /** The message in the bot's chat that asked for it. */
-  askedIn?: string;
   /** Follow-ups that wait for a free place among the jobs that work at once. */
   outbox?: { text: string; effort?: EffortLevel }[];
   /** Starts only after this job lands or finishes. */
@@ -144,6 +143,8 @@ export interface BotJob {
   moved?: string[];
   pr?: BotJobPr;
   mergeRequest?: BotMergeRequest;
+  /** What the user decided for this job alone: merge without asking once it is ready, or ask. Absent, it goes by the bot's own setting. */
+  mayMerge?: boolean;
   /** Something only the user can settle. */
   attention?: { kind: 'limit' | 'start' | 'merge' | 'cleanup'; text: string; at: number };
   /** Follow-ups the bot sent since the user last wrote. */
@@ -188,8 +189,16 @@ export type BotJobStatus = 'queued' | 'working' | 'deciding' | 'review' | 'needs
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 
-const isWorking = (session: SessionState): boolean =>
-  session.status === 'running' || session.status === 'starting' || !!session.queued || !!session.ongoing?.length;
+/** A command that runs on in the background this long is taken for a server or a watcher, which never ends. */
+const LEFT_RUNNING_MS = 2 * 60_000;
+const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'task' && item.detail === 'local_bash' && now - item.startedAt > LEFT_RUNNING_MS;
+
+/** What a session left running that nobody has to wait for. */
+export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
+
+/** A turn is running or about to, or work in the background will bring one on. */
+export const isWorking = (session: SessionState, now = Date.now()): boolean =>
+  session.status === 'running' || session.status === 'starting' || !!session.queued || !!session.ongoing?.some((item) => !isServer(item, now));
 
 export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJobStatus {
   if (job.ended) {
@@ -199,17 +208,17 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   }
   if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
   if (!job.sessionIds.length) return 'queued';
-  if (sessions.some(isWorking)) return 'working';
+  if (sessions.some((session) => isWorking(session))) return 'working';
   if (job.outbox?.length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   return job.pr?.state === 'open' ? 'review' : 'deciding';
 }
 
-/** A merge is on its way and only its checks are missing: it still happens, or comes to the user, unless someone stops it. */
-export const mergeWaits = ({ mergeRequest }: BotJob): boolean => !!mergeRequest && !mergeRequest.cardId;
+/** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
+export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');
 
-/** One line for a job card: what is happening, or what is wanted from the user. */
-export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = []): string {
+/** One line for a job card: what is happening, or what is wanted from the user. `merges`: see mergesItself. */
+export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false): string {
   if (job.ended) {
     if (job.cleanup?.state === 'blocked') return job.cleanup.reason ?? 'Cleanup needs you';
     if (status === 'cleaning') return 'Cleaning up';
@@ -218,12 +227,20 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   }
   if (job.attention) return job.attention.text;
   if (sessions.some((session) => session.status === 'awaiting')) return 'Waiting for your answer in its session';
+  const pr = job.pr ? `PR ${job.pr.number}` : '';
+  if (status === 'needs-you') return `Ready to merge · ${pr}`;
+  const then = merges ? 'merges when ready' : '';
+  const line = (...parts: string[]) => parts.filter(Boolean).join(' · ');
   switch (status) {
-    case 'queued': return job.after ? 'Starts when the job before it is done' : 'Queued';
-    case 'working': return job.pr ? `Working · PR ${job.pr.number}` : 'Working';
-    case 'needs-you': return `Ready to merge · PR ${job.pr?.number}`;
-    case 'review': return job.pr?.checks === 'failed' ? `PR ${job.pr.number} · checks failed` : mergeWaits(job) ? `PR ${job.pr?.number} · merge waits for its checks` : job.pr?.checks === 'running' ? `PR ${job.pr.number} · checks running` : `PR ${job.pr?.number} open`;
-    default: return 'Waiting for the bot';
+    case 'queued': return line(job.after ? 'Starts when the job before it is done' : 'Queued', then);
+    case 'working': return line('Working', pr, then);
+    case 'review': {
+      if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
+      // The bot called it ready, so only its checks are missing.
+      if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
+      return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
+    }
+    default: return line('Waiting for the bot', then);
   }
 }
 

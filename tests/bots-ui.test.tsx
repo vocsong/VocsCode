@@ -135,27 +135,44 @@ describe('cards', () => {
   it('B-05: a working job says since when, opens its session, and can be stopped', async () => {
     render(<JobCard job={job()} />);
     expect(screen.getByRole('article').textContent).toMatch(/Working.*app · Started 3m ago/);
-    expect(buttons()).toEqual(['Open session', 'Stop', 'Drop']);
+    expect(buttons()).toEqual(['Open session', 'Stop', 'Merge when ready', 'Drop']);
     answers['bots:job'] = () => ({ message: 'Stopped' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop' })); });
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
   });
 
-  it('B-12: says when a merge waits for its checks, and lets you stop it', async () => {
+  it('B-12: says whether a job merges by itself or asks you, and switches between the two', async () => {
     const pr = { url: 'https://github.com/o/r/pull/12', number: 12, state: 'open' as const, head: 'a', base: 'main', checks: 'running' as const, merge: 'ready' as const };
     const mergeRequest = { head: 'a', base: 'main', summary: 'x', at: 1 };
-    world({}, [chat, { ...work, status: 'idle' }]);
-    answers['bots:job'] = () => ({ message: 'Stopped, and it won’t be merged until you say so.' });
+    const text = () => screen.getByTestId('bot-job').textContent;
+    const quiet = [chat, { ...work, status: 'idle' as const }];
+    world({}, quiet);
+    answers['bots:job'] = ({ action }) => ({ message: action });
     const { rerender } = render(<JobCard job={job({ pr })} />);
-    expect(screen.getByTestId('bot-job').textContent).toContain('PR 12 · checks running');
-    expect(screen.queryByRole('button', { name: 'Don’t merge yet' })).toBeNull();
+    expect(text()).toContain('PR 12 · checks running');
+    expect(text()).not.toContain('merges');
+    await act(async () => confirm('Merge when ready'));
+    rerender(<JobCard job={job({ pr, mayMerge: true })} />);
+    expect(text()).toContain('PR 12 · checks running · merges when ready');
+    rerender(<JobCard job={job({ pr, mergeRequest, mayMerge: true })} />);
+    expect(text()).toContain('PR 12 · merges when its checks pass');
+    await act(async () => confirm('Ask me first'));
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'merge' }, { id: 'job_aaaaaa', action: 'ask' }]);
     rerender(<JobCard job={job({ pr, mergeRequest })} />);
-    expect(screen.getByTestId('bot-job').textContent).toContain('PR 12 · merge waits for its checks');
-    await act(async () => confirm('Don’t merge yet'));
-    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
+    expect(text()).toContain('PR 12 · asks you when its checks pass');
     // Once it asks you, its card has the answer.
     rerender(<JobCard job={job({ pr: { ...pr, checks: 'passed' }, mergeRequest: { ...mergeRequest, cardId: 'merge_1' } })} />);
-    expect(screen.queryByRole('button', { name: 'Don’t merge yet' })).toBeNull();
+    expect(buttons()).toEqual(['Open session', 'PR 12', 'Drop']);
+
+    // A bot that merges by itself, unless this job was told to ask. A plain folder has nothing to merge.
+    act(() => world({ bots: [bot({ merge: 'auto' })] }, quiet));
+    rerender(<JobCard job={job({ pr })} />);
+    expect(buttons()).toContain('Ask me first');
+    rerender(<JobCard job={job({ pr, mayMerge: false })} />);
+    expect(buttons()).toContain('Merge when ready');
+    rerender(<JobCard job={job({ plain: true })} />);
+    expect(buttons()).toEqual(['Open session', 'Drop']);
+    expect(text()).not.toContain('merges');
   });
 
   it('B-15 and B-16: shows why nothing was removed, drops only after asking, and restores what was dropped', async () => {

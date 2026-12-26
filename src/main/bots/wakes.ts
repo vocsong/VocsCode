@@ -41,6 +41,8 @@ export class BotWakes {
   /** How many times in a row a bot could not answer. */
   private readonly trouble = new Map<string, number>();
   private readonly origins = new Map<string, TurnOrigin>();
+  /** The user's message each bot's turn answers. */
+  private readonly answers = new Map<string, string>();
   private readonly silent = new Set<string>();
   private readonly checking = new Set<string>();
   /** Bots to look in on once they have dealt with the news they are getting now. */
@@ -64,9 +66,13 @@ export class BotWakes {
   /** Unknown after a restart, so it starts with the least a turn may do short of a check-in. */
   origin(botId: string): TurnOrigin { return this.origins.get(botId) ?? 'update'; }
 
+  /** The user's message this turn answers, by its transcript item. */
+  answering(botId: string): string | undefined { return this.origin(botId) === 'user' ? this.answers.get(botId) : undefined; }
+
   /** The user's message goes out now, and the turn is theirs. Returns the unread updates to put in front of it. */
   userTurn(botId: string, item: string, { withNews, joined }: { withNews: boolean; joined: boolean }): BotEvent[] {
     this.origins.set(botId, 'user');
+    this.answers.set(botId, item);
     this.silent.delete(botId);
     this.trouble.delete(botId);
     const events = withNews ? this.pending(botId) : [];

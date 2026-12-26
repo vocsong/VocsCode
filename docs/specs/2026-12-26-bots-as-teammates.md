@@ -11,7 +11,7 @@ From the owner:
 1. A bot is a persona for one area of work. Creating one includes choosing its harness and model. It keeps its own memory and covers one, several or all projects.
 2. Bots are a third sidebar list beside **Projects** and **Recent**.
 3. A bot manages its sessions and worktrees end to end. You only talk to the bot.
-4. **A bot always asks before merging.** A per-bot switch, or an instruction for one job, changes that.
+4. **A bot always asks before merging.** A per-bot switch, or your go-ahead for one job, changes that.
 5. New bots start on **Jobs and suggestions**: they finish approved work unprompted and suggest new work, but never start new work or merge without you.
 6. The owner delegated the remaining choices. They are the defaults below.
 
@@ -39,13 +39,13 @@ Defaults:
 | B-04 | Bot covers project A only | It starts a job in project B | Refused; no session or worktree is created |
 | B-05 | Bot chat | The bot starts a job | One worktree, branch and session; a live job card in the chat; the job session starts on the brief at the chosen effort |
 | B-06 | Three jobs working | A fourth starts, or the bot follows up on another | It waits, then goes ahead when a slot frees. In a plain folder jobs take turns, because no worktree keeps them apart |
-| B-07 | Job session finishes, fails or asks something | — | The bot is woken once with every pending update; you get no notification from the job session itself. A permission prompt goes to you in the bot's name, because only you can answer it |
+| B-07 | Job session finishes, fails or asks something | — | The bot is woken once with every pending update; you get no notification from the job session itself. A permission prompt goes to you in the bot's name, because only you can answer it. A server the agent left running doesn't hold the news back: after two minutes the bot hears of both |
 | B-08 | You are mid-conversation with the bot | A job finishes | The update waits until the bot is idle; your turn is not interrupted |
 | B-09 | A wake finds nothing worth saying | The bot reports nothing | No notification or unread mark |
 | B-10 | The same check fails three times, or ten automatic follow-ups pass without you | The bot tries again | The app refuses further automatic work on that job and marks it **Needs you** |
 | B-11 | A job's PR is ready | The bot asks to merge | A merge card appears in the bot's chat; nothing merges without your click |
-| B-12 | You told the bot to merge this job, or turned the switch on | Checks pass on the reviewed head, or none appear within 90 seconds | The app merges that exact head. While its checks run, the job card says the merge is waiting and lets you stop it, and so can the bot. A changed head or failed check goes back to the bot; a pull request GitHub blocks falls back to asking |
-| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat, plainly an instruction about this job, no earlier than the request that started it, and not taken back since. Anything less clear gets the card. "Don't merge", or "hold off" once a merge is on its way, also overrides the switch, and the app never merges by itself while you have written something the bot hasn't dealt with |
+| B-12 | You let one job through (**Merge when ready** on its card, or a message that says only that, such as "merge it"), or turned the switch on | The bot calls it ready and checks pass on that head, or none appear within 90 seconds | The app merges that exact head. Until then the card says so, and **Ask me first** takes it back. A changed head, a failed check or a job at work again goes back to the bot; a pull request GitHub blocks falls back to asking |
+| B-13 | A merge is waiting, or being prepared, that needs no click from you | You stop the job, press **Ask me first**, write "don't merge", dismiss its card, or write anything else; or a review comes in | The first four make the job ask from then on, even with the switch on. Anything else you write, and a review, puts the merge on hold: it goes ahead only if the bot, having read it, asks again. The bot has no way to claim that you allowed a merge |
 | B-14 | PR merged, nothing extra locally | — | Sessions archived, worktree and local branch removed, without anyone asking |
 | B-15 | Job dropped, or its PR closed | — | Every branch and uncommitted file it had is kept for 30 days, then the worktree and branches go; **Restore** brings each back. In a plain folder its changes stay |
 | B-16 | Uncommitted files, commits that never landed, or another session in the job's folder | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |

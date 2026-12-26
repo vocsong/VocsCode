@@ -29,7 +29,7 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:archive', z.strictObject({ id, archived: z.boolean() }), (bots, input) => bots.setArchived(input.id, input.archived));
   on('bots:remove', one, (bots, input) => bots.remove(input.id));
   on('bots:memory', z.strictObject({ id, memoryId: id.optional(), text: z.string().max(BOT_LIMITS.memory) }), (bots, input) => bots.setMemory(input.id, input.text, input.memoryId));
-  on('bots:job', z.strictObject({ id, action: z.enum(['stop', 'drop', 'clean', 'start']) }), async (bots, input) => ({ message: await bots.jobAction(input.id, input.action) }));
+  on('bots:job', z.strictObject({ id, action: z.enum(['stop', 'drop', 'clean', 'start', 'merge', 'ask']) }), async (bots, input) => ({ message: await bots.jobAction(input.id, input.action) }));
   on('bots:suggestion', z.strictObject({ id, answer: z.enum(['started', 'later', 'never']) }), (bots, input) => bots.answerSuggestion(input.id, input.answer));
   on('bots:restore', one, async (bots, input) => ({ branch: await bots.restore(input.id) }));
   on('bots:scanLeftovers', z.strictObject({ root: z.string().min(1).max(4096) }), (bots, input) => bots.scanLeftovers(input.root));

@@ -136,7 +136,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             {BOT_PROACTIVITY.map((level) => <option key={level} value={level}>{PROACTIVITY_LABELS[level].label}</option>)}
           </select>
         </Field>
-        <Field label="Merging" hint={profile.merge === 'ask' ? 'Every merge waits for your click, unless you tell it to merge a particular job.' : 'Merges a pull request it judged ready once checks pass. Anything GitHub blocks still comes to you.'}>
+        <Field label="Merging" hint={profile.merge === 'ask' ? 'Every merge waits for your click. “Merge when ready” on a job’s card lets that one through.' : 'Merges a pull request it judged ready once checks pass. Anything GitHub blocks still comes to you.'}>
           <select value={profile.merge} onChange={(e) => patch({ merge: e.target.value as BotProfile['merge'] })}>
             <option value="ask">Always ask me</option>
             <option value="auto">Merge when checks pass</option>

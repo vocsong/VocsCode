@@ -22,7 +22,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a finished job stays listed. */
 const KEEP_ENDED_MS = 90 * DAY_MS;
 
-export type JobAction = 'stop' | 'drop' | 'clean' | 'start';
+export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask';
 
 export class BotService implements SessionBots {
   private readonly ctx: BotContext;
@@ -35,6 +35,8 @@ export class BotService implements SessionBots {
   private readonly edits = new Map<string, number>();
   /** Briefs can be long, and opening a session's worktree can take a while. */
   private readonly endpoints = new SessionEndpoints({ bytes: 256 * 1024, answerMs: 110_000 });
+  /** The last thing the user typed to each bot; its transcript item can be saved more than once. */
+  private readonly lastSaid = new Map<string, string>();
   private pruneTimer?: NodeJS.Timeout;
   private ready?: Promise<void>;
 
@@ -135,7 +137,7 @@ export class BotService implements SessionBots {
     const news = this.wakes.userTurn(bot.id, item, { withNews: withState, joined });
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
-    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job)));
+    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job), bot));
     return stateText(lines, news);
   }
 
@@ -160,6 +162,10 @@ export class BotService implements SessionBots {
     }
     if (item.kind === 'user') {
       if (item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
+      else if (!item.bot && !item.origin && this.lastSaid.get(owner.botId) !== item.id) {
+        this.lastSaid.set(owner.botId, item.id);
+        void this.jobs.userSaid(owner.botId, item.text).catch(this.warn(`${owner.botId} message`));
+      }
     } else if (item.kind === 'turn') void this.wakes.turnEnded(owner.botId, item.status, item.id).catch(this.warn(`${owner.botId} turn`));
     else if (item.mergeRequest?.outcome) this.jobs.onMergeCard(item.id, item.mergeRequest);
   }
@@ -273,7 +279,13 @@ export class BotService implements SessionBots {
     this.ctx.job(jobId);
     switch (action) {
       case 'stop':
-        return await this.jobs.stop(jobId, true) ? 'Stopped, and it won’t be merged until you say so.' : 'Stopped';
+        return await this.jobs.stop(jobId, true) ? 'Stopped. It will ask before it merges.' : 'Stopped';
+      case 'merge':
+        await this.jobs.letThrough(jobId);
+        return 'It merges once it’s ready and its checks pass';
+      case 'ask':
+        await this.jobs.askFirst([this.ctx.job(jobId)], true);
+        return 'It will ask you first';
       case 'drop': {
         await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
         const { cleanup } = this.ctx.job(jobId);

@@ -1,6 +1,6 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { jobDetail, jobStatus, mergeWaits, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
+import { jobDetail, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
@@ -15,6 +15,8 @@ const LABELS: Record<BotJobStatus, string> = {
 export function JobCard({ job }: { job: BotJob }) {
   const sessions = useStore((s) => s.sessions);
   const points = useBots((s) => s.restore);
+  const bot = useBots((s) => s.bots.find((entry) => entry.id === job.botId));
+  const merges = !!bot && mergesItself(job, bot);
   // Saved before anything goes, but there is nothing to bring back until it has gone.
   const kept = job.cleanup?.state === 'done' ? points.filter((point) => point.jobId === job.id) : [];
   const [busy, setBusy] = useState(false);
@@ -32,7 +34,7 @@ export function JobCard({ job }: { job: BotJob }) {
       setBusy(false);
     }
   };
-  const run = (action: 'stop' | 'drop' | 'clean' | 'start') => act(async () => (await invoke('bots:job', { id: job.id, action })).message);
+  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask') => act(async () => (await invoke('bots:job', { id: job.id, action })).message);
   const drop = async (anchor: HTMLElement) => {
     if (!await askConfirm({
       title: `Drop “${job.title}”?`, anchor, danger: true, confirmLabel: 'Drop job',
@@ -48,12 +50,13 @@ export function JobCard({ job }: { job: BotJob }) {
         <span className="bot-card-title" title={job.title}>{job.title}</span>
         <span className="bot-pill" data-status={status}>{LABELS[status]}</span>
       </div>
-      <div className="bot-card-detail">{basename(job.projectRoot)} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}` : jobDetail(job, status, own)}</div>
+      <div className="bot-card-detail">{basename(job.projectRoot)} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}` : jobDetail(job, status, own, merges)}</div>
       <div className="bot-card-actions">
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
         {status === 'working' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
-        {status === 'review' && mergeWaits(job) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Don’t merge yet</Button>}
+        {!job.ended && !job.plain && !job.mergeRequest?.cardId && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(merges ? 'ask' : 'merge')}
+          title={merges ? 'Shows you a card to decide on instead' : 'Merges without asking you, once the bot calls it ready and its checks pass'}>{merges ? 'Ask me first' : 'Merge when ready'}</Button>}
         {!job.ended && job.attention?.kind === 'start' && <Button size="sm" disabled={busy} onClick={() => void run('start')}>Try again</Button>}
         {job.cleanup?.state === 'blocked' && <Button size="sm" disabled={busy} onClick={() => void run('clean')}>Clean up again</Button>}
         {(!job.ended || job.cleanup?.state === 'blocked') && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}

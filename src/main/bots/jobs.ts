@@ -4,7 +4,7 @@
  */
 import path from 'node:path';
 import {
-  isOpenJob, mergeWaits, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobPr, type BotRestorePoint
+  isOpenJob, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobPr, type BotRestorePoint
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
@@ -15,7 +15,7 @@ import { errorMessage } from '../util/async';
 import { exists } from '../util/fs';
 import { isWithin, samePath } from '../util/paths';
 import { Lanes, newId, type BotContext, type NewEvent } from './context';
-import { allows, mergeWords, type MergeWords } from './merge-words';
+import { mergeCommand, refusedJobs } from './merge-words';
 import type { BotState } from './store';
 import {
   checkoutState, deleteBranch, dropRestorePoint, isAncestor, isHalfRemoved, LandedChanges, listWorktrees, projectBase, registeredAt, removeCheckout, saveRestorePoint, worktreeKey, type WorktreeEntry
@@ -23,6 +23,10 @@ import {
 
 /** GitHub lists a new commit's checks some seconds after the push, so none yet doesn't mean there are none. */
 const CHECKS_APPEAR_MS = 90_000;
+
+const UNREAD = 'The user wrote something you haven’t read yet, so nothing was merged. End your turn, read it, and ask again only if it still stands.';
+const STOPPED = 'This job was held back meanwhile, so it isn’t merged. Ask again only once the user wants it.';
+const ASKED = 'The user was already asked about this commit.';
 
 type Turn = Extract<TranscriptItem, { kind: 'turn' }>;
 
@@ -33,8 +37,14 @@ export interface JobInput {
   effort?: EffortLevel;
   after?: string;
   from?: string;
-  /** The user's message it came from. */
-  askedIn?: string;
+  /** The user asked for it and said not to merge it. */
+  asksFirst?: boolean;
+}
+
+/** What the user wrote, when a turn answers them. */
+export interface Said {
+  item: string;
+  text: string;
 }
 
 interface Tip {
@@ -74,10 +84,12 @@ export class BotJobs {
   private readonly repos = new Lanes();
   /** Jobs being started or written to. They count as working before their session does. */
   private readonly holds = new Set<{ job: string }>();
-  /** How often each job was stopped, so a merge that was being prepared meanwhile knows. */
+  /** How often each job was held back, so a merge that was being prepared meanwhile knows. */
   private readonly stops = new Map<string, number>();
   /** Jobs whose merge GitHub has right now, which is too late to stop. */
   private readonly sending = new Set<string>();
+  /** The last message each bot took a command to merge one job from, and which job. */
+  private readonly commands = new Map<string, { item: string; job: string }>();
   private readonly finishedTurns = new Map<string, Turn>();
   private readonly prSignatures = new Map<string, string>();
   private readonly polledAt = new Map<string, number>();
@@ -112,16 +124,19 @@ export class BotJobs {
   async start(botId: string, input: JobInput, also?: (draft: BotState) => void): Promise<BotJob> {
     if (input.after && this.ctx.findJob(input.after)?.botId !== botId) throw new Error(`There is no job ${input.after} to wait for.`);
     const at = this.ctx.now();
-    const { projectRoot, title, brief, effort, after, from, askedIn } = input;
+    const { projectRoot, title, brief, effort, after, from, asksFirst } = input;
     const plain = !(await gitRoot(projectRoot));
     const job: BotJob = {
-      id: newId('job'), botId, title, brief, projectRoot, ...(effort ? { effort } : {}), ...(after ? { after } : {}), ...(from ? { from } : {}), ...(askedIn ? { askedIn } : {}), ...(plain ? { plain } : {}),
+      id: newId('job'), botId, title, brief, projectRoot, ...(effort ? { effort } : {}), ...(after ? { after } : {}), ...(from ? { from } : {}), ...(asksFirst ? { mayMerge: false } : {}), ...(plain ? { plain } : {}),
       createdAt: at, updatedAt: at, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {}
     };
     await this.ctx.update((draft) => { draft.jobs.push(job); also?.(draft); });
     this.launchReady(botId);
     return job;
   }
+
+  /** One of its sessions is still at work. */
+  private isBusy(job: BotJob): boolean { return this.ctx.sessionsOf(job).some((meta) => !this.ctx.settled(meta)); }
 
   private isHeld(id: string): boolean { return [...this.holds].some(({ job }) => job === id); }
 
@@ -133,7 +148,7 @@ export class BotJobs {
   }
 
   private isWorking(job: BotJob): boolean {
-    return this.isHeld(job.id) || this.ctx.sessionsOf(job).some((meta) => !this.ctx.settled(meta));
+    return this.isHeld(job.id) || this.isBusy(job);
   }
 
   private openJobs(botId: string): BotJob[] { return this.ctx.state.jobs.filter((job) => job.botId === botId && !job.ended); }
@@ -271,6 +286,7 @@ export class BotJobs {
     await this.spend(job, byUser);
     const waits = this.mustWait(job);
     const entry = { text, ...(effort ? { effort } : {}) };
+    this.holdBack(id);
     const deliver = async (): Promise<string> => {
       try {
         // Open again before it hears: a quick turn is over before this returns, and an ended job reports nothing.
@@ -278,6 +294,8 @@ export class BotJobs {
           delete draft.ended;
           delete draft.cleanup;
           delete draft.attention;
+          // What it called ready is about to change.
+          if (!draft.mergeRequest?.cardId) delete draft.mergeRequest;
           if (waits) draft.outbox = [...draft.outbox ?? [], entry];
           if (!byUser) draft.autoTurns++;
         });
@@ -314,15 +332,51 @@ export class BotJobs {
     }
   }
 
-  /** Stops its sessions, and a merge that still waits for its checks: nobody would be asked again before it happens. Says whether there was one. */
+  /** Stops its sessions, and takes back what the bot asked to merge. Says whether it was going to merge by itself. */
   async stop(id: string, byUser = false): Promise<boolean> {
-    this.stops.set(id, (this.stops.get(id) ?? 0) + 1);
+    const held = await this.askFirst([this.ctx.job(id)], byUser, (job) => { if (!job.mergeRequest?.cardId) delete job.mergeRequest; });
     for (const sessionId of this.ctx.job(id).sessionIds) await this.ctx.deps.sessions.stop(sessionId);
+    return held;
+  }
+
+  /** Whatever is being prepared for this job right now no longer goes out. */
+  private holdBack(id: string): void { this.stops.set(id, (this.stops.get(id) ?? 0) + 1); }
+
+  /**
+   * From here on these jobs ask before they merge, even one whose merge is being prepared right now.
+   * Says whether one was going to merge by itself, unless GitHub has that merge already.
+   */
+  async askFirst(jobs: readonly BotJob[], byUser: boolean, also?: (job: BotJob) => void): Promise<boolean> {
+    for (const { id } of jobs) this.holdBack(id);
+    const going = jobs.filter((job) => !job.ended && mergesItself(job, this.ctx.bot(job.botId)) && !this.sending.has(job.id));
+    await this.tell(byUser ? going.map((job) => this.mergeNews(job, 'The user wants to be asked before this one is merged.')) : [], (draft) => {
+      for (const job of draft.jobs) {
+        if (!jobs.some(({ id }) => id === job.id)) continue;
+        job.mayMerge = false;
+        also?.(job);
+      }
+    });
+    return going.length > 0;
+  }
+
+  /** The user lets one job through: once the bot calls it ready and its checks pass, it merges without a card. */
+  async letThrough(id: string): Promise<void> {
     const job = this.ctx.job(id);
-    if (!mergeWaits(job) || this.sending.has(id)) return false;
-    await this.tell(byUser ? { botId: job.botId, jobId: id, key: `merge:${id}`, title: `${id} · ${job.title}`, quiet: true, text: 'The user stopped its merge. Don’t ask again until something changed or they say so.' } : [],
-      this.ctx.jobChange(id, (draft) => { if (mergeWaits(draft)) delete draft.mergeRequest; }));
-    return true;
+    if (job.ended || job.plain) throw new Error('There is nothing to merge.');
+    const waits = job.pr?.state === 'open' && !job.mergeRequest && !this.isWorking(job);
+    await this.tell({ ...this.mergeNews(job, `The user lets this one merge without being asked again.${waits ? ' If its pull request is ready, call request_merge.' : ''}`), ...(waits ? { quiet: false } : {}) },
+      this.ctx.jobChange(id, (draft) => { draft.mayMerge = true; }));
+    if (job.mergeRequest) this.lane(id, 'merge', () => this.syncPr(id));
+  }
+
+  private mergeNews({ id, botId, title }: BotJob, text: string): NewEvent {
+    return { botId, jobId: id, key: `merge:${id}`, title: `${id} · ${title}`, quiet: true, text };
+  }
+
+  /** The user wrote to the bot. A no to merging counts at once, whatever the bot makes of it. */
+  async userSaid(botId: string, text: string): Promise<void> {
+    const refused = refusedJobs(text, this.openJobs(botId));
+    if (refused.length) await this.askFirst(refused, false);
   }
 
   /** The user wrote to the bot: every limit it ran into starts over. */
@@ -362,7 +416,7 @@ export class BotJobs {
         this.finishedTurns.delete(sessionId);
         if (meta && jobId) this.lane(jobId, 'turn', () => this.turnEnded(jobId, meta, turn));
       }
-      if (this.finishedTurns.size) this.settleSoon(wait * 3);
+      if (this.finishedTurns.size) this.settleSoon(Math.min(wait * 3, this.ctx.waits.settleMs * 20));
     }, wait);
     this.settleTimer.unref?.();
   }
@@ -383,10 +437,11 @@ export class BotJobs {
     if (!current || current.ended) { await this.ctx.update(heard); return; }
     const reply = shorten(lastReply(await this.ctx.deps.sessions.transcript(meta.id)), 6000);
     const which = meta.id === current.sessionIds[0] ? 'Its session' : `Session ${current.sessionIds.indexOf(meta.id) + 1}`;
+    const left = leftRunning(this.ctx.deps.sessions.get(meta.id) ?? meta);
     const how = turn.status === 'completed' ? 'finished a turn' : turn.status === 'failed' ? `stopped with an error: ${turn.error ?? 'unknown'}` : 'was stopped';
     await this.tell({
       botId: job.botId, jobId: id, key: `turn:${meta.id}`, title: `${id} · ${job.title}`, ...(turn.status === 'interrupted' ? { quiet: true } : {}),
-      text: `${which} ${how}.${current.pr?.state === 'open' ? ` Pull request ${current.pr.url}, checks ${current.pr.checks}.` : ''}${reply ? `\nIts reply:\n${reply}` : ''}`
+      text: `${which} ${how}.${current.pr?.state === 'open' ? ` Pull request ${current.pr.url}, checks ${current.pr.checks}.` : ''}${left.length ? ` It left this running in the background: ${some(left)}.` : ''}${reply ? `\nIts reply:\n${reply}` : ''}`
     }, heard);
     this.launchNext();
   }
@@ -455,12 +510,16 @@ export class BotJobs {
     return fresh.filter(({ body }) => !own.includes(JSON.stringify(body.slice(0, 60)).slice(1, -1))).map(({ author, body }) => `${author}: ${shorten(body, 1500)}`);
   }
 
-  private async syncPr(id: string): Promise<void> {
+  /**
+   * Returns what reviewers wrote that the bot has not been told. `asking`: the bot is about to ask for
+   * a merge, which decides about an older request too.
+   */
+  private async syncPr(id: string, asking = false): Promise<string | undefined> {
     const job = this.ctx.findJob(id);
-    if (!job?.worktree || job.ended) return;
+    if (!job?.worktree || job.ended) return undefined;
     this.polledAt.set(id, this.ctx.now());
     const facts = await this.findPr(job);
-    if (!facts) return;
+    if (!facts) return undefined;
     const before = job.pr?.url === facts.url ? job.pr : undefined;
     const now = this.ctx.now();
     const next: BotJobPr = {
@@ -480,28 +539,32 @@ export class BotJobs {
     const news: NewEvent[] = [];
     const say = (key: string, text: string) => news.push({ botId: job.botId, jobId: id, key: `${key}:${id}`, title: `${id} · ${job.title}`, text });
     if (failed) say('checks', `Checks failed on ${next.url} at ${next.head?.slice(0, 8)}.${stuck ? ` That is ${failures} times in a row: stop and tell the user.` : ''}`);
-    if (comments.length || changesAsked) say('review', `${changesAsked ? 'Changes were requested' : count(comments.length, 'new comment')} on ${next.url}.${comments.length ? `\n${comments.join('\n\n')}` : ''}`);
+    const review = comments.length || changesAsked ? `${changesAsked ? 'Changes were requested' : count(comments.length, 'new comment')} on ${next.url}.${comments.length ? `\n${comments.join('\n\n')}` : ''}` : undefined;
+    // What the bot asked for before it read this may not stand any more.
+    const onHold = !!review && !!job.mergeRequest && !job.mergeRequest.cardId;
+    if (review && !asking) say('review', `${review}${onHold ? '\nThe merge you asked for is on hold. If it still stands, call request_merge again.' : ''}`);
     if (facts.conflicts && open && (moved || !before)) say('conflicts', `${next.url} conflicts with ${next.base}.`);
     if (outdated) say('checks', `${next.url} has new commits since you asked to merge it. Look at them and ask again.`);
-    else if (passed && !job.mergeRequest) say('checks', `Checks passed on ${next.url}.`);
+    else if (passed && (!job.mergeRequest || onHold)) say('checks', `Checks passed on ${next.url}.`);
     const change = this.ctx.jobChange(id, (draft) => {
       draft.pr = next;
       draft.checkFailures = failures;
       draft.seenReview = { comments: facts.comments.length, ...(facts.decision ? { decision: facts.decision } : {}) };
-      if (outdated || failed || !open) delete draft.mergeRequest;
+      if (outdated || failed || !open || onHold && !draft.mergeRequest?.cardId) delete draft.mergeRequest;
       if (stuck) draft.attention = { kind: 'limit', text: `Its checks failed ${failures} times in a row.`, at: now };
     });
     if (news.length) await this.tell(news, change);
     else await this.ctx.update(change);
     if (outdated || failed || !open) await this.settleCard(job, next.state === 'merged' ? 'merged' : 'dismissed');
     if (!open) await this.followGitHub(id, next.state);
-    else if (this.ctx.job(id).mergeRequest) await this.tryMerge(id);
+    else if (!asking && this.ctx.job(id).mergeRequest) await this.tryMerge(id);
+    return review;
   }
 
   /** Merged or closed on GitHub, by anyone. A session still at work finishes its turn first. */
   private async followGitHub(id: string, state: BotJobPr['state']): Promise<void> {
     const job = this.ctx.job(id);
-    if (this.ctx.sessionsOf(job).some((meta) => !this.ctx.settled(meta))) return;
+    if (this.isBusy(job)) return;
     if (state === 'merged') {
       await this.ctx.editJob(id, (draft) => { draft.mergedBy ??= 'you'; });
       await this.end(id, 'landed', `Pull request ${job.pr?.number} was merged.`);
@@ -510,59 +573,78 @@ export class BotJobs {
 
   // ---- merging --------------------------------------------------------------------------------
 
-  /** The bot judged the current head ready. Whether that is enough to merge is not the bot's call. */
-  requestMerge(id: string, summary: string, allowedBy?: string): Promise<string> {
+  private talk(botId: string): SessionMeta | undefined {
+    const { chatSessionId } = this.ctx.bot(botId);
+    return chatSessionId ? this.ctx.deps.sessions.get(chatSessionId) : undefined;
+  }
+
+  /** A message that says only "merge it" lets one job through; one that says "merge both" lets every job through that the bot asks about in that turn. */
+  private isTold(job: BotJob, said: Said | undefined): boolean {
+    const command = said && mergeCommand(said.text, job);
+    if (!said || !command) return false;
+    const last = this.commands.get(job.botId);
+    if (command === 'one' && last?.item === said.item && last.job !== job.id) return false;
+    this.commands.set(job.botId, { item: said.item, job: job.id });
+    return true;
+  }
+
+  /** The bot judged the current head ready. Whether that is enough to merge is not the bot's call. `said`: what the user wrote, when this turn answers them. */
+  requestMerge(id: string, summary: string, said?: Promise<Said | undefined>): Promise<string> {
+    const told = said?.catch((error: unknown): undefined => { this.warn(`${id} could not read the user’s message`)(error); });
+    const talk = this.talk(this.ctx.job(id).botId);
+    if (talk?.queued) return Promise.resolve(UNREAD);
+    // As things stand when the bot asks: whatever the user does or writes from here on, it hasn't taken into account.
+    const [stops, heard] = [this.stops.get(id), talk?.lastUserMessageAt];
     return this.lanes.run(id, async () => {
-      await this.syncPr(id);
+      const review = await this.syncPr(id, true);
+      const allowed = await told;
       const job = this.ctx.job(id);
+      const { pr } = job;
       if (job.ended) return `It already ended: ${job.ended.summary}`;
-      if (job.pr?.state !== 'open' || !job.pr.head || !job.pr.base) throw new Error('It has no open pull request.');
-      if (job.pr.checks === 'failed') throw new Error('Its checks failed. Fix them first.');
-      if (job.mergeRequest?.head === job.pr.head && job.mergeRequest.cardId && !allowedBy) return 'The user was already asked about this commit.';
-      const { head, base } = job.pr;
-      const { at = this.ctx.now(), cardId } = job.mergeRequest?.head === head ? job.mergeRequest : {};
-      await this.ctx.editJob(id, (draft) => { draft.mergeRequest = { head, base, summary, at, ...(allowedBy ? { allowedBy } : {}), ...(cardId ? { cardId } : {}) }; });
-      return this.tryMerge(id, true);
+      if (this.stops.get(id) !== stops) return STOPPED;
+      const go = this.isTold(job, allowed);
+      const working = this.isBusy(job);
+      const notReady = working ? 'It is still working. Wait for its update.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
+      if (notReady && !go) throw new Error(notReady);
+      const failed = !notReady && pr?.checks === 'failed';
+      const ask = !notReady && !failed && !review && pr?.head && pr.base ? { head: pr.head, base: pr.base } : undefined;
+      // Something the user clicks from here on is saved after this, so it wins.
+      await this.ctx.editJob(id, (draft) => {
+        if (go) draft.mayMerge = true;
+        const before = draft.mergeRequest?.head === ask?.head ? draft.mergeRequest : undefined;
+        if (ask) draft.mergeRequest = { ...ask, summary, at: before?.at ?? this.ctx.now(), ...(heard === undefined ? {} : { heard }), ...(before?.cardId ? { cardId: before.cardId } : {}) };
+      });
+      if (notReady) return `The user lets this one merge without being asked again, but it isn’t ready: ${notReady} Ask again then.`;
+      if (failed) throw new Error('Its checks failed. Fix them first.');
+      if (review) return `Nothing was merged, because of something you haven’t read yet. ${review}\nIf the merge still stands, call request_merge again.`;
+      return this.tryMerge(id, true, stops);
     });
   }
 
-  /** What the user typed about merging this job, as it stands now. */
-  private async words(job: BotJob): Promise<MergeWords> {
-    const chat = this.ctx.bot(job.botId).chatSessionId;
-    const items = chat && this.ctx.deps.sessions.get(chat) ? await this.ctx.deps.sessions.transcript(chat) : [];
-    return mergeWords(items, job, this.ctx.state.jobs);
+  /** What may happen to a request right now. Nothing here waits for anything, so the answer still holds when the merge goes out. */
+  private leave(id: string, stops: number | undefined): 'merge' | 'ask' | 'unread' | 'stopped' | 'busy' {
+    const job = this.ctx.job(id);
+    if (!job.mergeRequest || this.stops.get(id) !== stops) return 'stopped';
+    if (this.isBusy(job)) return 'busy';
+    if (!mergesItself(job, this.ctx.bot(job.botId))) return 'ask';
+    // The bot decided before it knew what the user wrote last, so it has to decide again.
+    return this.talk(job.botId)?.lastUserMessageAt === job.mergeRequest.heard ? 'merge' : 'unread';
   }
 
-  async mayMerge(id: string, quote: string): Promise<boolean> { return allows(await this.words(this.ctx.job(id)), quote); }
-
-  /** Whether the app may merge this without a click. Nothing here waits for anything, so what it says still holds when the merge goes out. */
-  private leave(id: string, words: MergeWords, { again, stops }: { again: boolean; stops: number | undefined }): 'merge' | 'ask' | 'refused' | 'unread' | 'stopped' {
-    const { botId, mergeRequest: request } = this.ctx.job(id);
-    if (!request || this.stops.get(id) !== stops) return 'stopped';
-    if (words.refused) return 'refused';
-    const bot = this.ctx.bot(botId);
-    if (bot.merge !== 'auto' && !(request.allowedBy && allows(words, request.allowedBy))) return 'ask';
-    // They may be taking it back right now, in words that only the bot understands.
-    const talk = bot.chatSessionId && this.ctx.deps.sessions.get(bot.chatSessionId);
-    return talk && (again ? talk.queued : !this.ctx.settled(talk)) ? 'unread' : 'merge';
-  }
-
-  /** `again`: the bot just asked for it, so a card that is already up doesn't stop the user's own words from counting. */
-  private async tryMerge(id: string, again = false): Promise<string> {
+  /** `again`: someone just asked for it, so a card that is already up doesn't end it here. */
+  private async tryMerge(id: string, again = false, stops = this.stops.get(id)): Promise<string> {
     const job = this.ctx.job(id);
     const { pr, mergeRequest: request } = job;
     if (!pr || !request || pr.head !== request.head) return 'The pull request changed. Look at it and ask again.';
     if (pr.checks === 'running' || pr.checks === 'unknown') return 'Its checks are still running. The app carries on when they pass, and tells you if they don’t.';
-    if (request.cardId && !again) return 'The user was already asked about this commit.';
-    const since = { again, stops: this.stops.get(id) };
-    // Read again every time: they may have changed their mind while the checks ran.
-    let leave = this.leave(id, await this.words(job), since);
+    if (request.cardId && !again) return ASKED;
+    let leave = this.leave(id, stops);
     let failure: string | undefined;
     if (leave === 'merge') {
       if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
       const ready = await this.readyMerge(request.head, request.base, pr.url);
-      // And once more now that GitHub has answered, which can take a while.
-      leave = this.leave(id, await this.words(job), since);
+      // GitHub can take a while to answer, so once more, right before it goes out.
+      leave = this.leave(id, stops);
       if (leave === 'merge') {
         failure = typeof ready === 'string' ? ready : await this.sendMerge(id, ready);
         if (!failure) {
@@ -571,13 +653,18 @@ export class BotJobs {
         }
       }
     }
-    if (leave === 'stopped') return 'The job was stopped, so it isn’t merged. Ask again only once the user wants it.';
-    if (leave === 'unread') return 'The user wrote something you haven’t read yet. End your turn and read it; the merge waits until then.';
-    const reason = failure ? `It could not be merged for you: ${failure}` : leave === 'refused' ? 'You said not to merge it yet.' : 'This bot is set to always ask.';
-    if (request.cardId) return `${reason} The user still has the card for it.`;
+    if (leave === 'stopped') return STOPPED;
+    if (leave === 'busy' || leave === 'unread') {
+      // A job at work reports when it is done, and the bot decides then.
+      await this.tell(again || leave === 'busy' ? [] : { ...this.mergeNews(job, `${pr.url} is ready to merge, but the user wrote to you after you asked for that. If nothing they wrote speaks against it, call request_merge again.`), quiet: false },
+        this.ctx.jobChange(id, (draft) => { if (!draft.mergeRequest?.cardId) delete draft.mergeRequest; }));
+      return leave === 'busy' ? 'It is working again, so this may not be final. You’ll be told when it reports.' : UNREAD;
+    }
+    if (request.cardId) return failure ? `It could not be merged: ${failure} The user still has the card for it.` : ASKED;
     const bot = this.ctx.bot(job.botId);
     const chat = bot.chatSessionId;
     if (!chat) throw new Error('The bot’s conversation is gone.');
+    const reason = failure ? `It could not be merged for you: ${failure}` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
     const card: MergeCard = { url: pr.url, head: request.head, base: request.base, summary: request.summary, reason, sessionId: chat, source: 'tool' };
     const cardId = this.ctx.deps.sessions.postCard(chat, { text: `Merge requested: ${pr.url} — ${request.summary}`, mergeRequest: card });
     await this.ctx.editJob(id, (draft) => { if (draft.mergeRequest) draft.mergeRequest.cardId = cardId; });
@@ -635,7 +722,7 @@ export class BotJobs {
     }
     this.lane(job.id, 'merge', async () => {
       await this.tell({ botId: job.botId, jobId: job.id, key: `merge:${job.id}`, title: `${job.id} · ${job.title}`, quiet: true, text: 'The user dismissed the merge request. Don’t ask again until something changed or they say so.' },
-        this.ctx.jobChange(job.id, (draft) => { draft.sentBack++; delete draft.mergeRequest; }));
+        this.ctx.jobChange(job.id, (draft) => { draft.sentBack++; draft.mayMerge = false; delete draft.mergeRequest; }));
     });
   }
 
@@ -645,8 +732,7 @@ export class BotJobs {
   finish(id: string, outcome: 'done' | 'dropped', summary: string, byUser: boolean): Promise<string> {
     return this.lanes.run(id, async () => {
       if (outcome === 'dropped') return this.drop(id, summary, byUser);
-      const busy = this.ctx.sessionsOf(this.ctx.job(id)).some((meta) => !this.ctx.settled(meta));
-      if (busy) throw new Error('It is still working. Wait for its update, or stop it.');
+      if (this.isBusy(this.ctx.job(id))) throw new Error('It is still working. Wait for its update, or stop it.');
       await this.syncPr(id);
       const job = this.ctx.job(id);
       if (job.ended && job.cleanup?.state !== 'blocked') return `It already ended: ${job.ended.summary}`;

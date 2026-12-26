@@ -197,7 +197,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
         if (turn.prompt.endsWith('Try something risky')) {
           return turn.step === 0 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Risky idea', brief: 'Try the risky idea' } }] } : { text: 'Trying it.' };
         }
-        if ((told(turn, 'github.com', 'finished a turn') || turn.prompt.endsWith('Go ahead now')) && turn.step === 0) return { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'Checked by hand.' } }] };
+        if ((told(turn, 'github.com', 'finished a turn') || told(turn, 'call request_merge')) && turn.step === 0) return { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'Checked by hand.' } }] };
         return { text: 'Noted.' };
       }
     });
@@ -227,13 +227,13 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await suggestion(ideas.third!.title).getByRole('button', { name: 'Start' }).click(soon);
     const panel = win.getByTestId('bot-jobs');
     const third = panel.getByRole('article', { name: `Job: ${ideas.third!.title}` });
-    await third.getByText('merge waits for its checks').waitFor(soon);
+    await third.getByText('merges when its checks pass').waitFor(soon);
     await shot('waiting');
-    await third.getByRole('button', { name: 'Don’t merge yet' }).click();
-    await third.getByText('checks running').waitFor(soon);
-    expect(await jobs()).toMatchObject([{ pr: { state: 'open' } }]);
+    await third.getByRole('button', { name: 'Ask me first' }).click();
+    await third.getByText('asks you when its checks pass').waitFor(soon);
+    expect(await jobs()).toMatchObject([{ mayMerge: false, pr: { state: 'open' } }]);
     await world!.setGithub((state) => { state.checking = false; });
-    await say(win, 'Go ahead now');
+    await third.getByRole('button', { name: 'Merge when ready' }).click();
     await third.and(win.locator('[data-status="done"]')).waitFor(soon);
     expect(await jobs()).toMatchObject([{ mergedBy: 'bot', ended: { outcome: 'landed' }, cleanup: { state: 'done' } }]);
     expect(await win.getByRole('button', { name: 'Confirm squash and merge' }).count(), 'nobody was asked').toBe(0);

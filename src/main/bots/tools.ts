@@ -1,14 +1,14 @@
 /** What a bot's own tools do. Every call is checked against the bot, its projects and whose turn it is. */
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_LIMITS, botProjects, isOpenJob, type Bot, type BotJob } from '../../shared/bots';
-import type { EffortLevel, TranscriptItem } from '../../shared/types';
+import { BOT_LIMITS, botProjects, isOpenJob, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import type { EffortLevel } from '../../shared/types';
 import { git, gitFolderBranch } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { newId, type BotContext } from './context';
-import { shorten, type BotJobs } from './jobs';
-import { normal } from './merge-words';
+import { shorten, type BotJobs, type Said } from './jobs';
+import { mentionsMerge, normal, refusesMerge } from './merge-words';
 import { jobLine } from './prompts';
 import type { BotWakes, TurnOrigin } from './wakes';
 import { checkoutState } from './worktrees';
@@ -25,7 +25,7 @@ const schemas = {
   read_job: z.strictObject({ job: jobId }),
   message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief), effort }),
   stop_job: z.strictObject({ job: jobId }),
-  request_merge: z.strictObject({ job: jobId, summary: line(1000), user_instruction: line(500).optional() }),
+  request_merge: z.strictObject({ job: jobId, summary: line(1000) }),
   finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000) }),
   project_status: z.strictObject({ project: line(500) }),
   remember: z.strictObject({ text: line(BOT_LIMITS.memory) }),
@@ -90,10 +90,12 @@ export class BotTools {
 
   private readonly actions: { [K in ToolName]: (bot: Bot, args: Args<K>) => Promise<string> } = {
     start_job: async (bot, { project, title, brief, effort: level, after, base }) => {
-      const askedIn = this.byUser(bot) ? this.lastTyped(await this.ctx.deps.sessions.transcript(this.chat(bot))) : undefined;
-      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...(level ? { effort: level } : {}), ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(askedIn ? { askedIn } : {}) });
+      const said = (await this.said(bot))?.text ?? '';
+      const asksFirst = refusesMerge(said);
+      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...(level ? { effort: level } : {}), ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) });
       if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
-      return `${job.id} is on its way. The user sees its card, and you’ll be told when it reports.`;
+      const hint = !asksFirst && mentionsMerge(said) && !job.plain && !mergesItself(job, bot) ? ' If they want it merged without being asked again, tell them to press “Merge when ready” on its card.' : '';
+      return `${job.id} is on its way. The user sees its card, and you’ll be told when it reports.${hint}`;
     },
     add_session: async (bot, { job, brief, effort: level }) => {
       await this.jobs.addSession(this.own(bot, job).id, brief, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
@@ -102,21 +104,16 @@ export class BotTools {
     list_jobs: async (bot) => {
       const jobs = this.ctx.state.jobs.filter((job) => job.botId === bot.id);
       const shown = [...jobs.filter(isOpenJob), ...jobs.filter((job) => !isOpenJob(job)).slice(-5)];
-      return shown.map((job) => `- ${jobLine(job, this.ctx.sessionsOf(job))}`).join('\n') || 'No jobs yet.';
+      return shown.map((job) => `- ${jobLine(job, this.ctx.sessionsOf(job), bot)}`).join('\n') || 'No jobs yet.';
     },
-    read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id)),
+    read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
     message_job: async (bot, { job, text, effort: level }) => {
       return this.jobs.message(this.own(bot, job).id, text, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job }) => {
-      return await this.jobs.stop(this.own(bot, job).id) ? 'Stopped, and it won’t be merged until you ask for that again. Its work is still there.' : 'Stopped. Its work is still there.';
+      return await this.jobs.stop(this.own(bot, job).id) ? 'Stopped. It won’t be merged without asking the user. Its work is still there.' : 'Stopped. Its work is still there.';
     },
-    request_merge: async (bot, { job: id, summary, user_instruction: quote }) => {
-      const job = this.own(bot, id);
-      const allowed = !!quote && await this.jobs.mayMerge(job.id, quote);
-      const result = await this.jobs.requestMerge(job.id, summary, allowed ? quote : undefined);
-      return quote && !allowed && bot.merge !== 'auto' ? `That isn’t something the user typed that clearly tells you to merge this job, so they decide: with the card, or by writing “merge it”. ${result}` : result;
-    },
+    request_merge: async (bot, { job, summary }) => this.jobs.requestMerge(this.own(bot, job).id, summary, this.said(bot)),
     finish_job: async (bot, { job, outcome, summary }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.byUser(bot)),
     project_status: async (bot, { project }) => {
       const root = this.project(bot, project);
@@ -180,8 +177,11 @@ export class BotTools {
 
   private byUser(bot: Bot): boolean { return this.wakes.origin(bot.id) === 'user'; }
 
-  private lastTyped(items: readonly TranscriptItem[]): string | undefined {
-    return items.findLast((item) => item.kind === 'user' && !item.bot && !item.routine && !item.origin)?.id;
+  /** The user's message this turn answers. */
+  private async said(bot: Bot): Promise<Said | undefined> {
+    const id = this.wakes.answering(bot.id);
+    const item = id ? (await this.ctx.deps.sessions.transcript(this.chat(bot))).find((entry) => entry.id === id) : undefined;
+    return item?.kind === 'user' ? { item: item.id, text: item.text } : undefined;
   }
 
   private chat(bot: Bot): string {
@@ -189,8 +189,8 @@ export class BotTools {
     return bot.chatSessionId;
   }
 
-  private async readJob(job: BotJob): Promise<string> {
-    const parts = [jobLine(job, this.ctx.sessionsOf(job)), `Brief: ${shorten(job.brief, 1500)}`];
+  private async readJob(job: BotJob, bot: Bot): Promise<string> {
+    const parts = [jobLine(job, this.ctx.sessionsOf(job), bot), `Brief: ${shorten(job.brief, 1500)}`];
     for (const sessionId of job.sessionIds) {
       const items = await this.ctx.deps.sessions.transcript(sessionId);
       const replies = items.flatMap((item) => item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim() ? [item.text] : []).slice(-3);
