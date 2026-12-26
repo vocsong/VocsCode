@@ -205,6 +205,9 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   return job.pr?.state === 'open' ? 'review' : 'deciding';
 }
 
+/** A merge is on its way and only its checks are missing: it still happens, or comes to the user, unless someone stops it. */
+export const mergeWaits = ({ mergeRequest }: BotJob): boolean => !!mergeRequest && !mergeRequest.cardId;
+
 /** One line for a job card: what is happening, or what is wanted from the user. */
 export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = []): string {
   if (job.ended) {
@@ -219,7 +222,7 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
     case 'queued': return job.after ? 'Starts when the job before it is done' : 'Queued';
     case 'working': return job.pr ? `Working · PR ${job.pr.number}` : 'Working';
     case 'needs-you': return `Ready to merge · PR ${job.pr?.number}`;
-    case 'review': return job.pr?.checks === 'failed' ? `PR ${job.pr.number} · checks failed` : job.pr?.checks === 'running' ? `PR ${job.pr.number} · checks running` : `PR ${job.pr?.number} open`;
+    case 'review': return job.pr?.checks === 'failed' ? `PR ${job.pr.number} · checks failed` : mergeWaits(job) ? `PR ${job.pr?.number} · merge waits for its checks` : job.pr?.checks === 'running' ? `PR ${job.pr.number} · checks running` : `PR ${job.pr?.number} open`;
     default: return 'Waiting for the bot';
   }
 }

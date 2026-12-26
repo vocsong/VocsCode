@@ -109,8 +109,7 @@ export class BotTools {
       return this.jobs.message(this.own(bot, job).id, text, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job }) => {
-      await this.jobs.stop(this.own(bot, job).id);
-      return 'Stopped. Its work is still there.';
+      return await this.jobs.stop(this.own(bot, job).id) ? 'Stopped, and it won’t be merged until you ask for that again. Its work is still there.' : 'Stopped. Its work is still there.';
     },
     request_merge: async (bot, { job: id, summary, user_instruction: quote }) => {
       const job = this.own(bot, id);

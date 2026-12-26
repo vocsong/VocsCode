@@ -23,7 +23,7 @@ const view = (pr) => {
   const head = pr.state === 'OPEN' ? remote('rev-parse', `refs/heads/${pr.headRefName}`) : pr.headRefOid;
   return {
     comments: [], isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', additions: 3, deletions: 1, author: { login: 'octocat' }, labels: [],
-    statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...pr, headRefOid: head
+    statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', ...(state.checking ? { status: 'IN_PROGRESS', conclusion: '' } : { status: 'COMPLETED', conclusion: 'SUCCESS' }) }], ...pr, headRefOid: head
   };
 };
 const find = (ref) => state.prs.find((pr) => pr.url === ref || String(pr.number) === ref || pr.headRefName === ref);

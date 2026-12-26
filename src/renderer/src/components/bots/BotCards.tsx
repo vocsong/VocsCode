@@ -1,6 +1,6 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { jobDetail, jobStatus, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
+import { jobDetail, jobStatus, mergeWaits, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
@@ -53,6 +53,7 @@ export function JobCard({ job }: { job: BotJob }) {
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
         {status === 'working' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
+        {status === 'review' && mergeWaits(job) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Don’t merge yet</Button>}
         {!job.ended && job.attention?.kind === 'start' && <Button size="sm" disabled={busy} onClick={() => void run('start')}>Try again</Button>}
         {job.cleanup?.state === 'blocked' && <Button size="sm" disabled={busy} onClick={() => void run('clean')}>Clean up again</Button>}
         {(!job.ended || job.cleanup?.state === 'blocked') && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}

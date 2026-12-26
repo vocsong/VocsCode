@@ -558,6 +558,33 @@ describe('pull requests and merging', () => {
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
+  it.each(['the bot', 'you'])('B-13: stopping a job also stops a merge that waits for its checks, whether %s did it', async (who) => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' });
+      if (text.endsWith('I’d rather see it on Monday')) answers.push((await call('stop_job', { job: job.id })).text);
+    };
+    const say = async (text: string) => { await world.manager.send(chat, { text }); await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon); };
+    await say('Ready?');
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    if (who === 'you') expect(await world.service.jobAction(job.id, 'stop')).toBe('Stopped, and it won’t be merged until you say so.');
+    else {
+      await say('I’d rather see it on Monday');
+      expect(answers).toEqual(['Stopped, and it won’t be merged until you ask for that again. Its work is still there.']);
+    }
+    expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
+    world.prs.set(pr.url, { ...pr, checks: 'passed' });
+    world.clock.now += 10 * 60_000;
+    // The job's own report may come before or after this one.
+    const heard = () => world.chatTurns.filter((text) => text.startsWith('Updates from Vocs Code')).join('\n');
+    await vi.waitFor(() => expect(heard()).toContain('Checks passed'), soon);
+    expect(heard().includes('The user stopped its merge.')).toBe(who === 'you');
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
   it('never saves what it saw on GitHub without the news of it', async () => {
     const world = await makeWorld();
     const { job } = await withPr(world);

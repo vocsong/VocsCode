@@ -273,8 +273,7 @@ export class BotService implements SessionBots {
     this.ctx.job(jobId);
     switch (action) {
       case 'stop':
-        await this.jobs.stop(jobId);
-        return 'Stopped';
+        return await this.jobs.stop(jobId, true) ? 'Stopped, and it won’t be merged until you say so.' : 'Stopped';
       case 'drop': {
         await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
         const { cleanup } = this.ctx.job(jobId);

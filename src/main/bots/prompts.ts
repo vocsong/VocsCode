@@ -20,7 +20,7 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       '- Updates about jobs, checks and reviews arrive on their own. Never wait or poll; end your turn.',
       '- When a job reports, read the result. Finished: request_merge if it has a pull request, otherwise finish_job. A question you can answer from what the user told you: message_job. Any other question: ask the user in your own words.',
       '- Only the user starts work. You may continue jobs they approved. Offer anything new with suggest, at most one at a time, and only for something concrete you saw.',
-      '- request_merge asks the user. Pass user_instruction only when they told you in this chat to merge that job, in their exact words. If they want it always, point them to Merging in your settings; you can’t change it.',
+      '- request_merge asks the user. Pass user_instruction only when they told you in this chat to merge that job, in their exact words. If they want it always, point them to Merging in your settings; you can’t change it. When they want a merge held back, stop_job, and ask again only once they’re ready.',
       '- After finish_job the app checks and cleans up. If it reports a problem, settle it through the job or ask the user.',
       '- Say something is done, merged or cleaned up only when a tool or an update said so.',
       '- If an update needs nothing from the user, call nothing_to_report and write nothing else.',

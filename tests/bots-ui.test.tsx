@@ -141,6 +141,23 @@ describe('cards', () => {
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
   });
 
+  it('B-12: says when a merge waits for its checks, and lets you stop it', async () => {
+    const pr = { url: 'https://github.com/o/r/pull/12', number: 12, state: 'open' as const, head: 'a', base: 'main', checks: 'running' as const, merge: 'ready' as const };
+    const mergeRequest = { head: 'a', base: 'main', summary: 'x', at: 1 };
+    world({}, [chat, { ...work, status: 'idle' }]);
+    answers['bots:job'] = () => ({ message: 'Stopped, and it won’t be merged until you say so.' });
+    const { rerender } = render(<JobCard job={job({ pr })} />);
+    expect(screen.getByTestId('bot-job').textContent).toContain('PR 12 · checks running');
+    expect(screen.queryByRole('button', { name: 'Don’t merge yet' })).toBeNull();
+    rerender(<JobCard job={job({ pr, mergeRequest })} />);
+    expect(screen.getByTestId('bot-job').textContent).toContain('PR 12 · merge waits for its checks');
+    await act(async () => confirm('Don’t merge yet'));
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
+    // Once it asks you, its card has the answer.
+    rerender(<JobCard job={job({ pr: { ...pr, checks: 'passed' }, mergeRequest: { ...mergeRequest, cardId: 'merge_1' } })} />);
+    expect(screen.queryByRole('button', { name: 'Don’t merge yet' })).toBeNull();
+  });
+
   it('B-15 and B-16: shows why nothing was removed, drops only after asking, and restores what was dropped', async () => {
     const stuck = job({ ended: { outcome: 'landed', summary: 'x', at: 1 }, cleanup: { state: 'blocked', reason: '2 uncommitted files in app: a, b.', at: 1 } });
     world({}, [{ ...work, status: 'idle' }]);

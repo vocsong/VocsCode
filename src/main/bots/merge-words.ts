@@ -12,7 +12,14 @@ type Typed = Extract<TranscriptItem, { kind: 'user' }>;
 const MENTIONS = /\bmerg(?:e|es|ed|ing)\b|\b(?:ship|land) it\b/g;
 const REFUSES = /\b(?:don't|dont|do not|never|not|no|hold off|hold on|wait|stop|cancel)\b/;
 /** "Wait." or "Hold off until I've tried it": once a merge is on its way, they stop it without saying "merge". */
-const HOLDS = /^(?:(?:oh|ah|uh|hm+|actually|sorry|but|and|ok|okay|no|please)\b[,. ]*)*(?:(?:wait|hold (?:on|off|it|that))\b(?! (?:for|time)\b)|(?:stop|cancel)(?: (?:it|that|this))?[,.!; ]*$|(?:not (?:yet|now)|never ?mind)\b|no(?:pe)?[,.!; ]*$)/;
+const HOLDS = new RegExp([
+  String.raw`^(?:(?:oh|ah|uh|hm+|actually|sorry|but|and|ok|okay|no|please)\b[,. ]*)*(?:`,
+  [
+    String.raw`(?:wait|hang on|hold (?:on|off|it|that))\b(?! (?:for|time)\b)`, String.raw`(?:not (?:yet|now)|never ?mind|nvm|one (?:sec|second|moment|minute))\b`, String.raw`(?:i(?:'ve)? )?changed my mind\b`,
+    String.raw`(?:let me|i'll|i'd|i want|i need)\b.*\bfirst\b`, String.raw`(?:(?:stop|cancel)(?: (?:it|that|this|everything))?|no(?:pe)?)[,.!; ]*$`
+  ].join('|'),
+  ')'
+].join(''));
 /** "Don't merge anything else" leaves this one alone, when that is all it says. */
 const REFUSES_OTHERS = /\bmerg(?:e|ing) (?:anything else|(?:any |the )?others?\b)/;
 
@@ -29,9 +36,9 @@ const COMMAND = new RegExp([
 ].join(''));
 const PLURAL = /\b(?:both|all|everything|them)\b/;
 /** Before the command, these make it a condition, a question or a maybe. */
-const CONDITIONAL = /\b(?:if|unless|until|till|before|after|when|once|whether|ask|should|could|would|might|maybe|perhaps|explain|how|why|what)\b/;
-/** Before "and merge it", these say who will do it. */
-const SOMEONE = /\b(?:i|i'll|i'd|i've|i'm|we|we'll|we'd|we've|we're|he|she|they|someone|somebody|will|let|let's)\b/;
+const CONDITIONAL = /\b(?:if|unless|until|till|before|after|when|once|soon|first|later|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|provided|assuming|whether|ask|let|show|tell|approv\w*|should|could|would|might|maybe|perhaps|explain|how|why|what)\b/;
+/** Before "and merge it", these say who will do it, or who goes first. */
+const SOMEONE = /\b(?:i|i'll|i'd|i've|i'm|we|we'll|we'd|we've|we're|he|she|they|someone|somebody|will|(?<!you )can|let's)\b/;
 
 /** The command in a sentence, if it has one: all of it, or what follows a comma or an "and". */
 function commandIn(sentence: string): string | undefined {
@@ -40,7 +47,7 @@ function commandIn(sentence: string): string | undefined {
     const at = boundary.index + boundary[0].length;
     const [head, rest] = [sentence.slice(0, boundary.index), sentence.slice(at)];
     if (!COMMAND.test(rest) || CONDITIONAL.test(head)) continue;
-    if (/^\w/.test(boundary[0]) && SOMEONE.test(head.split(/[,;:–—]/).at(-1) ?? '')) continue;
+    if (/\b(?:and|then) $/.test(boundary[0]) && SOMEONE.test(head.split(/[,;:–—]/).at(-1) ?? '')) continue;
     return rest;
   }
   return undefined;

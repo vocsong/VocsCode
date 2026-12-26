@@ -25,6 +25,8 @@ export interface GitHubState {
   next: number;
   prs: { number: number; url: string; title: string; state: string; headRefName: string; [key: string]: unknown }[];
   issues: object[];
+  /** Whether the check on every pull request is still running. */
+  checking?: boolean;
 }
 
 export interface BotsApp {

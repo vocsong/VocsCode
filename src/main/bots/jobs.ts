@@ -4,7 +4,7 @@
  */
 import path from 'node:path';
 import {
-  isOpenJob, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobPr, type BotRestorePoint
+  isOpenJob, mergeWaits, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobPr, type BotRestorePoint
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
@@ -310,8 +310,14 @@ export class BotJobs {
     }
   }
 
-  async stop(id: string): Promise<void> {
+  /** Stops its sessions, and a merge that still waits for its checks: nobody would be asked again before it happens. Says whether there was one. */
+  async stop(id: string, byUser = false): Promise<boolean> {
     for (const sessionId of this.ctx.job(id).sessionIds) await this.ctx.deps.sessions.stop(sessionId);
+    const job = this.ctx.job(id);
+    if (!mergeWaits(job)) return false;
+    await this.tell(byUser ? { botId: job.botId, jobId: id, key: `merge:${id}`, title: `${id} · ${job.title}`, quiet: true, text: 'The user stopped its merge. Don’t ask again until something changed or they say so.' } : [],
+      this.ctx.jobChange(id, (draft) => { if (mergeWaits(draft)) delete draft.mergeRequest; }));
+    return true;
   }
 
   /** The user wrote to the bot: every limit it ran into starts over. */

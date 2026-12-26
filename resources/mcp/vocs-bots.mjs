@@ -23,7 +23,7 @@ export const TOOLS = [
   tool('list_jobs', 'Every open job and where it stands, plus the last few that ended.'),
   tool('read_job', 'One job in detail: its latest replies, changed files and pull request.', { job }, ['job']),
   tool('message_job', 'Send a follow-up to a job\'s session: an answer, a correction or the next step.', { job, text: text('The message.', 16000), effort }, ['job', 'text']),
-  tool('stop_job', 'Stop a job\'s sessions where they are. The work stays.', { job }, ['job']),
+  tool('stop_job', 'Stop a job where it is: its sessions, and a merge that still waits for checks. The work stays.', { job }, ['job']),
   tool('request_merge', 'The pull request is ready at its current commit. The app waits for its checks, then asks the user, or merges when they allowed it.', {
     job,
     summary: text('One line: what changed and how it was checked.', 1000),
