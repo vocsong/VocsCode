@@ -158,6 +158,8 @@ export class BotService implements SessionBots {
     if (!meta.bot) return;
     this.unread.get(meta.bot.botId)?.delete(item);
     this.wakes.delivered(meta.bot.botId, item);
+    // Editing an earlier message takes away everything after it.
+    this.jobs.restoreCards(meta.bot.botId);
   }
 
   undelivered(meta: SessionMeta, item: string): void {
@@ -254,7 +256,9 @@ export class BotService implements SessionBots {
     this.jobs.reconsider(botId);
     if (chatSessionId && this.deps.sessions.get(chatSessionId)) await this.deps.sessions.archiveForBot(chatSessionId);
     await this.ctx.editBot(botId, (draft) => { draft.chatSessionId = null; });
-    return this.openChat(botId);
+    const chat = await this.openChat(botId);
+    this.jobs.restoreCards(botId);
+    return chat;
   }
 
   async setArchived(botId: string, archived: boolean): Promise<void> {

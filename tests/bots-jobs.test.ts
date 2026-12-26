@@ -559,6 +559,34 @@ describe('pull requests and merging', () => {
     expect((await world.items(chat)).filter((item) => item.kind === 'info' && item.mergeRequest)).toHaveLength(1);
   });
 
+  it.each(['Start fresh', 'editing an earlier message', 'a restart after either'])('B-11: a card that %s took away comes back by itself', async (what) => {
+    let world = await makeWorld();
+    const { chat, job, card } = await asked(world);
+    const botId = world.service.snapshot().bots[0]!.id;
+    const first = (await card())!.id;
+    world.chat = () => undefined;
+    if (what === 'editing an earlier message') {
+      const mine = (await world.items(chat)).findLast((item) => item.kind === 'user' && item.text === 'Ready?')!;
+      await world.manager.editAndResend(chat, mine.id, { text: 'Check it carefully' });
+    } else if (what === 'Start fresh') await world.service.startFresh(botId);
+    else {
+      // The app closed before it could put the card back.
+      vi.spyOn(world.manager, 'postCard').mockImplementation(() => { throw new Error('Closing.'); });
+      await world.service.startFresh(botId);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      world = await world.restart();
+    }
+    const now = () => world.service.snapshot().bots[0]!.chatSessionId!;
+    const cards = async () => (await world.items(now())).filter((item) => item.kind === 'info' && !!item.mergeRequest) as Extract<TranscriptItem, { kind: 'info' }>[];
+    await vi.waitFor(async () => expect(await cards()).toHaveLength(1), soon);
+    const [again] = await cards();
+    expect(again!.id).not.toBe(first);
+    expect(again!.mergeRequest).toMatchObject({ sessionId: now(), summary: 'Fixes it', head: job.pr?.head ?? expect.any(String) });
+    expect(again!.mergeRequest!.outcome).toBeUndefined();
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest?.cardId).toBe(again!.id), soon);
+    expect(world.jobOf('Fix the flicker').sentBack).toBe(0);
+  });
+
   it.each([['new commits', 'dismissed'], ['a merge on GitHub', 'merged'], ['a dropped job', 'dismissed']] as const)('settles a card that %s made useless, without calling it your answer', async (what, outcome) => {
     const world = await makeWorld();
     const { job, pr, card } = await asked(world);

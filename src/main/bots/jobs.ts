@@ -779,12 +779,31 @@ export class BotJobs {
     return 'The user was asked, with a card in this chat. Don’t ask again; you’ll be told what they decide.';
   }
 
-  /** `job` as it was when it asked. A card nobody can act on any more says so, instead of failing when it is clicked. */
-  private async settleCard({ botId, mergeRequest }: BotJob, outcome: 'merged' | 'dismissed'): Promise<void> {
+  /** The card that asks about this job, if it is in the bot's current conversation. */
+  private async cardOf({ botId, mergeRequest }: BotJob): Promise<Extract<TranscriptItem, { kind: 'info' }> | undefined> {
     const chat = this.ctx.bot(botId).chatSessionId;
-    if (!chat || !mergeRequest?.cardId || !this.ctx.deps.sessions.get(chat)) return;
+    if (!chat || !mergeRequest?.cardId || !this.ctx.deps.sessions.get(chat)) return undefined;
     const card = (await this.ctx.deps.sessions.transcript(chat)).find((item) => item.id === mergeRequest.cardId);
-    if (card?.kind === 'info' && card.mergeRequest && !card.mergeRequest.outcome) this.ctx.deps.sessions.resolveMergeCard(chat, card, outcome);
+    return card?.kind === 'info' ? card : undefined;
+  }
+
+  /** A card can go with the conversation it was in, or with a message that was edited. The question still stands, so it is asked again. */
+  restoreCards(botId: string): void {
+    for (const { id } of this.openJobs(botId).filter((job) => job.mergeRequest?.cardId)) {
+      this.lane(id, 'card', async () => {
+        const job = this.ctx.job(id);
+        if (!job.mergeRequest?.cardId || await this.cardOf(job)) return;
+        await this.ctx.editJob(id, (draft) => { delete draft.mergeRequest?.cardId; });
+        await this.tryMerge(id);
+      });
+    }
+  }
+
+  /** `job` as it was when it asked. A card nobody can act on any more says so, instead of failing when it is clicked. */
+  private async settleCard(job: BotJob, outcome: 'merged' | 'dismissed'): Promise<void> {
+    const card = await this.cardOf(job);
+    const chat = this.ctx.bot(job.botId).chatSessionId;
+    if (chat && card?.mergeRequest && !card.mergeRequest.outcome) this.ctx.deps.sessions.resolveMergeCard(chat, card, outcome);
   }
 
   /** What to send to merge the exact commit that was judged, or why that can't be. */
@@ -1087,6 +1106,8 @@ export class BotJobs {
       this.behind.delete(id);
       await this.syncPr(id);
     });
+    const { botId, mergeRequest } = this.ctx.job(id);
+    if (mergeRequest?.cardId) this.restoreCards(botId);
   }
 
   private async catchUp(id: string): Promise<void> {
