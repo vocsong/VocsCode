@@ -1067,6 +1067,36 @@ describe('pull requests and merging', () => {
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
+  it.each(['finished', 'was stopped'])('B-13: after a restart nothing merges until the app knows how a job %s, even if it cannot save that at first', async (how) => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job);
+    const update = BotStore.prototype.update;
+    let full = true;
+    vi.spyOn(BotStore.prototype, 'update').mockImplementation(async function (this: BotStore, change) {
+      if (full) throw new Error('No room on the disk.');
+      return update.call(this, change) as never;
+    });
+    world.job = ({ say }) => { say('Don’t merge this: it deletes data.'); return how === 'finished' ? undefined : new Promise(() => undefined); };
+    await world.manager.send(job.sessionIds[0]!, { text: 'Check it again' });
+    await vi.waitFor(async () => expect((await world.items(job.sessionIds[0]!)).some((item) => item.kind === 'assistant' && item.text.includes('deletes data'))).toBe(true), soon);
+    if (how === 'finished') await vi.waitFor(() => expect(world.sessionOf(job).status).toBe('idle'), soon);
+    const again = await world.restart();
+    const answers: string[] = [];
+    again.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await again.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
+    expect(again.github.merge).not.toHaveBeenCalled();
+    full = false;
+    // Closing the app stopped the other one, which is no reason to wake the bot; it hears of it with the next message.
+    await vi.waitFor(() => expect(again.state().events.map((event) => event.text).join() + again.chatTurns.join()).toContain('it deletes data'), soon);
+    await vi.waitFor(() => expect(again.manager.get(chat)?.status).toBe('idle'), soon);
+    await again.manager.send(chat, { text: 'And now?' });
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('it deletes data'), soon);
+    expect(again.github.merge).not.toHaveBeenCalled();
+  });
+
   it('B-13: does not merge on what it last saw while GitHub cannot be asked', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' }, undefined, { checks: 'none' });
@@ -1176,6 +1206,7 @@ describe('pull requests and merging', () => {
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     const again = await world.restart();
+    await vi.waitFor(() => expect(again.github.facts).toHaveBeenCalled(), soon);
     // As many things happen as had happened when it asked, which must not make the old request count again.
     for (const text of ['Hello', 'Anything new?']) {
       await again.manager.send(chat, { text });

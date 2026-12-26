@@ -140,6 +140,8 @@ export class BotJobs {
   private readonly finishedTurns = new Map<string, Turn>();
   /** The last turn each job session finished, until its report is on file. */
   private readonly reporting = new Map<string, string>();
+  /** Jobs whose past the app has not caught up with since it started. */
+  private readonly behind = new Set<string>();
   private readonly prSignatures = new Map<string, string>();
   private readonly polledAt = new Map<string, number>();
   private settleTimer?: NodeJS.Timeout;
@@ -192,7 +194,7 @@ export class BotJobs {
   private isBusy(job: BotJob): boolean { return this.ctx.sessionsOf(job).some((meta) => !this.ctx.settled(meta)); }
 
   /** A turn of one of its sessions is over, and its bot is about to hear of it. */
-  private reports(job: BotJob): boolean { return job.sessionIds.some((id) => this.reporting.has(id)); }
+  private reports(job: BotJob): boolean { return this.behind.has(job.id) || job.sessionIds.some((id) => this.reporting.has(id)); }
 
   private isHeld(id: string): boolean { return [...this.holds].some(({ job }) => job === id); }
 
@@ -1065,11 +1067,26 @@ export class BotJobs {
         if (job.cleanup?.state === 'pending') this.lane(job.id, 'cleanup', () => this.cleanUp(job.id));
         continue;
       }
-      this.lane(job.id, 'recovery', () => this.catchUp(job.id));
+      this.recoverJob(job.id);
     }
     for (const bot of state.bots) this.launchReady(bot.id);
     this.pollTimer = setInterval(() => this.poll(), this.ctx.waits.pollMs);
     this.pollTimer.unref?.();
+  }
+
+  /** Finds out what happened to a job while the app was closed, and tries again until it has that on file. */
+  private recoverJob(id: string): void {
+    this.behind.add(id);
+    this.lane(id, 'recovery', async () => {
+      try {
+        await this.catchUp(id);
+      } catch (error) {
+        setTimeout(() => { if (!this.closed) this.recoverJob(id); }, this.ctx.waits.retryMs).unref?.();
+        throw error;
+      }
+      this.behind.delete(id);
+      await this.syncPr(id);
+    });
   }
 
   private async catchUp(id: string): Promise<void> {
@@ -1084,6 +1101,5 @@ export class BotJobs {
       } else if (turn?.kind === 'turn' && job.seenTurns[meta.id] !== turn.id) await this.turnEnded(id, meta, turn);
       else if (!asked) this.brief(job, meta, job.brief);
     }
-    await this.syncPr(id);
   }
 }
