@@ -2658,6 +2658,30 @@ describe('after a restart', () => {
     await vi.waitFor(() => expect(again.chatTurns[0]).toMatch(/Its session was stopped\.[^]*Half done\./), soon);
   });
 
+  it.each([false, true])('has a job carried on after a restart when you had cut in with a message, which is no stop (its harness says nothing: %s)', async (silent) => {
+    const world = await makeWorld();
+    world.leavesOpen = silent;
+    world.job = ({ text, say }) => { say(text === 'Leave the header alone' ? 'Leaving it.' : 'Half done.'); return new Promise<void>(() => undefined); };
+    const { chat, job } = await withJob(world);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.send(job.sessionIds[0]!, { text: 'Leave the header alone', mode: 'steer' });
+    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Leave the header alone'), soon);
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toMatch(/Vocs Code closed while its session was working[^]*themselves:\nLeave the header alone[^]*Leaving it\./), soon);
+  });
+
+  it('tells the bot what you wrote to a job that had not said a word yet when the app closed', async () => {
+    const world = await makeWorld();
+    world.job = () => new Promise<void>(() => undefined);
+    const { chat, job } = await withJob(world);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.send(job.sessionIds[0]!, { text: 'Leave the header alone', mode: 'steer' });
+    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Leave the header alone'), soon);
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.jobTurns).toEqual(['Brief for Fix the flicker']), soon);
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toMatch(/themselves:\nLeave the header alone[^]*Done\./), soon);
+  });
+
   it('starts a job again that had not said a word when the app closed, since it may not have got its brief', async () => {
     const world = await makeWorld();
     world.job = () => new Promise<void>(() => undefined);

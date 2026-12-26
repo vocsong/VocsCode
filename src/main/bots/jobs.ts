@@ -157,6 +157,8 @@ export class BotJobs {
   private readonly typing = new Map<string, { job: string; sent?: boolean }>();
   /** What the user wrote to a job before the app closed that never got there. Its bot hears of that on its own. */
   private readonly lost = new Set<string>();
+  /** Jobs that were stopped since they last worked. What is saved of that comes a moment later. */
+  private readonly halts = new Set<string>();
   /** How often each job was stopped, for a session that is being opened for it meanwhile. */
   private readonly stops = new Map<string, number>();
   /** Rises with everything that can change whether a job should merge: what the user writes and clicks, and what the job itself does. */
@@ -518,13 +520,15 @@ export class BotJobs {
   /** Someone stopped one of its sessions. Saved too, so that nobody carries it on after a restart. */
   halt(id: string): void {
     this.touch(id);
-    const job = this.ctx.findJob(id);
-    if (job && !job.ended && !job.halted) void this.ctx.editJob(id, (draft) => { draft.halted = true; }).catch(this.warn(`${id} stop`));
+    if (this.halts.has(id) || this.ctx.findJob(id)?.ended) return;
+    this.halts.add(id);
+    void this.ctx.editJob(id, (draft) => { draft.halted = true; }).catch(this.warn(`${id} stop`));
   }
 
   /** One of its sessions is at work again. */
   began(id: string): void {
-    if (this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
+    // A message that cut in stops one turn for the next, which can be sooner than the stop is saved.
+    if (this.halts.delete(id) || this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
   }
 
   neverArrived(item: string): void { this.lost.add(item); }
@@ -1330,10 +1334,7 @@ export class BotJobs {
       const last = items[told];
       if (cut && !job.halted && last?.kind === 'user' && !items.slice(told + 1).some(({ kind }) => kind === 'assistant' || kind === 'tool')) {
         // It had not said or done anything yet, so it may not have got this. Telling it again does no harm.
-        await this.ctx.editJob(id, (draft) => {
-          draft.briefs = { ...draft.briefs, [meta.id]: last.text };
-          draft.seenTurns[meta.id] = items.at(-1)?.id ?? last.id;
-        });
+        await this.ctx.editJob(id, (draft) => { draft.briefs = { ...draft.briefs, [meta.id]: last.text }; });
       } else if (cut) await this.turnEnded(id, meta, { id: `cut:${meta.id}:${items.at(-1)?.id}`, status: 'interrupted', cut: job.halted ? 'stopped' : 'closed' });
       else if (turn?.kind === 'turn' && end > seen) await this.turnEnded(id, meta, turn);
       // One that has yet to be told what to do is, once there is room.
