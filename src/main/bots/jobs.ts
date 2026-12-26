@@ -104,6 +104,8 @@ export class BotJobs {
   /** The last message each bot took a command to merge one job from, and which job. */
   private readonly commands = new Map<string, { item: string; job: string }>();
   private readonly finishedTurns = new Map<string, Turn>();
+  /** The last turn each job session finished, until its report is on file. */
+  private readonly reporting = new Map<string, string>();
   private readonly prSignatures = new Map<string, string>();
   private readonly polledAt = new Map<string, number>();
   private settleTimer?: NodeJS.Timeout;
@@ -154,7 +156,7 @@ export class BotJobs {
   private isBusy(job: BotJob): boolean { return this.ctx.sessionsOf(job).some((meta) => !this.ctx.settled(meta)); }
 
   /** A turn of one of its sessions is over, and its bot is about to hear of it. */
-  private reports(job: BotJob): boolean { return job.sessionIds.some((id) => this.finishedTurns.has(id)); }
+  private reports(job: BotJob): boolean { return job.sessionIds.some((id) => this.reporting.has(id)); }
 
   private isHeld(id: string): boolean { return [...this.holds].some(({ job }) => job === id); }
 
@@ -426,7 +428,10 @@ export class BotJobs {
 
   onTurn(sessionId: string, turn: Turn): void {
     const owner = this.ctx.deps.sessions.get(sessionId)?.bot;
-    if (owner?.role === 'job') this.touch(owner.jobId);
+    if (owner?.role === 'job') {
+      this.touch(owner.jobId);
+      this.reporting.set(sessionId, turn.id);
+    }
     this.finishedTurns.set(sessionId, turn);
     this.settleSoon();
   }
@@ -441,7 +446,9 @@ export class BotJobs {
         const jobId = meta?.bot?.role === 'job' ? meta.bot.jobId : undefined;
         if (meta && jobId && !this.ctx.settled(meta)) continue;
         this.finishedTurns.delete(sessionId);
-        if (meta && jobId) this.lane(jobId, 'turn', () => this.turnEnded(jobId, meta, turn));
+        const filed = () => { if (this.reporting.get(sessionId) === turn.id) this.reporting.delete(sessionId); };
+        if (meta && jobId) this.lane(jobId, 'turn', () => this.turnEnded(jobId, meta, turn).finally(filed));
+        else filed();
       }
       if (this.finishedTurns.size) this.settleSoon(Math.min(wait * 3, this.ctx.waits.settleMs * 20));
     }, wait);
@@ -536,9 +543,11 @@ export class BotJobs {
     const seen = job.seenReview?.comments ?? [];
     const fresh = facts.comments.filter((comment) => !seen.includes(versionOf(comment)));
     if (!fresh.length) return [];
-    const own = (await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat()
-      .flatMap((item) => item.kind === 'tool' ? [JSON.stringify(item.input ?? '')] : []).join('\n');
-    return fresh.filter(({ body }) => !own.includes(JSON.stringify(body.slice(0, 60)).slice(1, -1))).map((comment) => commentText(comment, 1500, seen.some((version) => version.startsWith(`${comment.id}:`))));
+    const wrote = (value: unknown): string[] => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(wrote) : [];
+    // However a command quoted it. All of it, so what somebody added under a job's comment still counts.
+    const bare = (text: string) => text.replace(/[\s\\"'`]+/g, '');
+    const own = bare((await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat().flatMap((item) => item.kind === 'tool' ? wrote(item.input) : []).join('\n'));
+    return fresh.filter(({ body }) => !own.includes(bare(body))).map((comment) => commentText(comment, 1500, seen.some((version) => version.startsWith(`${comment.id}:`))));
   }
 
   /** `why`: a turn of the job is over and gets reported, or the bot is about to ask for a merge, which decides about an older request too. */
@@ -638,7 +647,7 @@ export class BotJobs {
       if (job.ended) return `It already ended: ${job.ended.summary}`;
       if (this.asOf(id) !== asOf) return CHANGED;
       const go = this.isTold(job, allowed);
-      const notReady = this.isBusy(job) ? 'It is still working. Wait for its update.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
+      const notReady = this.isBusy(job) ? 'It is still working. Wait for its update.' : this.reports(job) ? 'It has just finished a turn. Wait for its update.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
       if (notReady && !go) throw new Error(notReady);
       const failed = !notReady && pr?.checks === 'failed';
       // Not its checks: whether they pass is looked at anyway.

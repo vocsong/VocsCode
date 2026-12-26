@@ -909,6 +909,29 @@ describe('pull requests and merging', () => {
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
   });
 
+  it('B-13: a job that has just finished is heard before it merges', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job);
+    let go: () => void = () => undefined;
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (!text.endsWith('Have a look')) return;
+      await new Promise<void>((resolve) => { go = resolve; });
+      answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text);
+    };
+    await world.manager.send(chat, { text: 'Have a look' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Have a look'), soon);
+    // The bot asks in the very moment the job's turn is over, before the app has passed on what it said.
+    world.job = ({ say }) => { say('Don’t merge this: it deletes data.'); };
+    world.manager.subscribe(({ sessionId, event }) => { if (sessionId === job.sessionIds[0] && event.type === 'status' && event.status === 'idle' && world.jobTurns.at(-1) === 'Check it again') go(); });
+    await world.manager.send(job.sessionIds[0]!, { text: 'Check it again' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
+    expect(answers[0]).toMatch(/still working|just finished|it deletes data/);
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('it deletes data'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
   it('B-13: work you gave a job yourself is judged before it merges, however quickly it was done', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });
@@ -1116,15 +1139,20 @@ describe('pull requests and merging', () => {
     const { job } = await withPr(world);
     const pr = world.openPr(job);
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.state).toBe('open'), soon).catch(() => undefined);
-    world.job = ({ ran, say }) => { ran('gh pr comment 1 --body "Rebased onto main."'); say('Commented.'); };
+    const own = 'Rebased onto main, and checked the narrow layout, the wide one and "print".';
+    world.job = ({ ran, say }) => { ran(`gh pr comment 1 --body "${own.replaceAll('"', '\\"')}"`); say('Commented.'); };
     await world.service.jobAction(job.id, 'stop');
     await world.manager.send(job.sessionIds[0]!, { text: 'Leave a comment' });
     await vi.waitFor(() => expect(world.jobTurns).toContain('Leave a comment'), soon);
-    world.prs.set(pr.url, { ...pr, comments: [{ id: 'c5', author: 'me', body: 'Rebased onto main.' }, { id: 'c6', author: 'you', body: 'Please rename the helper.' }] });
+    world.prs.set(pr.url, { ...pr, comments: [{ id: 'c5', author: 'me', body: own }, { id: 'c6', author: 'you', body: 'Please rename the helper.' }] });
     world.clock.now += 10 * 60_000;
     await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Please rename the helper.'), soon);
-    expect(world.chatTurns.join('\n')).not.toContain('Rebased onto main.');
+    expect(world.chatTurns.join('\n')).not.toContain(own);
     expect(world.chatTurns.filter((text) => text.includes('Please rename the helper.'))).toHaveLength(1);
+    // Your words under the job's own comment are yours.
+    world.prs.set(pr.url, { ...pr, comments: [{ id: 'c5', author: 'me', body: `${own}\n\nEdit: the wide one is still wrong.` }, { id: 'c6', author: 'you', body: 'Please rename the helper.' }] });
+    world.clock.now += 10 * 60_000;
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Edit: the wide one is still wrong.'), soon);
   });
 
   it('names the line a comment is about, and does not call it new after GitHub failed to list it once', async () => {
