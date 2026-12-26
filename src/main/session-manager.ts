@@ -1418,6 +1418,7 @@ export class SessionManager {
     const session = this.get(id);
     if (!session) throw new Error('Session not found');
     if (!sharedSkillSupported(session.config.harness)) throw new Error('This harness does not support Shared skills.');
+    if (session.bot) throw new Error('Shared skills are not available in a bot’s sessions.');
     const identity = (m: SessionMeta) => JSON.stringify([m.cwd, m.config.projectRoot, m.config.harness, m.config.permissionMode]);
     const original = identity(session);
     const assertIdle = () => {
@@ -1728,6 +1729,12 @@ export class SessionManager {
     return 'idle';
   }
 
+  /** Whether what blocks it is over by itself in a moment: compaction, an operation under way, a runtime going away. */
+  isPassing(id: string): boolean {
+    const active = this.active.get(id);
+    return !!active?.compactionInFlight || !!active?.tearingDown || !!this.retiring.get(id)?.size || !!this.configDispatches.get(id) || this.fastModeUpdates.has(id);
+  }
+
   async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
     delivery?.signal.throwIfAborted();
     const receipt = { item: { routine: { id: routine.id, name: routine.name } }, label: `Routine "${routine.name}"`, delivery };
@@ -1850,9 +1857,13 @@ export class SessionManager {
     const at = message.urgent ? held.filter(({ urgent }) => urgent).length : held.length;
     this.held.set(id, [...held.slice(0, at), message, ...held.slice(at)]);
     this.showHeld(id);
-    if (message.urgent && this.active.get(id)?.adapter.busy) {
-      void this.interrupt(id).catch((error: unknown) => this.deps.log('warn', `[${id}] could not end the turn for a new message: ${errorMessage(error)}`));
-    }
+    this.cutShort(id);
+  }
+
+  /** Ends the turn under way if an urgent message waits. */
+  private cutShort(id: string): void {
+    if (!this.held.get(id)?.[0]?.urgent || !this.active.get(id)?.adapter.busy) return;
+    void this.interrupt(id).catch((error: unknown) => this.deps.log('warn', `[${id}] could not end the turn for a new message: ${errorMessage(error)}`));
   }
 
   private showHeld(id: string): void {
@@ -2578,6 +2589,8 @@ export class SessionManager {
             }
             active.deferredTurnNotice = null;
             active.deferredGoalContinuation = null;
+            // It came while the harness was still starting for the one before it, which it has only been handed by then.
+            if (meta.bot) queueMicrotask(() => this.cutShort(sessionId));
           }
           if ((event.status === 'stopped' || event.status === 'error') && active) {
             if (active.ongoingSettleTimer) {

@@ -11,7 +11,14 @@ const [dir, ...args] = process.argv.slice(2);
 const file = path.join(dir, 'github.json');
 const origin = path.join(dir, 'origin.git');
 const state = JSON.parse(fs.readFileSync(file, 'utf8'));
-const save = () => { fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify(state)); fs.renameSync(`${file}.${process.pid}`, file); };
+const save = () => {
+  fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify(state));
+  // Windows refuses to replace a file that somebody is reading right then.
+  for (let tries = 50; ; tries--) {
+    try { fs.renameSync(`${file}.${process.pid}`, file); return; } catch (error) { if (!tries || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+};
 const git = (...argv) => execFileSync('git', argv, { encoding: 'utf8' }).trim();
 const remote = (...argv) => git('--git-dir', origin, ...argv);
 const option = (name) => { const at = args.indexOf(name); return at < 0 ? undefined : args[at + 1]; };

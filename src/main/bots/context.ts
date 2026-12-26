@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { inBackground, isOpenJob, isWorking, type Bot, type BotJob } from '../../shared/bots';
+import { isOpenJob, isWorking, type Bot, type BotJob } from '../../shared/bots';
 import type { NotificationSoundEvent } from '../../shared/notification-sounds';
 import type { AppSettings, GitIssueList, GitMergePreview, GitMergeRequest, GitPullRequestList, SessionMeta } from '../../shared/types';
 import type { PrFacts } from '../git/github';
@@ -14,7 +14,7 @@ import type { SessionManager } from '../session-manager';
 import type { BotEvent, BotState, BotStore } from './store';
 
 export type BotSessions = Pick<SessionManager,
-  'get' | 'list' | 'transcript' | 'createForBot' | 'deliverBot' | 'archiveForBot' | 'deleteForBot' | 'reconfigureForBot' | 'postCard' | 'resolveMergeCard' | 'stop' | 'setEffort' | 'routineState' | 'note'>;
+  'get' | 'list' | 'transcript' | 'createForBot' | 'deliverBot' | 'archiveForBot' | 'deleteForBot' | 'reconfigureForBot' | 'postCard' | 'resolveMergeCard' | 'stop' | 'setEffort' | 'routineState' | 'isPassing' | 'note'>;
 
 export interface BotGitHub {
   facts(target: { url: string } | { root: string; branch: string }): Promise<PrFacts | null | undefined>;
@@ -36,6 +36,10 @@ export interface BotWaits {
   pollMs: number;
   /** The first wait after the bot could not be reached; later ones are longer. */
   retryMs: number;
+  /** How long until a job is tried again whose session was doing something of its own, such as compacting. */
+  pauseMs: number;
+  /** An answer to a tool can't have been read before this, so what is called sooner was called without it. */
+  readMs: number;
 }
 
 export interface BotsDeps {
@@ -80,11 +84,11 @@ async function sessionsOfProfile(profile: string): Promise<z.output<typeof saved
 /** Typed access to one saved state, shared by every bot module. */
 export class BotContext {
   readonly waits: BotWaits;
-  /** When each session last had work going on in the background, until its next turn starts. */
-  private readonly background = new Map<string, number>();
+  /** What each session had going on in the background when it last changed, and when some of that was last over. */
+  private readonly background = new Map<string, { ids: readonly string[]; over?: number | undefined }>();
 
   constructor(readonly deps: BotsDeps) {
-    this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000 };
+    this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000, pauseMs: 5000, readMs: 1000 };
   }
 
   now(): number { return this.deps.now?.() ?? Date.now(); }
@@ -112,14 +116,24 @@ export class BotContext {
   settled(meta: SessionMeta): boolean {
     if (meta.status === 'awaiting' || isWorking(meta)) return false;
     // Its agent goes on from what came of that, but the session looks free until the first word of that turn.
-    const last = meta.status === 'stopped' || meta.status === 'error' ? undefined : this.background.get(meta.id);
-    return last === undefined || Date.now() - last >= this.waits.continueMs;
+    const over = meta.status === 'stopped' || meta.status === 'error' ? undefined : this.background.get(meta.id)?.over;
+    return over === undefined || Date.now() - over >= this.waits.continueMs;
   }
 
   /** Call whenever a session changed. */
-  watchBackground(meta: SessionMeta): void { if (inBackground(meta)) this.background.set(meta.id, Date.now()); }
+  watchBackground({ id, ongoing = [] }: SessionMeta): void {
+    const ids = ongoing.flatMap((item) => item.kind === 'hook' ? [] : [item.id]);
+    const before = this.background.get(id);
+    if (ids.length || before) this.background.set(id, { ids, over: before?.ids.some((was) => !ids.includes(was)) ? Date.now() : before?.over });
+  }
 
-  /** Its next turn has begun, or someone stopped it, so none is still to come. */
+  /** Its next turn has begun. */
+  wentOn(sessionId: string): void {
+    const before = this.background.get(sessionId);
+    if (before) this.background.set(sessionId, { ids: before.ids });
+  }
+
+  /** Someone stopped it, so it does not go on by itself. */
   forgetBackground(sessionId: string): void { this.background.delete(sessionId); }
 
   /** Every session that isn't filed away, in this copy of the app and any other. */

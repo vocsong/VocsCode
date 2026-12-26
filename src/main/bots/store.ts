@@ -36,8 +36,8 @@ export interface BotState {
   checkIns: Record<string, { at: number; seen: string[] }>;
   /** Routines that carry the user's own request, so their turns may start work. */
   schedules: string[];
-  /** What the user typed to a bot, until the bot has it. */
-  unread: { botId: string; item: string; text: string }[];
+  /** What the user typed to a bot, or to one of its jobs, until it has arrived there. */
+  unread: { botId: string; jobId?: string; item: string; text: string }[];
 }
 
 const text = (max: number) => z.string().max(max);
@@ -94,7 +94,7 @@ const stateSchema = z.object({
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
   schedules: z.array(z.string()),
-  unread: z.array(z.object({ botId: z.string(), item: z.string(), text: z.string() })).default([])
+  unread: z.array(z.object({ botId: z.string(), jobId: z.string().optional(), item: z.string(), text: z.string() })).default([])
 });
 
 /** What is kept from a v0.4 preview profile: who the bot is and what it was told to remember. */

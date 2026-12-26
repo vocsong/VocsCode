@@ -67,6 +67,8 @@ export interface World {
   promptRefuses?: ((meta: SessionMeta) => string | undefined) | undefined;
   /** What a start of the bot's conversation waits for. */
   chatOpening?: Promise<void>;
+  /** What compacting a session's context takes. */
+  compacting?: Promise<void>;
   /** What ending a turn early waits for. */
   interrupting?: Promise<void>;
   /** A turn that is stopped or crashes stays without an end, as in Pi. */
@@ -168,7 +170,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
           .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
       interrupt: async () => { await world.interrupting; finish('interrupted'); }, dispose: async () => { if (world.leavesOpen) busy = false; else finish('interrupted'); },
-      setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => { await world.rewinding; return true; }
+      compact: async () => { await world.compacting; }, setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => { await world.rewinding; return true; }
     };
     return adapter;
   });
@@ -203,7 +205,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines: { add: vi.fn(async (sessionId: string, input: unknown) => ({ id: 'r_0123456789abcdef', sessionId, ...input as object }) as never) },
-    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, ...over.waits }
+    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();

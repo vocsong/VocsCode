@@ -204,12 +204,9 @@ const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'tas
 /** What a session left running that nobody has to wait for. */
 export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
 
-/** Work that goes on outside a turn, and brings on another once it is done. */
-export const inBackground = (session: SessionState, now = Date.now()): boolean => !!session.ongoing?.some((item) => !isServer(item, now));
-
 /** A turn is running or about to, or work in the background will bring one on. */
 export const isWorking = (session: SessionState, now = Date.now()): boolean =>
-  session.status === 'running' || session.status === 'starting' || !!session.queued || inBackground(session, now);
+  session.status === 'running' || session.status === 'starting' || !!session.queued || !!session.ongoing?.some((item) => !isServer(item, now));
 
 export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJobStatus {
   if (job.ended) {

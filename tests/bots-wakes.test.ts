@@ -167,6 +167,24 @@ describe('when the bot cannot answer', () => {
     expect(updates(world), 'what it has heard is not repeated').toHaveLength(4);
   });
 
+  it.each(['as it goes', 'while it is cleared away', 'never'])('tries a bot whose harness keeps crashing a few times and then no more, also when that closes the turn %s', async (when) => {
+    const world = await makeWorld();
+    world.leavesOpen = when !== 'while it is cleared away';
+    let turns = 0;
+    world.chat = ({ text, ctx }) => {
+      if (!text.startsWith('Updates from')) return;
+      if (when === 'as it goes') ctx.emit({ type: 'item.upsert', item: { id: `t_gone_${++turns}`, kind: 'turn', ts: Date.now(), status: 'interrupted' } });
+      if (when === 'while it is cleared away') ctx.emit({ type: 'error', message: 'It fell over', fatal: true });
+      ctx.emit({ type: 'status', status: when === 'while it is cleared away' ? 'error' : 'stopped', detail: 'It fell over' });
+      return new Promise<void>(() => undefined);
+    };
+    await withJob(world);
+    await vi.waitFor(() => expect(updates(world)).toHaveLength(4), soon);
+    await pause(400);
+    expect(updates(world)).toHaveLength(4);
+    expect(world.state().events, 'and it is not lost').toHaveLength(1);
+  });
+
   it('tells an update again when the harness refused it, though its turn had begun', async () => {
     const world = await makeWorld();
     let refusals = 0;
