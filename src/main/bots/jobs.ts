@@ -543,6 +543,9 @@ export class BotJobs {
     let reason = words.refused ? 'You said not to merge it yet.' : 'This bot is set to always ask.';
     if (!words.refused && (bot.merge === 'auto' || request.allowedBy && allows(words, request.allowedBy))) {
       if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
+      // They may be taking it back right now, in words that only the bot understands.
+      const talk = bot.chatSessionId && this.ctx.deps.sessions.get(bot.chatSessionId);
+      if (talk && (again ? talk.queued : !this.ctx.settled(talk))) return 'The user wrote something you haven’t read yet. End your turn and read it; the merge waits until then.';
       const failure = await this.mergeNow(request.head, request.base, pr.url);
       if (!failure) {
         await this.confirmMerged(id, 'bot');

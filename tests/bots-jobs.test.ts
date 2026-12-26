@@ -558,6 +558,41 @@ describe('pull requests and merging', () => {
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
+  it('B-13: nothing merges by itself while you have written something the bot has not dealt with', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    let answer: () => void = () => undefined;
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' });
+      if (!text.endsWith('in the preview on my phone')) return;
+      await new Promise<void>((resolve) => { answer = resolve; });
+      answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text);
+    };
+    const idle = () => vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await vi.waitFor(() => expect(world.chatTurns.join()).toContain('Opened a pull request.'), soon);
+    await idle();
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    await idle();
+    await world.manager.send(chat, { text: 'I am looking at it in the preview on my phone' });
+    world.prs.set(pr.url, { ...pr, checks: 'passed' });
+    world.clock.now += 10 * 60_000;
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(world.github.merge, 'the bot is still reading it').not.toHaveBeenCalled();
+    // Another message waits behind this turn, and the bot has not read that one.
+    await world.manager.send(chat, { text: 'It looks a bit off', mode: 'queue' });
+    answer();
+    await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
+    expect(answers[0]).toContain('wrote something you haven’t read yet');
+    expect(world.jobOf('Fix the flicker').mergeRequest, 'it still waits').toBeDefined();
+    // Once everything is read and nothing was held back, it goes ahead.
+    await vi.waitFor(() => { world.clock.now += 60_000; expect(world.github.merge).toHaveBeenCalledTimes(1); }, soon);
+    expect(world.chatTurns.some((text) => text.endsWith('It looks a bit off'))).toBe(true);
+  });
+
   it.each(['the bot', 'you'])('B-13: stopping a job also stops a merge that waits for its checks, whether %s did it', async (who) => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });

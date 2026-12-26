@@ -11,7 +11,7 @@ import { git, gitRoot, gitBin, logGit, BASE_BRANCHES } from '../git/exec';
 import { spawnTool } from '../harness/spawn';
 import { runCapture } from '../runtime';
 import { errorMessage } from '../util/async';
-import { exists } from '../util/fs';
+import { exists, writeText } from '../util/fs';
 import { isWithin, pathKey, samePath } from '../util/paths';
 
 /** Something already gone reads as nothing; any other failure is still a failure. */
@@ -323,7 +323,7 @@ export async function removeCheckout(root: string, target: string, expect: {
           throw new Error(`It changed while it was being removed, so nothing was deleted.${back.code === 0 ? '' : ` It is in ${staged} now.`}`);
         }
       }
-      await fs.writeFile(path.join(path.dirname(staged), CHECKED), '');
+      await writeText(path.join(path.dirname(staged), CHECKED), '');
     }
     try {
       await unlinkLinks(staged);

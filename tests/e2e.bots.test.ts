@@ -71,7 +71,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const { win, shot } = await open({
-      files: { 'sidebar.ts': 'export const redrawOnFocus = true;\n' },
+      files: { 'sidebar.ts': 'export const redrawOnFocus = true;\n', 'CLAUDE.md': 'PROJECT-RULES: keep it small.\n' },
       // Tool search on, as it is on Claude's own API: the bot's tools must be in the prompt all the same.
       env: { ENABLE_TOOL_SEARCH: 'true' },
       ...(pi ? { harness: 'pi' as const } : {}),
@@ -101,6 +101,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     // Every list keeps its whole name beside the others.
     expect(await win.locator('.sidebar-viewswitch .segment-label').evaluateAll((labels) => labels.map((label) => [label.textContent, label.scrollWidth <= label.clientWidth]))).toEqual([['Projects', true], ['Recent', true], ['Bots', true]]);
     await shot('empty');
+    await fs.writeFile(path.join(world!.dir, 'CLAUDE.md'), 'RULES-FROM-ABOVE: not about this bot.\n');
     await makeBot(win, 'Desktop Dev', 'Looks after the desktop app. Prefers small pull requests with tests.');
     await win.getByTestId('bot-jobs').waitFor();
     const start = world!.model.turns.length;
@@ -113,6 +114,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(results).toHaveLength(3);
     for (const result of results.slice(0, 2)) expect(result).toMatch(/read-only|No such tool|not (?:available|enabled|found)/i);
     expect(results[2], 'it reads its projects without asking').toContain('redrawOnFocus = true');
+    // Its own folder is no project, whatever lies above it. Its jobs do follow their project's rules.
+    if (!pi) expect(world!.model.turns.filter((turn) => isBot(turn) && JSON.stringify(turn.body).includes('RULES-FROM-ABOVE'))).toEqual([]);
     expect(await there(path.join(world!.project, 'trespass.txt'))).toBe(false);
     const [job] = await jobs();
     const session = await world!.invoke('sessions:get', { id: job!.sessionIds[0]! });
@@ -131,6 +134,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const merge = win.getByRole('button', { name: 'Confirm squash and merge' });
     await merge.waitFor(soon);
     await card.and(win.locator('[data-status="needs-you"]')).waitFor(soon);
+    expect(world!.model.turns.some((turn) => !isBot(turn) && JSON.stringify(turn.body).includes('PROJECT-RULES'))).toBe(true);
     await win.getByText('It needs your go-ahead to merge.').waitFor(soon);
     await win.getByTestId('bot-row').getByText('Needs you: Stop the sidebar flicker').waitFor();
     expect(git(world!.project, 'ls-remote', 'origin', 'main'), 'nothing merges without a click').toContain(git(world!.project, 'rev-parse', 'main'));

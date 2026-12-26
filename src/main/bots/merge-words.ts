@@ -15,8 +15,10 @@ const REFUSES = /\b(?:don't|dont|do not|never|not|no|hold off|hold on|wait|stop|
 const HOLDS = new RegExp([
   String.raw`^(?:(?:oh|ah|uh|hm+|actually|sorry|but|and|ok|okay|no|please)\b[,. ]*)*(?:`,
   [
-    String.raw`(?:wait|hang on|hold (?:on|off|it|that))\b(?! (?:for|time)\b)`, String.raw`(?:not (?:yet|now)|never ?mind|nvm|one (?:sec|second|moment|minute))\b`, String.raw`(?:i(?:'ve)? )?changed my mind\b`,
-    String.raw`(?:let me|i'll|i'd|i want|i need)\b.*\bfirst\b`, String.raw`(?:(?:stop|cancel)(?: (?:it|that|this|everything))?|no(?:pe)?)[,.!; ]*$`
+    String.raw`(?:(?:let's |(?:can|could|would) you (?:please )?)?(?:wait|hang on|pause|hold (?:on|off|it|that)))\b(?! (?:for|time)\b)`,
+    String.raw`(?:(?:i'm )?not (?:yet|now|today|sure)|never ?mind|nvm|on second thoughts?|(?:one|give me (?:a|one)) (?:sec|second|moment|minute|bit|day))\b`,
+    String.raw`(?:i(?:'ve)? )?changed my mind\b`, String.raw`let me (?:check|look|try|test|see|think)\b`, String.raw`(?:let me|i'll|i'd|i want|i need)\b.*\bfirst\b`,
+    String.raw`(?:leave|keep) (?:it|this|that|the (?:pr|pull request)) (?:open|alone|for now)\b`, String.raw`(?:(?:stop|cancel|abort|hold)(?: (?:it|that|this|everything))?|(?:don'?t|do not)(?: do (?:it|that))?|no(?:pe)?)[,.!; ]*$`
   ].join('|'),
   ')'
 ].join(''));
@@ -29,14 +31,15 @@ const REFUSES_OTHERS = /\bmerg(?:e|ing) (?:anything else|(?:any |the )?others?\b
  * word this doesn't know may be a condition, another object or another meaning.
  */
 const COMMAND = new RegExp([
-  String.raw`^(?:(?:yes|yep|yeah|sure|ok|okay|great|good|fine|perfect|lgtm|nice|please|just|now|then|also|you can|you may|go ahead and|feel free to|(?:ok|okay|good|fine|safe) to)\b[,!]? *)*`,
+  String.raw`^(?:(?:yes|yep|yup|yeah|sure|ok|okay|great|good|fine|perfect|awesome|cool|lgtm|nice|please|just|now|then|also|you can|you may|go ahead and|feel free to|(?:ok|okay|good|fine|safe) to)\b[,!]? *)*`,
   String.raw`(?:(?:ship|land) it|merge(?: (?:it|this|that|(?:this|that) one|them|both|all|everything|(?:all|both|each) of them|(?:the |this |that )?(?:pr|pull request|job)|(?:(?:the )?(?:pr|pull request) )?#?\d+))?)`,
   String.raw`(?:,? (?:once|when|after|as soon as|if)(?: (?:(?:the |all |all the |its )?(?:checks?|tests?|ci|builds?)|it|they|everything)(?: is| are| has| have|'s|'re)?(?: all)?)? (?:pass(?:es|ed)?|green|ready|done|finished|complete))?`,
-  String.raw`(?:[, ]+(?:please|thanks|thank you|now|too|as well|right away|already|only|then|for me))*[.!;]*$`
+  String.raw`(?:,? (?:and|then|and then) (?:clean|tidy) (?:it |everything |this )?up)?`,
+  String.raw`(?:[, ]+(?:please|pls|thanks|thank you|now|too|as well|right away|already|only|then|for me))*[.!;]*$`
 ].join(''));
 const PLURAL = /\b(?:both|all|everything|them)\b/;
 /** Before the command, these make it a condition, a question or a maybe. */
-const CONDITIONAL = /\b(?:if|unless|until|till|before|after|when|once|soon|first|later|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|provided|assuming|whether|ask|let|show|tell|approv\w*|should|could|would|might|maybe|perhaps|explain|how|why|what)\b/;
+const CONDITIONAL = /\b(?:if|unless|until|till|before|after|when|once|soon|first|later|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|provided|assuming|whether|ask|let|show|tell|approv(?:al|es?)|should|could|would|might|maybe|perhaps|explain|how|why|what)\b/;
 /** Before "and merge it", these say who will do it, or who goes first. */
 const SOMEONE = /\b(?:i|i'll|i'd|i've|i'm|we|we'll|we'd|we've|we're|he|she|they|someone|somebody|will|(?<!you )can|let's)\b/;
 

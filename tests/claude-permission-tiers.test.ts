@@ -56,7 +56,7 @@ async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision =
     sessionId: 'claude-tiers',
     sessionDir: ROOT,
     session: () => ({ cwd: ROOT, config: { harness: 'claude', projectRoot: ROOT, permissionMode: mode }, harnessRef: {}, usage: {} }) as SessionMeta,
-    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, providers: [] }) as unknown as AppSettings,
+    settings: () => ({ claude: { settingSources: ['user', 'project', 'local'], useProviderKey: false }, providers: [] }) as unknown as AppSettings,
     runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     permissionMode: () => mode,
     ...(conversationOnly ? { conversationOnly } : {}),
@@ -101,6 +101,7 @@ describe('a bot conversation', () => {
     expect(options.permissionMode).toBe('default');
     // Claude otherwise keeps the prompt a conversation began with, and an edited role or memory never arrives.
     expect(options.systemPrompt).toMatchObject({ snapshot: false });
+    expect(options.settingSources, 'its folder is no project, so what lies above it is not its business').toEqual(['user']);
     expect(options.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'EnterPlanMode']));
     for (const [tool, input] of [['Bash', { command: 'git status' }], ['PowerShell', { command: 'ls' }], ['Edit', inside()], ['Write', { file_path: path.join(ROOT, 'x'), content: '' }], ['SomeToolFromNextYear', {}], ['mcp__github__create_issue', {}]] as const) {
       expect(await decide(tool, input, tool.startsWith('mcp__') ? GITHUB : undefined), tool).toBe('deny');
@@ -116,6 +117,7 @@ describe('a bot conversation', () => {
 
 it('leaves a bot’s job no tool to ask the user with, so its questions reach the bot in its reply', async () => {
   const { options } = await makeAdapter('full-auto', undefined, false, true);
+  expect(options.settingSources).toEqual(['user', 'project', 'local']);
   expect(options.disallowedTools).toEqual(['AskUserQuestion']);
   expect(options.systemPrompt).not.toHaveProperty('snapshot');
 });

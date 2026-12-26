@@ -19,7 +19,7 @@ Defaults:
 
 - **Access.** A job has the same access as an ordinary session in the bot's permission mode. This replaces the v0.4 rule that bots stay blocked until isolation is proven. Separate bots are roles, not a security boundary.
 - **Harnesses.** Claude and Pi. The app blocks automated turns on Antigravity, and Cursor and Codex exec cannot call the bot's tools.
-- **The chat reads, jobs write.** A bot's chat can read files and call its own tools. The app refuses every other change at dispatch, whatever the bot's permission mode.
+- **The chat reads, jobs write.** A bot's chat can read files and call its own tools. The app refuses every other change at dispatch, whatever the bot's permission mode. It runs in a folder of its own, outside every project, so no project's instructions apply there; each job follows its project's.
 - **Ordinary sessions underneath.** The chat and every job session is an ordinary session tagged with its bot, so the transcript, approvals, restart and search work as they do elsewhere. They stay out of Projects and Recent, and external controllers cannot see them.
 - **One conversation per bot.** Starting it fresh keeps the memory.
 - **Limits.** Three jobs work at once per bot; the rest queue.
@@ -45,7 +45,7 @@ Defaults:
 | B-10 | The same check fails three times, or ten automatic follow-ups pass without you | The bot tries again | The app refuses further automatic work on that job and marks it **Needs you** |
 | B-11 | A job's PR is ready | The bot asks to merge | A merge card appears in the bot's chat; nothing merges without your click |
 | B-12 | You told the bot to merge this job, or turned the switch on | Checks pass on the reviewed head, or none appear within 90 seconds | The app merges that exact head. While its checks run, the job card says the merge is waiting and lets you stop it, and so can the bot. A changed head or failed check goes back to the bot; a pull request GitHub blocks falls back to asking |
-| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat, plainly an instruction about this job, no earlier than the request that started it, and not taken back since. Anything less clear gets the card. "Don't merge", or "hold off" once a merge is on its way, also overrides the switch |
+| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat, plainly an instruction about this job, no earlier than the request that started it, and not taken back since. Anything less clear gets the card. "Don't merge", or "hold off" once a merge is on its way, also overrides the switch, and the app never merges by itself while you have written something the bot hasn't dealt with |
 | B-14 | PR merged, nothing extra locally | — | Sessions archived, worktree and local branch removed, without anyone asking |
 | B-15 | Job dropped, or its PR closed | — | Every branch and uncommitted file it had is kept for 30 days, then the worktree and branches go; **Restore** brings each back. In a plain folder its changes stay |
 | B-16 | Uncommitted files, commits that never landed, or another session in the job's folder | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |

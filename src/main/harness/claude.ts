@@ -145,7 +145,9 @@ export class ClaudeAdapter implements HarnessAdapter {
     const cfg = meta.config;
     // The engine reads the project's own CLAUDE.md through `settingSources`; everything it does not
     // read is appended here, so every harness starts from the same instruction files.
-    const project = s.claude.settingSources.includes('project') ? await claudeProjectInstructions(meta.cwd) : undefined;
+    // A bot's conversation runs in a folder of its own, which is no project.
+    const settingSources = this.ctx.conversationOnly ? s.claude.settingSources.filter((source) => source === 'user') : s.claude.settingSources;
+    const project = settingSources.includes('project') ? await claudeProjectInstructions(meta.cwd) : undefined;
     const append = [project, sessionAppendPrompt(meta, await this.ctx.appInstructions?.())].filter(Boolean).join('\n\n') || undefined;
     const mode = this.ctx.permissionMode();
     const bin = this.ctx.runtime.resolve('claude');
@@ -172,7 +174,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       persistSession: true,
       env,
       abortController: this.abort,
-      settingSources: s.claude.settingSources,
+      settingSources,
       // Flag-tier settings are an explicit SDK opt-in; never inherit a paid user preference.
       settings: { fastMode: this.fastMode && fastModeSupport(this.id, this.fastModeModel, s.providers).supported },
       systemPrompt: {
