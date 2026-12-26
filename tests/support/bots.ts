@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, vi } from 'vitest';
+import { afterAll, expect, vi } from 'vitest';
 import type { BotGitHub, BotWaits } from '../../src/main/bots/context';
 import { BotService } from '../../src/main/bots/service';
 import { BotStore, type BotState } from '../../src/main/bots/store';
@@ -94,6 +94,12 @@ export interface World {
 }
 
 const worlds: World[] = [];
+/** A session saves itself a moment after it changed, which can bring back the folder of a world that is gone. */
+const gone = new Set<string>();
+afterAll(async () => {
+  if (gone.size) await new Promise((resolve) => setTimeout(resolve, 500));
+  for (const dir of gone) await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
 let item = 0;
 
 export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits> } = {}): Promise<World> {
@@ -261,7 +267,10 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
 export async function closeWorlds(): Promise<void> {
   const dirs = new Set(worlds.map((world) => world.dir));
   for (const world of worlds.splice(0)) await world.close();
-  for (const dir of dirs) await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  for (const dir of dirs) {
+    gone.add(dir);
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 }
 
 /** A bot with its conversation, and a first message that starts one job. */
