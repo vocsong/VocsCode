@@ -507,6 +507,8 @@ export interface PrFacts extends Omit<SessionPullRequest, 'head'> {
   /** The account that opened it. */
   author?: string;
   comments: PrComment[];
+  /** Some comments could not be read. */
+  incomplete?: boolean;
 }
 
 const written = (comments: readonly PrComment[]): PrComment[] => comments.filter(({ body }) => body.trim()).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
@@ -521,14 +523,14 @@ function prReviews(v: unknown): PrComment[] {
   });
 }
 
-/** Comments on lines of code, which `gh pr view` leaves out: the newest hundred, or none when they could not be read. */
-async function lineComments(url: string): Promise<PrComment[]> {
+/** Comments on lines of code, which `gh pr view` leaves out: the newest hundred, or null when they could not be read. */
+async function lineComments(url: string): Promise<PrComment[] | null> {
   const [owner, repo, , number] = new URL(url).pathname.split('/').slice(1);
   const r = await gh(undefined, ['api', '-X', 'GET', `repos/${owner}/${repo}/pulls/${number}/comments`, '-f', 'per_page=100', '-f', 'sort=created', '-f', 'direction=desc'], 20_000);
-  if (r.code !== 0 || r.truncated || timedOut(r)) return [];
+  if (r.code !== 0 || r.truncated || timedOut(r)) return null;
   try {
     const parsed: unknown = JSON.parse(r.stdout);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return null;
     return (parsed as { id?: unknown; user?: { login?: unknown } | null; body?: unknown; path?: unknown; line?: unknown; created_at?: unknown }[]).flatMap((comment) => {
       if (typeof comment?.id !== 'number' || typeof comment.body !== 'string') return [];
       const createdAt = isoMs(comment.created_at);
@@ -538,7 +540,7 @@ async function lineComments(url: string): Promise<PrComment[]> {
       }];
     });
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -568,7 +570,9 @@ export async function gitPrFacts(target: { url: string } | { root: string; branc
     const parsed: unknown = JSON.parse(r.stdout);
     const found = (Array.isArray(parsed) ? parsed : [parsed]).map(prFactsOf).filter((pr) => pr !== undefined).sort((a, b) => b.number - a.number);
     const pr = found.find((candidate) => candidate.state === 'open') ?? found[0] ?? null;
-    return pr?.state === 'open' ? { ...pr, comments: written([...pr.comments, ...await lineComments(pr.url)]) } : pr;
+    if (pr?.state !== 'open') return pr;
+    const lines = await lineComments(pr.url);
+    return { ...pr, comments: written([...pr.comments, ...lines ?? []]), ...(lines ? {} : { incomplete: true }) };
   } catch {
     return;
   }

@@ -79,6 +79,8 @@ export interface BotJobPr {
   base?: string;
   checks: 'running' | 'passed' | 'failed' | 'none' | 'unknown';
   merge: 'ready' | 'blocked' | 'unknown';
+  /** Some comments on it could not be read. */
+  incomplete?: boolean;
 }
 
 /** The bot judged a pull request ready at one exact commit. */

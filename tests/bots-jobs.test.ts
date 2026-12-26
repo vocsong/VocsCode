@@ -1043,6 +1043,60 @@ describe('pull requests and merging', () => {
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
   });
 
+  it('B-13: a report that could not be saved is tried again, and nothing merges until it is', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job);
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    const update = BotStore.prototype.update;
+    let full = true;
+    vi.spyOn(BotStore.prototype, 'update').mockImplementation(async function (this: BotStore, change) {
+      if (full) throw new Error('No room on the disk.');
+      return update.call(this, change) as never;
+    });
+    world.job = ({ say }) => say('Don’t merge this: it deletes data.');
+    await world.manager.send(job.sessionIds[0]!, { text: 'Check it again' });
+    await vi.waitFor(() => { expect(world.jobTurns.at(-1)).toBe('Check it again'); expect(world.sessionOf(job).status).toBe('idle'); }, soon);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+    full = false;
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('it deletes data'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
+  it('B-13: does not merge on what it last saw while GitHub cannot be asked', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' }, undefined, { checks: 'none' });
+    const [pr] = [...world.prs.values()] as [PrFacts];
+    expect(world.jobOf('Fix the flicker').pr?.state).toBe('open');
+    world.clock.now += 5 * 60_000;
+    const facts = world.github.facts.getMockImplementation()!;
+    world.github.facts.mockResolvedValue(undefined);
+    world.prs.set(pr.url, { ...pr, comments: [{ id: 'c1', author: 'mika', body: 'It deletes data.' }] });
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(answers[0]).toContain('GitHub could not be asked'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+    world.github.facts.mockImplementation(facts);
+    world.clock.now += 60_000;
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('mika: It deletes data.'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
+  it('B-13: asks you when it could not read every comment', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job, { incomplete: true });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(async () => expect((await world.items(chat)).find((item) => item.kind === 'info' && !!item.mergeRequest)).toMatchObject({ mergeRequest: { reason: expect.stringContaining('comments could not be read') } }), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
   it('B-13: a job that has just finished is heard before it merges', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });

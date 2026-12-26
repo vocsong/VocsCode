@@ -33,6 +33,7 @@ beforeEach(() => {
 
 it('reads the conversation, reviews and comments on lines, oldest first, each under its own id', async () => {
   const facts = await gitPrFacts({ url });
+  expect(facts).not.toHaveProperty('incomplete');
   expect(facts).toMatchObject({ url, number: 7, state: 'open', head, base: 'main', branch: 'vocscode/fix', checks: 'passed', conflicts: false, decision: 'CHANGES_REQUESTED' });
   expect(facts!.comments.map(({ id, author, where, body }) => [id, author, where, body])).toEqual([
     ['issuecomment-11', 'mika', undefined, 'Nice, one question.'],
@@ -45,9 +46,11 @@ it('reads the conversation, reviews and comments on lines, oldest first, each un
   expect(await gitPrFacts({ root: 'C:/app', branch: 'vocscode/fix' })).toEqual(facts);
 });
 
-it('does without the comments on lines when they cannot be read, and asks for none once it is merged', async () => {
+it('says when the comments on lines could not be read, and asks for none once it is merged', async () => {
   answers.lines = { code: 1, stdout: '{"message":"Not Found"}' };
-  expect((await gitPrFacts({ url }))!.comments.map(({ id }) => id)).toEqual(['issuecomment-11', 'PRR_1']);
+  const facts = await gitPrFacts({ url });
+  expect(facts!.comments.map(({ id }) => id)).toEqual(['issuecomment-11', 'PRR_1']);
+  expect(facts!.incomplete, 'and says so').toBe(true);
   answers.view = view({ state: 'MERGED' });
   runCapture.mockClear();
   expect(await gitPrFacts({ url })).toMatchObject({ state: 'merged' });

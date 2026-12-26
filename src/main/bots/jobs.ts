@@ -483,7 +483,12 @@ export class BotJobs {
         if (meta && jobId && !this.ctx.settled(meta)) continue;
         this.finishedTurns.delete(sessionId);
         const filed = () => { if (this.reporting.get(sessionId) === turn.id) this.reporting.delete(sessionId); };
-        if (meta && jobId) this.lane(jobId, 'turn', () => this.turnEnded(jobId, meta, turn).finally(filed));
+        if (meta && jobId) this.lane(jobId, 'turn', () => this.turnEnded(jobId, meta, turn).then(filed, (error: unknown) => {
+          // Not on file, so it is still to come.
+          if (!this.finishedTurns.has(sessionId)) this.finishedTurns.set(sessionId, turn);
+          this.settleSoon(this.ctx.waits.retryMs);
+          throw error;
+        }));
         else filed();
       }
       if (this.finishedTurns.size) this.settleSoon(Math.min(wait * 3, this.ctx.waits.settleMs * 20));
@@ -568,18 +573,21 @@ export class BotJobs {
     return (await Promise.all(branches.map(async (branch) => (await git(job.projectRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).stdout.trim()))).filter(Boolean);
   }
 
-  private async findPr(job: BotJob): Promise<PrFacts | undefined> {
-    if (!job.worktree) return;
+  /** Its pull request as it is right now: null when there is none, undefined when GitHub could not be asked. */
+  private async findPr(job: BotJob): Promise<PrFacts | null | undefined> {
+    if (!job.worktree) return null;
     const targets = [
       { root: job.projectRoot, branch: job.worktree.branch },
       ...this.ctx.sessionsOf(job).flatMap((meta) => meta.pullRequest ? [{ url: meta.pullRequest.url }] : []),
       ...(job.pr ? [{ url: job.pr.url }] : [])
     ];
+    let asked = true;
     for (const target of targets) {
       const facts = await this.ctx.deps.github.facts(target);
       if (facts && await this.belongs(job, facts)) return facts;
+      if (facts === undefined) asked = false;
     }
-    return undefined;
+    return asked ? null : undefined;
   }
 
   /** What was written on the pull request since the bot last heard, and whether the job seems to have written it. */
@@ -596,19 +604,19 @@ export class BotJobs {
     });
   }
 
-  /** `why`: a turn of the job is over and gets reported, or the bot is about to ask for a merge, which decides about an older request too. */
-  private async syncPr(id: string, why?: 'turn' | 'asking'): Promise<void> {
+  /** `why`: a turn of the job is over and gets reported, or the bot is about to ask for a merge, which decides about an older request too. Says whether GitHub could be asked. */
+  private async syncPr(id: string, why?: 'turn' | 'asking'): Promise<boolean> {
     const asking = why === 'asking';
     const job = this.ctx.findJob(id);
-    if (!job?.worktree || job.ended) return;
+    if (!job?.worktree || job.ended) return true;
     this.polledAt.set(id, this.ctx.now());
     const facts = await this.findPr(job);
-    if (!facts) return;
+    if (!facts) return facts === null;
     const before = job.pr?.url === facts.url ? job.pr : undefined;
     const now = this.ctx.now();
     const next: BotJobPr = {
       url: facts.url, number: facts.number, state: facts.state, ...(facts.head ? { head: facts.head } : {}), ...(facts.base ? { base: facts.base } : {}), checks: facts.checks, merge: facts.merge,
-      openedAt: before?.openedAt ?? now, headAt: before && before.head === facts.head ? before.headAt ?? now : now
+      openedAt: before?.openedAt ?? now, headAt: before && before.head === facts.head ? before.headAt ?? now : now, ...(facts.incomplete ? { incomplete: true } : {})
     };
     const open = next.state === 'open';
     const moved = !!before && before.head !== next.head;
@@ -652,6 +660,7 @@ export class BotJobs {
     if (outdated || failed || !open) await this.settleCard(job, next.state === 'merged' ? 'merged' : 'dismissed');
     if (!open) await this.followGitHub(id, next.state);
     else if (!asking && this.ctx.job(id).mergeRequest) await this.tryMerge(id);
+    return true;
   }
 
   /** Merged or closed on GitHub, by anyone. A session still at work finishes its turn first. */
@@ -684,14 +693,15 @@ export class BotJobs {
     const asOf = this.asOf(id);
     const read = new Set(this.shown);
     return this.lanes.run(id, async () => {
-      await this.syncPr(id, 'asking');
+      const current = await this.syncPr(id, 'asking');
       const allowed = await told;
       const job = this.ctx.job(id);
       const { pr } = job;
       if (job.ended) return `It already ended: ${job.ended.summary}`;
       if (this.asOf(id) !== asOf) return CHANGED;
       const go = this.isTold(job, allowed);
-      const notReady = this.isBusy(job) ? 'It is still working. Wait for its update.' : this.reports(job) ? 'It has just finished a turn. Wait for its update.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
+      const notReady = this.isBusy(job) ? 'It is still working. Wait for its update.' : this.reports(job) ? 'It has just finished a turn. Wait for its update.'
+        : !current && !pr ? 'GitHub could not be asked. Try again in a moment.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
       if (notReady && !go) throw new Error(notReady);
       const failed = !notReady && pr?.checks === 'failed';
       // Not its checks: whether they pass is looked at anyway.
@@ -709,6 +719,8 @@ export class BotJobs {
         for (const event of news) this.shown.add(event.id);
         return `Nothing was merged, because of something you haven’t read yet.\n${news.map((event) => event.text).join('\n')}\nIf the merge still stands, call request_merge again.`;
       }
+      // What was seen before may have changed. The request stands, so the next look goes on from here.
+      if (!current) return 'GitHub could not be asked just now, so nothing was merged yet. The app looks again in a minute, and tells you how it goes.';
       return this.tryMerge(id, true);
     });
   }
@@ -735,7 +747,7 @@ export class BotJobs {
     let failure: string | undefined;
     if (leave === 'merge') {
       if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
-      const ready = await this.readyMerge(request.head, request.base, pr.url);
+      const ready = pr.incomplete ? 'Some of its comments could not be read.' : await this.readyMerge(request.head, request.base, pr.url);
       // GitHub can take a while to answer, so once more, right before it goes out.
       leave = this.leave(id, again);
       if (leave === 'merge') {
