@@ -198,6 +198,9 @@ export class BotJobs {
 
   private isHeld(id: string): boolean { return [...this.holds].some(({ job }) => job === id); }
 
+  /** At work, or about to be: a follow-up is on its way, or waits for a place. */
+  private hasWork(job: BotJob): boolean { return this.isWorking(job) || !!job.outbox?.length; }
+
   /** Its place is taken from here on, not only once its session runs. */
   private async holding<T>(job: string, step: () => Promise<T>): Promise<T> {
     const hold = { job };
@@ -708,7 +711,7 @@ export class BotJobs {
       if (job.ended) return `It already ended: ${job.ended.summary}`;
       if (this.asOf(id) !== asOf) return CHANGED;
       const go = this.isTold(job, allowed);
-      const notReady = this.isBusy(job) ? 'It is still working. Wait for its update.' : this.reports(job) ? 'It has just finished a turn. Wait for its update.'
+      const notReady = this.hasWork(job) ? 'It is still working. Wait for its update.' : this.reports(job) ? 'It has just finished a turn. Wait for its update.'
         : !current && !pr ? 'GitHub could not be asked. Try again in a moment.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
       if (notReady && !go) throw new Error(notReady);
       const failed = !notReady && pr?.checks === 'failed';
@@ -738,7 +741,7 @@ export class BotJobs {
     const job = this.ctx.job(id);
     const stands = job.mergeRequest?.asOf === this.asOf(id);
     if (!job.mergeRequest || again && !stands) return 'changed';
-    if (this.isBusy(job)) return 'busy';
+    if (this.hasWork(job)) return 'busy';
     // A card can always be shown: then the user decides.
     if (!mergesItself(job, this.ctx.bot(job.botId))) return 'ask';
     return stands ? 'merge' : 'changed';
@@ -868,7 +871,7 @@ export class BotJobs {
     this.touch(id);
     return this.lanes.run(id, async () => {
       if (outcome === 'dropped') return this.drop(id, summary, byUser);
-      if (this.isBusy(this.ctx.job(id))) throw new Error('It is still working. Wait for its update, or stop it.');
+      if (this.hasWork(this.ctx.job(id))) throw new Error('It is still working. Wait for its update, or stop it.');
       await this.syncPr(id);
       const job = this.ctx.job(id);
       if (job.ended && job.cleanup?.state !== 'blocked') return `It already ended: ${job.ended.summary}`;

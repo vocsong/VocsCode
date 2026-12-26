@@ -1274,6 +1274,39 @@ describe('pull requests and merging', () => {
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
+  it.each(['on its way', 'waiting for a place'])('B-13: a merge does not overtake a follow-up that is %s', async (where) => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job);
+    const answers: string[] = [];
+    let finish: () => void = () => undefined;
+    if (where === 'waiting for a place') {
+      // Three others take every place.
+      world.job = () => new Promise<void>((resolve) => { const before = finish; finish = () => { before(); resolve(); }; });
+      world.chat = async ({ text, call }) => { if (text.endsWith('Three more')) for (const n of [1, 2, 3]) await call('start_job', { project: 'repo', title: `Other ${n}`, brief: `Other ${n}` }); };
+      await world.manager.send(chat, { text: 'Three more' });
+      await vi.waitFor(() => expect(world.jobTurns.filter((text) => text.startsWith('Other'))).toHaveLength(3), soon);
+      await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    }
+    const preamble = Reflect.get(world.manager, 'preamble') as { prepare: (id: string, ...rest: unknown[]) => Promise<unknown> };
+    const prepare = preamble.prepare.bind(preamble);
+    vi.spyOn(preamble, 'prepare').mockImplementation(async (id, ...rest) => { if (id === job.sessionIds[0]) await new Promise((resolve) => setTimeout(resolve, 150)); return prepare(id, ...rest); });
+    world.chat = async ({ text, call }) => {
+      if (!text.endsWith('Go')) return;
+      const both = await Promise.all([call('message_job', { job: job.id, text: 'Review it before it merges' }), call('request_merge', { job: job.id, summary: 'x' })]);
+      answers.push(...both.map((answer) => answer.text));
+      if (where === 'waiting for a place') answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text);
+      answers.push((await call('finish_job', { job: job.id, outcome: 'done', summary: 'x' })).text);
+    };
+    await world.manager.send(chat, { text: 'Go' });
+    await vi.waitFor(() => expect(answers.length).toBeGreaterThan(2), soon);
+    for (const answer of answers.slice(1, -1)) expect(answer).toMatch(/still working|Nothing was merged/);
+    expect(answers.at(-1), 'nor is it called done').toMatch(/still working|still open/);
+    expect(world.github.merge).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(world.jobTurns).toContain('Review it before it merges'), soon);
+  });
+
   it.each(['works', 'cannot start'])('B-13: asking for another pair of eyes puts a waiting merge on hold, also when that session %s', async (how) => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });
