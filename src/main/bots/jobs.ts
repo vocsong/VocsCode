@@ -408,7 +408,7 @@ export class BotJobs {
     if (pr.checks === 'running' || pr.checks === 'unknown') return 'Its checks are still running. The app carries on when they pass, and tells you if they don’t.';
     if (request.cardId) return 'The user was already asked about this commit.';
     const bot = this.ctx.bot(job.botId);
-    let reason = 'You decide what gets merged.';
+    let reason = 'This bot is set to always ask.';
     if (bot.merge === 'auto' || request.allowedBy) {
       const failure = await this.mergeNow(request.head, request.base, pr.url);
       if (!failure) {

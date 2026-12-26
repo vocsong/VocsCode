@@ -111,13 +111,23 @@ export async function launchBotsApp({ answer, files = {}, projectName = 'desktop
       args: [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`, ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : [])],
       env, timeout: 60_000
     });
-    const win = await app.firstWindow();
-    await win.waitForSelector('.brand', { timeout: 60_000 });
-    await expectQuietWindow(app);
-    return { app, win };
+    try {
+      const win = await app.firstWindow();
+      await win.waitForSelector('.brand', { timeout: 60_000 });
+      await expectQuietWindow(app);
+      return { app, win };
+    } catch (error) {
+      await app.close().catch(() => undefined);
+      throw error;
+    }
   };
+  const clean = async () => {
+    await model.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  };
+  const first = await start().catch(async (error: unknown) => { await clean(); throw error; });
   const world: BotsApp = {
-    dir, project, origin, model, ...await start(),
+    dir, project, origin, model, ...first,
     invoke: (channel, request) => world.win.evaluate(([name, value]) => window.harness.invoke(name as never, value as never), [channel, request] as const) as never,
     github: async () => JSON.parse(await fs.readFile(hub, 'utf8')) as GitHubState,
     setGithub: async (change) => {
@@ -131,8 +141,7 @@ export async function launchBotsApp({ answer, files = {}, projectName = 'desktop
     },
     close: async () => {
       await world.app.close().catch(() => undefined);
-      await model.close();
-      await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      await clean();
     }
   };
   return world;

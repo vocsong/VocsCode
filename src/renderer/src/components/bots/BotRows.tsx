@@ -35,13 +35,13 @@ export function BotRows({ sessions, archived }: { sessions: SessionMeta[]; archi
   }
   return <>{rows.map((bot) => {
     const chat = sessions.find((session) => session.id === bot.chatSessionId);
-    const { needs, working, line } = summarize(bot, jobs, sessions);
+    const { needs, working, failed, line } = summarize(bot, jobs, sessions);
     const active = activeBot === bot.id;
     const open = () => { if (!bot.archived) void openBot(bot.id).catch(toastError); else editBot(bot.id); };
     return (
       <div
         key={bot.id} role="button" tabIndex={0} data-testid="bot-row" data-session-id={bot.chatSessionId ?? undefined} data-bot-color={bot.color}
-        data-status={working || chat?.status === 'running' ? 'running' : needs ? 'awaiting' : 'idle'}
+        data-status={needs ? 'awaiting' : working || chat?.status === 'running' ? 'running' : failed ? 'error' : 'idle'}
         className={`session-row bot-row${active ? ' active' : ''}${chat?.unseenAt !== undefined ? ' unseen' : ''}`} aria-current={active ? 'true' : undefined}
         title={`${bot.name}: ${line}`} onClick={open}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }}

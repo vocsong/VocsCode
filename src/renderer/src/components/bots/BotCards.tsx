@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { jobDetail, jobStatus, type BotJob, type BotJobStatus } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
-import { basename } from '../../format';
+import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
 import { sessionsOf, useBots } from '../../store/bots';
 import { askConfirm, Button } from '../ui';
@@ -40,12 +40,12 @@ export function JobCard({ job }: { job: BotJob }) {
   };
   const pr = job.pr;
   return (
-    <article className={`bot-card ${status}`} data-testid="bot-job" data-job-id={job.id} data-status={status} aria-label={`Job: ${job.title}`}>
+    <article className="bot-card" data-testid="bot-job" data-job-id={job.id} data-status={status} aria-label={`Job: ${job.title}`}>
       <div className="bot-card-head">
         <span className="bot-card-title" title={job.title}>{job.title}</span>
-        <span className={`bot-pill ${status}`}>{LABELS[status]}</span>
+        <span className="bot-pill" data-status={status}>{LABELS[status]}</span>
       </div>
-      <div className="bot-card-detail">{basename(job.projectRoot)} · {jobDetail(job, status, own)}</div>
+      <div className="bot-card-detail">{basename(job.projectRoot)} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}` : jobDetail(job, status, own)}</div>
       <div className="bot-card-actions">
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => useStore.getState().openPullRequestLink(first.id, pr.url)}>PR {pr.number}</Button>}

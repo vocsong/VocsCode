@@ -31,16 +31,16 @@
 
   /* A job or suggestion, in the conversation and in the panel. */
   .bot-card { display: flex; flex-direction: column; gap: 6px; padding: 11px 13px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); min-width: 0; }
-  .bot-card.needs-you { border-color: color-mix(in srgb, var(--amber) 55%, var(--border)); }
+  .bot-card[data-status='needs-you'] { border-color: color-mix(in srgb, var(--amber) 55%, var(--border)); }
   .bot-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .bot-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .bot-card-detail { color: var(--fg-muted); font-size: 12.5px; overflow-wrap: anywhere; }
   .bot-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
   .bot-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 5px; background: var(--bg-hover); color: var(--fg-muted); font-size: 11px; font-weight: 600; }
-  .bot-pill.working { background: var(--blue-soft); color: var(--blue); }
-  .bot-pill.needs-you { background: var(--amber-soft); color: var(--amber); }
-  .bot-pill.review { background: var(--purple-soft); color: var(--purple); }
-  .bot-pill.done { background: var(--green-soft); color: var(--green); }
+  .bot-pill[data-status='working'] { background: var(--blue-soft); color: var(--blue); }
+  .bot-pill[data-status='needs-you'] { background: var(--amber-soft); color: var(--amber); }
+  .bot-pill[data-status='review'] { background: var(--purple-soft); color: var(--purple); }
+  .bot-pill[data-status='done'] { background: var(--green-soft); color: var(--green); }
 
   /* What the app told the bot: one quiet line that opens. */
   .bot-update { color: var(--fg-muted); font-size: 12px; }
@@ -50,11 +50,13 @@
 
   .bot-panel { display: flex; flex-direction: column; gap: 14px; padding: 14px; }
   .bot-panel section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .bot-panel p { margin: 0; }
   .bot-panel h3 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--fg-faint); }
   .bot-memory { display: flex; align-items: flex-start; gap: 6px; }
   .bot-memory textarea { flex: 1; min-width: 0; resize: vertical; }
 
   .bot-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; align-items: start; }
+  .bot-form .field { margin: 0; }
   .bot-form > .wide { grid-column: 1 / -1; }
   .bot-form .mp-list { max-height: 190px; }
   .bot-swatches { display: flex; gap: 7px; padding: 5px 0; }
@@ -67,13 +69,15 @@
 
   .leftover-list { display: flex; flex-direction: column; max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .leftover-group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg-sunken); font-weight: 600; font-size: 12.5px; }
+  .leftover-group > input, .leftover > input, .bot-check > input { flex: none; width: auto; margin: 0; }
   .leftover { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 9px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--border); }
   .leftover > .leftover-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
   .leftover > .leftover-detail { grid-column: 2 / -1; color: var(--fg-muted); font-size: 12px; }
 
-  /* Zen: the rail shows a dot in the bot's colour, and the row's face appears once it opens. */
-  :root[data-ui='zen'] .bot-row { gap: 0; padding: 6px 8px 6px 0; --zen-dot: var(--bot); }
+  /* Zen: a bot keeps its face in the rail (ui-zen.css); the open row says only what wants you. */
+  :root[data-ui='zen'] .bot-row { gap: 0; padding: 6px 8px 6px 0; }
   :root[data-ui='zen'] .bot-row .session-pin { width: var(--zen-rail); }
-  :root[data-ui='zen'] .bot-row .bot-avatar { display: none; }
+  :root[data-ui='zen'] .bot-row .bot-avatar { width: 20px; height: 20px; border-radius: 7px; font-size: 10.5px; }
+  :root[data-ui='zen'] .bot-line > span:first-child { display: none; }
   :root[data-ui='zen'] .bots-empty { padding: 18px 12px 18px var(--zen-rail); }
 }

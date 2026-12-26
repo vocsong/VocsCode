@@ -53,6 +53,8 @@ export interface BotSummary {
   /** What wants the user, if anything. */
   needs: number;
   working: number;
+  /** Its last turn went wrong. */
+  failed: boolean;
   line: string;
 }
 
@@ -65,13 +67,14 @@ export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly 
   const asks = chat?.status === 'awaiting' ? 1 : 0;
   const working = having('working').length;
   const needs = waiting.length + asks;
+  const failed = chat?.status === 'error' || chat?.unseenFailed === true;
   const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-  if (asks) return { needs, working, line: 'Has a question for you' };
+  const says = (line: string): BotSummary => ({ needs, working, failed, line });
+  if (asks) return says('Has a question for you');
   const [first] = waiting;
-  if (first) return { needs, working, line: `Needs you: ${first.job.title}` };
-  if (chat?.status === 'running' || chat?.status === 'starting') return { needs, working, line: 'Thinking…' };
-  if (chat?.status === 'error' || chat?.unseenFailed) return { needs, working, line: 'Couldn’t answer. Open it to see why.' };
-  if (working) return { needs, working, line: `${many(working, 'job')} working` };
-  const rest = open.length;
-  return { needs, working, line: rest ? many(rest, 'open job') : 'Idle' };
+  if (first) return says(`Needs you: ${first.job.title}`);
+  if (chat?.status === 'running' || chat?.status === 'starting') return says('Thinking…');
+  if (failed) return says('Couldn’t answer. Open it to see why.');
+  if (working) return says(`${many(working, 'job')} working`);
+  return says(open.length ? many(open.length, 'open job') : 'Idle');
 }

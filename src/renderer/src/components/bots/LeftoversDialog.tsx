@@ -73,7 +73,7 @@ export function LeftoversDialog({ root, onClose }: { root: string; onClose: () =
 
   return (
     <Modal title={`Leftovers in ${basename(root)}`} width={820} onClose={onClose} footer={<>
-      <span className="muted small" role="status">{busy === 'scanning' ? 'Checking what each one holds…' : busy === 'removing' ? 'Removing…' : note || (scan ? `${many(scan.inUse, 'worktree')} in use, left out` : '')}</span>
+      <span className="muted small" role="status">{busy === 'scanning' ? 'Checking what each one holds…' : busy === 'removing' ? 'Removing…' : note || (scan?.inUse ? `${many(scan.inUse, 'worktree')} in use, left out` : '')}</span>
       <span className="spacer" />
       <Button variant="ghost" disabled={!!busy} icon="refresh" onClick={() => void load()}>Scan again</Button>
       <Button variant="primary" disabled={!!busy || !picked.size} onClick={(e) => void remove(e.currentTarget)}>{busy && <Spinner size={12} />}Remove {picked.size || ''}</Button>

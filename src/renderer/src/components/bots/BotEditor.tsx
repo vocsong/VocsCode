@@ -96,7 +96,20 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
         <div className="field"><span className="field-label">Colour</span><div className="bot-swatches" role="group" aria-label="Colour">
           {BOT_COLORS.map((color) => <button key={color} type="button" className="bot-swatch" data-bot-color={color} aria-label={color} aria-pressed={profile.color === color} onClick={() => patch({ color })} />)}
         </div></div>
-        <div className="wide"><Field label="What is it for?" hint="Its area of work and how you like it done. You can also just tell it things in chat."><textarea rows={4} maxLength={BOT_LIMITS.role} value={profile.role} placeholder="Looks after the desktop app. Prefers small pull requests with tests." onChange={(e) => patch({ role: e.target.value })} /></Field></div>
+        <div className="wide"><Field label="What is it for?" hint="Its area of work and how you like it done. You can also just tell it things in chat."><textarea rows={3} maxLength={BOT_LIMITS.role} value={profile.role} placeholder="Looks after the desktop app. Prefers small pull requests with tests." onChange={(e) => patch({ role: e.target.value })} /></Field></div>
+        <div className="field wide">
+          <span className="field-label">Projects</span>
+          <div className="segmented" role="group" aria-label="Projects" style={{ alignSelf: 'flex-start' }}>
+            <button type="button" className={`segment${projects === 'all' ? ' active' : ''}`} aria-pressed={projects === 'all'} onClick={() => patch({ projects: 'all' })}>All projects</button>
+            <button type="button" className={`segment${projects === 'all' ? '' : ' active'}`} aria-pressed={projects !== 'all'} onClick={() => { if (projects === 'all') patch({ projects: settings.folders.slice(0, 1) }); }}>Only these</button>
+          </div>
+          {projects !== 'all' && <div className="bot-projects">
+            {folders.map((root) => <label key={root} className="bot-check" title={root}>
+              <input type="checkbox" checked={projects.includes(root)} onChange={(e) => patch({ projects: e.target.checked ? [...projects, root] : projects.filter((entry) => entry !== root) })} /><span>{basename(root)}</span>
+            </label>)}
+            {!folders.length && <span className="muted small">Add a folder in the sidebar first.</span>}
+          </div>}
+        </div>
         <div className="field">
           <span className="field-label">Harness</span>
           <div className="segmented" role="group" aria-label="Harness">
@@ -113,19 +126,6 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
         <div className="field wide"><span className="field-label">Model</span>
           <ModelPicker models={models} loading={catalog?.loading} error={catalog?.error} selected={model} autoFocus={false} clearOption={{ label: 'Harness default' }}
             onSelect={(next) => { const { model: _old, ...rest } = profile; setProfile(next ? { ...rest, model: { provider: next.provider, model: next.id } } : rest); }} />
-        </div>
-        <div className="field wide">
-          <span className="field-label">Projects</span>
-          <div className="segmented" role="group" aria-label="Projects" style={{ alignSelf: 'flex-start' }}>
-            <button type="button" className={`segment${projects === 'all' ? ' active' : ''}`} aria-pressed={projects === 'all'} onClick={() => patch({ projects: 'all' })}>All projects</button>
-            <button type="button" className={`segment${projects === 'all' ? '' : ' active'}`} aria-pressed={projects !== 'all'} onClick={() => { if (projects === 'all') patch({ projects: settings.folders.slice(0, 1) }); }}>Only these</button>
-          </div>
-          {projects !== 'all' && <div className="bot-projects">
-            {folders.map((root) => <label key={root} className="bot-check" title={root}>
-              <input type="checkbox" checked={projects.includes(root)} onChange={(e) => patch({ projects: e.target.checked ? [...projects, root] : projects.filter((entry) => entry !== root) })} /><span>{basename(root)}</span>
-            </label>)}
-            {!folders.length && <span className="muted small">Add a folder in the sidebar first.</span>}
-          </div>}
         </div>
         <Field label="On its own" hint={PROACTIVITY_LABELS[profile.proactivity].description}>
           <select value={profile.proactivity} onChange={(e) => patch({ proactivity: e.target.value as BotProfile['proactivity'] })}>

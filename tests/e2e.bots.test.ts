@@ -9,7 +9,6 @@ import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { BotJob } from '../src/shared/bots';
-import { RUNNER_WINDOW } from './e2e-ui';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
 import type { ModelAnswer, ModelTurn } from './support/scripted-model';
 
@@ -42,6 +41,13 @@ const fix = (turn: ModelTurn, file: string, text: string, title: string): ModelA
   ? { text: 'Found it.', calls: [{ tool: turn.tools.includes('Bash') ? 'Bash' : 'bash', args: { description: 'Fix, push and open a pull request', command: `printf '${text}\\n' > ${file} && git add -A && git commit -qm '${title}' && git push -q -u origin HEAD && gh pr create --title '${title}' --body 'Checked by hand.'` } }] }
   : { text: `Done: ${title}. ${/https:\/\/github\.com\/\S+/.exec(turn.results.join(' '))?.[0] ?? 'No pull request.'}` };
 
+/** Writing a file and running a command, by both harnesses' names for them. */
+const trespass = (project: string) => {
+  const file = path.join(project, 'trespass.txt');
+  return pi ? [{ tool: 'write', args: { path: file, content: 'x' } }, { tool: 'bash', args: { command: `echo x > '${file}'` } }]
+    : [{ tool: 'Write', args: { file_path: file, content: 'x' } }, { tool: 'Bash', args: { command: `echo x > '${file}'`, description: 'Write a file' } }];
+};
+
 const say = async (win: Page, text: string): Promise<void> => {
   await win.locator('.composer-box textarea').fill(text);
   await win.getByRole('button', { name: 'Send', exact: true }).click();
@@ -61,7 +67,7 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
-  it('B-01, B-02, B-05, B-07, B-11, B-14: takes a request from the chat to a merged pull request and cleans up after itself', async () => {
+  it('B-01 to B-03, B-05, B-07, B-11, B-14: takes a request from the chat to a merged pull request and cleans up after itself', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const { win, shot } = await open({
@@ -81,7 +87,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
             : { text: 'The flicker is fixed. It needs your go-ahead to merge.' };
         }
         if (turn.prompt.includes('The sidebar flickers')) {
-          return turn.step === 0 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the sidebar flicker', brief: 'Find out why the sidebar flickers when the window gets focus, fix it and open a pull request.', effort: 'high' } }] }
+          // First it tries to do the work itself, which its conversation must not let it.
+          if (turn.step === 0) return { calls: trespass(world!.project) };
+          return turn.step === 1 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the sidebar flicker', brief: 'Find out why the sidebar flickers when the window gets focus, fix it and open a pull request.', effort: 'high' } }] }
             : { text: 'On it. I’ll come back when there’s something to look at.' };
         }
         return { text: 'OK.' };
@@ -101,6 +109,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await say(win, 'The sidebar flickers when the window gets focus. Fix it, and think hard about why.');
     const card = win.locator('.transcript').getByTestId('bot-job');
     await card.and(win.locator('[data-status="working"]')).waitFor(soon);
+    const refused = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!.results;
+    expect(refused).toHaveLength(2);
+    for (const result of refused) expect(result).toMatch(/read-only|No such tool|not (?:available|enabled|found)/i);
+    expect(await there(path.join(world!.project, 'trespass.txt'))).toBe(false);
     const [job] = await jobs();
     const session = await world!.invoke('sessions:get', { id: job!.sessionIds[0]! });
     expect(session).toMatchObject({ bot: { role: 'job', jobId: job!.id }, config: { effort: 'high', permissionMode: 'full-auto', harness: pi ? 'pi' : 'claude' }, cwd: job!.worktree!.path });
@@ -151,5 +163,103 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await again.getByText('OK.', { exact: true }).waitFor(soon);
     expect(world!.model.turns.at(-1)!.system).toContain('Ask before touching the updater.');
   }, 240_000);
+
+  it('B-12, B-15, B-21: suggests, merges by itself when allowed, and keeps dropped work restorable', async () => {
+    const ideas: Record<string, { title: string; file: string }> = {
+      first: { title: 'Cache the toolbar icons', file: 'icons.ts' }, second: { title: 'Rewrite it in another framework', file: 'none.ts' }, third: { title: 'Speed up the slowest test', file: 'speed.ts' }
+    };
+    const { win, shot } = await open({
+      answer: (turn) => {
+        if (!isBot(turn)) {
+          if (turn.prompt.includes('Try the risky idea')) {
+            return turn.step === 0 ? { calls: [{ tool: 'Bash', args: { command: "printf 'half done\\n' > risky.txt", description: 'Start on it' } }] } : { text: 'Halfway there. Should I go on?' };
+          }
+          const idea = Object.values(ideas).find(({ title }) => turn.prompt.includes(`Do this: ${title}`));
+          return idea ? fix(turn, idea.file, 'export {};', idea.title) : { text: 'Title' };
+        }
+        const asked = Object.keys(ideas).find((word) => turn.prompt.endsWith(`Suggest the ${word} thing`));
+        if (asked) {
+          const { title } = ideas[asked]!;
+          return turn.step === 0 ? { calls: [{ tool: 'suggest', args: { project: 'desktop', title, reason: 'I saw it while reading the code.', brief: `Do this: ${title}` } }] } : { text: 'That is all I have.' };
+        }
+        if (turn.prompt.endsWith('Try something risky')) {
+          return turn.step === 0 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Risky idea', brief: 'Try the risky idea' } }] } : { text: 'Trying it.' };
+        }
+        if (told(turn, 'github.com', 'finished a turn') && turn.step === 0) return { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'Checked by hand.' } }] };
+        return { text: 'Noted.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Helper');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const settings = win.getByRole('dialog', { name: 'Helper settings' });
+    await settings.getByLabel('Merging').selectOption('auto');
+    await settings.getByRole('button', { name: 'Save' }).click();
+    await settings.waitFor({ state: 'detached' });
+
+    const suggestion = (title: string) => win.getByRole('article', { name: `Suggestion: ${title}` });
+    await say(win, 'Suggest the first thing');
+    await suggestion(ideas.first!.title).getByRole('button', { name: 'Not now' }).waitFor(soon);
+    await shot('suggestion');
+    await suggestion(ideas.first!.title).getByRole('button', { name: 'Not now' }).click();
+    await suggestion(ideas.first!.title).getByText('Not now', { exact: true }).waitFor();
+    await say(win, 'Suggest the second thing');
+    await suggestion(ideas.second!.title).getByRole('button', { name: 'Don’t suggest this' }).click(soon);
+    await win.getByRole('button', { name: 'Memory', exact: true }).click();
+    await expect.poll(() => win.getByTestId('bot-memory-row').locator('textarea').inputValue()).toContain(ideas.second!.title);
+    expect(await jobs()).toEqual([]);
+
+    await win.getByRole('button', { name: 'Jobs', exact: true }).click();
+    await say(win, 'Suggest the third thing');
+    await suggestion(ideas.third!.title).getByRole('button', { name: 'Start' }).click(soon);
+    const panel = win.getByTestId('bot-jobs');
+    await panel.getByRole('article', { name: `Job: ${ideas.third!.title}` }).and(win.locator('[data-status="done"]')).waitFor(soon);
+    expect(await jobs()).toMatchObject([{ mergedBy: 'bot', ended: { outcome: 'landed' }, cleanup: { state: 'done' } }]);
+    expect(await win.getByRole('button', { name: 'Confirm squash and merge' }).count(), 'nobody was asked').toBe(0);
+    expect(git(world!.origin, 'show', '--name-only', '--format=', 'main')).toBe('speed.ts');
+    expect(worktrees()).toBe(1);
+
+    await say(win, 'Try something risky');
+    const risky = panel.getByRole('article', { name: 'Job: Risky idea' });
+    await expect.poll(async () => (await jobs()).find((job) => job.title === 'Risky idea')?.seenTurns ?? {}, soon).not.toEqual({});
+    const dropped = (await jobs()).find((job) => job.title === 'Risky idea')!;
+    await risky.getByRole('button', { name: 'Drop' }).click();
+    await win.getByRole('button', { name: 'Drop job' }).click();
+    await risky.getByRole('button', { name: 'Restore branch' }).waitFor(soon);
+    expect(await there(dropped.worktree!.path)).toBe(false);
+    expect(worktrees()).toBe(1);
+    await shot('dropped');
+    await risky.getByRole('button', { name: 'Restore branch' }).click();
+    await expect.poll(() => git(world!.project, 'branch', '--list', dropped.worktree!.branch), soon).not.toBe('');
+    expect(git(world!.project, 'show', '--name-only', '--format=', dropped.worktree!.branch)).toBe('risky.txt');
+  }, 240_000);
+
+  it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
+    const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });
+    const old = path.join(world!.project, '.vocs-code', 'worktrees');
+    const add = (name: string) => { git(world!.project, 'worktree', 'add', '-qb', `vocscode/${name}`, path.join(old, name)); return path.join(old, name); };
+    const landed = add('landed');
+    await fs.mkdir(path.join(landed, 'node_modules'));
+    await fs.writeFile(path.join(landed, 'node_modules', 'big.js'), 'x');
+    const unique = add('unique');
+    await fs.writeFile(path.join(unique, 'idea.txt'), 'only here\n');
+    git(unique, 'add', '-A');
+    git(unique, 'commit', '-qm', 'An idea');
+
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Keeper');
+    await win.getByRole('button', { name: 'Review desktop' }).click();
+    const dialog = win.getByRole('dialog', { name: 'Leftovers in desktop' });
+    const row = (name: string) => dialog.getByTestId('leftover').filter({ has: win.getByRole('checkbox', { name, exact: true }) });
+    await row('landed').waitFor(soon);
+    expect(await row('landed').getByRole('checkbox').isChecked()).toBe(true);
+    expect(await row('unique').getByRole('checkbox').isChecked()).toBe(false);
+    await shot('leftovers');
+    await dialog.getByRole('button', { name: 'Remove 1' }).click();
+    await win.getByRole('button', { name: 'Remove', exact: true }).click();
+    await dialog.getByText(/^Removed 1\./).waitFor(soon);
+    expect(await there(landed)).toBe(false);
+    expect(await there(path.join(unique, 'idea.txt'))).toBe(true);
+    expect(git(world!.project, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['main', 'vocscode/unique']);
+  }, 120_000);
 });
-void RUNNER_WINDOW;

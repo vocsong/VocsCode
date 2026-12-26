@@ -1,6 +1,4 @@
 /** When a bot speaks up by itself: check-ins, suggestions, memory and schedules (B-19 to B-22). */
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AWAY_MS, CHECK_IN_EVERY_MS } from '../src/main/bots/wakes';
 import { refusal, userAllowedMerge } from '../src/main/bots/tools';

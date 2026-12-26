@@ -259,6 +259,9 @@
 :root[data-ui='zen'] .sidebar-viewswitch .segment > .icon {
   display: none;
 }
+:root[data-ui='zen'] .sidebar-viewswitch .segmented:has(> :nth-child(3)) > .segment {
+  padding-inline: 4px;
+}
 :root[data-ui='zen'] .sidebar-bottom {
   order: 4;
   flex-direction: column;
@@ -415,6 +418,23 @@
 :root[data-ui='zen'] .session-row[data-pinned]:is([data-status='error'], [data-status='archiving']) .session-pin::before {
   background: var(--zen-marker-outline);
   clip-path: polygon(evenodd, 50% 0%, 100% 100%, 0% 100%, 50% 0%, 50% 39%, 79% 82%, 21% 82%, 50% 39%);
+}
+/* A bot keeps its face; the marker becomes a light on its corner, on only when there is something to say. */
+:root[data-ui='zen'] .bot-row .session-pin > .bot-avatar {
+  grid-area: 1 / 1;
+}
+:root[data-ui='zen'] .bot-row .session-pin::before {
+  content: none;
+}
+:root[data-ui='zen'] .bot-row .session-pin::after {
+  z-index: 1;
+  place-self: end;
+  translate: 2px 2px;
+  background: var(--zen-marker-fill, transparent);
+  box-shadow: none;
+}
+:root[data-ui='zen'] .bot-row[data-status='error'] .session-pin {
+  --zen-marker-fill: var(--red);
 }
 @keyframes zen-breathe {
   0%,

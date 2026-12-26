@@ -281,8 +281,12 @@ export class BotService implements SessionBots {
       case 'stop':
         await this.jobs.stop(jobId);
         return 'Stopped';
-      case 'drop':
-        return this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
+      case 'drop': {
+        await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
+        const { cleanup } = this.ctx.job(jobId);
+        if (cleanup?.state === 'blocked') return `Dropped, but nothing was removed: ${cleanup.reason}`;
+        return cleanup?.restoreId ? 'Dropped and cleaned up. What it had is kept for 30 days.' : 'Dropped and cleaned up.';
+      }
       case 'clean':
         return this.jobs.retryCleanup(jobId);
       case 'start':
