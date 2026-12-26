@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotStore } from '../src/main/bots/store';
 import { saveRestorePoint } from '../src/main/bots/worktrees';
 import { jobStatus } from '../src/shared/bots';
+import type { PrFacts } from '../src/main/git';
 import type { TranscriptItem } from '../src/shared/types';
 import { closeWorlds, git, makeWorld, there, withJob, type World } from './support/bots';
 
@@ -403,10 +404,13 @@ describe('hearing back', () => {
 
 describe('pull requests and merging', () => {
   /** A job that commits, with its pull request open. */
-  async function withPr(world: World, profile = {}, ask?: string) {
-    world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'fix.txt', 'fixed\n'); say('Opened a pull request.'); };
+  async function withPr(world: World, profile = {}, ask?: string, pr?: Parameters<World['openPr']>[1]) {
+    world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'fix.txt', 'fixed\n'); if (pr) world.openPr(world.jobOf('Fix the flicker'), pr); say('Opened a pull request.'); };
     const made = await withJob(world, 'Fix the flicker', profile, ask);
     await vi.waitFor(() => expect(git(world.repo, 'rev-list', '--count', `main..${made.job.worktree!.branch}`)).toBe('1'), soon);
+    // The bot has read the job's report: it can't ask to merge something it hasn't heard about.
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Opened a pull request.'), soon);
+    await vi.waitFor(() => expect(world.manager.get(made.chat)?.status).toBe('idle'), soon);
     return made;
   }
 
@@ -476,9 +480,11 @@ describe('pull requests and merging', () => {
     // A project without checks still merges, once there has been time for one to appear.
     const newer = await world.commit(job.worktree!.path, 'more.txt', 'more\n');
     world.prs.set(pr.url, { ...pr, head: newer, checks: 'none' });
-    answer = '';
-    await world.manager.send(chat, { text: 'Ready?' });
-    await vi.waitFor(() => expect(answer).toContain('may not have started'), soon);
+    for (const expected of ['new commits', 'may not have started']) {
+      await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+      await world.manager.send(chat, { text: 'Ready?' });
+      await vi.waitFor(() => expect(answer).toContain(expected), soon);
+    }
     world.clock.now += 120_000;
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
   });
@@ -559,6 +565,7 @@ describe('pull requests and merging', () => {
     };
     await say('Two things');
     await vi.waitFor(() => expect(titles.map((title) => [world.jobOf(title).pr?.state, status(world, title)])).toEqual([['open', 'review'], ['open', 'review']]), soon);
+    await vi.waitFor(() => expect(world.chatTurns.join('\n').split('Opened it.')).toHaveLength(3), soon);
     for (const answer of await say('Don’t merge anything yet')) expect(answer).toContain('The user was asked');
     expect(world.github.merge).not.toHaveBeenCalled();
     expect(await say('Merge the Alpha fix')).toEqual(['Merged.', 'The user was already asked about this commit.']);
@@ -580,6 +587,7 @@ describe('pull requests and merging', () => {
     };
     await world.manager.send(chat, { text: 'Two things' });
     await vi.waitFor(() => expect(titles.map((title) => status(world, title))).toEqual(['review', 'review']), soon);
+    await vi.waitFor(() => expect(world.chatTurns.join('\n').split('Opened it.')).toHaveLength(3), soon);
     for (const [text, second] of [['Merge it', 'The user was asked'], ['Merge both', 'Merged.']] as const) {
       answers = [];
       await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
@@ -604,7 +612,7 @@ describe('pull requests and merging', () => {
     const idle = () => vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     await world.manager.send(chat, { text: 'Fix the flicker, and merge it when the checks pass.' });
     await vi.waitFor(() => expect(started[0]).toContain('“Merge when ready”'), soon);
-    await vi.waitFor(() => expect(status(world, 'Fix it')).toBe('deciding'), soon);
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Done.'), soon);
     const pr = world.openPr(world.jobOf('Fix it'), { checks: 'running' });
     await idle();
     await world.manager.send(chat, { text: 'Ready?' });
@@ -627,7 +635,7 @@ describe('pull requests and merging', () => {
     const { chat, job } = await withPr(world, { merge: 'auto' });
     const pr = world.openPr(job, { checks: 'running' });
     world.chat = async ({ text, call }) => {
-      if (text.endsWith('Ready?') || then === 'asks again' && text.includes('wrote to you after you asked')) await call('request_merge', { job: job.id, summary: 'x' });
+      if (text.endsWith('Ready?') || then === 'asks again' && text.includes('is ready to merge, but')) await call('request_merge', { job: job.id, summary: 'x' });
     };
     const say = async (text: string) => { await world.manager.send(chat, { text }); await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon); };
     await vi.waitFor(() => expect(world.chatTurns.join()).toContain('Opened a pull request.'), soon);
@@ -636,7 +644,7 @@ describe('pull requests and merging', () => {
     await say('It looks a bit off on my phone');
     world.prs.set(pr.url, { ...pr, checks: 'passed' });
     world.clock.now += 60_000;
-    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('the user wrote to you after you asked for that'), soon);
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('is ready to merge, but'), soon);
     if (then === 'asks again') await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
     else {
       world.clock.now += 60_000;
@@ -669,7 +677,7 @@ describe('pull requests and merging', () => {
   });
 
   it.each([
-    ['stop the job', 'held back', undefined], ['press “Ask me first”', 'held back', undefined], ['write anything', 'haven’t read yet', undefined], ['write “don’t merge”', 'held back', undefined],
+    ['stop the job', 'Nothing was merged', undefined], ['press “Ask me first”', 'Nothing was merged', undefined], ['write anything', 'Nothing was merged', undefined], ['write “don’t merge”', 'Nothing was merged', undefined],
     ['turn the switch off', 'The user was asked', 'This bot is set to always ask.']
   ] as const)('B-13: a merge doesn’t go through when you %s while GitHub is still answering', async (what, answered, card) => {
     const world = await makeWorld();
@@ -714,7 +722,7 @@ describe('pull requests and merging', () => {
     await vi.waitFor(() => expect(world.github.facts).toHaveBeenCalled(), soon);
     expect(await world.service.jobAction(job.id, 'stop')).toContain('It will ask before it merges');
     answer();
-    await vi.waitFor(() => expect(answers[1]).toContain('held back'), soon);
+    await vi.waitFor(() => expect(answers[1]).toContain('Nothing was merged'), soon);
     expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
     expect(world.github.merge).not.toHaveBeenCalled();
   });
@@ -744,6 +752,80 @@ describe('pull requests and merging', () => {
     await vi.waitFor(() => expect(answers[2]).toBe('Merged.'), soon);
   });
 
+  it('B-13: a review that waits for a busy bot is read before anything merges', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job);
+    let go: () => void = () => undefined;
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (!text.endsWith('Have a look')) return;
+      await new Promise<void>((resolve) => { go = resolve; });
+      for (let i = 0; i < 2; i++) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text);
+    };
+    await vi.waitFor(() => expect(world.chatTurns.join()).toContain('Opened a pull request.'), soon);
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.state).toBe('open'), soon).catch(() => undefined);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.send(chat, { text: 'Have a look' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Have a look'), soon);
+    // The app hears of the pull request, and of a comment on it, while the bot is in the middle of this turn.
+    await world.service.jobAction(job.id, 'stop');
+    await world.manager.send(job.sessionIds[0]!, { text: 'Look again' });
+    world.prs.set(pr.url, { ...pr, comments: [{ author: 'mika', body: 'This breaks the narrow layout.' }] });
+    await vi.waitFor(() => expect(world.state().events.map((event) => event.text).join()).toContain('This breaks the narrow layout.'), soon);
+    await world.service.jobAction(job.id, 'merge');
+    go();
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    expect(answers[0]).toContain('This breaks the narrow layout.');
+    expect(answers[1], 'it has read it now').toBe('Merged.');
+    expect(world.github.merge).toHaveBeenCalledTimes(1);
+  });
+
+  it('B-13: commits somebody else pushed are looked at before they merge', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    const ask = async () => { await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon); await world.manager.send(chat, { text: 'Ready?' }); };
+    await ask();
+    await vi.waitFor(() => expect(answers[0]).toContain('still running'), soon);
+    await world.service.jobAction(job.id, 'stop');
+    await world.service.jobAction(job.id, 'merge');
+    world.prs.set(pr.url, { ...pr, head: await world.commit(job.worktree!.path, 'theirs.txt', 'x\n'), checks: 'passed' });
+    await ask();
+    await vi.waitFor(() => expect(answers[1]).toContain('new commits that this job didn’t report'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+    await ask();
+    await vi.waitFor(() => expect(answers[2]).toBe('Merged.'), soon);
+  });
+
+  it('B-13: dismissing a card stops a merge that is being prepared behind it', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job);
+    const preview = world.github.preview.getMockImplementation()!;
+    world.github.preview.mockResolvedValueOnce({ error: 'GitHub is blocking this merge.' });
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    const ask = async () => { await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon); await world.manager.send(chat, { text: 'Ready?' }); };
+    const card = async () => (await world.items(chat)).findLast((item) => item.kind === 'info' && !!item.mergeRequest) as Extract<TranscriptItem, { kind: 'info' }> | undefined;
+    await ask();
+    await vi.waitFor(async () => expect(await card()).toBeDefined(), soon);
+    let answer: () => void = () => undefined;
+    const answering = new Promise<void>((resolve) => { answer = resolve; });
+    world.github.preview.mockClear();
+    world.github.preview.mockImplementation(async (url) => { await answering; return preview(url); });
+    await ask();
+    await vi.waitFor(() => expect(world.github.preview).toHaveBeenCalled(), soon);
+    world.manager.resolveMergeCard(chat, (await card()) as never, 'dismissed');
+    answer();
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker')).toMatchObject({ sentBack: 1, mayMerge: false }), soon);
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    expect(answers[1]).toContain('Nothing was merged');
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
   it('B-13: “Ask me first” wins from a “merge it” that is still being handled', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world);
@@ -763,7 +845,7 @@ describe('pull requests and merging', () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     await world.service.jobAction(job.id, 'ask');
     release();
-    await vi.waitFor(() => expect(answers[0]).toContain('held back'), soon);
+    await vi.waitFor(() => expect(answers[0]).toContain('Nothing was merged'), soon);
     expect(world.jobOf('Fix the flicker')).toMatchObject({ mayMerge: false });
     expect(world.github.merge).not.toHaveBeenCalled();
   });
@@ -796,6 +878,57 @@ describe('pull requests and merging', () => {
     await vi.waitFor(() => expect(answers[2]).toContain('without being asked again, but it isn’t ready'), soon);
     finish();
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
+  });
+
+  it('B-13: work you gave a job yourself is judged before it merges, however quickly it was done', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    let free: () => void = () => undefined;
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' });
+      if (text.endsWith('Think about something else')) await new Promise<void>((resolve) => { free = resolve; });
+    };
+    const say = async (text: string) => { await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon); await world.manager.send(chat, { text }); };
+    await say('Think about something else');
+    free();
+    await say('Ready?');
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    // Nothing typed to the bot from here on: only the job itself moves.
+    world.job = ({ say: reply }) => reply('Renamed nothing after all.');
+    world.prs.set(pr.url, { ...pr, checks: 'passed' });
+    await world.manager.send(job.sessionIds[0]!, { text: 'Rename it if needed' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Renamed nothing after all.'), soon);
+    world.clock.now += 60_000;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(world.github.merge).not.toHaveBeenCalled();
+    expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
+  });
+
+  it('B-13: a restart makes the bot decide again about a merge that was waiting', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    const again = await world.restart();
+    // As many things happen as had happened when it asked, which must not make the old request count again.
+    for (const text of ['Hello', 'Anything new?']) {
+      await again.manager.send(chat, { text });
+      await vi.waitFor(() => expect(again.chatTurns.at(-1)).toContain(text), soon);
+      await vi.waitFor(() => expect(again.manager.get(chat)?.status).toBe('idle'), soon);
+    }
+    again.prs.set(pr.url, { ...pr, checks: 'passed' });
+    again.clock.now += 60_000;
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('is ready to merge'), soon);
+    expect(again.github.merge).not.toHaveBeenCalled();
+    again.chat = async ({ text, call }) => { if (text.endsWith('Go on')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await vi.waitFor(() => expect(again.manager.get(chat)?.status).toBe('idle'), soon);
+    await again.manager.send(chat, { text: 'Go on' });
+    await vi.waitFor(() => expect(again.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
   });
 
   it('B-13: does not merge underneath a job you sent more work yourself', async () => {
@@ -905,8 +1038,8 @@ describe('pull requests and merging', () => {
 
   it('B-10: gives up on checks that fail three times in a row', async () => {
     const world = await makeWorld();
-    const { job } = await withPr(world);
-    let pr = world.openPr(job, { checks: 'failed' });
+    const { job } = await withPr(world, {}, undefined, { checks: 'failed' });
+    let [pr] = [...world.prs.values()] as [PrFacts];
     for (const n of [1, 2, 3]) {
       world.clock.now += 10 * 60_000;
       await vi.waitFor(() => expect(world.jobOf('Fix the flicker').checkFailures).toBe(n), soon);

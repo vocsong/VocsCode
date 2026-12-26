@@ -87,8 +87,8 @@ export interface BotMergeRequest {
   base: string;
   summary: string;
   at: number;
-  /** When the user had last written when the bot asked. Once they write again, it has to ask again. */
-  heard?: number;
+  /** Where the job stood when the bot asked. A merge without a card only goes out while it still stands there. */
+  asOf?: string;
   /** The card that asks, once it is posted. */
   cardId?: string;
 }

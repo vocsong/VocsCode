@@ -43,7 +43,7 @@ export class BotService implements SessionBots {
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
     this.wakes = new BotWakes(this.ctx);
-    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.checkInSoon(botId));
+    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => this.wakes.checkInSoon(botId));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes);
     this.spare = new Leftovers({
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),

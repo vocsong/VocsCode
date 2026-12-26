@@ -70,7 +70,7 @@ const job = z.object({
     url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
     checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), openedAt: time.optional(), headAt: time.optional()
   }).optional(),
-  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, heard: z.number().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
+  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
   attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup']), text: z.string(), at: time }).optional(),
   autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
   seenReview: z.object({ comments: z.number(), decision: z.string().optional() }).optional(),
