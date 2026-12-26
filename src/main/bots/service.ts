@@ -114,7 +114,13 @@ export class BotService implements SessionBots {
     return JSON.stringify([bot && this.edits.get(bot.id), bot && botProjects(bot, this.deps.settings().folders)]);
   }
 
-  private edited(botId: string): void { this.edits.set(botId, (this.edits.get(botId) ?? 0) + 1); }
+  /** Every change the owner makes to a bot goes through here: it decides again about its merges at once, and its next turn knows. */
+  private async editing<T>(botId: string, change: () => Promise<T>): Promise<T> {
+    this.jobs.reconsider(botId);
+    const result = await change();
+    this.edits.set(botId, (this.edits.get(botId) ?? 0) + 1);
+    return result;
+  }
 
   async tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]> {
     const bot = this.deps.sessions.get(sessionId)?.bot;
@@ -215,17 +221,15 @@ export class BotService implements SessionBots {
 
   async update(botId: string, profile: BotProfile): Promise<Bot> {
     const before = this.ctx.bot(botId);
-    this.jobs.reconsider(botId);
     const moved = before.harness !== profile.harness || JSON.stringify(before.model) !== JSON.stringify(profile.model);
     const chat = before.chatSessionId ? this.deps.sessions.get(before.chatSessionId) : undefined;
     if (moved && chat && !this.ctx.settled(chat)) throw new Error('This bot is in the middle of a turn. Change its harness or model once it is idle.');
-    await this.ctx.editBot(botId, (draft) => {
+    await this.editing(botId, () => this.ctx.editBot(botId, (draft) => {
       Object.assign(draft, profile);
       // An unset choice has to clear the old one, which a merge alone would keep.
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
-    });
-    this.edited(botId);
+    }));
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
     if (chat && effort && before.effort !== profile.effort) await this.deps.sessions.setEffort(chat.id, effort);
@@ -266,8 +270,7 @@ export class BotService implements SessionBots {
 
   /** `id` absent adds; empty text removes. */
   async setMemory(botId: string, text: string, id?: string): Promise<void> {
-    this.jobs.reconsider(botId);
-    await this.ctx.editBot(botId, (draft) => {
+    await this.editing(botId, () => this.ctx.editBot(botId, (draft) => {
       const entry = draft.memory.find((memory) => memory.id === id);
       if (id && !entry) throw new Error('That memory is already gone.');
       if (!text.trim()) draft.memory = draft.memory.filter((memory) => memory !== entry);
@@ -276,8 +279,7 @@ export class BotService implements SessionBots {
         if (draft.memory.length >= BOT_LIMITS.memories) throw new Error('This bot’s memory is full. Remove something first.');
         draft.memory.push({ id: newId('mem'), text: text.trim(), by: 'you', at: this.ctx.now() });
       }
-    });
-    this.edited(botId);
+    }));
   }
 
   async jobAction(jobId: string, action: JobAction): Promise<string> {
@@ -320,13 +322,15 @@ export class BotService implements SessionBots {
       await this.wakes.tell({ botId: bot.id, jobId: job.id, key: `suggestion:${id}`, title: `${job.id} · ${title}`, quiet: true, text: 'The user accepted your suggestion, so this job started.' });
       return;
     }
-    if (answer === 'never' && bot.memory.length >= BOT_LIMITS.memories) throw new Error('This bot’s memory is full, so it could not remember that. Remove something first.');
-    await this.ctx.update((draft) => {
+    if (answer === 'later') {
+      await this.ctx.update(settle);
+      return;
+    }
+    if (bot.memory.length >= BOT_LIMITS.memories) throw new Error('This bot’s memory is full, so it could not remember that. Remove something first.');
+    await this.editing(bot.id, () => this.ctx.update((draft) => {
       settle(draft);
-      const owner = draft.bots.find((candidate) => candidate.id === bot.id);
-      if (answer === 'never') owner?.memory.push({ id: newId('mem'), text: `Don’t suggest “${suggestion.title}” or work like it.`, by: 'you', at: this.ctx.now() });
-    });
-    if (answer === 'never') this.edited(bot.id);
+      draft.bots.find((candidate) => candidate.id === bot.id)?.memory.push({ id: newId('mem'), text: `Don’t suggest “${suggestion.title}” or work like it.`, by: 'you', at: this.ctx.now() });
+    }));
   }
 
   /** Puts cleaned-up work back as a branch, and says which one. */

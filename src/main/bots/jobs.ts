@@ -2,7 +2,7 @@
  * Runs jobs from request to cleanup. The bot and the user say what should happen; what is finished,
  * landed or safe to remove is decided here, from sessions, Git and GitHub.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   isOpenJob, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobPr, type BotRestorePoint
@@ -76,7 +76,10 @@ export function shorten(text: string, limit: number): string {
 }
 
 /** What somebody wrote on a pull request, and where. */
-export const commentText = ({ author = 'Someone', where, body }: PrComment, limit: number): string => `${author}${where ? ` on ${where}` : ''}: ${shorten(body, limit)}`;
+export const commentText = ({ author = 'Someone', where, body }: PrComment, limit: number, edited = false): string => `${author}${where ? ` on ${where}` : ''}${edited ? ' (edited)' : ''}: ${shorten(body, limit)}`;
+
+/** A comment as it reads now. Edited, it is news again. */
+const versionOf = ({ id, body }: PrComment): string => `${id}:${createHash('sha256').update(body).digest('hex').slice(0, 12)}`;
 
 /** What the agent said to finish its last turn. */
 export function lastReply(items: readonly TranscriptItem[]): string {
@@ -530,11 +533,12 @@ export class BotJobs {
 
   /** Comments the job wrote itself come from the user's own GitHub account; its transcript tells them apart. */
   private async newComments(job: BotJob, facts: PrFacts): Promise<string[]> {
-    const fresh = facts.comments.filter(({ id }) => !job.seenReview?.comments.includes(id));
+    const seen = job.seenReview?.comments ?? [];
+    const fresh = facts.comments.filter((comment) => !seen.includes(versionOf(comment)));
     if (!fresh.length) return [];
     const own = (await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat()
       .flatMap((item) => item.kind === 'tool' ? [JSON.stringify(item.input ?? '')] : []).join('\n');
-    return fresh.filter(({ body }) => !own.includes(JSON.stringify(body.slice(0, 60)).slice(1, -1))).map((comment) => commentText(comment, 1500));
+    return fresh.filter(({ body }) => !own.includes(JSON.stringify(body.slice(0, 60)).slice(1, -1))).map((comment) => commentText(comment, 1500, seen.some((version) => version.startsWith(`${comment.id}:`))));
   }
 
   /** `why`: a turn of the job is over and gets reported, or the bot is about to ask for a merge, which decides about an older request too. */
@@ -580,7 +584,7 @@ export class BotJobs {
       draft.pr = next;
       draft.checkFailures = failures;
       // One that couldn't be read this time is not new the next.
-      draft.seenReview = { comments: [...new Set([...draft.seenReview?.comments ?? [], ...facts.comments.map(({ id }) => id)])], ...(facts.decision ? { decision: facts.decision } : {}) };
+      draft.seenReview = { comments: [...new Set([...draft.seenReview?.comments ?? [], ...facts.comments.map(versionOf)])], ...(facts.decision ? { decision: facts.decision } : {}) };
       if (outdated || failed || !open) delete draft.mergeRequest;
       else if (onHold) withdraw(draft);
       if (stuck) draft.attention = { kind: 'limit', text: `Its checks failed ${failures} times in a row.`, at: now };
