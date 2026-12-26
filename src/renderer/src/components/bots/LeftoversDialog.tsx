@@ -21,7 +21,7 @@ export function LeftoversDialog({ root, onClose }: { root: string; onClose: () =
       const next = await invoke('bots:scanLeftovers', { root });
       setScan(next);
       // Only what is proven to hold nothing unique starts out ticked.
-      setPicked(new Set(next.items.filter((item) => item.safe && !item.blocked).map((item) => item.id)));
+      setPicked(new Set(next.items.filter((item) => item.safe && !item.blocked && !item.recent).map((item) => item.id)));
       if (next.problem) setNote(next.problem);
     } catch (error) {
       setNote(invokeErrorMessage(error));
@@ -78,7 +78,7 @@ export function LeftoversDialog({ root, onClose }: { root: string; onClose: () =
       <Button variant="ghost" disabled={!!busy} icon="refresh" onClick={() => void load()}>Scan again</Button>
       <Button variant="primary" disabled={!!busy || !picked.size} onClick={(e) => void remove(e.currentTarget)}>{busy && <Spinner size={12} />}Remove {picked.size || ''}</Button>
     </>}>
-      <p className="muted small">Ticked ones hold nothing that isn’t already in the project. Nothing is removed until you say so.</p>
+      <p className="muted small">Ticked ones hold nothing that isn’t already in the project and weren’t used today. Nothing is removed until you say so.</p>
       {busy === 'scanning' && !scan ? <div className="row gap8 pad"><Spinner /> This can take a minute in a big project.</div>
         : groups.length ? <div className="leftover-list" data-testid="leftovers">{groups.map((group) => {
           const free = group.items.filter((item) => !item.blocked).map((item) => item.id);
@@ -102,7 +102,7 @@ function Row({ item, checked, disabled, failed, onChange }: { item: Leftover; ch
       <input type="checkbox" aria-label={name} disabled={disabled || !!item.blocked} checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span className="leftover-name" title={item.path ?? item.branch}>{name}</span>
       <span className="muted small">{item.lastCommitAt ? relTime(item.lastCommitAt) : ''}</span>
-      <span className="leftover-detail">{failed ?? item.blocked ?? item.detail}{item.ignored?.length ? ` · also deletes ${item.ignored.slice(0, 3).join(', ')}` : ''}</span>
+      <span className="leftover-detail">{failed ?? item.blocked ?? item.detail}{item.recent ? ' · used in the last day' : ''}{item.ignored?.length ? ` · also deletes ${item.ignored.slice(0, 3).join(', ')}` : ''}</span>
     </label>
   );
 }

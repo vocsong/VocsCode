@@ -290,12 +290,13 @@ describe('making and changing a bot', () => {
 
 it('B-23: starts with only the safe leftovers ticked, warns about the rest, and says what stayed', async () => {
   const item = (id: string, over: object) => ({ id, kind: 'worktree', path: `C:/work/app/.vocs-code/worktrees/${id}`, head: 'a'.repeat(40), safe: false, detail: '3 commits that never landed', ...over });
-  answers['bots:scanLeftovers'] = () => ({ id: 'scan', root: 'C:/work/app', inUse: 2, items: [item('done', { safe: true, detail: 'Everything in it is already in main', ignored: ['node_modules'] }), item('idea', {}), item('locked', { safe: true, blocked: 'Locked by Git' })] });
+  answers['bots:scanLeftovers'] = () => ({ id: 'scan', root: 'C:/work/app', inUse: 2, items: [item('done', { safe: true, detail: 'Everything in it is already in main', ignored: ['node_modules'] }), item('today', { safe: true, recent: true }), item('idea', {}), item('locked', { safe: true, blocked: 'Locked by Git' })] });
   answers['bots:removeLeftovers'] = () => [{ id: 'done', ok: true }, { id: 'idea', ok: false, detail: 'Something is still using this folder.' }];
   render(<><BotDialogs /><ConfirmHost /></>);
   act(() => reviewLeftovers('C:/work/app'));
   const dialog = await screen.findByRole('dialog', { name: 'Leftovers in app' });
   const box = async (name: string) => await within(dialog).findByRole('checkbox', { name }) as HTMLInputElement;
+  expect((await box('today')).checked, 'somebody may be using it').toBe(false);
   expect([(await box('done')).checked, (await box('idea')).checked, (await box('locked')).checked, (await box('locked')).disabled]).toEqual([true, false, false, true]);
   expect(dialog.textContent).toContain('also deletes node_modules');
   fireEvent.click(await box('idea'));

@@ -1,6 +1,9 @@
 /** What the bot modules share: the store, the sessions they own, and the outside world behind ports. */
 import { randomBytes } from 'node:crypto';
-import type { Bot, BotJob } from '../../shared/bots';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import { isOpenJob, type Bot, type BotJob } from '../../shared/bots';
 import type { NotificationSoundEvent } from '../../shared/notification-sounds';
 import { hasOngoingWork } from '../../shared/ongoing';
 import type { AppSettings, GitIssueList, GitMergePreview, GitMergeRequest, GitPullRequestList, SessionMeta } from '../../shared/types';
@@ -43,6 +46,10 @@ export interface BotsDeps {
   /** resources/mcp/vocs-bots.mjs */
   serverPath: string;
   trash?: (dir: string) => Promise<void>;
+  /** Ends what these sessions started and left running, such as a dev server. */
+  endProcesses?: (sessionIds: readonly string[]) => Promise<void>;
+  /** Profiles of other copies of the app: their sessions use worktrees of the same repositories. */
+  otherProfiles?: readonly string[];
   notify: (sessionId: string, title: string, body: string, sound?: NotificationSoundEvent) => void;
   /** The saved state changed; the window gets a new snapshot. */
   changed: () => void;
@@ -55,6 +62,18 @@ export interface BotsDeps {
 export type NewEvent = Omit<BotEvent, 'id' | 'at'>;
 
 export const newId = (prefix: 'job' | 'mem' | 'sug' | 'ev'): string => `${prefix}_${randomBytes(3).toString('hex')}`;
+
+const savedSession = z.object({ cwd: z.string(), worktreeBranch: z.string().optional(), archived: z.boolean().optional() });
+
+/** The sessions another copy of the app has saved. One that can't be read may be using anything. */
+async function sessionsOfProfile(profile: string): Promise<z.output<typeof savedSession>[]> {
+  try {
+    return z.array(savedSession).parse(JSON.parse(await fs.readFile(path.join(profile, 'sessions.json'), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error('The sessions of your other copy of Vocs Code could not be read, so nothing can be called unused. Try again.');
+  }
+}
 
 /** Typed access to one saved state, shared by every bot module. */
 export class BotContext {
@@ -88,6 +107,17 @@ export class BotContext {
   /** Nothing in this session is running, waiting or about to run. */
   settled(meta: SessionMeta): boolean {
     return !['running', 'starting', 'awaiting'].includes(meta.status) && !meta.queued && !hasOngoingWork(meta);
+  }
+
+  /** Folders and branches that a live session or an open job accounts for. */
+  async inUse(): Promise<{ folders: string[]; branches: string[] }> {
+    const { sessions, otherProfiles = [] } = this.deps;
+    const live = [...sessions.list(), ...(await Promise.all(otherProfiles.map(sessionsOfProfile))).flat()].filter((meta) => !meta.archived);
+    const places = this.state.jobs.filter(isOpenJob).flatMap((job) => [...(job.worktree ? [job.worktree] : []), ...job.extras]);
+    return {
+      folders: [...live.map((meta) => meta.cwd), ...places.map((place) => place.path)],
+      branches: [...live.flatMap((meta) => meta.worktreeBranch ?? []), ...places.map((place) => place.branch)].filter(Boolean)
+    };
   }
 
   async update<T>(change: (draft: BotState) => T): Promise<T> {

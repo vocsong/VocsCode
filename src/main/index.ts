@@ -13,7 +13,7 @@ import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './an
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
 import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
-import { resolveAppIdentity } from './identity';
+import { otherProfiles, resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
 import { registerRoutineHandlers } from './handlers/routines';
 import { RoutineScheduler } from './routines/scheduler';
@@ -562,6 +562,11 @@ async function main(): Promise<void> {
     },
     serverPath: runtime.resource('mcp', 'vocs-bots.mjs'),
     trash: (dir) => shell.trashItem(dir),
+    endProcesses: async (sessionIds) => {
+      const running = (await processesRef?.list())?.processes.filter(({ owner }) => !!owner.sessionId && sessionIds.includes(owner.sessionId)) ?? [];
+      if (running.length) await processesRef?.end(running.map(({ pid, startedAt }) => ({ pid, startedAt })));
+    },
+    otherProfiles: otherProfiles(app.getPath('appData'), userData),
     notify: notifySession,
     changed: () => pushAll(PUSH_CHANNELS.botsChanged, botService.snapshot()),
     log: logTo

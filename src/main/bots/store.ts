@@ -65,7 +65,7 @@ const job = z.object({
   worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place),
   pr: z.object({
     url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
-    checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown'])
+    checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), headAt: time.optional()
   }).optional(),
   mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, allowedBy: z.string().optional(), cardId: z.string().optional() }).optional(),
   attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup']), text: z.string(), at: time }).optional(),

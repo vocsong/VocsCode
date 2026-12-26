@@ -271,10 +271,10 @@ export class BotWakes {
     const root = await gitRoot(projectRoot);
     const entries = root ? await listWorktrees(root) : null;
     if (!entries) return 0;
-    const used = new Set([
-      ...this.ctx.deps.sessions.list().filter((meta) => !meta.archived).map((meta) => worktreeKey(meta.cwd)),
-      ...this.ctx.state.jobs.filter((job) => !job.ended).flatMap((job) => [job.worktree, ...job.extras].flatMap((place) => place ? [worktreeKey(place.path)] : []))
-    ]);
+    // Not knowing what is in use is no reason to bring it up.
+    const folders = await this.ctx.inUse().then((using) => using.folders, () => undefined);
+    if (!folders) return 0;
+    const used = new Set(folders.map((folder) => worktreeKey(folder)));
     return entries.filter((entry) => !used.has(worktreeKey(entry.path))).length;
   }
 }

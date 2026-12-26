@@ -4,9 +4,10 @@ import type { BotRestorePoint, Leftover, LeftoverResult, LeftoverScan } from '..
 import { git, gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { exists } from '../util/fs';
-import { checkoutState, deleteBranch, LandedChanges, listWorktrees, projectBase, removeCheckout, saveRestorePoint, worktreeKey } from './worktrees';
+import { branchMovedAt, checkoutState, deleteBranch, LandedChanges, lastUsedAt, listWorktrees, projectBase, removeCheckout, saveRestorePoint, worktreeKey } from './worktrees';
 
 const SCAN_TTL_MS = 30 * 60_000;
+const RECENT_MS = 24 * 60 * 60_000;
 const AT_ONCE = 4;
 const PROTECTED = new Set(['develop', 'main', 'master']);
 
@@ -15,7 +16,7 @@ export type MergedHeads = (root: string) => Promise<ReadonlyMap<string, Readonly
 
 export interface LeftoverDeps {
   /** Folders and branches a live session or an open job still uses. */
-  inUse: () => { folders: readonly string[]; branches: readonly string[] };
+  inUse: () => Promise<{ folders: readonly string[]; branches: readonly string[] }>;
   mergedHeads: MergedHeads;
   trash?: (dir: string) => Promise<void>;
   keep: (point: BotRestorePoint) => Promise<void>;
@@ -48,7 +49,7 @@ export class Leftovers {
       git(root, ['for-each-ref', 'refs/heads', '--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)'])
     ]);
     if (!entries || !base || refs.code !== 0) return empty('Git could not list this project’s worktrees.');
-    const using = this.deps.inUse();
+    const using = await this.deps.inUse();
     const folders = new Set(using.folders.map((folder) => worktreeKey(folder)));
     const branches = new Set(using.branches);
     const tips = new Map(refs.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
@@ -71,6 +72,7 @@ export class Leftovers {
         const why = await proof(head, branch);
         return { ...item, safe: !!why, detail: why ? `The folder is gone. ${why}` : 'The folder is gone, but its branch has work that never landed' };
       }
+      if (Date.now() - await lastUsedAt(entry.path) < RECENT_MS) item.recent = true;
       const [state, why] = await Promise.all([checkoutState(entry.path), proof(head, branch)]);
       if (state.ignored.length) item.ignored = state.ignored.map((name) => name.replace(/\/$/, '')).slice(0, 12);
       if (!state.changed) return { ...item, detail: 'Git could not read it', blocked: 'Git could not check this folder.' };
@@ -86,7 +88,9 @@ export class Leftovers {
     // Branches are listed only once they are proven to be spare: one with its own work is just a branch.
     const spare = (await eachLimited(loose, async ([name, tip]): Promise<Leftover | undefined> => {
       const why = await proof(tip.head, name);
-      return why ? { id: randomUUID(), root, kind: 'branch', branch: name, head: tip.head, safe: true, detail: why, lastCommitAt: tip.at } : undefined;
+      if (!why) return;
+      const recent = Date.now() - await branchMovedAt(root, name) < RECENT_MS;
+      return { id: randomUUID(), root, kind: 'branch', branch: name, head: tip.head, safe: true, detail: why, lastCommitAt: tip.at, ...(recent ? { recent } : {}) };
     })).filter((item) => item !== undefined);
     const scan: LeftoverScan = { id, root, items: [...worktrees, ...spare], inUse: entries.length - free.length };
     for (const [key, old] of this.scans) if (Date.now() - old.at > SCAN_TTL_MS) this.scans.delete(key);
@@ -106,7 +110,7 @@ export class Leftovers {
       let result: LeftoverResult;
       try {
         if (item.blocked) throw new Error(item.blocked);
-        const using = this.deps.inUse();
+        const using = await this.deps.inUse();
         const place = item.path && worktreeKey(item.path);
         if (place && using.folders.some((folder) => worktreeKey(folder) === place) || item.branch && using.branches.includes(item.branch)) {
           throw new Error('A session or job started using it.');

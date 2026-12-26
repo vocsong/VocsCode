@@ -174,6 +174,15 @@ describe('removing a checkout', () => {
   });
 });
 
+it.runIf(process.platform === 'win32')('waits a moment for a folder a stopping process still holds', async () => {
+  const dir = await worktree('letting-go');
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['-e', 'console.log("up"); setTimeout(() => {}, 700)'], { cwd: dir });
+  await new Promise((resolve) => child.stdout.once('data', resolve));
+  await removeCheckout(root, dir, { head: head(dir) });
+  expect(await there(dir)).toBe(false);
+});
+
 describe('restore points', () => {
   it('bring back commits and uncommitted files, without touching the staging area or ignored files', async () => {
     const dir = await worktree('dropped');
@@ -221,7 +230,7 @@ describe('restore points', () => {
 describe('leftovers', () => {
   const kept: BotRestorePoint[] = [];
   const leftovers = (over: Partial<ConstructorParameters<typeof Leftovers>[0]> = {}) => new Leftovers({
-    inUse: () => ({ folders: [], branches: [] }), mergedHeads: async () => null, keep: async (point) => { kept.push(point); }, ...over
+    inUse: async () => ({ folders: [], branches: [] }), mergedHeads: async () => null, keep: async (point) => { kept.push(point); }, ...over
   });
   beforeEach(() => { kept.length = 0; });
 
@@ -242,7 +251,7 @@ describe('leftovers', () => {
     git(root, 'branch', 'develop');
 
     const scan = await leftovers({
-      inUse: () => ({ folders: [using], branches: ['busy-landed'] }),
+      inUse: async () => ({ folders: [using], branches: ['busy-landed'] }),
       mergedHeads: async () => new Map([['job/merged', new Set([mergedHead])]])
     }).scan(root);
 
@@ -254,6 +263,20 @@ describe('leftovers', () => {
     expect(by('job/work')).toMatchObject({ safe: false, detail: '1 commit that never landed and 1 uncommitted file' });
     expect(by('job/dirty')).toMatchObject({ safe: false });
     expect(scan.items.filter((item) => item.kind === 'branch').map((item) => item.branch)).toEqual(['old-landed']);
+  });
+
+  it('marks what was used in the last day, so an empty worktree somebody just made is not offered as spare', async () => {
+    const fresh = await worktree('fresh');
+    const old = await worktree('old');
+    git(root, 'branch', 'fresh-branch');
+    git(root, 'branch', 'old-branch');
+    const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const admin = git(old, 'rev-parse', '--path-format=absolute', '--git-dir');
+    for (const file of [path.join(admin, 'HEAD'), path.join(admin, 'index'), path.join(admin, 'logs', 'HEAD'), path.join(root, '.git', 'logs', 'refs', 'heads', 'old-branch')]) await fs.utimes(file, past, past);
+    const scan = await leftovers().scan(root);
+    const by = (name: string) => scan.items.find((item) => item.branch === name);
+    expect([by('job/fresh'), by('fresh-branch')]).toMatchObject([{ safe: true, recent: true, path: fresh }, { safe: true, recent: true }]);
+    for (const name of ['job/old', 'old-branch']) expect(by(name)?.recent, name).toBeUndefined();
   });
 
   it('removes only what was picked and keeps a way back for anything unique', async () => {
@@ -283,7 +306,7 @@ describe('leftovers', () => {
     const dir = await worktree('raced');
     const taken = await worktree('taken');
     let folders: string[] = [];
-    const service = leftovers({ inUse: () => ({ folders, branches: [] }) });
+    const service = leftovers({ inUse: async () => ({ folders, branches: [] }) });
     const scan = await service.scan(root);
     await write(dir, 'late.txt', 'late\n');
     folders = [taken];

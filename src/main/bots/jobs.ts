@@ -19,6 +19,9 @@ import {
   checkoutState, deleteBranch, isAncestor, LandedChanges, listWorktrees, projectBase, registeredAt, removeCheckout, saveRestorePoint, worktreeKey, type WorktreeEntry
 } from './worktrees';
 
+/** GitHub lists a new commit's checks some seconds after the push, so none yet doesn't mean there are none. */
+const CHECKS_APPEAR_MS = 90_000;
+
 type Turn = Extract<TranscriptItem, { kind: 'turn' }>;
 
 export interface JobInput {
@@ -346,7 +349,7 @@ export class BotJobs {
     const facts = await this.findPr(job);
     if (!facts) return;
     const before = job.pr?.url === facts.url ? job.pr : undefined;
-    const next: BotJobPr = { url: facts.url, number: facts.number, state: facts.state, ...(facts.head ? { head: facts.head } : {}), ...(facts.base ? { base: facts.base } : {}), checks: facts.checks, merge: facts.merge };
+    const next: BotJobPr = { url: facts.url, number: facts.number, state: facts.state, ...(facts.head ? { head: facts.head } : {}), ...(facts.base ? { base: facts.base } : {}), checks: facts.checks, merge: facts.merge, headAt: before && before.head === facts.head ? before.headAt ?? this.ctx.now() : this.ctx.now() };
     const open = next.state === 'open';
     const moved = !!before && before.head !== next.head;
     const failed = open && next.checks === 'failed' && (before?.checks !== 'failed' || moved);
@@ -410,6 +413,7 @@ export class BotJobs {
     const bot = this.ctx.bot(job.botId);
     let reason = 'This bot is set to always ask.';
     if (bot.merge === 'auto' || request.allowedBy) {
+      if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
       const failure = await this.mergeNow(request.head, request.base, pr.url);
       if (!failure) {
         await this.confirmMerged(id, 'bot');
@@ -589,6 +593,7 @@ export class BotJobs {
       plan.push({ ...(entry ? { path: entry.path } : {}), branches, head, changed, keep: !!unlanded || changed.length > 0, branch: branch || `restored/${head.slice(0, 8)}` });
     }
     await archive();
+    if (plan.length) await deps.endProcesses?.(job.sessionIds);
     return this.repos.run(worktreeKey(root), () => this.takeDown(job, root, plan));
   }
 

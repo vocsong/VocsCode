@@ -44,7 +44,7 @@ export class BotService implements SessionBots {
     this.jobs = new BotJobs(this.ctx, (event) => this.wakes.tell(event), (botId) => this.wakes.checkInSoon(botId));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes);
     this.spare = new Leftovers({
-      inUse: () => this.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
+      inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
       keep: (point) => this.ctx.update((draft) => { draft.restore.push(point); }), ...(deps.trash ? { trash: deps.trash } : {})
     });
   }
@@ -83,15 +83,6 @@ export class BotService implements SessionBots {
       draft.restore = draft.restore.filter((point) => !expired.some((gone) => gone.id === point.id));
       draft.jobs = draft.jobs.filter((job) => !old.some((gone) => gone.id === job.id));
     });
-  }
-
-  private inUse(): { folders: string[]; branches: string[] } {
-    const sessions = this.deps.sessions.list().filter((meta) => !meta.archived);
-    const places = this.ctx.state.jobs.filter(isOpenJob).flatMap((job) => [...(job.worktree ? [job.worktree] : []), ...job.extras]);
-    return {
-      folders: [...sessions.map((meta) => meta.cwd), ...places.map((place) => place.path)],
-      branches: [...sessions.flatMap((meta) => meta.worktreeBranch ?? []), ...places.map((place) => place.branch)].filter(Boolean)
-    };
   }
 
   snapshot(): BotsSnapshot {

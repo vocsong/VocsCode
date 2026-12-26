@@ -244,6 +244,9 @@ async function dropEmpty(dir: string): Promise<void> {
   try { await fs.rmdir(dir); } catch (error) { logGit('debug', `could not remove ${dir}: ${errorMessage(error)}`); }
 }
 
+/** A process that was just told to stop can hold its folder a moment longer. */
+const LET_GO_MS = [200, 600, 1500];
+
 /** A folder an earlier, interrupted removal had already moved aside. */
 const isHalfRemoved = (location: string): boolean => path.basename(path.dirname(location)).startsWith(REMOVING);
 
@@ -271,10 +274,15 @@ export async function removeCheckout(root: string, target: string, expect: { hea
       if (state.changed.length && (!expect.tree || await workingTree(entry.path, expect.head) !== expect.tree)) throw new Error('The worktree has uncommitted files.');
       const parent = await fs.mkdtemp(path.join(path.dirname(entry.path), REMOVING));
       staged = path.join(parent, path.basename(entry.path));
-      const moved = await git(root, ['worktree', 'move', '--', entry.path, staged], 60_000);
-      if (moved.code !== 0) {
-        await dropEmpty(parent);
-        throw new Error(/submodule/i.test(moved.stderr) ? 'It contains submodules, which Git will not move or remove.' : 'A program still has a file open in this worktree. Close it and try again.');
+      for (const wait of [...LET_GO_MS, undefined]) {
+        const moved = await git(root, ['worktree', 'move', '--', entry.path, staged], 60_000);
+        if (moved.code === 0) break;
+        const submodules = /submodule/i.test(moved.stderr);
+        if (wait === undefined || submodules) {
+          await dropEmpty(parent);
+          throw new Error(submodules ? 'It contains submodules, which Git will not move or remove.' : 'A program still has a file open in this worktree. Close it and try again.');
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
       }
     }
     await unlinkLinks(staged);
@@ -301,12 +309,34 @@ export async function worktreeOf(root: string, branch: string): Promise<Worktree
   return (await listWorktrees(root))?.find((entry) => entry.branch === branch);
 }
 
-/** When Git registered this worktree, from the bookkeeping folder it made for it. */
-export async function registeredAt(location: string): Promise<number | undefined> {
+/** The bookkeeping folder Git made for a worktree. */
+async function adminDir(location: string): Promise<string | undefined> {
   const pointer = await fs.readFile(path.join(location, '.git'), 'utf8').catch(absent) ?? '';
   const admin = /^gitdir: (.+)$/m.exec(pointer)?.[1]?.trim();
-  const stat = admin ? await fs.stat(path.resolve(location, admin)).catch(absent) : undefined;
+  return admin && path.resolve(location, admin);
+}
+
+/** When Git registered this worktree. */
+export async function registeredAt(location: string): Promise<number | undefined> {
+  const admin = await adminDir(location);
+  const stat = admin ? await fs.stat(admin).catch(absent) : undefined;
   return stat ? stat.birthtimeMs || stat.mtimeMs : undefined;
+}
+
+async function newest(files: readonly string[]): Promise<number> {
+  return Math.max(0, ...await Promise.all(files.map(async (file) => (await fs.stat(file).catch(absent))?.mtimeMs ?? 0)));
+}
+
+/** When something last happened in a worktree: it was made, committed in, or its staging area changed. */
+export async function lastUsedAt(location: string): Promise<number> {
+  const admin = await adminDir(location);
+  return admin ? newest(['HEAD', 'index', path.join('logs', 'HEAD')].map((name) => path.join(admin, name))) : 0;
+}
+
+/** When a branch last moved, or was made, by Git's own log of it. */
+export async function branchMovedAt(root: string, branch: string): Promise<number> {
+  const common = (await git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).stdout.trim();
+  return common ? newest([path.join(common, 'logs', 'refs', 'heads', branch)]) : 0;
 }
 
 export const worktreeKey = pathKey;

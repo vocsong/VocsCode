@@ -68,6 +68,8 @@ export interface Bot extends BotProfile {
 }
 
 export interface BotJobPr {
+  /** When this head was first seen. */
+  headAt?: number;
   url: string;
   number: number;
   state: 'open' | 'merged' | 'closed';
@@ -239,6 +241,8 @@ export interface Leftover {
   detail: string;
   /** Why it cannot be removed at all right now. */
   blocked?: string;
+  /** Made or used in the last day, so somebody may still be on it even if it holds nothing yet. */
+  recent?: boolean;
   lastCommitAt?: number;
   /** Ignored entries that go with the folder, such as node_modules. */
   ignored?: string[];

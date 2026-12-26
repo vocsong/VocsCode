@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotStore, profileSchema } from '../src/main/bots/store';
 import type { BotProfile } from '../src/shared/bots';
-import { closeWorlds, makeWorld, there, withJob } from './support/bots';
+import { closeWorlds, git, makeWorld, there, withJob } from './support/bots';
 import { injectDiskFull } from './support/disk-full';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -175,6 +175,25 @@ describe('what the owner can change', () => {
     world.settings.folders.push(other);
     expect(await talk('After a new project')).toBe(5);
     expect(world.chatStarts.at(-1)).toContain(other);
+  });
+
+  it('leaves out what a live session in the owner’s other copy of the app uses, and calls nothing unused when that copy cannot be read', async () => {
+    const world = await makeWorld();
+    const add = (name: string) => { const dir = path.join(world.dir, name); git(world.repo, 'worktree', 'add', '-qb', `job/${name}`, dir); return dir; };
+    const [live, filed, free] = [add('live'), add('filed'), add('free')];
+    git(world.repo, 'branch', 'held');
+    const other = path.join(world.dir, 'other-profile');
+    await fs.mkdir(other);
+    await fs.writeFile(path.join(other, 'sessions.json'), JSON.stringify([{ id: 'a', cwd: live }, { id: 'b', cwd: filed, archived: true }, { id: 'c', cwd: world.repo, worktreeBranch: 'held' }]));
+    const scan = await world.service.scanLeftovers(world.repo);
+    expect(scan.items.map((item) => item.path ?? item.branch).sort()).toEqual([filed, free].sort());
+    expect(scan.inUse).toBe(1);
+
+    await fs.writeFile(path.join(other, 'sessions.json'), '{ half');
+    await expect(world.service.scanLeftovers(world.repo)).rejects.toThrow('other copy of Vocs Code');
+    const results = await world.service.removeLeftovers(scan.id, scan.items.map((item) => item.id));
+    expect(results.every((result) => !result.ok)).toBe(true);
+    expect([await there(filed), await there(free)]).toEqual([true, true]);
   });
 
   it('scans only folders that are projects', async () => {

@@ -48,6 +48,7 @@ export interface World {
   store: SessionStore;
   settings: AppSettings;
   notify: ReturnType<typeof vi.fn<SessionManagerDeps['notify']>>;
+  endProcesses: ReturnType<typeof vi.fn<(sessionIds: readonly string[]) => Promise<void>>>;
   prs: Map<string, PrFacts>;
   github: { [K in keyof BotGitHub]: ReturnType<typeof vi.fn<BotGitHub[K]>> };
   /** What the bot's conversation does with each turn. */
@@ -98,6 +99,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const clock = over.clock ?? { now: Date.now() };
   const prs = over.files ?? new Map<string, PrFacts>();
   const notify = vi.fn<SessionManagerDeps['notify']>();
+  const endProcesses = vi.fn<(sessionIds: readonly string[]) => Promise<void>>(async () => undefined);
 
   vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
     let busy = false;
@@ -171,13 +173,13 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines: { add: vi.fn(async (sessionId: string, input: unknown) => ({ id: 'r_0123456789abcdef', sessionId, ...input as object }) as never) },
-    github, serverPath: 'vocs-bots.mjs', notify, changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, batchMs: 5, pollMs: 40, retryMs: 10 }
+    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, batchMs: 5, pollMs: 40, retryMs: 10 }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();
 
   const world: World = {
-    dir, repo, service, manager, store, settings, notify, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
+    dir, repo, service, manager, store, settings, notify, endProcesses, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
     chat: () => undefined,
     job: ({ say }) => say('Done.'),
     state: () => botStore.current,

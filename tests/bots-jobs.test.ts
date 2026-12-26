@@ -272,6 +272,29 @@ describe('pull requests and merging', () => {
     expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot');
   });
 
+  it('B-12: does not merge a commit so new that its checks have not appeared yet', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'none' });
+    let answer = '';
+    world.chat = async ({ text, call }) => { if (text.includes('Ready?')) answer = (await call('request_merge', { job: job.id, summary: 'Fixes it' })).text; };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(answer).toContain('may not have started'), soon);
+    world.prs.set(pr.url, { ...pr, checks: 'failed' });
+    world.clock.now += 60_000;
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('failed'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+
+    // A project without checks still merges, once there has been time for one to appear.
+    const newer = await world.commit(job.worktree!.path, 'more.txt', 'more\n');
+    world.prs.set(pr.url, { ...pr, head: newer, checks: 'none' });
+    answer = '';
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(answer).toContain('may not have started'), soon);
+    world.clock.now += 120_000;
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
+  });
+
   it('B-12: asks instead when the commit changed or GitHub blocks it', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });
@@ -392,6 +415,22 @@ describe('ending a job', () => {
     await vi.waitFor(() => expect(answers[1]).toContain('cleaned up'), soon);
     expect(await there(job.worktree!.path)).toBe(false);
     expect(world.jobOf('Fix it').ended?.outcome).toBe('landed');
+  });
+
+  it('ends what the job’s own sessions left running, but only when its folder really goes', async () => {
+    const world = await makeWorld();
+    const { job } = await withJob(world);
+    await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
+    const file = path.join(job.worktree!.path, 'draft.txt');
+    await fs.writeFile(file, 'x');
+    world.chat = async ({ call }) => { await call('finish_job', { job: job.id, outcome: 'done', summary: 'Done.' }); };
+    await world.manager.send(world.service.snapshot().bots[0]!.chatSessionId!, { text: 'Finish it' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').cleanup?.state).toBe('blocked'), soon);
+    expect(world.endProcesses).not.toHaveBeenCalled();
+    await fs.rm(file);
+    await world.service.jobAction(job.id, 'clean');
+    expect(world.endProcesses).toHaveBeenCalledExactlyOnceWith(job.sessionIds);
+    expect(await there(job.worktree!.path)).toBe(false);
   });
 
   it('B-15: dropping keeps a way back, uncommitted files included', async () => {
