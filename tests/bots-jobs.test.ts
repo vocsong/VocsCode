@@ -10,6 +10,9 @@ import type { TranscriptItem } from '../src/shared/types';
 import { closeWorlds, git, makeWorld, there, withJob, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
+/** What storing an attachment, or taking a harness back to an earlier message, waits for. */
+const { slow } = vi.hoisted(() => ({ slow: {} as { until?: Promise<void> | undefined } }));
+vi.mock('../src/main/message-files', async (original) => ({ ...await original<object>(), retainMessageFiles: async () => { await slow.until; return []; } }));
 
 const soon = { timeout: 10_000, interval: 15 };
 const status = (world: World, title: string) => {
@@ -482,7 +485,7 @@ describe('pull requests and merging', () => {
     // A project without checks still merges, once there has been time for one to appear.
     const newer = await world.commit(job.worktree!.path, 'more.txt', 'more\n');
     world.prs.set(pr.url, { ...pr, head: newer, checks: 'none' });
-    for (const expected of ['new commits', 'may not have started']) {
+    for (const expected of ['not what this job last reported', 'may not have started']) {
       await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
       await world.manager.send(chat, { text: 'Ready?' });
       await vi.waitFor(() => expect(answer).toContain(expected), soon);
@@ -654,6 +657,31 @@ describe('pull requests and merging', () => {
       expect(world.github.merge).not.toHaveBeenCalled();
       expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
     }
+  });
+
+  it.each(['edit', 'attachment'])('B-13: a message counts from the moment you send it, while its %s is still being worked on', async (what) => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job, { checks: 'running' });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    let release: () => void = () => undefined;
+    slow.until = world.rewinding = new Promise<void>((resolve) => { release = resolve; });
+    const mine = (await world.items(chat)).findLast((item) => item.kind === 'user' && item.text === 'Ready?')!;
+    const sending = what === 'edit' ? world.manager.editAndResend(chat, mine.id, { text: 'It deletes data.' })
+      : world.manager.send(chat, { text: 'It deletes data.', files: [{ name: 'log.txt', mime: 'text/plain', data: 'eA==' }] as never });
+    world.prs.set(pr.url, { ...pr, checks: 'passed' });
+    world.clock.now += 60_000;
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(world.github.merge).not.toHaveBeenCalled();
+    slow.until = undefined;
+    release();
+    await sending;
+    await vi.waitFor(() => expect(world.chatTurns.some((text) => text.includes('It deletes data.'))).toBe(true), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
   });
 
   it('B-13: a message on its way into a running turn is unread until it gets there', async () => {
@@ -867,21 +895,23 @@ describe('pull requests and merging', () => {
     await world.service.jobAction(job.id, 'merge');
     world.prs.set(pr.url, { ...pr, head: await world.commit(job.worktree!.path, 'theirs.txt', 'x\n'), checks: 'passed' });
     await ask();
-    await vi.waitFor(() => expect(answers[1]).toContain('new commits that this job didn’t report'), soon);
+    await vi.waitFor(() => expect(answers[1]).toContain('not what this job last reported'), soon);
     expect(world.github.merge).not.toHaveBeenCalled();
     await ask();
     await vi.waitFor(() => expect(answers[2]).toBe('Merged.'), soon);
   });
 
-  it('B-13: somebody else’s commits count even when they were there before the app first saw the pull request', async () => {
+  it.each([false, true])('B-13: somebody else’s commits count even when they were there before the app first saw the pull request (pulled in: %s)', async (pulled) => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });
     const tip = git(world.repo, 'rev-parse', job.worktree!.branch);
     const theirs = git(world.repo, 'commit-tree', `${tip}^{tree}`, '-p', tip, '-m', 'Theirs');
+    // Pulled into the job's own folder since, so its branch has it too.
+    if (pulled) git(job.worktree!.path, 'merge', '-q', '--ff-only', theirs);
     world.openPr(job, { head: theirs });
     const answers: string[] = [];
     world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
-    for (const expected of ['commits that this job didn’t make', 'Merged.']) {
+    for (const expected of ['not what this job last reported', 'Merged.']) {
       await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
       await world.manager.send(chat, { text: 'Ready?' });
       await vi.waitFor(() => expect(answers.at(-1)).toContain(expected), soon);
@@ -1208,7 +1238,7 @@ describe('pull requests and merging', () => {
     await world.manager.send(job.sessionIds[0]!, { text: 'Look again' });
     await vi.waitFor(() => expect(seen.some(([checks]) => checks === 'failed')).toBe(true), soon);
     expect(seen.find(([checks]) => checks === 'failed')).toEqual(['failed', 1, true]);
-    expect(world.state().events.map((event) => event.key.split(':')[0])).toEqual(expect.arrayContaining(['checks', 'review']));
+    expect(world.state().events.map((event) => event.key.split(/[.:]/)[0])).toEqual(expect.arrayContaining(['checks', 'review']));
   });
 
   it('B-10: gives up on checks that fail three times in a row', async () => {
@@ -1224,38 +1254,77 @@ describe('pull requests and merging', () => {
     expect(world.jobOf('Fix the flicker').attention?.text).toContain('3 times in a row');
   });
 
-  it('tells the bot about every comment once, except the ones the job wrote', async () => {
+  it('hides no comment: one that looks like the job’s own only does not wake the bot, and is read before a merge', async () => {
     const world = await makeWorld();
-    const { job } = await withPr(world);
+    const { chat, job } = await withPr(world, { merge: 'auto' });
     const pr = world.openPr(job);
     const own = 'Rebased onto main, and checked the narrow layout, the wide one and "print".';
-    const quoted = 'Do not merge this; it deletes existing customer data.';
-    world.job = ({ ran, say }) => { ran(`rg -F '${quoted}' tests`); ran('git commit -m "Please keep the old migration as it is."'); ran('cat > note.md <<EOF\nAll 214 tests pass.\n\nThe narrow layout too.\nEOF'); ran('gh pr comment 1 --body-file note.md'); ran(`gh pr comment 1 --body "${own.replaceAll('"', '\\"')}"`); say('Commented.'); };
+    world.job = ({ ran, say }) => {
+      ran('cat > note.md <<EOF\nAll 214 tests pass.\n\nThe narrow layout too.\nEOF');
+      ran('gh pr comment 1 --body-file note.md');
+      ran(`gh pr comment 1 --body "${own.replaceAll('"', '\\"')}"`);
+      say('Commented.');
+    };
     await world.manager.send(job.sessionIds[0]!, { text: 'Leave a comment' });
     await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Commented.'), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     const at = Date.now();
-    const comments = [
-      { id: 'c5', author: 'me', body: own, createdAt: at },
-      // Words the job happened to have in a command, from somebody else, and a short one from the owner's own account.
-      { id: 'c6', author: 'mika', body: quoted, createdAt: at }, { id: 'c7', author: 'me', body: 'main', createdAt: at },
-      // The owner says what one command held, while it was another one that posted something.
-      { id: 'c9', author: 'me', body: 'Please keep the old migration as it is.', createdAt: at },
-      // Written to a file first, and posted from there.
-      { id: 'c10', author: 'me', body: 'All 214 tests pass.\n\nThe narrow layout too.', createdAt: at }
-    ];
-    const look = (next: PrFacts['comments']) => { world.prs.set(pr.url, { ...pr, comments: next }); world.clock.now += 10 * 60_000; };
+    const look = (comments: PrFacts['comments']) => { world.prs.set(pr.url, { ...pr, comments }); world.clock.now += 10 * 60_000; };
     const heard = () => world.chatTurns.join('\n');
-    look(comments);
-    await vi.waitFor(() => expect(heard()).toContain(`mika: ${quoted}`), soon);
-    expect(heard()).toContain('me: main');
-    expect(heard()).toContain('me: Please keep the old migration as it is.');
-    expect(heard()).not.toContain(own);
-    expect(heard()).not.toContain('All 214 tests pass.');
-    // The owner's words under the job's own comment, and a comment that repeats the job's much later.
-    look([{ ...comments[0]!, body: `${own}\n\nEdit: the wide one is still wrong.` }, ...comments.slice(1), { id: 'c8', author: 'me', body: 'and checked the narrow layout', createdAt: at + 60 * 60_000 }]);
-    await vi.waitFor(() => expect(heard()).toContain('Edit: the wide one is still wrong.'), soon);
-    expect(heard()).toContain('me: and checked the narrow layout');
-    expect(heard().split(`mika: ${quoted}`)).toHaveLength(2);
+    const mine = [{ id: 'c5', author: 'me', body: own, createdAt: at }, { id: 'c10', author: 'me', body: 'All 214 tests pass.\n\nThe narrow layout too.', createdAt: at }];
+    const turns = world.chatTurns.length;
+    look(mine);
+    await vi.waitFor(() => expect(world.state().events.map((event) => event.text).join()).toContain(own), soon);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(world.chatTurns, 'nothing to wake up for').toHaveLength(turns);
+
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.startsWith('Updates from') && text.includes('Comment on it')) for (let i = 0; i < 2; i++) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    // Anybody else's wakes it, and so do the owner's words under the job's own.
+    look([...mine, { id: 'c6', author: 'mika', body: own, createdAt: at }]);
+    await vi.waitFor(() => expect(heard()).toContain(`mika: ${own}`), soon);
+    expect(heard()).toContain(`me, probably the job itself: ${own}`);
+    look([{ ...mine[0]!, body: `${own}\n\nEdit: the wide one is still wrong.` }, mine[1]!, { id: 'c6', author: 'mika', body: own, createdAt: at }]);
+    await vi.waitFor(() => expect(heard()).toContain('me (edited): '), soon);
+    expect(heard()).toContain('Edit: the wide one is still wrong.');
+    expect(heard().split(`mika: ${own}`)).toHaveLength(2);
+  });
+
+  it('passes on every review that came in while the bot was busy, not only the last', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, {}, undefined, {});
+    const [pr] = [...world.prs.values()] as [PrFacts];
+    let go: () => void = () => undefined;
+    world.chat = async ({ text }) => { if (text.endsWith('Have a look')) await new Promise<void>((resolve) => { go = resolve; }); };
+    await world.manager.send(chat, { text: 'Have a look' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Have a look'), soon);
+    const comments = [{ id: 'c1', author: 'mika', body: 'The first thing.' }, { id: 'c2', author: 'mika', body: 'The second thing.' }];
+    for (const upTo of [1, 2]) {
+      world.prs.set(pr.url, { ...pr, comments: comments.slice(0, upTo) });
+      world.clock.now += 10 * 60_000;
+      await vi.waitFor(() => expect(world.jobOf('Fix the flicker').seenReview?.comments).toHaveLength(upTo), soon);
+    }
+    go();
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('The second thing.'), soon);
+    expect(world.chatTurns.at(-1)).toContain('The first thing.');
+    expect(world.jobOf('Fix the flicker').id).toBe(job.id);
+  });
+
+  it('shows the bot a comment that looked like the job’s own before it can merge', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    const pr = world.openPr(job);
+    world.job = ({ ran, say }) => { ran('gh pr comment 1 --body "Do not merge this; it deletes existing customer data."'); say('Commented.'); };
+    await world.manager.send(job.sessionIds[0]!, { text: 'Leave a comment' });
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Commented.'), soon);
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) for (let i = 0; i < 2; i++) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    world.prs.set(pr.url, { ...pr, comments: [{ id: 'c1', author: 'me', body: 'Do not merge this; it deletes existing customer data.', createdAt: Date.now() }] });
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    expect(answers[0]).toContain('probably the job itself: Do not merge this; it deletes existing customer data.');
+    expect(answers[1]).toBe('Merged.');
   });
 
   it('names the line a comment is about, and does not call it new after GitHub failed to list it once', async () => {

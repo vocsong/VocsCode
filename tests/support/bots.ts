@@ -65,6 +65,8 @@ export interface World {
   jobRefuses?: (meta: SessionMeta) => string | undefined | Promise<string | undefined>;
   /** What a start of the bot's conversation waits for. */
   chatOpening?: Promise<void>;
+  /** What going back to an earlier message waits for. */
+  rewinding?: Promise<void>;
   clock: { now: number };
   /** What is saved right now, including what the window is never shown. Reading the file instead would hold up its next save on Windows. */
   state(): Readonly<BotState>;
@@ -151,7 +153,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
           .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
       interrupt: async () => finish('interrupted'), dispose: async () => finish('interrupted'),
-      setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => true
+      setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => { await world.rewinding; return true; }
     };
     return adapter;
   });

@@ -94,8 +94,10 @@ export interface SessionBots {
   tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]>;
   /** That runtime is going away: its tools stop answering. */
   release(sessionId: string): void;
-  /** The user's message goes out now, and the turn is theirs. Returns where its jobs stand, to put in front of what they typed. */
-  userTurn(meta: SessionMeta, turn: { item: string; text: string; withState: boolean; joined: boolean }): string | undefined;
+  /** The user sends this now, or an earlier message anew. It is unread until it is delivered, or turns out not to be. */
+  typed(meta: SessionMeta, message: { item: string; text: string }): void;
+  /** The user's message is about to go out. Returns where its jobs stand, to put in front of what they typed. */
+  userTurn(meta: SessionMeta, turn: { item: string; withState: boolean; joined: boolean }): string | undefined;
   /** That message is handed to the bot now. */
   delivered(meta: SessionMeta, item: string): void;
   /** That message could not be sent, so the bot never saw it or what was put in front of it. */

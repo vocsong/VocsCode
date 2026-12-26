@@ -73,7 +73,7 @@ const job = z.object({
   mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
   attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup']), text: z.string(), at: time }).optional(),
   autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
-  seenReview: z.object({ comments: z.array(z.string()), decision: z.string().optional() }).optional(),
+  reported: z.array(z.string()).optional(), seenReview: z.object({ comments: z.array(z.string()), decision: z.string().optional() }).optional(),
   ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
   cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), reason: z.string().optional(), at: time }).optional(),
   mergedBy: z.enum(['you', 'bot']).optional()

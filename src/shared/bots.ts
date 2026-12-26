@@ -156,6 +156,8 @@ export interface BotJob {
   sentBack: number;
   /** Comments and review state on the pull request the bot has already been told about. */
   seenReview?: { comments: string[]; decision?: string };
+  /** Where its branches stood when it last reported, and every other commit its bot was told of since. */
+  reported?: string[];
   /** Last turn each session finished that the bot has been told about. */
   seenTurns: Record<string, string>;
   ended?: { outcome: BotJobOutcome; summary: string; at: number };

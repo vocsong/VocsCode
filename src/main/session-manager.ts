@@ -1763,11 +1763,16 @@ export class SessionManager {
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
     // Keep the no-attachment path synchronous until dispatch: an unnecessary await would move the
     // starting transition a tick later.
-    const files = input.files?.length ? await retainMessageFiles(this.deps.store.sessionDir(id), input.files) : [];
+    const itemId = shortId('u_');
+    if (source === 'user') this.deps.bots?.typed(meta, { item: itemId, text: input.text });
+    const files = input.files?.length ? await retainMessageFiles(this.deps.store.sessionDir(id), input.files).catch((error: unknown) => {
+      this.deps.bots?.undelivered(meta, itemId);
+      throw error;
+    }) : [];
     // Size and shape only: the prompt itself belongs to the transcript, not the log.
     this.deps.log('debug', `[${id}] user input: ${input.text.length} chars${input.images?.length ? `, ${input.images.length} image(s)` : ''}${files.length ? `, ${files.length} file(s)` : ''}${input.mode ? `, mode=${input.mode}` : ''}`);
     const userItem: TranscriptItem = {
-      id: shortId('u_'), kind: 'user', ts: Date.now(), text: input.text,
+      id: itemId, kind: 'user', ts: Date.now(), text: input.text,
       images: input.images, files: files.length ? files : undefined, queuedAs: input.mode,
       userInput: source === 'user' ? measureUserInput(id, originalText) : undefined,
       ...receipt?.item
@@ -1819,7 +1824,7 @@ export class SessionManager {
   /** The transcript keeps what the user typed; a bot also sees where its jobs stand, and from here on the turn is the user's. */
   private async dispatchUserInput(meta: SessionMeta, input: UserInput & { transcriptItemId: string }, { command, joined }: { command: boolean; joined: boolean }): Promise<void> {
     const item = input.transcriptItemId;
-    const state = meta.bot?.role === 'chat' ? this.deps.bots?.userTurn(meta, { item, text: input.text, withState: !command, joined }) : undefined;
+    const state = meta.bot?.role === 'chat' ? this.deps.bots?.userTurn(meta, { item, withState: !command, joined }) : undefined;
     try {
       await this.dispatchInput(meta.id, state ? { ...input, text: `${state}\n\n${input.text}` } : input, undefined, undefined, () => this.deps.bots?.delivered(meta, item));
     } catch (error) {
@@ -1877,7 +1882,14 @@ export class SessionManager {
 
   /** Replaces a sent prompt only when its adapter can restore a durable pre-message checkpoint. */
   async editAndResend(id: string, userItemId: string, input: UserInput): Promise<TranscriptItem[]> {
-    return this.withoutControlled(id, () => this.editUncontrolled(id, userItemId, input));
+    const meta = this.get(id);
+    if (meta) this.deps.bots?.typed(meta, { item: userItemId, text: input.text });
+    try {
+      return await this.withoutControlled(id, () => this.editUncontrolled(id, userItemId, input));
+    } catch (error) {
+      if (meta) this.deps.bots?.undelivered(meta, userItemId);
+      throw error;
+    }
   }
 
   private async editUncontrolled(id: string, userItemId: string, input: UserInput): Promise<TranscriptItem[]> {

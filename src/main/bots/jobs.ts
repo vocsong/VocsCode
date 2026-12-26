@@ -78,7 +78,7 @@ export function shorten(text: string, limit: number): string {
 }
 
 /** What somebody wrote on a pull request, and where. */
-export const commentText = ({ author = 'Someone', where, body }: PrComment, limit: number, edited = false): string => `${author}${where ? ` on ${where}` : ''}${edited ? ' (edited)' : ''}: ${shorten(body, limit)}`;
+export const commentText = ({ author = 'Someone', where, body }: PrComment, limit: number, note = ''): string => `${author}${where ? ` on ${where}` : ''}${note}: ${shorten(body, limit)}`;
 
 const textsIn = (value: unknown): string[] => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : [];
 /** However a command quoted it. */
@@ -87,11 +87,11 @@ const POSTS = /\bgh\b[^]*\b(?:comment|review|api|create|edit)\b/;
 const FROM_FILE = /(?:--body-file|--input|-F)\b|=@/;
 
 /**
- * Whether a job wrote this comment itself. It posts from the user's own GitHub account, so its own are
- * the ones from that account that a command of its own posted around then, word for word: in the command,
- * or in a file it had just written.
+ * Whether a job seems to have written this comment itself. It posts from the user's own GitHub account, so
+ * this looks for the words in what its commands posted around then. Only a guess: it decides whether the
+ * comment wakes the bot, never whether the bot gets to read it.
  */
-function postedBy(inputs: readonly { at: number; texts: string[] }[], { author, body, createdAt }: PrComment, account: string | undefined): boolean {
+function looksPostedBy(inputs: readonly { at: number; texts: string[] }[], { author, body, createdAt }: PrComment, account: string | undefined): boolean {
   if (!author || author !== account || createdAt === undefined) return false;
   const around = inputs.filter(({ at }) => createdAt > at - 60_000 && createdAt < at + 10 * 60_000).flatMap(({ texts }) => texts);
   const posting = around.filter((text) => POSTS.test(text));
@@ -494,6 +494,8 @@ export class BotJobs {
       // What the bot asked for before it hears of this may not stand any more.
       if (asked) await this.ctx.editJob(id, withdraw);
       await this.traceWorktrees(id);
+      const reported = await this.tips(this.ctx.job(id));
+      await this.ctx.editJob(id, (draft) => { draft.reported = reported; });
       await this.syncPr(id, 'turn');
     }
     const current = this.ctx.findJob(id);
@@ -550,13 +552,10 @@ export class BotJobs {
     return facts.head === tip || await isAncestor(root, facts.head, tip) || await isAncestor(root, tip, facts.head);
   }
 
-  /** Whether this commit is on one of the job's own branches. */
-  private async isOwn(job: BotJob, head: string | undefined): Promise<boolean> {
-    if (!head) return true;
-    for (const { branch } of [...(job.worktree ? [job.worktree] : []), ...job.extras]) {
-      if (branch && await isAncestor(job.projectRoot, head, `refs/heads/${branch}`)) return true;
-    }
-    return false;
+  /** Where the job's own branches stand. */
+  private async tips(job: BotJob): Promise<string[]> {
+    const branches = [...(job.worktree ? [job.worktree] : []), ...job.extras].flatMap(({ branch }) => branch || []);
+    return (await Promise.all(branches.map(async (branch) => (await git(job.projectRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).stdout.trim()))).filter(Boolean);
   }
 
   private async findPr(job: BotJob): Promise<PrFacts | undefined> {
@@ -573,14 +572,18 @@ export class BotJobs {
     return undefined;
   }
 
-  /** What was written on the pull request since the bot last heard, except by the job itself. */
-  private async newComments(job: BotJob, facts: PrFacts): Promise<string[]> {
+  /** What was written on the pull request since the bot last heard, and whether the job seems to have written it. */
+  private async newComments(job: BotJob, facts: PrFacts): Promise<{ text: string; own: boolean }[]> {
     const seen = job.seenReview?.comments ?? [];
     const fresh = facts.comments.filter((comment) => !seen.includes(versionOf(comment)));
     if (!fresh.length) return [];
     const inputs = (await Promise.all(job.sessionIds.map((id) => this.ctx.deps.sessions.transcript(id)))).flat()
       .flatMap((item) => item.kind === 'tool' ? [{ at: item.ts, texts: textsIn(item.input) }] : []);
-    return fresh.filter((comment) => !postedBy(inputs, comment, facts.author)).map((comment) => commentText(comment, 1500, seen.some((version) => version.startsWith(`${comment.id}:`))));
+    return fresh.map((comment) => {
+      const own = looksPostedBy(inputs, comment, facts.author);
+      const edited = seen.some((version) => version.startsWith(`${comment.id}:`));
+      return { own, text: commentText(comment, 1500, own ? ', probably the job itself' : edited ? ' (edited)' : '') };
+    });
   }
 
   /** `why`: a turn of the job is over and gets reported, or the bot is about to ask for a merge, which decides about an older request too. */
@@ -604,28 +607,30 @@ export class BotJobs {
     const comments = open ? await this.newComments(job, facts) : [];
     const changesAsked = open && facts.decision === 'CHANGES_REQUESTED' && job.seenReview?.decision !== facts.decision;
     const outdated = !!job.mergeRequest && open && job.mergeRequest.head !== next.head;
-    // Commits of its own come with the job's report. Those somebody else pushed come with nothing.
-    const theirs = open && before?.head !== next.head && !await this.isOwn(job, next.head);
-    const unreported = open && moved && why !== 'turn' && !this.isBusy(job) && !this.reports(job);
+    // Whoever pushed it: the bot has only heard about what the job reported. A job at work, or just done, reports soon.
+    const unreported = open && !!next.head && !job.reported?.includes(next.head) && (why === 'turn' || !this.isBusy(job) && !this.reports(job));
     const failures = failed ? job.checkFailures + 1 : passed ? 0 : job.checkFailures;
     const stuck = failed && failures >= MAX_CHECK_FAILURES;
 
     const news: NewEvent[] = [];
-    const say = (key: string, text: string) => news.push({ botId: job.botId, jobId: id, key: `${key}:${id}`, title: `${id} · ${job.title}`, text });
+    const say = (key: string, text: string, quiet = false) => news.push({ botId: job.botId, jobId: id, key: `${key}:${id}`, title: `${id} · ${job.title}`, text, ...(quiet ? { quiet } : {}) });
     if (failed) say('checks', `Checks failed on ${next.url} at ${next.head?.slice(0, 8)}.${stuck ? ` That is ${failures} times in a row: stop and tell the user.` : ''}`);
     const reviewed = comments.length > 0 || changesAsked;
     // What the bot asked for before it reads this may not stand any more.
     const onHold = reviewed && !!job.mergeRequest && !job.mergeRequest.cardId;
     if (reviewed) {
-      say('review', `${changesAsked ? 'Changes were requested' : count(comments.length, 'new comment')} on ${next.url}.${comments.length ? `\n${comments.join('\n\n')}` : ''}${onHold && !asking ? '\nThe merge you asked for is on hold. If it still stands, call request_merge again.' : ''}`);
+      // Each stands by itself: a later one doesn't say what an earlier one said.
+      say(`review.${newId('ev')}`, `${changesAsked ? 'Changes were requested' : count(comments.length, 'new comment')} on ${next.url}.${comments.length ? `\n${comments.map(({ text }) => text).join('\n\n')}` : ''}${onHold && !asking ? '\nThe merge you asked for is on hold. If it still stands, call request_merge again.' : ''}`,
+        !onHold && !changesAsked && comments.every(({ own }) => own));
     }
     if (facts.conflicts && open && (moved || !before)) say('conflicts', `${next.url} conflicts with ${next.base}.`);
     if (outdated) say('commits', `${next.url} has new commits since you asked to merge it. Look at them and ask again.`);
-    else if (theirs || unreported) say('commits', `${next.url} has ${theirs ? 'commits that this job didn’t make' : 'new commits that this job didn’t report'}. Look at them before you ask to merge it.`);
+    else if (unreported) say('commits', `${next.url} is at ${next.head?.slice(0, 8)}, which is not what this job last reported. Look at what changed before you ask to merge it.`);
     if (passed && !asking && (!job.mergeRequest || onHold || outdated)) say('checks', `Checks passed on ${next.url}.`);
     const change = this.ctx.jobChange(id, (draft) => {
       draft.pr = next;
       draft.checkFailures = failures;
+      if (next.head && (outdated || unreported)) draft.reported = [...draft.reported ?? [], next.head];
       // One that couldn't be read this time is not new the next.
       draft.seenReview = { comments: [...new Set([...draft.seenReview?.comments ?? [], ...facts.comments.map(versionOf)])], ...(facts.decision ? { decision: facts.decision } : {}) };
       if (outdated || failed || !open) delete draft.mergeRequest;
