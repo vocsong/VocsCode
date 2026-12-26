@@ -236,7 +236,7 @@ export class BotService implements SessionBots {
     if (archived && this.ctx.state.jobs.some((job) => job.botId === botId && !job.ended)) throw new Error('Finish or drop its open jobs first.');
     await this.ctx.editBot(botId, (draft) => { if (archived) draft.archived = true; else delete draft.archived; });
     const { chatSessionId } = this.ctx.bot(botId);
-    if (archived && chatSessionId) await this.deps.sessions.stop(chatSessionId);
+    if (chatSessionId && this.deps.sessions.get(chatSessionId)) await this.deps.sessions.archiveForBot(chatSessionId, archived);
   }
 
   /** Forgets the bot, its memory and its conversation. Job sessions stay in the archive. */

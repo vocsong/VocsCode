@@ -206,6 +206,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Something in this list is waiting for you, whichever list is open. */
+.segment-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+}
 /* An on/off button drawn like one segment of .segmented, so it lines up with the switch beside it. */
 .segmented-toggle {
   flex: 0 0 auto;

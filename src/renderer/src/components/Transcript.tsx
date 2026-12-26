@@ -436,7 +436,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const userChunks = useMemo(() => {
     const prev = userChunksCache.current;
     const isUserChunk = (c: RenderChunk | undefined) =>
-      !!c && c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine;
+      !!c && c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine && !c.item.bot;
     let indices: number[];
     let startAt = 0;
     if (prev) {

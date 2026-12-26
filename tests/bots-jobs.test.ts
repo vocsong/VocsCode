@@ -490,10 +490,12 @@ describe('after a restart', () => {
       if (!text.includes('Start both')) return;
       await call('start_job', { project: 'repo', title: 'Hangs', brief: 'Hangs' });
       await call('start_job', { project: 'repo', title: 'Finishes', brief: 'Finishes' });
+      // Still talking when the app goes away, so neither job has been heard from yet.
+      await new Promise(() => undefined);
     };
     await world.manager.send(bot.chatSessionId!, { text: 'Start both' });
-    await vi.waitFor(() => expect(world.jobTurns).toHaveLength(2), soon);
-    // The app goes away before anyone hears about either.
+    await vi.waitFor(() => expect(Object.keys(world.jobOf('Finishes').seenTurns)).toHaveLength(1), soon);
+    expect(world.chatTurns).toHaveLength(1);
     world.service.close();
     const hanging = world.jobOf('Hangs').sessionIds[0]!;
     await world.manager.flushPendingPersists();

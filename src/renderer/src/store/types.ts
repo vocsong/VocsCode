@@ -24,7 +24,7 @@ import type {
 import type { DropZone, PaneLayout, PaneOrientation, PaneSide } from '../panes';
 import type { Pins, PinSide } from '../pins';
 
-export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'routines' | 'usage' | 'terminal';
+export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'routines' | 'usage' | 'terminal' | 'bot-jobs' | 'bot-memory';
 export const DEFAULT_PANEL_TAB: PanelTab = 'changes';
 /** The Git panel's inner view: the repo, its worktrees, or the two GitHub lists. */
 export type GitPanelView = 'branches' | 'worktrees' | 'prs' | 'issues';

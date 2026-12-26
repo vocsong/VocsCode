@@ -217,6 +217,10 @@ export function botProjects(bot: Pick<BotProfile, 'projects'>, folders: readonly
   return bot.projects === 'all' ? folders : bot.projects;
 }
 
+/** The project a session works in. A bot's conversation has none: its folder is the bot's own. */
+export const projectOf = (session: Pick<SessionMeta, 'bot' | 'config'> | undefined): string | undefined =>
+  session?.bot?.role === 'chat' ? undefined : session?.config.projectRoot;
+
 /** Channels only the desktop's own window may use. */
 export const isBotsChannel = (channel: string): boolean => channel.startsWith('bots:');
 

@@ -1,12 +1,14 @@
 /** Command palette for slash commands and quick navigation. */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HARNESSES } from '@shared/harness-meta';
+import { projectOf } from '../../../shared/bots';
 import { sessionTitleText } from '../../../shared/session-title';
 import type { SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke } from '../api';
 import { harnessShort } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
 import { useStore } from '../store';
+import { canUseBots, editBot } from '../store/bots';
 import { switchHarnessDisabledReason, switchSessionHarness } from './SwitchHarness';
 import { createTerminal } from '../terminal/actions';
 import { canSplit, sessionPanes } from '../panes';
@@ -55,10 +57,11 @@ export function CommandPalette() {
       // The interface mode is one keystroke away from anywhere, so trying Zen costs nothing.
       ...UI_MODES.filter((m) => m.id !== (st.settings?.uiMode ?? 'standard')).map((m) => ({ id: `ui:${m.id}`, label: `Switch to the ${m.name} interface`, hint: m.tagline, icon: 'layout', run: () => setUiMode(m.id) }))
     ];
+    if (canUseBots()) base.push({ id: 'new-bot', label: 'New bot', icon: 'robot', run: () => editBot() });
     if (canHousekeepHere()) base.push({ id: 'housekeep', label: 'Housekeep sessions', hint: '/housekeep', icon: 'archive', run: openHousekeep });
     if (activeId) {
       base.push(
-        { id: 'new-here', label: 'New session in this folder', hint: 'Ctrl+Shift+N', icon: 'sessionPlus', run: () => void st.startNewSession(st.sessions.find((x) => x.id === st.activeId)?.config.projectRoot) },
+        { id: 'new-here', label: 'New session in this folder', hint: 'Ctrl+Shift+N', icon: 'sessionPlus', run: () => void st.startNewSession(projectOf(st.sessions.find((x) => x.id === st.activeId))) },
         { id: 'new-terminal', label: 'New terminal', hint: 'Ctrl+Shift+`', icon: 'terminal', run: () => void createTerminal(activeId) },
         { id: 'stop', label: 'Interrupt current turn', hint: 'Esc', icon: 'stop', run: () => void invoke('sessions:interrupt', { id: activeId }) },
         { id: 'export', label: 'Export transcript as Markdown', icon: 'download', run: () => void invoke('sessions:export', { id: activeId }) },
@@ -66,7 +69,7 @@ export function CommandPalette() {
         { id: 'compact', label: 'Compact context', icon: 'compact', run: () => void invoke('sessions:compact', { id: activeId }) }
       );
       const active = sessions.find((x) => x.id === activeId);
-      if (active && !active.archived && canInvoke('sessions:switchHarness')) {
+      if (active && !active.archived && !active.bot && canInvoke('sessions:switchHarness')) {
         const disabledReason = switchHarnessDisabledReason(active);
         const presets = acpAgents ?? [];
         for (const h of HARNESSES) {

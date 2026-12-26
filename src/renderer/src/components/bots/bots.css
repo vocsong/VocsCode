@@ -1,0 +1,79 @@
+@layer features {
+  [data-bot-color='blue'] { --bot: #3b82f6; }
+  [data-bot-color='violet'] { --bot: #8b5cf6; }
+  [data-bot-color='green'] { --bot: #22a55b; }
+  [data-bot-color='amber'] { --bot: #d08a11; }
+  [data-bot-color='rose'] { --bot: #e0527a; }
+  [data-bot-color='teal'] { --bot: #0f9aa0; }
+
+  .bot-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 26px;
+    height: 26px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--bot) 18%, transparent);
+    color: color-mix(in srgb, var(--bot) 78%, var(--fg));
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .bot-avatar.small { width: 18px; height: 18px; border-radius: 6px; font-size: 10px; }
+
+  /* Sidebar: a session row's frame, with the bot's own colour and face. */
+  .bot-row { gap: 9px; padding: 8px 8px 8px 8px; }
+  .bot-row .session-pin { width: auto; margin: 0; align-self: center; }
+  .bot-line { display: flex; align-items: center; gap: 6px; color: var(--fg-muted); font-size: 12px; min-width: 0; }
+  .bot-line > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-needs { flex-shrink: 0; min-width: 17px; padding: 0 5px; border-radius: 9px; background: var(--amber-soft); color: var(--amber); font-size: 11px; font-weight: 650; line-height: 17px; text-align: center; }
+  .bots-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 18px 14px; color: var(--fg-muted); font-size: 13px; line-height: 1.5; }
+
+  /* A job or suggestion, in the conversation and in the panel. */
+  .bot-card { display: flex; flex-direction: column; gap: 6px; padding: 11px 13px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); min-width: 0; }
+  .bot-card.needs-you { border-color: color-mix(in srgb, var(--amber) 55%, var(--border)); }
+  .bot-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .bot-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .bot-card-detail { color: var(--fg-muted); font-size: 12.5px; overflow-wrap: anywhere; }
+  .bot-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+  .bot-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 5px; background: var(--bg-hover); color: var(--fg-muted); font-size: 11px; font-weight: 600; }
+  .bot-pill.working { background: var(--blue-soft); color: var(--blue); }
+  .bot-pill.needs-you { background: var(--amber-soft); color: var(--amber); }
+  .bot-pill.review { background: var(--purple-soft); color: var(--purple); }
+  .bot-pill.done { background: var(--green-soft); color: var(--green); }
+
+  /* What the app told the bot: one quiet line that opens. */
+  .bot-update { color: var(--fg-muted); font-size: 12px; }
+  .bot-update > summary { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; list-style: none; }
+  .bot-update > summary::-webkit-details-marker { display: none; }
+  .bot-update pre { margin: 6px 0 4px 19px; padding: 10px 12px; max-height: 340px; overflow: auto; border-radius: 9px; background: var(--bg-sunken); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+
+  .bot-panel { display: flex; flex-direction: column; gap: 14px; padding: 14px; }
+  .bot-panel section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .bot-panel h3 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--fg-faint); }
+  .bot-memory { display: flex; align-items: flex-start; gap: 6px; }
+  .bot-memory textarea { flex: 1; min-width: 0; resize: vertical; }
+
+  .bot-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; align-items: start; }
+  .bot-form > .wide { grid-column: 1 / -1; }
+  .bot-form .mp-list { max-height: 190px; }
+  .bot-swatches { display: flex; gap: 7px; padding: 5px 0; }
+  .bot-swatch { width: 22px; height: 22px; padding: 0; border: 2px solid transparent; border-radius: 7px; background: var(--bot); cursor: pointer; }
+  .bot-swatch[aria-pressed='true'] { border-color: var(--bg-elev); outline: 2px solid var(--bot); }
+  .bot-projects { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .bot-check { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
+  .bot-check > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 640px) { .bot-form { grid-template-columns: minmax(0, 1fr); } }
+
+  .leftover-list { display: flex; flex-direction: column; max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .leftover-group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg-sunken); font-weight: 600; font-size: 12.5px; }
+  .leftover { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 9px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--border); }
+  .leftover > .leftover-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+  .leftover > .leftover-detail { grid-column: 2 / -1; color: var(--fg-muted); font-size: 12px; }
+
+  /* Zen: the rail shows a dot in the bot's colour, and the row's face appears once it opens. */
+  :root[data-ui='zen'] .bot-row { gap: 0; padding: 6px 8px 6px 0; --zen-dot: var(--bot); }
+  :root[data-ui='zen'] .bot-row .session-pin { width: var(--zen-rail); }
+  :root[data-ui='zen'] .bot-row .bot-avatar { display: none; }
+  :root[data-ui='zen'] .bots-empty { padding: 18px 12px 18px var(--zen-rail); }
+}

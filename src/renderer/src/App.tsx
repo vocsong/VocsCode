@@ -4,6 +4,8 @@ import { invoke } from './api';
 import { useActiveSession, useStore, toastError } from './store';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { RightPanel } from './components/RightPanel';
+import { projectOf } from '../../shared/bots';
+import { BotDialogs } from './components/bots/BotDialogs';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
@@ -109,7 +111,7 @@ export function App() {
         // is already decided and no native picker opens. With no session there is no folder to seed,
         // and it falls back to the folder picker.
         e.preventDefault();
-        void st.startNewSession(st.sessions.find((x) => x.id === st.activeId)?.config.projectRoot);
+        void st.startNewSession(projectOf(st.sessions.find((x) => x.id === st.activeId)));
       } else if (mod && e.key.toLowerCase() === 'n') {
         // Ctrl+N uses the same folder-picker flow as Ctrl+Alt+N.
         e.preventDefault();
@@ -243,6 +245,7 @@ export function App() {
         <Suspense fallback={null}><FilePreviewPane visible={showPanel} /></Suspense>
       </div>
       {newSessionOpen && <Suspense fallback={null}><NewSessionDialog /></Suspense>}
+      <BotDialogs />
       {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && (
         <Suspense fallback={null}>
           <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />

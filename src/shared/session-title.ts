@@ -2,6 +2,7 @@ import type { HarnessId, PiRuntime } from './types';
 
 export interface SessionTitleMeta {
   title: string;
+  bot?: { role: 'chat' | 'job' };
   config: {
     harness: string;
     piRuntime?: PiRuntime;
@@ -40,6 +41,8 @@ export function basename(path: string): string {
 }
 
 /** Plain-text equivalent for tooltips, accessible labels and native notifications. */
-export function sessionTitleText({ title, config }: SessionTitleMeta): string {
+export function sessionTitleText({ title, config, bot }: SessionTitleMeta): string {
+  // A bot is known by its name; its folder says nothing.
+  if (bot?.role === 'chat') return title;
   return sessionHarnessShort(config.harness, config.piRuntime) + ' ' + basename(config.projectRoot) + ' | ' + title;
 }

@@ -1,0 +1,76 @@
+/** Bots, their jobs and suggestions, mirrored from the main process, and which bot dialog is open. */
+import { create } from 'zustand';
+import { EMPTY_BOTS, isOpenJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot } from '../../../shared/bots';
+import type { SessionMeta } from '../../../shared/types';
+import { canInvoke, invoke, on } from '../api';
+import { useStore } from '../store';
+
+interface BotsState extends BotsSnapshot {
+  loaded: boolean;
+  /** `null` closed; an empty object makes a new bot. */
+  editor: { botId?: string } | null;
+  /** The project whose leftovers are under review. */
+  leftovers: string | null;
+}
+
+export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null }));
+
+/** Only the desktop's own window has bots; a paired browser is refused these channels. */
+export const canUseBots = (): boolean => canInvoke('bots:snapshot');
+
+/** One subscription per window, independent of what is mounted. */
+export function connectBots(): () => void {
+  if (!canUseBots()) return () => undefined;
+  let live = true;
+  let pushed = false;
+  const off = on('push:botsChanged', (snapshot) => {
+    pushed = true;
+    if (live) useBots.setState({ problem: undefined, ...snapshot, loaded: true });
+  });
+  void invoke('bots:snapshot', undefined).then(
+    (snapshot) => { if (live && !pushed) useBots.setState({ ...snapshot, loaded: true }); },
+    (error: unknown) => { if (live && !pushed) useBots.setState({ loaded: true, problem: error instanceof Error ? error.message : String(error) }); }
+  );
+  return () => { live = false; off(); };
+}
+
+export const editBot = (botId?: string): void => useBots.setState({ editor: botId ? { botId } : {} });
+export const reviewLeftovers = (root: string): void => useBots.setState({ leftovers: root });
+
+export async function openBot(id: string): Promise<void> {
+  const { sessionId } = await invoke('bots:open', { id });
+  // The list push that carries a new conversation can arrive after this reply.
+  if (!useStore.getState().sessions.some((session) => session.id === sessionId)) {
+    useStore.getState().setSessions(await invoke('sessions:list', undefined));
+  }
+  await useStore.getState().setActive(sessionId);
+}
+
+export const sessionsOf = (job: BotJob, sessions: readonly SessionMeta[]): SessionMeta[] =>
+  job.sessionIds.flatMap((id) => sessions.find((session) => session.id === id) ?? []);
+
+export interface BotSummary {
+  /** What wants the user, if anything. */
+  needs: number;
+  working: number;
+  line: string;
+}
+
+/** The one line under a bot's name: what wants you first, then what is going on. */
+export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly SessionMeta[]): BotSummary {
+  const chat = sessions.find((session) => session.id === bot.chatSessionId);
+  const open = jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => ({ job, status: jobStatus(job, sessionsOf(job, sessions)) }));
+  const having = (...wanted: BotJobStatus[]) => open.filter(({ status }) => wanted.includes(status));
+  const waiting = having('needs-you');
+  const asks = chat?.status === 'awaiting' ? 1 : 0;
+  const working = having('working').length;
+  const needs = waiting.length + asks;
+  const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  if (asks) return { needs, working, line: 'Has a question for you' };
+  const [first] = waiting;
+  if (first) return { needs, working, line: `Needs you: ${first.job.title}` };
+  if (chat?.status === 'running' || chat?.status === 'starting') return { needs, working, line: 'Thinking…' };
+  if (working) return { needs, working, line: `${many(working, 'job')} working` };
+  const rest = open.length;
+  return { needs, working, line: rest ? many(rest, 'open job') : 'Idle' };
+}

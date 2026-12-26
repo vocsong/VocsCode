@@ -492,10 +492,10 @@ export class SessionManager {
     if (bot) throw new Error(bot.role === 'chat' ? 'Change this in the bot’s settings.' : 'A bot manages this session. Stop or drop its job instead.');
   }
 
-  /** Stops a bot's session and files it away. Its folder is the bot's to clean up. */
-  async archiveForBot(id: string): Promise<void> {
+  /** Stops a bot's session and files it away, or brings a conversation back. Its folder is the bot's to clean up. */
+  async archiveForBot(id: string, archived = true): Promise<void> {
     if (!this.get(id)?.bot) throw new Error('Not a bot session');
-    await this.withoutControlled(id, () => this.archiveUncontrolled(id, true, false, false));
+    await this.withoutControlled(id, () => this.archiveUncontrolled(id, archived, false, false));
   }
 
   /** Follows a bot's new name, harness or model. Only an idle conversation can change what it runs on. */
