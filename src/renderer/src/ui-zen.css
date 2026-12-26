@@ -261,6 +261,10 @@
 }
 :root[data-ui='zen'] .sidebar-viewswitch .segmented:has(> :nth-child(3)) > .segment {
   padding-inline: 4px;
+  font-size: 11.5px;
+}
+:root[data-ui='zen'] .sidebar-viewswitch .segmented:has(> :nth-child(3)) ~ .segmented-toggle {
+  padding-inline: 6px;
 }
 :root[data-ui='zen'] .sidebar-bottom {
   order: 4;

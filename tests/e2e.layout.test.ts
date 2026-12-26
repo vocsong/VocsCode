@@ -84,27 +84,23 @@ describe.runIf(enabled)('shell layout', () => {
     expect((await box(win, '.main')).width).toBe(820);
   }, 180_000);
 
-  it('fits all four destinations in the default-width sidebar in Standard and Zen', async () => {
+  it('fits every destination and every session list in the default-width sidebar in Standard and Zen', async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-code-sidebar-destinations-'));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
     await fs.mkdir(userData);
     await fs.mkdir(project);
     await fs.mkdir(shots, { recursive: true });
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { sidebarWidth: 280, uiMode: 'standard' }));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { sidebarWidth: 280, uiMode: 'standard', sidebarView: 'bots' }));
     app = await electron.launch({ executablePath: require('electron') as string, args: [path.join(root, 'out', 'main', 'index.js')], env: isolatedEnv(userData), timeout: 60_000 });
     const win = await app.firstWindow();
     await win.setViewportSize({ width: 1280, height: 800 });
-    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
-    const preview = win.getByRole('checkbox', { name: 'Vocs Bots preview' });
-    await expect.poll(() => preview.isEnabled()).toBe(true);
-    await preview.press('Space');
     const row = win.locator('.sidebar-views');
-    await row.getByRole('button', { name: 'Vocs Bots', exact: true }).waitFor();
+    await row.getByRole('button', { name: 'MCP', exact: true }).waitFor();
 
-    const checkDestinations = async (mode: 'standard' | 'zen') => {
+    const checkNames = async (mode: 'standard' | 'zen') => {
       const links = row.getByRole('button');
-      expect((await links.allTextContents()).map((label) => label.trim())).toEqual(['Analytics', 'Skills', 'MCP', 'Vocs Bots']);
+      expect((await links.allTextContents()).map((label) => label.trim())).toEqual(['Analytics', 'Skills', 'MCP']);
       const bounds = await links.evaluateAll((buttons) => buttons.map((button) => {
         const range = document.createRange();
         range.selectNode(button.lastChild!);
@@ -116,17 +112,20 @@ describe.runIf(enabled)('shell layout', () => {
         expect(left, `${mode}: ${label} fits inside its button`).toBeGreaterThanOrEqual(start);
         expect(right, `${mode}: ${label} fits inside its button`).toBeLessThanOrEqual(end);
       }
-      if (mode === 'zen') expect(new Set(bounds.map(({ top }) => top)).size).toBe(4);
+      if (mode === 'zen') expect(new Set(bounds.map(({ top }) => top)).size).toBe(3);
+      const lists = await win.locator('.sidebar-viewswitch .segment-label').evaluateAll((labels) => labels.map((label) => [label.textContent, label.scrollWidth <= label.clientWidth]));
+      expect(lists, `${mode}: no list name is cut off`).toEqual([['Projects', true], ['Recent', true], ['Bots', true]]);
       await win.locator('.sidebar').screenshot({ path: path.join(shots, `layout-destinations-${mode}.png`), animations: 'disabled' });
     };
     expect((await box(win, '.sidebar')).width).toBe(280);
-    await checkDestinations('standard');
+    await checkNames('standard');
+    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
     await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Appearance', exact: true }).click();
     await win.getByRole('button', { name: 'Zen interface', exact: true }).click();
     await win.locator('html[data-ui="zen"]').waitFor();
     await win.locator('.sidebar').hover({ position: { x: 8, y: 40 } });
     await expect.poll(async () => (await box(win, '.sidebar')).width).toBe(280);
-    await checkDestinations('zen');
+    await checkNames('zen');
   }, 120_000);
 
   it('finds settings by task, saves moved defaults across a restart and keeps navigation usable at compact widths', async () => {

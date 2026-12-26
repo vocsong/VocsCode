@@ -298,9 +298,21 @@ describe('making and changing a bot', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Pi' }));
     answers['bots:create'] = (profile) => bot(profile);
     await act(async () => { fireEvent.click(create); });
-    expect(calls('bots:create')).toMatchObject([{ name: 'Site Keeper', projects: ['C:/work/site'], harness: 'pi', merge: 'ask', proactivity: 'suggest', permissionMode: 'full-auto', hours: { from: 8, to: 20 } }]);
+    expect(calls('bots:create')).toMatchObject([{ name: 'Site Keeper', projects: ['C:/work/site'], harness: 'pi', merge: 'ask', proactivity: 'suggest', permissionMode: 'full-auto', effort: 'medium', hours: { from: 8, to: 20 } }]);
     await waitFor(() => expect(calls('bots:open')).toEqual([{ id: 'dev' }]));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('leaves out an effort the chosen model does not have', async () => {
+    const plain = { provider: 'anthropic', id: 'claude-haiku', displayName: 'Haiku', supportedEfforts: [] };
+    world({ bots: [bot({ effort: 'medium', model: { provider: 'anthropic', model: 'claude-haiku' } })] });
+    useStore.setState({ modelCatalog: { claude: { models: [plain], loading: false } } } as never);
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog', { name: 'Desktop Dev settings' });
+    answers['bots:update'] = ({ profile }) => profile;
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })); });
+    expect((calls('bots:update') as [{ profile: Bot }])[0].profile).not.toHaveProperty('effort');
   });
 
   it('keeps the form open with the reason when a change is refused', async () => {

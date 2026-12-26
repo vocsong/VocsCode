@@ -19,7 +19,8 @@ function fresh(settings: AppSettings, count: number): BotProfile {
   const harness = settings.defaultHarness === 'pi' ? 'pi' : 'claude';
   const model = settings.defaultModelByHarness[harness];
   return {
-    name: '', role: '', color: BOT_COLORS[count % BOT_COLORS.length] ?? 'blue', harness, ...(model ? { model } : {}), projects: 'all',
+    // Its chat mostly passes work on, whatever effort sessions usually get.
+    name: '', role: '', color: BOT_COLORS[count % BOT_COLORS.length] ?? 'blue', harness, ...(model ? { model } : {}), effort: 'medium', projects: 'all',
     permissionMode: closestPermissionMode(harness, settings.defaultPermissionMode), merge: 'ask', proactivity: 'suggest', hours: { from: 8, to: 20 }
   };
 }
@@ -47,12 +48,13 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
   useEffect(() => { void useStore.getState().ensureModelCatalog(harness).catch(toastError); }, [harness]);
   const models = catalog?.models ?? [];
   const info = models.find((entry) => entry.provider === model?.provider && entry.id === model.model);
+  const efforts = effortOptionsFor(HARNESS_BY_ID[harness], info);
   const folders = [...new Set([...settings.folders, ...(projects === 'all' ? [] : projects)])];
   const ready = profile.name.trim() && (projects === 'all' || projects.length > 0);
 
   const pickHarness = (next: BotProfile['harness']) => {
     if (next === harness) return;
-    const { model: _model, effort: _effort, ...rest } = profile;
+    const { model: _model, ...rest } = profile;
     const remembered = settings.defaultModelByHarness[next];
     setProfile({ ...rest, harness: next, ...(remembered ? { model: remembered } : {}), permissionMode: closestPermissionMode(next, permissionMode) });
   };
@@ -61,7 +63,9 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
     setBusy(true);
     setError('');
     try {
-      const value = { ...profile, name: profile.name.trim(), role: profile.role.trim() };
+      const { effort, ...rest } = profile;
+      // Another model may not have the level that was chosen before.
+      const value = { ...rest, ...(effort && efforts.includes(effort) ? { effort } : {}), name: profile.name.trim(), role: profile.role.trim() };
       const saved = bot ? await invoke('bots:update', { id: bot.id, profile: value }) : await invoke('bots:create', value);
       onClose();
       if (!bot) {
@@ -117,10 +121,10 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           </div>
           <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : 'Used for the chat and every job.'}</span>
         </div>
-        <Field label="Default effort" hint="It picks another for a job when the work or you ask for it.">
+        <Field label="Effort" hint="For its chat, and for jobs unless the work or you ask for more or less.">
           <select value={profile.effort ?? ''} onChange={(e) => { const { effort: _old, ...rest } = profile; setProfile(e.target.value ? { ...rest, effort: e.target.value as EffortLevel } : rest); }}>
             <option value="">App default</option>
-            {effortOptionsFor(HARNESS_BY_ID[harness], info).map((level) => <option key={level} value={level}>{level}</option>)}
+            {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
           </select>
         </Field>
         <div className="field wide"><span className="field-label">Model</span>
