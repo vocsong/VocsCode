@@ -34,11 +34,11 @@ export interface WorktreeEntry {
   locked: boolean;
 }
 
-/** Every registered worktree but the main checkout; null when Git could not list them. */
-export async function listWorktrees(root: string): Promise<WorktreeEntry[] | null> {
+/** The main checkout first, then every worktree registered with it; null when Git could not list them. */
+async function listCheckouts(root: string): Promise<WorktreeEntry[] | null> {
   const listed = await git(root, ['worktree', 'list', '--porcelain', '-z']);
   if (listed.code !== 0 || listed.truncated) return null;
-  const entries = listed.stdout.split('\0\0').filter(Boolean).map((record): WorktreeEntry => {
+  return listed.stdout.split('\0\0').filter(Boolean).map((record): WorktreeEntry => {
     const fields = record.split('\0').filter(Boolean);
     const field = (name: string) => fields.find((line) => line.startsWith(`${name} `))?.slice(name.length + 1);
     const branch = field('branch')?.replace(/^refs\/heads\//, '');
@@ -47,7 +47,11 @@ export async function listWorktrees(root: string): Promise<WorktreeEntry[] | nul
       locked: fields.some((line) => line === 'locked' || line.startsWith('locked '))
     };
   });
-  return entries.slice(1);
+}
+
+/** Every registered worktree but the main checkout; null when Git could not list them. */
+export async function listWorktrees(root: string): Promise<WorktreeEntry[] | null> {
+  return (await listCheckouts(root))?.slice(1) ?? null;
 }
 
 /** The branch work starts from and lands on: the freshest view of the remote's, or the local one. */
@@ -191,8 +195,8 @@ const workingTree = (cwd: string, head: string): Promise<string> => withOwnIndex
  * Keeps a commit, and any uncommitted files on top of it, reachable after its branch is gone.
  * Ignored files are not part of it.
  */
-export async function saveRestorePoint(input: { root: string; head: string; branch: string; label: string; checkout?: string; changed?: readonly string[]; now?: number }): Promise<{ point: BotRestorePoint; tree?: string }> {
-  const { root, head, branch, label, checkout, changed = [], now = Date.now() } = input;
+export async function saveRestorePoint(input: { root: string; head: string; branch: string; label: string; jobId?: string; checkout?: string; changed?: readonly string[]; now?: number }): Promise<{ point: BotRestorePoint; tree?: string }> {
+  const { root, head, branch, label, jobId, checkout, changed = [], now = Date.now() } = input;
   const id = `rp_${randomBytes(5).toString('hex')}`;
   let sha = head;
   let tree: string | undefined;
@@ -207,7 +211,7 @@ export async function saveRestorePoint(input: { root: string; head: string; bran
   const ref = `${RESTORE_REFS}${id}`;
   const saved = await git(root, ['update-ref', ref, sha, '']);
   if (saved.code !== 0 || (await git(root, ['rev-parse', '--verify', '--quiet', ref])).stdout.trim() !== sha) throw new Error('Could not save a restore point.');
-  return { point: { id, root, ref, sha, branch, uncommitted: !!tree, label, at: now, expiresAt: now + RESTORE_DAYS * DAY_MS }, ...(tree ? { tree } : {}) };
+  return { point: { id, ...(jobId ? { jobId } : {}), root, ref, sha, branch, uncommitted: !!tree, label, at: now, expiresAt: now + RESTORE_DAYS * DAY_MS }, ...(tree ? { tree } : {}) };
 }
 
 export async function dropRestorePoint(point: Pick<BotRestorePoint, 'root' | 'ref'>): Promise<void> {
@@ -248,7 +252,7 @@ async function dropEmpty(dir: string): Promise<void> {
 const LET_GO_MS = [200, 600, 1500];
 
 /** A folder an earlier, interrupted removal had already moved aside. */
-const isHalfRemoved = (location: string): boolean => path.basename(path.dirname(location)).startsWith(REMOVING);
+export const isHalfRemoved = (location: string): boolean => path.basename(path.dirname(location)).startsWith(REMOVING);
 
 /**
  * Deletes one registered worktree folder and its registration; the branch stays. The folder is moved
@@ -284,6 +288,14 @@ export async function removeCheckout(root: string, target: string, expect: { hea
         }
         await new Promise((resolve) => setTimeout(resolve, wait));
       }
+      // Somebody may have written to it since the check. From here on nothing has it open under its old name.
+      const [after, tip] = await Promise.all([checkoutState(staged), git(staged, ['rev-parse', 'HEAD'])]);
+      const same = tip.stdout.trim() === expect.head && !!after.changed && (expect.tree ? await workingTree(staged, expect.head) === expect.tree : !after.changed.length);
+      if (!same) {
+        const back = await git(root, ['worktree', 'move', '--', staged, entry.path], 60_000);
+        if (back.code === 0) await dropEmpty(parent);
+        throw new Error(`It changed while it was being removed, so nothing was deleted.${back.code === 0 ? '' : ` It is in ${staged} now.`}`);
+      }
     }
     await unlinkLinks(staged);
     if (expect.dispose) await expect.dispose(staged);
@@ -297,11 +309,14 @@ export async function removeCheckout(root: string, target: string, expect: { hea
 
 /** Deletes a local branch only while it still points at the commit that was checked. */
 export async function deleteBranch(root: string, branch: string, head: string): Promise<void> {
-  const tip = await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
-  if (tip.code !== 0) return;
-  if (tip.stdout.trim() !== head) throw new Error(`Branch ${branch} has newer commits than the ones that were checked.`);
-  const removed = await git(root, ['branch', '-D', '--', branch]);
-  if (removed.code !== 0) throw new Error(`Branch ${branch} is still in use.`);
+  const ref = `refs/heads/${branch}`;
+  if ((await git(root, ['show-ref', '--verify', '--quiet', ref])).code !== 0) return;
+  // Git's own delete doesn't take the commit it must still be at; this one does, but doesn't look for checkouts.
+  const checkouts = await listCheckouts(root);
+  if (!checkouts || checkouts.some((entry) => entry.branch === branch)) throw new Error(`Branch ${branch} is still in use.`);
+  const removed = await git(root, ['update-ref', '-d', ref, head]);
+  if (removed.code !== 0) throw new Error(`Branch ${branch} has newer commits than the ones that were checked.`);
+  await git(root, ['config', '--local', '--remove-section', `branch.${branch}`]);
 }
 
 /** The worktree a branch is checked out in, wherever it was moved to. */

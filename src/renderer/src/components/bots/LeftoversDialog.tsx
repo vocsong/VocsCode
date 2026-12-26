@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Leftover, LeftoverScan } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
+import { useBots } from '../../store/bots';
 import { askConfirm, Button, Modal, Spinner } from '../ui';
+import { RestoreButton } from './BotCards';
 import './bots.css';
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
@@ -14,6 +16,7 @@ export function LeftoversDialog({ root, onClose }: { root: string; onClose: () =
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
   const [busy, setBusy] = useState<'scanning' | 'removing' | null>('scanning');
   const [note, setNote] = useState('');
+  const points = useBots((s) => s.restore);
 
   const load = useCallback(async () => {
     setBusy('scanning');
@@ -32,6 +35,7 @@ export function LeftoversDialog({ root, onClose }: { root: string; onClose: () =
   useEffect(() => { void load(); }, [load]);
 
   const items = scan?.items;
+  const removed = points.filter((point) => !point.jobId && point.root === scan?.root);
   const groups = useMemo(() => {
     const worktrees = items?.filter((item) => item.kind === 'worktree') ?? [];
     return [
@@ -53,7 +57,7 @@ export function LeftoversDialog({ root, onClose }: { root: string; onClose: () =
     if (!await askConfirm({
       title: `Remove ${many(chosen.length, 'item')}?`, danger: true, confirmLabel: 'Remove', anchor,
       body: unique ? `${many(unique, 'of them holds', 'of them hold')} work that never landed. Its commits and uncommitted files are kept in a restore point for 30 days, and the folder goes to the Recycle Bin.`
-        : 'Everything in them already landed. Each one is checked again before it goes.'
+        : 'Everything in them already landed. Each one is checked again before it goes, and can be brought back for 30 days if its own commits aren’t in the project.'
     })) return;
     setBusy('removing');
     setNote('');
@@ -91,6 +95,10 @@ export function LeftoversDialog({ root, onClose }: { root: string; onClose: () =
             {group.items.map((item) => <Row key={item.id} item={item} checked={picked.has(item.id)} disabled={!!busy} failed={failed.get(item.id)} onChange={(value) => toggle([item.id], value)} />)}
           </div>;
         })}</div> : scan && !scan.problem && <p>Nothing left over. Every worktree belongs to a session or a job.</p>}
+      {removed.length > 0 && <details className="leftover-removed">
+        <summary>Removed in the last 30 days <span className="muted">{removed.length}</span></summary>
+        {removed.map((point) => <div key={point.id} className="row gap8"><span className="leftover-name" title={point.branch}>{point.branch}</span><span className="muted small">{relTime(point.at)}</span><span className="spacer" /><RestoreButton point={point} /></div>)}
+      </details>}
     </Modal>
   );
 }

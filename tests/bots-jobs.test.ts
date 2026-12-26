@@ -2,6 +2,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BotStore } from '../src/main/bots/store';
+import { saveRestorePoint } from '../src/main/bots/worktrees';
 import { jobStatus } from '../src/shared/bots';
 import type { TranscriptItem } from '../src/shared/types';
 import { closeWorlds, git, makeWorld, there, withJob, type World } from './support/bots';
@@ -113,6 +115,54 @@ describe('starting work', () => {
     expect(world.jobTurns).not.toContain('After the first');
   });
 
+  it('B-06: a follow-up waits for a place too, and arrives as one message', async () => {
+    const world = await makeWorld();
+    const done = new Map<string, () => void>();
+    world.job = ({ text, say }) => new Promise<void>((resolve) => { done.set(text, () => { say('Done.'); resolve(); }); });
+    const bot = await world.service.create(world.profile());
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (text.includes('Do four things')) for (const n of [1, 2, 3, 4]) await call('start_job', { project: 'repo', title: `Job ${n}`, brief: `Brief ${n}` });
+      if (text.includes('Tell the first')) for (const more of ['One more thing', 'And another']) answers.push((await call('message_job', { job: world.jobOf('Job 1').id, text: more })).text);
+      if (text.includes('Add someone')) answers.push((await call('add_session', { job: world.jobOf('Job 1').id, brief: 'Review it' })).text);
+    };
+    await world.manager.send(bot.chatSessionId!, { text: 'Do four things' });
+    await vi.waitFor(() => expect(world.jobTurns).toHaveLength(3), soon);
+    done.get('Brief 1')!();
+    await vi.waitFor(() => expect(world.jobTurns).toContain('Brief 4'), soon);
+    await vi.waitFor(() => expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'), soon);
+    await world.manager.send(bot.chatSessionId!, { text: 'Tell the first' });
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    for (const answer of answers) expect(answer).toContain('3 jobs are already working');
+    expect(status(world, 'Job 1')).toBe('queued');
+    await vi.waitFor(() => expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'), soon);
+    await world.manager.send(bot.chatSessionId!, { text: 'Add someone' });
+    await vi.waitFor(() => expect(answers[2]).toContain('already working'), soon);
+    expect(world.jobTurns).toHaveLength(4);
+    done.get('Brief 2')!();
+    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('One more thing\n\nAnd another'), soon);
+    await vi.waitFor(() => expect(world.jobOf('Job 1').outbox).toBeUndefined(), soon);
+  });
+
+  it('lets jobs in a plain folder take turns, since nothing keeps them apart', async () => {
+    const world = await makeWorld();
+    const plain = path.join(world.dir, 'notes');
+    await fs.mkdir(plain);
+    world.settings.folders.push(plain);
+    const waiting: (() => void)[] = [];
+    world.job = ({ say }) => new Promise<void>((resolve) => { waiting.push(() => { say('Done.'); resolve(); }); });
+    const bot = await world.service.create(world.profile());
+    world.chat = async ({ text, call }) => { if (text.includes('Both')) for (const title of ['First', 'Second']) await call('start_job', { project: 'notes', title, brief: title }); };
+    await world.manager.send(bot.chatSessionId!, { text: 'Both' });
+    await vi.waitFor(() => expect(world.jobTurns).toEqual(['First']), soon);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(world.jobTurns).toEqual(['First']);
+    expect(world.jobOf('First')).toMatchObject({ plain: true });
+    expect(world.sessionOf(world.jobOf('First')).cwd).toBe(plain);
+    waiting.shift()!();
+    await vi.waitFor(() => expect(world.jobTurns).toEqual(['First', 'Second']), soon);
+  });
+
   it('gives the brief again when the session was there but its harness would not start', async () => {
     const world = await makeWorld();
     world.jobRefuses = 'Please sign in';
@@ -156,6 +206,14 @@ describe('hearing back', () => {
     expect((await world.items(chat)).filter((item) => item.kind === 'user').at(-1)).toMatchObject({ bot: { kind: 'update', title: 'Fix the flicker' } });
   });
 
+  it('B-07: brings a permission prompt to the user in the bot’s name, since only they can answer it', async () => {
+    const world = await makeWorld();
+    world.job = async ({ ctx, say }) => { await ctx.requestApproval({ kind: 'command', title: 'Run npm publish', command: 'npm publish', options: [{ id: 'allow', label: 'Allow', kind: 'allow' }] } as never); say('Done.'); };
+    const { job } = await withJob(world);
+    await vi.waitFor(() => expect(status(world, 'Fix the flicker')).toBe('needs-you'), soon);
+    expect(world.notify).toHaveBeenCalledWith(job.sessionIds[0], 'Desktop Dev: approval needed', 'Fix the flicker · npm publish', 'approval');
+  });
+
   it('B-08: waits for the bot to be free, then hands over everything together', async () => {
     const world = await makeWorld();
     let finishChat: () => void = () => undefined;
@@ -190,16 +248,18 @@ describe('hearing back', () => {
   it('B-09: stays silent when the bot has nothing to report, but never when it owes the user an answer', async () => {
     const world = await makeWorld();
     const answers: boolean[] = [];
-    world.chat = async ({ call }) => { answers.push((await call('nothing_to_report')).ok); };
+    let asked: number | undefined;
+    world.chat = async ({ meta, call }) => { asked ??= world.manager.get(meta.id)?.unseenAt; answers.push((await call('nothing_to_report')).ok); };
     const { chat } = await withJob(world);
     await vi.waitFor(() => expect(answers).toEqual([true]), soon);
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
-    const quiet = world.notify.mock.calls.filter(([id]) => id === chat).length;
-    const unseen = world.manager.get(chat)?.unseenAt;
+    const told = () => world.notify.mock.calls.filter(([id]) => id === chat).length;
+    expect([told(), world.manager.get(chat)?.unseenAt], 'the first turn, which started the job, was announced; this one was not').toEqual([1, asked]);
+    const quiet = told();
     await world.manager.send(chat, { text: 'Anything new?' });
     await vi.waitFor(() => expect(answers).toEqual([true, false]), soon);
     await vi.waitFor(() => expect(world.notify.mock.calls.filter(([id]) => id === chat).length).toBe(quiet + 1), soon);
-    expect(unseen === undefined || unseen <= Date.now()).toBe(true);
+    expect(world.manager.get(chat)?.unseenAt).toBeGreaterThan(asked ?? 0);
   });
 
   it('refuses new work in a turn the user did not start', async () => {
@@ -211,6 +271,17 @@ describe('hearing back', () => {
     expect(answers[0]).toContain('Only the user starts work');
     expect(world.service.snapshot().jobs).toHaveLength(1);
   });
+
+  it('B-10: opening another session counts as carrying on by itself', async () => {
+    const world = await makeWorld();
+    const answers: { ok: boolean; text: string }[] = [];
+    world.chat = async ({ call }) => { answers.push(await call('add_session', { job: world.jobOf('Endless').id, brief: 'Again' })); };
+    await withJob(world, 'Endless');
+    await vi.waitFor(() => expect(answers.at(-1)?.ok).toBe(false), { ...soon, timeout: 25_000 });
+    expect(answers.filter((answer) => answer.ok)).toHaveLength(10);
+    expect(answers.at(-1)?.text).toContain('needs the user now');
+    expect(status(world, 'Endless')).toBe('needs-you');
+  }, 40_000);
 
   it('B-10: stops the bot after ten follow-ups on its own, until the user writes', async () => {
     const world = await makeWorld();
@@ -366,6 +437,70 @@ describe('pull requests and merging', () => {
     expect(world.chatTurns.join('\n')).not.toContain('The user dismissed');
   });
 
+  it('B-13: “merge” said about one job never merges another, and “don’t” beats the switch', async () => {
+    const world = await makeWorld();
+    world.job = async ({ meta, text, say }) => { await world.commit(meta.cwd, `${text}.txt`, 'x\n'); world.openPr(world.jobOf(text)); say('Opened it.'); };
+    const bot = await world.service.create(world.profile({ merge: 'auto' }));
+    const chat = bot.chatSessionId!;
+    const answers: Record<string, string> = {};
+    const ask = async (call: Parameters<World['chat']>[0]['call'], title: string, quote?: string) => {
+      answers[title] = (await call('request_merge', { job: world.jobOf(title).id, summary: 'x', ...(quote ? { user_instruction: quote } : {}) })).text;
+    };
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Two things')) for (const title of ['Alpha fix', 'Beta fix']) await call('start_job', { project: 'repo', title, brief: title });
+      if (text.endsWith('Don’t merge anything yet')) for (const title of ['Alpha fix', 'Beta fix']) await ask(call, title);
+      if (text.endsWith('Merge the Alpha fix only')) for (const title of ['Alpha fix', 'Beta fix']) await ask(call, title, 'Merge the Alpha fix only');
+    };
+    const say = async (text: string) => { await world.manager.send(chat, { text }); await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon); };
+    await say('Two things');
+    await vi.waitFor(() => expect(world.service.snapshot().jobs.map((job) => job.pr?.state)).toEqual(['open', 'open']), soon);
+    await say('Don’t merge anything yet');
+    await vi.waitFor(() => expect(answers['Beta fix']).toContain('The user was asked'), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+    await say('Merge the Alpha fix only');
+    await vi.waitFor(() => expect(answers['Alpha fix']).toBe('Merged.'), soon);
+    expect(answers['Beta fix']).toContain('already asked');
+    expect(world.github.merge).toHaveBeenCalledTimes(1);
+    expect(world.jobOf('Beta fix').pr?.state).toBe('open');
+  });
+
+  it('B-13: a “don’t” that arrives while checks run still counts', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, {}, 'Fix the flicker and merge it.');
+    const pr = world.openPr(job, { checks: 'running' });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x', user_instruction: 'merge it' }); };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest?.allowedBy).toBe('merge it'), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.send(chat, { text: 'Actually, don’t merge it yet.' });
+    world.prs.set(pr.url, { ...pr, checks: 'passed' });
+    world.clock.now += 60_000;
+    await vi.waitFor(async () => expect((await world.items(chat)).find((item) => item.kind === 'info' && !!item.mergeRequest)).toMatchObject({ mergeRequest: { reason: 'You said not to merge it yet.' } }), soon);
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
+  it('never saves what it saw on GitHub without the news of it', async () => {
+    const world = await makeWorld();
+    const { job } = await withPr(world);
+    const pr = world.openPr(job);
+    world.clock.now += 1;
+    const seen: [string | undefined, number, boolean][] = [];
+    const update = BotStore.prototype.update;
+    vi.spyOn(BotStore.prototype, 'update').mockImplementation(async function (this: BotStore, change) {
+      const result = await update.call(this, change);
+      const saved = this.current.jobs[0];
+      seen.push([saved?.pr?.checks, saved?.seenReview?.comments ?? 0, this.current.events.some((event) => event.text.includes('Checks failed') && event.text.includes(pr.url))]);
+      return result as never;
+    });
+    world.prs.set(pr.url, { ...pr, checks: 'failed', comments: [{ author: 'mika', body: 'Please rename this.' }] as never });
+    world.chat = () => new Promise(() => undefined);
+    await world.service.jobAction(job.id, 'stop');
+    await world.manager.send(job.sessionIds[0]!, { text: 'Look again' });
+    await vi.waitFor(() => expect(seen.some(([checks]) => checks === 'failed')).toBe(true), soon);
+    expect(seen.find(([checks]) => checks === 'failed')).toEqual(['failed', 1, true]);
+    expect(world.state().events.map((event) => event.key.split(':')[0])).toEqual(expect.arrayContaining(['checks', 'review']));
+  });
+
   it('B-13: merges on your word only when you really wrote it', async () => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, {}, 'Fix the flicker, and merge it when the checks pass. Don’t merge anything else.');
@@ -378,7 +513,7 @@ describe('pull requests and merging', () => {
     };
     await world.manager.send(chat, { text: 'Go on' });
     await vi.waitFor(() => expect(answers).toHaveLength(4), soon);
-    expect(answers.slice(0, 3).every((answer) => answer.includes('aren’t words the user typed'))).toBe(true);
+    expect(answers.slice(0, 3).every((answer) => answer.includes('isn’t something the user typed'))).toBe(true);
     expect(answers[3]).toBe('Merged.');
     expect(world.github.merge).toHaveBeenCalledTimes(1);
   });
@@ -470,13 +605,48 @@ describe('ending a job', () => {
     expect(world.jobOf('Fix it').ended?.outcome).toBe('landed');
   });
 
+  it('B-15: keeps every branch the job left commits on, not only the one that is checked out', async () => {
+    const world = await makeWorld();
+    world.job = async ({ meta, say }) => {
+      await world.commit(meta.cwd, 'first.txt', 'first\n');
+      git(meta.cwd, 'checkout', '-q', '-b', 'second-try', 'main');
+      await world.commit(meta.cwd, 'second.txt', 'second\n');
+      await fs.writeFile(path.join(meta.cwd, 'draft.txt'), 'draft\n');
+      say('Tried twice.');
+    };
+    const { job } = await withJob(world);
+    await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
+    await world.service.jobAction(job.id, 'drop');
+    expect(git(world.repo, 'branch', '--format=%(refname:short)')).toBe('main');
+    const points = world.service.snapshot().restore;
+    expect(points.map((point) => [point.branch, point.jobId, point.uncommitted]).sort()).toEqual([['second-try', job.id, true], [job.worktree!.branch, job.id, false]].sort());
+    for (const point of points) await world.service.restore(point.id);
+    expect(git(world.repo, 'show', '--format=', '--name-only', job.worktree!.branch)).toBe('first.txt');
+    expect(git(world.repo, 'show', 'second-try:second.txt')).toBe('second');
+    expect(git(world.repo, 'show', 'second-try:draft.txt')).toBe('draft');
+  });
+
+  it('never takes the folder from another session that works in it', async () => {
+    const world = await makeWorld();
+    const { job } = await withJob(world);
+    await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
+    const mine = await world.manager.create({ title: 'My own look', config: { harness: 'claude', projectRoot: world.repo, permissionMode: 'ask' }, checkoutBranch: job.worktree!.branch });
+    expect(mine.cwd).toBe(job.worktree!.path);
+    expect(await world.service.jobAction(job.id, 'drop')).toContain('“My own look”, is using its worktree');
+    expect(await there(job.worktree!.path)).toBe(true);
+    expect(status(world, 'Fix the flicker')).toBe('needs-you');
+    await world.manager.setArchived(mine.id, true);
+    await world.service.jobAction(job.id, 'clean');
+    expect(await there(job.worktree!.path)).toBe(false);
+  });
+
   it('ends what the job’s own sessions left running, but only when its folder really goes', async () => {
     const world = await makeWorld();
     const { job } = await withJob(world);
     await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
     const file = path.join(job.worktree!.path, 'draft.txt');
     await fs.writeFile(file, 'x');
-    world.chat = async ({ call }) => { await call('finish_job', { job: job.id, outcome: 'done', summary: 'Done.' }); };
+    world.chat = async ({ text, call }) => { if (text.endsWith('Finish it')) await call('finish_job', { job: job.id, outcome: 'done', summary: 'Done.' }); };
     await world.manager.send(world.service.snapshot().bots[0]!.chatSessionId!, { text: 'Finish it' });
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').cleanup?.state).toBe('blocked'), soon);
     expect(world.endProcesses).not.toHaveBeenCalled();
@@ -572,6 +742,33 @@ describe('after a restart', () => {
     expect(git(again.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
     expect(await there(parent)).toBe(false);
     expect(git(again.repo, 'branch', '--format=%(refname:short)')).toBe('main');
+  });
+
+  it('B-17: carries on with a removal that was cut off halfway, and keeps the restore point it had made', async () => {
+    const world = await makeWorld();
+    world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'work.txt', 'work\n'); await fs.writeFile(path.join(meta.cwd, 'draft.txt'), 'draft\n'); say('Halfway.'); };
+    const { job } = await withJob(world);
+    await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
+    const folder = job.worktree!.path;
+    const saved = await saveRestorePoint({ root: world.repo, head: git(folder, 'rev-parse', 'HEAD'), branch: job.worktree!.branch, label: job.title, jobId: job.id, checkout: folder, changed: ['draft.txt'] });
+    await world.close();
+    const parent = path.join(path.dirname(folder), '.vocs-removing-abc');
+    await fs.mkdir(parent);
+    git(world.repo, 'worktree', 'move', folder, path.join(parent, path.basename(folder)));
+    for (const name of ['work.txt', 'draft.txt']) await fs.rm(path.join(parent, path.basename(folder), name));
+    const file = path.join(world.dir, 'data', 'bots.json');
+    const state = JSON.parse(await fs.readFile(file, 'utf8')) as { jobs: object[]; restore: object[] };
+    Object.assign(state.jobs[0]!, { ended: { outcome: 'dropped', summary: 'Dropped.', at: 1 }, cleanup: { state: 'pending', at: 1 } });
+    state.restore = [saved.point];
+    await fs.writeFile(file, JSON.stringify(state));
+
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.jobOf('Fix the flicker').cleanup?.state).toBe('done'), soon);
+    expect(await there(parent)).toBe(false);
+    const [point] = again.service.snapshot().restore;
+    expect(point).toMatchObject({ jobId: job.id, uncommitted: true });
+    await again.service.restore(point!.id);
+    expect(git(again.repo, 'show', `${job.worktree!.branch}:draft.txt`)).toBe('draft');
   });
 
   it('tells the bot once about a turn that was cut off, and about one that finished unheard', async () => {

@@ -162,7 +162,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       model: cfg.model?.model || meta.activeModel?.model,
       // A conversation is gated like Plan, without the CLI's plan-mode prompt telling it to write a plan.
       permissionMode: this.ctx.conversationOnly ? 'default' : toSdkMode(mode),
-      ...(this.ctx.conversationOnly ? { disallowedTools: [...CONVERSATION_DISALLOWED_TOOLS] } : {}),
+      ...(this.ctx.conversationOnly ? { disallowedTools: [...CONVERSATION_DISALLOWED_TOOLS] } : this.ctx.reportsToBot ? { disallowedTools: ['AskUserQuestion'] } : {}),
       canUseTool: this.canUseTool,
       includePartialMessages: true,
       includeHookEvents: true,

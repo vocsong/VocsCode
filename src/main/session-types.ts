@@ -94,10 +94,12 @@ export interface SessionBots {
   tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]>;
   /** That runtime is going away: its tools stop answering. */
   release(sessionId: string): void;
-  /** Where its jobs stand, put in front of what the user typed. */
-  context(meta: SessionMeta): string | undefined;
+  /** The user's message goes out now, and the turn is theirs. Returns where its jobs stand, to put in front of what they typed. */
+  userTurn(meta: SessionMeta, turn: { item: string; withState: boolean; joined: boolean }): string | undefined;
   /** That message could not be sent, so the bot never saw what was put in front of it. */
-  undelivered(meta: SessionMeta): void;
+  undelivered(meta: SessionMeta, item: string): void;
+  /** Its bot's name, which a job's session is announced under. */
+  nameOf(meta: SessionMeta): string | undefined;
   /** True keeps a finished turn from being marked unread or announced. */
   quietTurn(meta: SessionMeta): boolean;
 }

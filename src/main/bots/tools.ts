@@ -8,6 +8,7 @@ import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { newId, type BotContext } from './context';
 import { shorten, type BotJobs } from './jobs';
+import { normal } from './merge-words';
 import { jobLine } from './prompts';
 import type { BotWakes, TurnOrigin } from './wakes';
 import { checkoutState } from './worktrees';
@@ -47,21 +48,6 @@ export function refusal(tool: ToolName, origin: TurnOrigin): string | undefined 
   if (tool === 'start_job' && origin === 'update') return 'Only the user starts work. Offer it with suggest, or ask.';
   if (tool === 'schedule' && origin !== 'user') return 'Only the user sets up repeating work. Ask them first.';
   return undefined;
-}
-
-const normal = (text: string): string => text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
-
-/**
- * Whether the user really wrote this instruction to merge: it must be in something they typed, no
- * earlier than the message that led to the job, and nothing around it may take it back.
- */
-export function userAllowedMerge(quote: string, items: readonly TranscriptItem[], jobStartedAt: number): boolean {
-  const wanted = normal(quote);
-  if (!/\bmerg(e|es|ed|ing)\b|\bship it\b|\bland it\b/.test(wanted)) return false;
-  const typed = items.flatMap((item) => item.kind === 'user' && !item.bot && !item.routine && !item.origin ? [item] : []);
-  const from = typed.findLastIndex((item) => item.ts <= jobStartedAt);
-  return typed.slice(Math.max(0, from)).some((item) => normal(item.text).split(/(?<=[.!?;])\s|\n/).some((sentence) =>
-    sentence.includes(wanted) && !/\b(don't|dont|do not|never|not|wait|without|before|unless|ask)\b/.test(sentence)));
 }
 
 export class BotTools {
@@ -104,12 +90,13 @@ export class BotTools {
 
   private readonly actions: { [K in ToolName]: (bot: Bot, args: Args<K>) => Promise<string> } = {
     start_job: async (bot, { project, title, brief, effort: level, after, base }) => {
-      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...(level ? { effort: level } : {}), ...(after ? { after } : {}), ...(base ? { from: base } : {}) });
+      const askedIn = this.byUser(bot) ? this.lastTyped(await this.ctx.deps.sessions.transcript(this.chat(bot))) : undefined;
+      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...(level ? { effort: level } : {}), ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(askedIn ? { askedIn } : {}) });
       if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
       return `${job.id} is on its way. The user sees its card, and you’ll be told when it reports.`;
     },
     add_session: async (bot, { job, brief, effort: level }) => {
-      await this.jobs.addSession(this.own(bot, job).id, brief, level);
+      await this.jobs.addSession(this.own(bot, job).id, brief, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
       return 'The session is working. You’ll be told when it reports.';
     },
     list_jobs: async (bot) => {
@@ -119,9 +106,7 @@ export class BotTools {
     },
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id)),
     message_job: async (bot, { job, text, effort: level }) => {
-      const origin = this.wakes.origin(bot.id);
-      await this.jobs.message(this.own(bot, job).id, text, { ...(level ? { effort: level } : {}), byUser: origin === 'user' || origin === 'schedule' });
-      return 'Sent. You’ll be told when it reports.';
+      return this.jobs.message(this.own(bot, job).id, text, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job }) => {
       await this.jobs.stop(this.own(bot, job).id);
@@ -129,11 +114,11 @@ export class BotTools {
     },
     request_merge: async (bot, { job: id, summary, user_instruction: quote }) => {
       const job = this.own(bot, id);
-      const allowed = !!quote && !!bot.chatSessionId && userAllowedMerge(quote, await this.ctx.deps.sessions.transcript(bot.chatSessionId), job.createdAt);
+      const allowed = !!quote && await this.jobs.mayMerge(job.id, quote);
       const result = await this.jobs.requestMerge(job.id, summary, allowed ? quote : undefined);
-      return quote && !allowed && bot.merge !== 'auto' ? `Those aren’t words the user typed about merging this, so they decide: with the card, or by writing “merge it”. ${result}` : result;
+      return quote && !allowed && bot.merge !== 'auto' ? `That isn’t something the user typed that clearly tells you to merge this job, so they decide: with the card, or by writing “merge it”. ${result}` : result;
     },
-    finish_job: async (bot, { job, outcome, summary }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.wakes.origin(bot.id) === 'user'),
+    finish_job: async (bot, { job, outcome, summary }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.byUser(bot)),
     project_status: async (bot, { project }) => {
       const root = this.project(bot, project);
       const { github } = this.ctx.deps;
@@ -193,6 +178,12 @@ export class BotTools {
       return 'Fine. End your turn now without writing anything.';
     }
   };
+
+  private byUser(bot: Bot): boolean { return this.wakes.origin(bot.id) === 'user'; }
+
+  private lastTyped(items: readonly TranscriptItem[]): string | undefined {
+    return items.findLast((item) => item.kind === 'user' && !item.bot && !item.routine && !item.origin)?.id;
+  }
 
   private chat(bot: Bot): string {
     if (!bot.chatSessionId) throw new Error('This conversation is gone.');

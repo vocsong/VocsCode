@@ -13,7 +13,7 @@ import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs } from './jobs';
 import { Leftovers } from './leftovers';
 import { chatInstructions, jobInstructions, jobLine, stateText } from './prompts';
-import { newBotId } from './store';
+import { newBotId, type BotState } from './store';
 import { BotTools } from './tools';
 import { BotWakes } from './wakes';
 import { dropRestorePoint, restoreBranch } from './worktrees';
@@ -41,11 +41,12 @@ export class BotService implements SessionBots {
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
     this.wakes = new BotWakes(this.ctx);
-    this.jobs = new BotJobs(this.ctx, (event) => this.wakes.tell(event), (botId) => this.wakes.checkInSoon(botId));
+    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.checkInSoon(botId));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes);
     this.spare = new Leftovers({
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
-      keep: (point) => this.ctx.update((draft) => { draft.restore.push(point); }), ...(deps.trash ? { trash: deps.trash } : {})
+      keep: (point) => this.ctx.update((draft) => { draft.restore.push(point); }),
+      unkeep: async (point) => { await this.ctx.update((draft) => { draft.restore = draft.restore.filter((entry) => entry.id !== point.id); }); await dropRestorePoint(point); }, ...(deps.trash ? { trash: deps.trash } : {})
     });
   }
 
@@ -58,6 +59,7 @@ export class BotService implements SessionBots {
     return this.ready ??= (async () => {
       await this.deps.store.load();
       if (this.deps.store.problem) return;
+      await this.wakes.reconcile();
       await this.jobs.recover();
       await this.prune();
       this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
@@ -127,14 +129,19 @@ export class BotService implements SessionBots {
 
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
-  context(meta: SessionMeta): string | undefined {
+  userTurn(meta: SessionMeta, { item, withState, joined }: { item: string; withState: boolean; joined: boolean }): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
+    const news = this.wakes.userTurn(bot.id, item, { withNews: withState, joined });
+    void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
+    if (!withState) return;
     const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job)));
-    return stateText(lines, this.wakes.drain(bot.id));
+    return stateText(lines, news);
   }
 
-  undelivered(meta: SessionMeta): void { if (meta.bot) this.wakes.undelivered(meta.bot.botId); }
+  undelivered(meta: SessionMeta, item: string): void { if (meta.bot) this.wakes.undelivered(meta.bot.botId, item); }
+
+  nameOf(meta: SessionMeta): string | undefined { return this.botOf(meta)?.name; }
 
   /** A job reports through its bot, and a bot with nothing to say stays quiet. */
   quietTurn(meta: SessionMeta): boolean {
@@ -153,11 +160,7 @@ export class BotService implements SessionBots {
     }
     if (item.kind === 'user') {
       if (item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
-      else if (!item.bot && !item.origin) {
-        this.wakes.userWrote(owner.botId);
-        void this.jobs.userWrote(owner.botId).catch(this.warn(`${owner.botId} limits`));
-      }
-    } else if (item.kind === 'turn') void this.wakes.turnEnded(owner.botId, item.status === 'failed').catch(this.warn(`${owner.botId} turn`));
+    } else if (item.kind === 'turn') void this.wakes.turnEnded(owner.botId, item.status, item.id).catch(this.warn(`${owner.botId} turn`));
     else if (item.mergeRequest?.outcome) this.jobs.onMergeCard(item.id, item.mergeRequest);
   }
 
@@ -276,7 +279,7 @@ export class BotService implements SessionBots {
         await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
         const { cleanup } = this.ctx.job(jobId);
         if (cleanup?.state === 'blocked') return `Dropped, but nothing was removed: ${cleanup.reason}`;
-        return cleanup?.restoreId ? 'Dropped and cleaned up. What it had is kept for 30 days.' : 'Dropped and cleaned up.';
+        return this.ctx.state.restore.some((point) => point.jobId === jobId) ? 'Dropped and cleaned up. What it had is kept for 30 days.' : 'Dropped and cleaned up.';
       }
       case 'clean':
         return this.jobs.retryCleanup(jobId);
@@ -290,21 +293,22 @@ export class BotService implements SessionBots {
     const suggestion = this.ctx.state.suggestions.find((entry) => entry.id === id);
     if (suggestion?.state !== 'open') throw new Error('That suggestion was already answered.');
     const bot = this.ctx.bot(suggestion.botId);
+    const settle = (draft: BotState) => { for (const entry of draft.suggestions) if (entry.id === id) entry.state = answer; };
+    if (answer === 'started') {
+      const { projectRoot, title, brief } = suggestion;
+      if (!botProjects(bot, this.deps.settings().folders).some((root) => samePath(root, projectRoot))) throw new Error('This bot no longer covers that project.');
+      const job = await this.jobs.start(bot.id, { projectRoot, title, brief }, settle);
+      if (bot.chatSessionId) this.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
+      await this.wakes.tell({ botId: bot.id, jobId: job.id, key: `suggestion:${id}`, title: `${job.id} · ${title}`, quiet: true, text: 'The user accepted your suggestion, so this job started.' });
+      return;
+    }
+    if (answer === 'never' && bot.memory.length >= BOT_LIMITS.memories) throw new Error('This bot’s memory is full, so it could not remember that. Remove something first.');
     await this.ctx.update((draft) => {
-      const entry = draft.suggestions.find((candidate) => candidate.id === id);
-      if (entry) entry.state = answer;
+      settle(draft);
       const owner = draft.bots.find((candidate) => candidate.id === bot.id);
-      if (answer === 'never' && owner && owner.memory.length < BOT_LIMITS.memories) {
-        owner.memory.push({ id: newId('mem'), text: `Don’t suggest “${suggestion.title}” or work like it.`, by: 'you', at: this.ctx.now() });
-      }
+      if (answer === 'never') owner?.memory.push({ id: newId('mem'), text: `Don’t suggest “${suggestion.title}” or work like it.`, by: 'you', at: this.ctx.now() });
     });
     if (answer === 'never') this.edited(bot.id);
-    if (answer !== 'started') return;
-    const { projectRoot, title, brief } = suggestion;
-    if (!botProjects(bot, this.deps.settings().folders).some((root) => samePath(root, projectRoot))) throw new Error('This bot no longer covers that project.');
-    const job = await this.jobs.start(bot.id, { projectRoot, title, brief });
-    if (bot.chatSessionId) this.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
-    await this.wakes.tell({ botId: bot.id, jobId: job.id, key: `suggestion:${id}`, title: `${job.id} · ${title}`, quiet: true, text: 'The user accepted your suggestion, so this job started.' });
   }
 
   /** Puts cleaned-up work back as a branch, and says which one. */

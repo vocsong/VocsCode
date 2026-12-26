@@ -306,6 +306,7 @@ export async function preparePiLaunch(
   }
   env.VOCS_CODE_CONTEXT_TRACE = contextTrace;
   env.VOCS_CODE_CONVERSATION_ONLY = ctx.conversationOnly ? '1' : '0';
+  env.VOCS_CODE_REPORTS_TO_BOT = ctx.reportsToBot ? '1' : '0';
   // Never inherit another session's MCP config or gateway capabilities.
   const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG',
     ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];

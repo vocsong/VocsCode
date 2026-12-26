@@ -4,7 +4,7 @@ import type { BotRestorePoint, Leftover, LeftoverResult, LeftoverScan } from '..
 import { git, gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { exists } from '../util/fs';
-import { branchMovedAt, checkoutState, deleteBranch, LandedChanges, lastUsedAt, listWorktrees, projectBase, removeCheckout, saveRestorePoint, worktreeKey } from './worktrees';
+import { branchMovedAt, checkoutState, deleteBranch, isAncestor, LandedChanges, lastUsedAt, listWorktrees, projectBase, removeCheckout, saveRestorePoint, worktreeKey } from './worktrees';
 
 const SCAN_TTL_MS = 30 * 60_000;
 const RECENT_MS = 24 * 60 * 60_000;
@@ -20,6 +20,8 @@ export interface LeftoverDeps {
   mergedHeads: MergedHeads;
   trash?: (dir: string) => Promise<void>;
   keep: (point: BotRestorePoint) => Promise<void>;
+  /** Nothing was removed after all, so there is nothing to bring back. */
+  unkeep: (point: BotRestorePoint) => Promise<void>;
 }
 
 async function eachLimited<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
@@ -129,22 +131,25 @@ export class Leftovers {
 
   private async removeOne(item: Leftover): Promise<void> {
     const { root, head, branch } = item;
-    let tree: string | undefined;
     const checkout = item.path && await exists(item.path) ? item.path : undefined;
-    if (!item.safe) {
-      const state = checkout ? await checkoutState(checkout) : undefined;
-      if (state && !state.changed) throw new Error('Git could not check this folder.');
-      const saved = await saveRestorePoint({
-        root, head, branch: branch ?? `restored/${head.slice(0, 8)}`, label: branch ?? item.path ?? head,
-        ...(checkout ? { checkout, changed: state?.changed ?? [] } : {})
-      });
-      await this.deps.keep(saved.point);
-      tree = saved.tree;
-    }
-    if (item.path) {
+    const state = checkout ? await checkoutState(checkout) : undefined;
+    if (state && !state.changed) throw new Error('Git could not check this folder.');
+    const changed = state?.changed ?? [];
+    if (item.safe && changed.length) throw new Error('It has uncommitted files now. Scan again.');
+    const base = await projectBase(root);
+    // Work that landed as a squash is safe to lose, but its own commits are nowhere else.
+    const saved = item.safe && base && await isAncestor(root, head, base.sha) ? undefined : await saveRestorePoint({
+      root, head, branch: branch ?? `restored/${head.slice(0, 8)}`, label: branch ?? item.path ?? head, ...(checkout ? { checkout, changed } : {})
+    });
+    if (saved) await this.deps.keep(saved.point);
+    try {
       // A folder that held something goes to the Recycle Bin, for the ignored files a restore point leaves out.
-      await removeCheckout(root, item.path, { head, ...(tree ? { tree } : {}), ...(!item.safe && this.deps.trash ? { dispose: this.deps.trash } : {}) });
+      if (item.path) await removeCheckout(root, item.path, { head, ...(saved?.tree ? { tree: saved.tree } : {}), ...(!item.safe && this.deps.trash ? { dispose: this.deps.trash } : {}) });
+      else if (branch) await deleteBranch(root, branch, head);
+    } catch (error) {
+      if (saved) await this.deps.unkeep(saved.point);
+      throw error;
     }
-    if (branch) await deleteBranch(root, branch, head);
+    if (item.path && branch) await deleteBranch(root, branch, head);
   }
 }

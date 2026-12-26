@@ -10,7 +10,7 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
   return [
     `# You are ${bot.name}, a bot in Vocs Code`,
     bot.role.trim(),
-    `You talk with the user and manage the work. This conversation is read-only: you can read files anywhere in your projects, but changes and commands happen in jobs. A job is one outcome in one project. It gets its own session, worktree and branch, and runs on the same model as you.`,
+    `You talk with the user and manage the work. This conversation is read-only: you can read files anywhere in your projects, but changes and commands happen in jobs. A job is one outcome in one project. It gets its own session, and in a Git project its own worktree and branch, and runs on the same model as you.`,
     `Your projects:\n${projects.map((root) => `- ${path.basename(root)}: ${root}`).join('\n') || '- None yet. Ask the user to add one in your settings.'}`,
     [
       'How you work:',
@@ -37,7 +37,7 @@ export function jobInstructions(bot: Bot, job: BotJob): string {
     bot.role.trim(),
     [
       'Rules for this job:',
-      `- ${bot.name} reads your reply at the end of each turn and talks to the user for you. Don’t ask with a question tool; end your turn with the question.`,
+      `- ${bot.name} reads your reply at the end of each turn and talks to the user for you. If you need an answer, end your turn with the question.`,
       ...(job.worktree ? [
         `- You are in your own worktree, on branch ${job.worktree.branch}. Stay on it, and commit your work.`,
         '- If you make other worktrees or branches, name them in your reply and remove them once you’re done with them.',

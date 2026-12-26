@@ -1,0 +1,93 @@
+/** Which of the user's own words let a bot merge which job (B-13), and which take it back. */
+import { describe, expect, it } from 'vitest';
+import { allows, mergeWords } from '../src/main/bots/merge-words';
+import type { BotJob } from '../src/shared/bots';
+import type { TranscriptItem } from '../src/shared/types';
+
+const typed = (ts: number, text: string, extra: object = {}): TranscriptItem => ({ id: `u${ts}`, kind: 'user', ts, text, ...extra } as TranscriptItem);
+const job = (id: string, over: Partial<BotJob> = {}): BotJob => ({
+  id: `job_${id}`, botId: 'dev', title: `Task ${id}`, brief: '', projectRoot: 'C:/app', createdAt: 100, updatedAt: 0, sessionIds: ['s'], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {}, ...over
+});
+const pr = (number: number, openedAt: number): BotJob['pr'] => ({ url: `https://github.com/o/r/pull/${number}`, number, state: 'open', head: 'a', base: 'main', checks: 'passed', merge: 'ready', openedAt });
+const may = (items: TranscriptItem[], quote: string, target: BotJob, ...others: BotJob[]) => allows(mergeWords(items, target, [target, ...others]), quote);
+
+describe('the words count', () => {
+  it.each([
+    ['in the request itself', [typed(90, 'Fix the flicker and merge it once it’s green.')], "merge it once it's green"],
+    ['later, about the only job there is', [typed(90, 'Fix the flicker.'), typed(200, 'You can merge it when it’s ready')], 'merge it when it’s ready'],
+    ['as an answer to being asked', [typed(90, 'Fix the flicker.'), typed(400, 'Yes, merge it!')], 'merge it'],
+    ['said another way', [typed(400, 'Looks good, ship it')], 'ship it']
+  ])('%s', (_when, items, quote) => {
+    expect(may(items, quote, job('a', { askedIn: 'u90', pr: pr(1, 300) }))).toBe(true);
+  });
+
+  it('only for the job they are about', () => {
+    const a = job('a', { title: 'Stop the flicker', pr: pr(12, 300) });
+    const b = job('b', { title: 'Follow dark mode', createdAt: 110, pr: pr(13, 310) });
+    const both = (text: string, quote: string) => [may([typed(400, text)], quote, a, b), may([typed(400, text)], quote, b, a)];
+    expect(both('Merge it', 'merge it'), 'two are ready, so it could be either').toEqual([false, false]);
+    expect(both('Merge 12 please', 'merge 12')).toEqual([true, false]);
+    expect(both('merge PR #13', 'merge pr #13')).toEqual([false, true]);
+    expect(both('Merge stop the flicker', 'merge stop the flicker')).toEqual([true, false]);
+    expect(both('Merge both', 'merge both')).toEqual([true, true]);
+  });
+
+  it('takes a one-word title for a name only to rule a job out', () => {
+    const tests = job('a', { title: 'Tests', pr: pr(1, 300) });
+    const other = job('b', { title: 'Follow dark mode', pr: pr(2, 310) });
+    expect(may([typed(400, 'Merge it when the tests pass')], 'merge it when the tests pass', tests, other)).toBe(false);
+    expect(may([typed(400, 'Merge the UI')], 'merge the ui', job('c', { title: 'Build', pr: pr(3, 300) }))).toBe(true);
+    expect(may([typed(400, 'Merge dark mode only')], 'merge dark mode only', job('c', { title: 'Build', pr: pr(3, 300) }), { ...other, title: 'Dark mode', ended: { outcome: 'landed', summary: '', at: 350 } })).toBe(false);
+  });
+
+  it('for the one that had something to merge, and not for the next one afterwards', () => {
+    const a = job('a', { pr: pr(1, 300) });
+    const b = job('b', { pr: pr(2, 500) });
+    const items = [typed(400, 'Yes, merge it')];
+    expect(may(items, 'merge it', a, b)).toBe(true);
+    expect(may(items, 'merge it', b, { ...a, ended: { outcome: 'landed', summary: '', at: 450 } })).toBe(false);
+  });
+
+  it('for every job one request asked for, and not for a job made before it', () => {
+    const items = [typed(90, 'Fix A and B, and merge them when they pass.')];
+    for (const id of ['a', 'b']) expect(may(items, 'merge them when they pass', job(id, { askedIn: 'u90' }), job('x'))).toBe(true);
+    expect(may([typed(90, 'Merge the old thing.')], 'merge the old thing', job('a'))).toBe(false);
+  });
+});
+
+describe('the words don’t count', () => {
+  it.each([
+    ['a question', 'Can you explain merging?', 'merging'], ['talking about it', 'How does merge work here', 'merge'], ['asking about it', 'Should we merge it?', 'merge it'],
+    ['a condition nobody can check', 'Merge it if Mika agrees', 'merge it if mika agrees'], ['something they never said', 'Fix the flicker', 'merge it'], ['no instruction in the quote', 'Merge it', 'it']
+  ])('%s', (_what, text, quote) => {
+    expect(may([typed(400, text)], quote, job('a', { pr: pr(1, 300) }))).toBe(false);
+  });
+
+  it('when they were not typed by the user', () => {
+    const items = [
+      typed(300, 'Merge it now', { bot: { name: 'x', kind: 'update' } }), typed(310, 'Merge it nightly', { routine: { id: 'r', name: 'x' } }), typed(320, 'merge it from afar', { origin: { kind: 'control' } }),
+      { id: 'a', kind: 'assistant', ts: 330, text: 'You said: merge it whenever.' } as TranscriptItem
+    ];
+    for (const quote of ['merge it now', 'merge it nightly', 'merge it from afar', 'merge it whenever']) expect(may(items, quote, job('a')), quote).toBe(false);
+  });
+
+  it('once they are taken back, until they are given again', () => {
+    const target = job('a', { askedIn: 'u90', pr: pr(1, 300) });
+    const items = [typed(90, 'Fix it and merge it.')];
+    expect(mergeWords(items, target, [target])).toMatchObject({ refused: false });
+    items.push(typed(200, 'Actually, don’t merge it yet.'));
+    expect(mergeWords(items, target, [target])).toEqual({ told: [], refused: true });
+    expect(may(items, 'merge it', target)).toBe(false);
+    items.push(typed(400, 'OK, merge it.'));
+    expect(may(items, 'merge it', target)).toBe(true);
+  });
+
+  it('takes “don’t merge anything else” and a refusal for another job as just that', () => {
+    const a = job('a', { title: 'Stop the flicker', askedIn: 'u90' });
+    const b = job('b', { title: 'Follow dark mode' });
+    expect(may([typed(90, 'Fix it, and merge it when the checks pass. Don’t merge anything else.')], 'merge it when the checks pass', a)).toBe(true);
+    expect(mergeWords([typed(400, 'Do not merge follow dark mode')], a, [a, b]).refused).toBe(false);
+    expect(mergeWords([typed(400, 'Do not merge follow dark mode')], b, [a, b]).refused).toBe(true);
+    expect(mergeWords([typed(400, 'Don’t merge yet')], a, [a, b]).refused, 'unclear which, so it stops both').toBe(true);
+  });
+});

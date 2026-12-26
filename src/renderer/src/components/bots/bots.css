@@ -74,6 +74,10 @@
   .leftover-group > input, .leftover > input, .bot-check > input { flex: none; width: auto; margin: 0; }
   .leftover { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 9px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--border); }
   .leftover > .leftover-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+  .leftover-removed { margin-top: 12px; font-size: 12.5px; }
+  .leftover-removed > summary { cursor: pointer; font-weight: 600; }
+  .leftover-removed > div { padding: 4px 0; min-width: 0; }
+  .leftover-removed .leftover-name { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .leftover > .leftover-detail { grid-column: 2 / -1; color: var(--fg-muted); font-size: 12px; }
 
   /* Zen: a bot keeps its face in the rail (ui-zen.css); the open row says only what wants you. */

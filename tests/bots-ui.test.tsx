@@ -154,8 +154,8 @@ describe('cards', () => {
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'drop' }]);
     view.unmount();
 
-    useBots.setState({ restore: [{ id: 'restore_1', root: 'C:/work/app', ref: 'refs/x', sha: 'a', branch: 'vocscode/x', uncommitted: false, label: 'x', at: 1, expiresAt: Date.now() + 1e9 }] });
-    render(<JobCard job={job({ ended: { outcome: 'dropped', summary: 'x', at: 1 }, cleanup: { state: 'done', restoreId: 'restore_1', at: 1 } })} />);
+    useBots.setState({ restore: [{ id: 'restore_1', jobId: 'job_aaaaaa', root: 'C:/work/app', ref: 'refs/x', sha: 'a', branch: 'vocscode/x', uncommitted: false, label: 'x', at: 1, expiresAt: Date.now() + 1e9 }] });
+    render(<JobCard job={job({ ended: { outcome: 'dropped', summary: 'x', at: 1 }, cleanup: { state: 'done', at: 1 } })} />);
     answers['bots:restore'] = () => ({ branch: 'vocscode/x' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore branch' })); });
     expect(useStore.getState().toasts.at(-1)?.text).toBe('Back as vocscode/x');

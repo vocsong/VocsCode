@@ -1,8 +1,10 @@
 /** When a bot speaks up by itself: check-ins, suggestions, memory and schedules (B-19 to B-22). */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AWAY_MS, CHECK_IN_EVERY_MS } from '../src/main/bots/wakes';
-import { refusal, userAllowedMerge } from '../src/main/bots/tools';
-import type { GitIssue, TranscriptItem } from '../src/shared/types';
+import { refusal } from '../src/main/bots/tools';
+import type { GitIssue } from '../src/shared/types';
 import { closeWorlds, makeWorld, withJob, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -14,6 +16,18 @@ const issues = (world: World, ...numbers: number[]) => world.github.issues.mockR
 
 /** The first look has been saved, so whatever comes next is new. */
 const learned = (world: World, seen: number) => vi.waitFor(() => expect(Object.values(world.state().checkIns).map((look) => look.seen.length)).toEqual([seen]), soon);
+
+/** A bot somebody has written to; one that was never asked anything doesn't speak up. */
+async function known(world: World, over: Parameters<World['profile']>[0] = {}) {
+  const bot = await world.service.create(world.profile(over));
+  const react = world.chat;
+  world.chat = () => undefined;
+  await world.manager.send(bot.chatSessionId!, { text: 'Hello' });
+  await vi.waitFor(() => { expect(world.chatTurns).toHaveLength(1); expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'); }, soon);
+  world.chat = react;
+  world.chatTurns.length = 0;
+  return bot;
+}
 
 /** Leaves the window for long enough that coming back counts. */
 function comeBack(world: World, away = AWAY_MS): void {
@@ -31,7 +45,7 @@ afterEach(async () => {
 describe('checking in', () => {
   it('B-19 and B-20: learns the backlog quietly, then speaks once about what is new, and not again within four hours', async () => {
     const world = await makeWorld();
-    await world.service.create(world.profile());
+    await known(world);
     issues(world, 1, 2);
     comeBack(world);
     await learned(world, 2);
@@ -63,14 +77,44 @@ describe('checking in', () => {
   it('B-19: keeps to the bot’s level and hours, and a short absence is not a return', async () => {
     const world = await makeWorld();
     const hour = new Date(world.clock.now).getHours();
-    await world.service.create(world.profile({ name: 'Off', proactivity: 'off' }));
-    await world.service.create(world.profile({ name: 'Jobs', proactivity: 'jobs' }));
-    await world.service.create(world.profile({ name: 'Asleep', hours: hour < 12 ? { from: 22, to: 23 } : { from: 1, to: 2 } }));
+    await known(world, { name: 'Off', proactivity: 'off' });
+    await known(world, { name: 'Jobs', proactivity: 'jobs' });
+    await known(world, { name: 'Asleep', hours: hour < 12 ? { from: 22, to: 23 } : { from: 1, to: 2 } });
     comeBack(world);
-    await world.service.create(world.profile({ name: 'Awake' }));
+    await known(world, { name: 'Awake' });
     comeBack(world, AWAY_MS - 1000);
     await pause();
     expect(world.github.issues).not.toHaveBeenCalled();
+    comeBack(world);
+    await vi.waitFor(() => expect(world.github.issues).toHaveBeenCalled(), soon);
+  });
+
+  it('B-01: starts nothing for a bot nobody has asked anything', async () => {
+    const world = await makeWorld();
+    world.github.pullRequests.mockResolvedValue({ prs: [{ number: 5, title: 'Old', state: 'OPEN', url: 'https://github.com/o/r/pull/5', updatedAt: 1 } as never], fetchedAt: 0 });
+    await world.service.create(world.profile());
+    comeBack(world);
+    await pause();
+    expect(world.chatStarts).toEqual([]);
+    expect(world.github.pullRequests).not.toHaveBeenCalled();
+  });
+
+  it('B-19: looks for the next thing after a job lands, once the bot has dealt with that', async () => {
+    const world = await makeWorld();
+    issues(world);
+    world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'fix.txt', 'fixed\n'); world.openPr(world.jobOf('Fix the flicker')); say('Opened it.'); };
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.state).toBe('open'), soon);
+    const [pr] = [...world.prs.values()];
+    comeBack(world);
+    await learned(world, 0);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    issues(world, 8);
+    world.prs.set(pr!.url, { ...pr!, state: 'merged' });
+    world.clock.now += CHECK_IN_EVERY_MS;
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('A check-in from Vocs Code'), soon);
+    expect(world.chatTurns.at(-1)).toContain('Issue 8');
+    expect(world.chatTurns.at(-2)).toContain('cleaned up');
   });
 
   it('B-22: can only read, suggest or stay quiet, until the user writes', async () => {
@@ -85,7 +129,7 @@ describe('checking in', () => {
         answers.second = (await call('suggest', { project: 'repo', title: 'Another', reason: 'Also new.', brief: 'Do it.' })).text;
       } else answers.after = (await call('start_job', { project: 'repo', title: 'Asked for', brief: 'x' })).text;
     };
-    const bot = await world.service.create(world.profile());
+    const bot = await known(world);
     issues(world);
     comeBack(world);
     await learned(world, 0);
@@ -166,9 +210,26 @@ describe('when the bot cannot answer', () => {
     expect(updates(again)).toHaveLength(1);
   });
 
+  it('B-24: does not repeat an update whose turn finished just before the app went away', async () => {
+    const world = await makeWorld();
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(updates(world)).toHaveLength(1), soon);
+    await vi.waitFor(() => expect(world.state().events).toEqual([]), soon);
+    const item = (await world.items(chat)).findLast((entry) => entry.kind === 'user')!.id;
+    await world.close();
+    // As a crash between the end of that turn and the next save leaves it.
+    const file = path.join(world.dir, 'data', 'bots.json');
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { bots: { id: string }[]; events: object[] };
+    saved.events = [{ id: 'ev_1', botId: saved.bots[0]!.id, key: 'k', title: 'Old news', text: 'Heard already.', given: { item }, at: 1 }, { id: 'ev_2', botId: saved.bots[0]!.id, key: 'l', title: 'News', text: 'Never sent.', at: 1 }];
+    await fs.writeFile(file, JSON.stringify(saved));
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('Never sent.'), soon);
+    expect(again.chatTurns.join('\n')).not.toContain('Heard already.');
+  });
+
   it('looks again at what a failed check-in was about to say', async () => {
     const world = await makeWorld();
-    await world.service.create(world.profile());
+    await known(world);
     issues(world);
     comeBack(world);
     await learned(world, 0);
@@ -182,6 +243,74 @@ describe('when the bot cannot answer', () => {
     await vi.waitFor(() => expect(world.chatTurns).toHaveLength(2), soon);
     expect(world.chatTurns[1]).toContain('Issue 7');
     await learned(world, 1);
+  });
+});
+
+describe('a message while the bot is busy', () => {
+  it('B-22 and B-25: waits for a turn of its own, with the user’s authority, the newest memory and the news meant for it', async () => {
+    const world = await makeWorld();
+    const bot = await known(world);
+    const chat = bot.chatSessionId!;
+    issues(world);
+    comeBack(world);
+    await learned(world, 0);
+    issues(world, 9);
+    const answers: Record<string, string> = {};
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    world.chat = async ({ text, call }) => {
+      if (text.includes('A check-in')) {
+        await held;
+        answers.checkin = (await call('start_job', { project: 'repo', title: 'Own idea', brief: 'x' })).text;
+      } else if (text.includes('Please do it')) answers.user = (await call('start_job', { project: 'repo', title: 'Asked for', brief: 'x' })).text;
+    };
+    comeBack(world);
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('A check-in'), soon);
+    await world.manager.send(chat, { text: 'Please do it', mode: 'queue' });
+    expect(world.manager.get(chat)?.queued).toBe(1);
+    expect((await world.items(chat)).at(-1)).toMatchObject({ kind: 'user', text: 'Please do it' });
+    await world.service.setMemory(bot.id, 'Learned meanwhile.');
+    await pause();
+    expect(world.chatTurns.at(-1), 'it does not cut in').toContain('A check-in');
+    release();
+    await vi.waitFor(() => expect(answers.user).toContain('on its way'), soon);
+    expect(answers.checkin).toContain('A check-in can only');
+    expect(world.chatStarts.at(-1)).toContain('Learned meanwhile.');
+    expect(world.manager.get(chat)?.queued).toBe(0);
+  });
+
+  it('B-24: keeps news that came with a waiting message until that message is dealt with', async () => {
+    const world = await makeWorld();
+    let release: () => void = () => undefined;
+    world.job = async ({ say }) => { await new Promise<void>((resolve) => { release = resolve; }); say('All done.'); };
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    let finish: () => void = () => undefined;
+    world.chat = ({ text }) => text.includes('Long one') ? new Promise<void>((resolve) => { finish = resolve; }) : text.includes('Then this') ? new Promise<void>(() => undefined) : undefined;
+    await world.manager.send(chat, { text: 'Long one' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Long one'), soon);
+    release();
+    await vi.waitFor(() => expect(world.state().events).toHaveLength(1), soon);
+    await world.manager.send(chat, { text: 'Then this', mode: 'queue' });
+    finish();
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/All done\.[^]*Then this$/), soon);
+    await pause();
+    expect(world.state().events, 'still unread: its turn has not ended').toHaveLength(1);
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('All done.'), soon);
+  });
+
+  it('says so when a waiting message is dropped with the session', async () => {
+    const world = await makeWorld();
+    const bot = await world.service.create(world.profile());
+    world.chat = () => new Promise(() => undefined);
+    await world.manager.send(bot.chatSessionId!, { text: 'First' });
+    await vi.waitFor(() => expect(world.chatTurns).toHaveLength(1), soon);
+    await world.manager.send(bot.chatSessionId!, { text: 'Second', mode: 'queue' });
+    await world.manager.stop(bot.chatSessionId!);
+    expect((await world.items(bot.chatSessionId!)).some((item) => item.kind === 'info' && item.text.includes('A waiting message was not sent'))).toBe(true);
+    expect(world.manager.get(bot.chatSessionId!)?.queued).toBe(0);
+    expect(world.chatTurns).toHaveLength(1);
   });
 });
 
@@ -204,6 +333,19 @@ describe('suggestions', () => {
     await vi.waitFor(() => expect(world.jobTurns).toEqual(['Make them fast.']), soon);
     expect(world.jobOf('Tidy tests').botId).toBe(bot.id);
     await expect(world.service.answerSuggestion(suggestion.id, 'later')).rejects.toThrow('already answered');
+  });
+
+  it('B-21: stays open when it could not be started, or remembered', async () => {
+    const world = await makeWorld();
+    const { bot, suggestion } = await suggested(world);
+    const folders = world.settings.folders.splice(0);
+    await expect(world.service.answerSuggestion(suggestion.id, 'started')).rejects.toThrow('no longer covers');
+    world.settings.folders.push(...folders);
+    for (let n = 0; n < 100; n++) await world.service.setMemory(bot.id, `Memory ${n}`);
+    await expect(world.service.answerSuggestion(suggestion.id, 'never')).rejects.toThrow('memory is full');
+    expect(world.service.snapshot().suggestions[0]?.state).toBe('open');
+    await world.service.answerSuggestion(suggestion.id, 'started');
+    expect(world.service.snapshot()).toMatchObject({ suggestions: [{ state: 'started' }], jobs: [{ title: 'Tidy tests' }] });
   });
 
   it('B-21: Don’t suggest this becomes an editable memory, and the bot cannot offer it again', async () => {
@@ -253,20 +395,6 @@ describe('what a turn may do', () => {
     await vi.waitFor(() => expect(answers.length).toBeGreaterThan(1), soon);
     expect(answers[0]).toContain('on its way');
     expect(answers[1]).toContain('Only the user starts work');
-  });
-
-  it('takes a merge instruction only from what the user typed, for this job, and not taken back', () => {
-    const at = 1000;
-    const typed = (text: string, ts: number, extra = {}): TranscriptItem => ({ id: `u${ts}`, kind: 'user', ts, text, ...extra });
-    const items = [
-      typed('Merge the old thing.', 10), typed('Fix the flicker and merge it once it’s green.', 900),
-      typed('Go ahead and merge it now', 1100, { bot: { name: 'x', kind: 'update' } }), typed('Merge it nightly', 1200, { routine: { id: 'r', name: 'x' } }),
-      { id: 'a', kind: 'assistant' as const, ts: 1300, text: 'You said: merge it whenever.' }, typed('Don’t merge the other one. Never merge on Friday!', 1400)
-    ];
-    expect(userAllowedMerge('merge it once it\'s green', items, at)).toBe(true);
-    for (const quote of ['Merge the old thing', 'merge it now', 'Merge it nightly', 'merge it whenever', 'merge the other one', 'merge on Friday', 'Fix the flicker']) {
-      expect(userAllowedMerge(quote, items, at), quote).toBe(false);
-    }
   });
 });
 

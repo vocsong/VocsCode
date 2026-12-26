@@ -121,9 +121,30 @@ describe('removing a checkout', () => {
     git(dir, 'add', '-A');
     git(dir, 'commit', '-qm', 'Late');
     await expect(removeCheckout(root, dir, { head: checked })).rejects.toThrow('newer commits');
-    await expect(deleteBranch(root, 'job/busy', checked)).rejects.toThrow('newer commits');
+    await expect(deleteBranch(root, 'job/busy', head(dir))).rejects.toThrow('still in use');
+    git(root, 'branch', 'job/moved', 'job/busy');
+    await expect(deleteBranch(root, 'job/moved', checked)).rejects.toThrow('newer commits');
+    expect(git(root, 'branch', '--list', 'job/moved')).not.toBe('');
     expect(await fs.readFile(path.join(dir, 'new.txt'), 'utf8')).toBe('not committed\n');
     expect(await listWorktrees(root)).toHaveLength(1);
+  });
+
+  it('puts a folder back whole when something was written to it while it was being removed', async () => {
+    const dir = await worktree('written-to');
+    const parent = path.dirname(dir);
+    let watching = true;
+    const writer = (async () => {
+      while (watching) {
+        const staged = (await fs.readdir(parent)).find((name) => name.startsWith('.vocs-removing-'));
+        if (staged && await fs.writeFile(path.join(parent, staged, 'written-to', 'late.txt'), 'late\n').then(() => true, () => false)) return;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    })();
+    try {
+      await expect(removeCheckout(root, dir, { head: head(dir) })).rejects.toThrow('changed while it was being removed');
+    } finally { watching = false; await writer; }
+    expect(await fs.readFile(path.join(dir, 'late.txt'), 'utf8')).toBe('late\n');
+    expect((await listWorktrees(root))?.map((entry) => entry.path)).toEqual([dir]);
   });
 
   it('refuses a locked worktree and one with another checkout inside', async () => {
@@ -230,7 +251,7 @@ describe('restore points', () => {
 describe('leftovers', () => {
   const kept: BotRestorePoint[] = [];
   const leftovers = (over: Partial<ConstructorParameters<typeof Leftovers>[0]> = {}) => new Leftovers({
-    inUse: async () => ({ folders: [], branches: [] }), mergedHeads: async () => null, keep: async (point) => { kept.push(point); }, ...over
+    inUse: async () => ({ folders: [], branches: [] }), mergedHeads: async () => null, keep: async (point) => { kept.push(point); }, unkeep: async (point) => { kept.splice(kept.indexOf(point), 1); await dropRestorePoint(point); }, ...over
   });
   beforeEach(() => { kept.length = 0; });
 
@@ -300,6 +321,24 @@ describe('leftovers', () => {
     expect(git(root, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['job/other', 'main']);
     await restoreBranch(kept[0]!);
     expect(git(root, 'show', 'job/work:loose.txt')).toBe('loose');
+  });
+
+  it('keeps a way back to commits that only landed as a squash, and none for a removal that failed', async () => {
+    const squashed = await worktree('squashed');
+    const sha = await commit(squashed, 's.txt', 's\n');
+    git(root, 'merge', '--squash', '-q', 'job/squashed');
+    git(root, 'commit', '-qm', 'Squashed');
+    await worktree('merged');
+    const stuck = await worktree('stuck');
+    await commit(stuck, 'x.txt', 'x\n');
+    const service = leftovers({ trash: async () => { throw new Error('No Recycle Bin here.'); } });
+    const scan = await service.scan(root);
+    const pick = (name: string) => scan.items.find((item) => item.branch === name)!;
+    expect([pick('job/squashed').safe, pick('job/merged').safe, pick('job/stuck').safe]).toEqual([true, true, false]);
+    const results = await service.remove(scan.id, [pick('job/squashed').id, pick('job/merged').id, pick('job/stuck').id]);
+    expect(results.map((result) => result.ok)).toEqual([true, true, false]);
+    expect(kept.map((point) => [point.branch, point.sha])).toEqual([['job/squashed', sha]]);
+    expect(git(root, 'for-each-ref', '--format=%(objectname)', 'refs/vocs-code/')).toBe(sha);
   });
 
   it('checks again at removal: a session that started, or a file that appeared, keeps the folder', async () => {

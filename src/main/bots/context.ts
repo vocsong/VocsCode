@@ -63,7 +63,7 @@ export type NewEvent = Omit<BotEvent, 'id' | 'at'>;
 
 export const newId = (prefix: 'job' | 'mem' | 'sug' | 'ev'): string => `${prefix}_${randomBytes(3).toString('hex')}`;
 
-const savedSession = z.object({ cwd: z.string(), worktreeBranch: z.string().optional(), archived: z.boolean().optional() });
+const savedSession = z.object({ title: z.string().optional(), cwd: z.string(), worktreeBranch: z.string().optional(), archived: z.boolean().optional() });
 
 /** The sessions another copy of the app has saved. One that can't be read may be using anything. */
 async function sessionsOfProfile(profile: string): Promise<z.output<typeof savedSession>[]> {
@@ -109,10 +109,15 @@ export class BotContext {
     return !['running', 'starting', 'awaiting'].includes(meta.status) && !meta.queued && !hasOngoingWork(meta);
   }
 
+  /** Every session that isn't filed away, in this copy of the app and any other. */
+  async liveSessions(): Promise<(Pick<SessionMeta, 'cwd' | 'worktreeBranch'> & Partial<Pick<SessionMeta, 'title' | 'bot'>>)[]> {
+    const { sessions, otherProfiles = [] } = this.deps;
+    return [...sessions.list(), ...(await Promise.all(otherProfiles.map(sessionsOfProfile))).flat()].filter((meta) => !meta.archived);
+  }
+
   /** Folders and branches that a live session or an open job accounts for. */
   async inUse(): Promise<{ folders: string[]; branches: string[] }> {
-    const { sessions, otherProfiles = [] } = this.deps;
-    const live = [...sessions.list(), ...(await Promise.all(otherProfiles.map(sessionsOfProfile))).flat()].filter((meta) => !meta.archived);
+    const live = await this.liveSessions();
     const places = this.state.jobs.filter(isOpenJob).flatMap((job) => [...(job.worktree ? [job.worktree] : []), ...job.extras]);
     return {
       folders: [...live.map((meta) => meta.cwd), ...places.map((place) => place.path)],
@@ -126,14 +131,17 @@ export class BotContext {
     return result;
   }
 
-  editJob<T>(id: string, change: (job: BotJob) => T): Promise<T | undefined> {
-    return this.update((draft) => {
+  /** A change to one job, for saving together with something else. */
+  jobChange<T>(id: string, change: (job: BotJob) => T): (draft: BotState) => T | undefined {
+    return (draft) => {
       const job = draft.jobs.find((entry) => entry.id === id);
       if (!job) return undefined;
       job.updatedAt = this.now();
       return change(job);
-    });
+    };
   }
+
+  editJob<T>(id: string, change: (job: BotJob) => T): Promise<T | undefined> { return this.update(this.jobChange(id, change)); }
 
   editBot<T>(id: string, change: (bot: Bot) => T): Promise<T> {
     return this.update((draft) => {

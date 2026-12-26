@@ -68,7 +68,8 @@ export interface Bot extends BotProfile {
 }
 
 export interface BotJobPr {
-  /** When this head was first seen. */
+  /** When the app first saw it, and first saw this head. */
+  openedAt?: number;
   headAt?: number;
   url: string;
   number: number;
@@ -93,6 +94,8 @@ export interface BotMergeRequest {
 
 export interface BotRestorePoint {
   id: string;
+  /** The job it was kept for; absent for something removed as a leftover. */
+  jobId?: string;
   root: string;
   /** Under `refs/vocs-code/restore/`. */
   ref: string;
@@ -121,13 +124,19 @@ export interface BotJob {
   effort?: EffortLevel;
   createdAt: number;
   updatedAt: number;
+  /** The message in the bot's chat that asked for it. */
+  askedIn?: string;
+  /** Follow-ups that wait for a free place among the jobs that work at once. */
+  outbox?: { text: string; effort?: EffortLevel }[];
   /** Starts only after this job lands or finishes. */
   after?: string;
   /** Branch to start from; absent is the project's default. */
   from?: string;
   /** In the order they were opened; the first created the worktree. Empty while queued. */
   sessionIds: string[];
-  /** Absent for a folder without a repository. */
+  /** The project is a plain folder: its jobs work in it directly, one at a time. */
+  plain?: boolean;
+  /** Absent until it starts, and for a plain folder. */
   worktree?: BotJobWorktree & { base: string | null };
   /** Worktrees the job's agents made themselves, traced through its transcript. */
   extras: BotJobWorktree[];
@@ -145,7 +154,7 @@ export interface BotJob {
   /** Last turn each session finished that the bot has been told about. */
   seenTurns: Record<string, string>;
   ended?: { outcome: BotJobOutcome; summary: string; at: number };
-  cleanup?: { state: 'pending' | 'blocked' | 'done'; reason?: string; restoreId?: string; at: number };
+  cleanup?: { state: 'pending' | 'blocked' | 'done'; reason?: string; at: number };
   /** Who confirmed the merge, for the bot's track record. */
   mergedBy?: 'you' | 'bot';
 }
@@ -189,6 +198,7 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
   if (!job.sessionIds.length) return 'queued';
   if (sessions.some(isWorking)) return 'working';
+  if (job.outbox?.length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   return job.pr?.state === 'open' ? 'review' : 'deciding';
 }

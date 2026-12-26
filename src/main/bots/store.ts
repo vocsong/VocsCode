@@ -20,6 +20,8 @@ export interface BotEvent {
   text: string;
   /** Told with the next update or message, but not a reason to wake the bot. */
   quiet?: boolean;
+  /** The message it went out with, and the last turn that had ended by then. It is gone once the message's own turn ended well. */
+  given?: { item: string; after?: string };
   at: number;
 }
 
@@ -61,18 +63,19 @@ const bot = profileSchema.extend({ id: z.string().min(1), createdAt: time, updat
 const place = z.object({ path: z.string(), branch: z.string() });
 const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
-  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()),
+  createdAt: time, updatedAt: time, askedIn: z.string().optional(), after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()),
+  outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
   worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place),
   pr: z.object({
     url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
-    checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), headAt: time.optional()
+    checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), openedAt: time.optional(), headAt: time.optional()
   }).optional(),
   mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, allowedBy: z.string().optional(), cardId: z.string().optional() }).optional(),
   attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup']), text: z.string(), at: time }).optional(),
   autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
   seenReview: z.object({ comments: z.number(), decision: z.string().optional() }).optional(),
   ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
-  cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), reason: z.string().optional(), restoreId: z.string().optional(), at: time }).optional(),
+  cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), reason: z.string().optional(), at: time }).optional(),
   mergedBy: z.enum(['you', 'bot']).optional()
 });
 const stateSchema = z.object({
@@ -82,10 +85,10 @@ const stateSchema = z.object({
     state: z.enum(['open', 'started', 'later', 'never']), at: time
   })),
   restore: z.array(z.object({
-    id: z.string(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), label: z.string(), at: time, expiresAt: time
+    id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), label: z.string(), at: time, expiresAt: time
   })),
   events: z.array(z.object({
-    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), at: time
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
   schedules: z.array(z.string())

@@ -1,6 +1,6 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { jobDetail, jobStatus, type BotJob, type BotJobStatus } from '../../../../shared/bots';
+import { jobDetail, jobStatus, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
@@ -14,7 +14,8 @@ const LABELS: Record<BotJobStatus, string> = {
 
 export function JobCard({ job }: { job: BotJob }) {
   const sessions = useStore((s) => s.sessions);
-  const restore = useBots((s) => s.restore.find((point) => point.id === job.cleanup?.restoreId));
+  const points = useBots((s) => s.restore);
+  const kept = job.ended ? points.filter((point) => point.jobId === job.id) : [];
   const [busy, setBusy] = useState(false);
   const own = sessionsOf(job, sessions);
   const status = jobStatus(job, own);
@@ -34,7 +35,8 @@ export function JobCard({ job }: { job: BotJob }) {
   const drop = async (anchor: HTMLElement) => {
     if (!await askConfirm({
       title: `Drop “${job.title}”?`, anchor, danger: true, confirmLabel: 'Drop job',
-      body: 'Its sessions stop and its worktree and branch are removed. Anything unfinished, including uncommitted files, is kept in a restore point for 30 days.'
+      body: job.plain ? 'Its sessions stop. What it already changed in the folder stays as it is.'
+        : 'Its sessions stop and its worktree and branch are removed. Anything unfinished, including uncommitted files, is kept in a restore point for 30 days.'
     })) return;
     await run('drop');
   };
@@ -53,10 +55,23 @@ export function JobCard({ job }: { job: BotJob }) {
         {!job.ended && job.attention?.kind === 'start' && <Button size="sm" disabled={busy} onClick={() => void run('start')}>Try again</Button>}
         {job.cleanup?.state === 'blocked' && <Button size="sm" disabled={busy} onClick={() => void run('clean')}>Clean up again</Button>}
         {(!job.ended || job.cleanup?.state === 'blocked') && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}
-        {restore && <Button size="sm" variant="ghost" icon="restore" disabled={busy} title={`Kept until ${new Date(restore.expiresAt).toLocaleDateString()}`} onClick={() => void act(async () => `Back as ${(await invoke('bots:restore', { id: restore.id })).branch}`)}>Restore branch</Button>}
+        {kept.map((point) => <RestoreButton key={point.id} point={point} named={kept.length > 1} />)}
       </div>
     </article>
   );
+}
+
+/** Brings back something that was cleaned up, as a branch. */
+export function RestoreButton({ point, named }: { point: BotRestorePoint; named?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const restore = async () => {
+    setBusy(true);
+    try {
+      const { branch } = await invoke('bots:restore', { id: point.id });
+      useStore.getState().toast(`Back as ${branch}`, 'success');
+    } catch (error) { toastError(error); } finally { setBusy(false); }
+  };
+  return <Button size="sm" variant="ghost" icon="restore" disabled={busy} title={`${point.branch}, kept until ${new Date(point.expiresAt).toLocaleDateString()}`} onClick={() => void restore()}>{named ? `Restore ${point.branch}` : 'Restore branch'}</Button>;
 }
 
 /** A job named by a card in the conversation; a job deleted since leaves the words it was posted with. */
