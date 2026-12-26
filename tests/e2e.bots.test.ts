@@ -119,10 +119,11 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(await there(job!.worktree!.path)).toBe(true);
     expect(worktrees()).toBe(2);
     await shot('working');
-    for (const name of ['Recent', 'Projects']) {
-      await tab(win, name).click();
-      await win.getByText('No sessions yet. Create one to start.').waitFor();
-    }
+    await tab(win, 'Recent').click();
+    await win.getByText('No sessions yet. Create one to start.').waitFor();
+    await tab(win, 'Projects').click();
+    await win.locator('.project-title', { hasText: 'desktop' }).waitFor();
+    expect(await win.getByTestId('session-row').count()).toBe(0);
     await tab(win, 'Bots').click();
 
     release();
@@ -133,6 +134,12 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await win.getByTestId('bot-row').getByText('Needs you: Stop the sidebar flicker').waitFor();
     expect(git(world!.project, 'ls-remote', 'origin', 'main'), 'nothing merges without a click').toContain(git(world!.project, 'rev-parse', 'main'));
     await shot('merge');
+    // A bot's chat has no Git panel: the pull request opens in its job's session, one step from the way back.
+    await win.getByRole('button', { name: 'Review PR' }).click();
+    await win.getByRole('dialog').getByText('Checked by hand.').waitFor(soon);
+    await shot('review');
+    await win.keyboard.press('Escape');
+    await win.getByTitle('Back to Desktop Dev').click();
 
     await merge.click();
     await card.and(win.locator('[data-status="done"]')).waitFor(soon);

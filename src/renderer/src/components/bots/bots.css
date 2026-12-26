@@ -1,3 +1,5 @@
+/* Bots: their list, cards, panel and dialogs. */
+@layer tokens, reset, base, components, features, themes, modes;
 @layer features {
   [data-bot-color='blue'] { --bot: #3b82f6; }
   [data-bot-color='violet'] { --bot: #8b5cf6; }
