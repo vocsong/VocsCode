@@ -619,7 +619,7 @@ describe('ending a job', () => {
     await world.service.jobAction(job.id, 'drop');
     expect(git(world.repo, 'branch', '--format=%(refname:short)')).toBe('main');
     const points = world.service.snapshot().restore;
-    expect(points.map((point) => [point.branch, point.jobId, point.uncommitted]).sort()).toEqual([['second-try', job.id, true], [job.worktree!.branch, job.id, false]].sort());
+    expect(new Set(points.map((point) => [point.branch, point.jobId, point.uncommitted]))).toEqual(new Set([['second-try', job.id, true], [job.worktree!.branch, job.id, false]]));
     for (const point of points) await world.service.restore(point.id);
     expect(git(world.repo, 'show', '--format=', '--name-only', job.worktree!.branch)).toBe('first.txt');
     expect(git(world.repo, 'show', 'second-try:second.txt')).toBe('second');

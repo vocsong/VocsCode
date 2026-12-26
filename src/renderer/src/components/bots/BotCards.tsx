@@ -15,7 +15,8 @@ const LABELS: Record<BotJobStatus, string> = {
 export function JobCard({ job }: { job: BotJob }) {
   const sessions = useStore((s) => s.sessions);
   const points = useBots((s) => s.restore);
-  const kept = job.ended ? points.filter((point) => point.jobId === job.id) : [];
+  // Saved before anything goes, but there is nothing to bring back until it has gone.
+  const kept = job.cleanup?.state === 'done' ? points.filter((point) => point.jobId === job.id) : [];
   const [busy, setBusy] = useState(false);
   const own = sessionsOf(job, sessions);
   const status = jobStatus(job, own);

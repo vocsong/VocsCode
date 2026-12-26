@@ -155,6 +155,10 @@ describe('cards', () => {
     view.unmount();
 
     useBots.setState({ restore: [{ id: 'restore_1', jobId: 'job_aaaaaa', root: 'C:/work/app', ref: 'refs/x', sha: 'a', branch: 'vocscode/x', uncommitted: false, label: 'x', at: 1, expiresAt: Date.now() + 1e9 }] });
+    // Nothing to bring back while it is still being taken down.
+    const early = render(<JobCard job={job({ ended: { outcome: 'dropped', summary: 'x', at: 1 }, cleanup: { state: 'pending', at: 1 } })} />);
+    expect(buttons()).toEqual(['Open session']);
+    early.unmount();
     render(<JobCard job={job({ ended: { outcome: 'dropped', summary: 'x', at: 1 }, cleanup: { state: 'done', at: 1 } })} />);
     answers['bots:restore'] = () => ({ branch: 'vocscode/x' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore branch' })); });
