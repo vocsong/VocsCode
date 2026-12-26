@@ -569,6 +569,53 @@ describe('file mentions open the right-panel preview', () => {
     }
   });
 
+  it('shows the resolved script in its folder without running it or saving the draft', async () => {
+    invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === 'fs:resolve') return { status: 'resolved', path: 'build tools/start.cmd', kind: 'file' };
+      if (channel === 'fs:read') return { content: '@echo off', truncated: false };
+      return { ok: true };
+    });
+    render(<FilePreviewPane />);
+    act(() => useStore.getState().revealFile(session.id, 'start.cmd'));
+    changeEditor(await findEditor(), 'unsaved');
+    invokeMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Show in folder' }));
+    expect(invokeMock.mock.calls).toEqual([['app:showInFolder', { sessionId: session.id, path: 'G:/proj/a/build tools/start.cmd' }]]);
+    await expectEditor('unsaved');
+  });
+
+  it('reveals the displayed external executable even after a workspace lookup fails', async () => {
+    invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === 'fs:readExternal') return { content: '', binary: true, readOnly: true, truncated: false };
+      if (channel === 'fs:resolve') return { status: 'missing' };
+      if (channel === 'app:showInFolder') throw new Error('File was removed');
+      return {};
+    });
+    render(<FilePreviewPane />);
+    act(() => useStore.getState().revealFile(session.id, 'G:/elsewhere/setup.exe'));
+    await screen.findByText('Binary file, no text preview.');
+    act(() => useStore.getState().revealFile(session.id, 'gone.cmd'));
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Show in folder' }));
+    expect(invokeMock).toHaveBeenCalledWith('app:showInFolder', { sessionId: session.id, path: 'G:/elsewhere/setup.exe' });
+    expect(invokeMock).not.toHaveBeenCalledWith('app:openPath', expect.anything());
+    await waitFor(() => expect(useStore.getState().toasts).toMatchObject([{ kind: 'error', text: 'File was removed' }]));
+  });
+
+  it('omits Show in folder when the transport cannot reveal files', async () => {
+    const harness = window.harness as unknown as { can?: (channel: string) => boolean };
+    harness.can = (channel) => channel !== 'app:showInFolder';
+    try {
+      invokeMock.mockResolvedValue({ content: '@echo off', truncated: false });
+      render(<FilePreviewPane />);
+      openExact('start.cmd');
+      await expectEditor('@echo off');
+      expect(screen.queryByRole('button', { name: 'Show in folder' })).toBeNull();
+    } finally {
+      delete harness.can;
+    }
+  });
+
   it('previews an image file as a picture instead of decoded text', async () => {
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
       if (channel === 'fs:resolve') return { status: 'resolved', path: request.path, kind: 'file' };
@@ -582,6 +629,9 @@ describe('file mentions open the right-panel preview', () => {
     expect(screen.queryByRole('textbox', { name: 'File contents' })).toBeNull();
     expect(invokeMock).toHaveBeenCalledWith('fs:readImage', { sessionId: session.id, path: 'runs/hour_bias/window_bias.png' });
     expect(reads()).toHaveLength(0);
+    invokeMock.mockResolvedValueOnce({ ok: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Show in folder' }));
+    expect(invokeMock).toHaveBeenCalledWith('app:showInFolder', { sessionId: session.id, path: 'G:/proj/a/runs/hour_bias/window_bias.png' });
   });
 
   it('says an oversized image is too large instead of rendering it', async () => {

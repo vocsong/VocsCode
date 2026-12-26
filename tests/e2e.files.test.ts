@@ -751,6 +751,8 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     const licenseBefore = 'Original terms\n';
     await fs.writeFile(markdown, markdownBefore);
     await fs.writeFile(extensionless, licenseBefore);
+    await fs.writeFile(path.join(project, 'start.cmd'), '@echo off\r\nrem Start the application\r\n');
+    await fs.writeFile(path.join(project, 'setup.exe'), Buffer.from([0x4d, 0x5a, 0, 0]));
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode }));
     const session: SessionMeta = {
       id: sid, title: 'File editing', createdAt: 1, updatedAt: 1,
@@ -766,7 +768,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
       args: [...(packaged ? [] : [path.join(root, 'out', 'main', 'index.js')]), `--user-data-dir=${userData}`],
-      env: isolatedEnv(userData), timeout: 60_000,
+      env: isolatedEnv(userData, { LOCALAPPDATA: userData }), timeout: 60_000,
     });
     const win = await app.firstWindow();
     await win.setViewportSize({ width: 1600, height: 1000 });
@@ -856,5 +858,35 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await expectEditorText(editor, licenseAfter);
     await markdownRow.click();
     await expectEditorText(editor, markdownAfter);
+
+    // No installed Vocs Explorer in the isolated profile. Observe the native fallback without
+    // opening a real folder or executing a fixture, keeping the renderer and IPC handlers intact.
+    const actions = await app.evaluateHandle(({ shell }) => {
+      const calls: string[][] = [];
+      shell.showItemInFolder = (file) => { calls.push(['select', file]); };
+      shell.openPath = async (file) => { calls.push(['open', file]); return ''; };
+      return calls;
+    });
+    const received = () => actions.evaluate((calls) => calls);
+    const reveal = preview.getByRole('button', { name: 'Show in folder', exact: true });
+    await files.getByRole('button', { name: /^start\.cmd\b/ }).click();
+    await expectEditorText(editor, '@echo off\nrem Start the application\n');
+    await reveal.click();
+    await expect.poll(received).toEqual([['select', path.join(project, 'start.cmd')]]);
+    await preview.screenshot({ path: path.join(shots, `files-reveal-${uiMode}.png`) });
+    await files.getByRole('button', { name: /^setup\.exe\b/ }).click();
+    await preview.getByText('Binary file, no text preview.', { exact: true }).waitFor();
+    await reveal.click();
+    const selections = [['select', path.join(project, 'start.cmd')], ['select', path.join(project, 'setup.exe')]];
+    await expect.poll(received).toEqual(selections);
+    await preview.getByRole('button', { name: 'Close preview', exact: true }).click();
+    if (uiMode === 'zen') {
+      await win.getByRole('button', { name: 'Menu', exact: true }).click();
+      await win.getByText('Reveal project folder', { exact: true }).click();
+    } else {
+      await win.getByRole('button', { name: 'Open session folder', exact: true }).click();
+    }
+    await expect.poll(received).toEqual([...selections, ['open', project]]);
+    await actions.dispose();
   }, 120_000);
 });

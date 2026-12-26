@@ -88,7 +88,7 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     } catch {
       return { ok: false, error: `${target} was not found` };
     }
-    deps.desktop.showItemInFolder(target);
+    await deps.desktop.showItemInFolder(target);
     return { ok: true };
   });
 

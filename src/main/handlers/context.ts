@@ -45,8 +45,8 @@ export interface DesktopBridge {
   electronVersion(): string;
   openExternal(url: string): Promise<void>;
   openPath(p: string): Promise<void>;
-  /** Opens the system file manager at `p`'s folder with `p` selected; never opens `p` itself. */
-  showItemInFolder(p: string): void;
+  /** Opens the file manager at `p`'s folder with `p` selected; never opens `p` itself. */
+  showItemInFolder(p: string): void | Promise<void>;
   /** Optional trusted desktop operation; no permanent-delete fallback. */
   trashItem?(p: string): Promise<void>;
   showOpenDialog(opts: OpenDialogOptions): Promise<{ canceled: boolean; filePaths: string[] }>;
