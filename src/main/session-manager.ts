@@ -498,14 +498,15 @@ export class SessionManager {
     await this.withoutControlled(id, () => this.archiveUncontrolled(id, archived, false, false));
   }
 
-  /** Follows a bot's new name, harness or model. Only an idle conversation can change what it runs on. */
-  async reconfigureForBot(id: string, next: { name: string; harness: HarnessId; model?: ModelRef }): Promise<void> {
+  /** Follows a bot's new name and, when `runsOn` is given, its new harness or model, which only an idle conversation can change. */
+  async reconfigureForBot(id: string, next: { name: string; runsOn?: { harness: HarnessId; model?: ModelRef } }): Promise<void> {
     const meta = this.get(id);
     if (meta?.bot?.role !== 'chat') throw new Error('Not a bot conversation');
-    if (meta.config.harness !== next.harness) await this.switchOwned(id, next.harness, next.model ? { model: next.model } : {});
-    else {
+    const { runsOn } = next;
+    if (runsOn && meta.config.harness !== runsOn.harness) await this.switchOwned(id, runsOn.harness, runsOn.model ? { model: runsOn.model } : {});
+    else if (runsOn) {
       await this.stop(id);
-      const model = next.model ?? this.settings().defaultModelByHarness[next.harness];
+      const model = runsOn.model ?? this.settings().defaultModelByHarness[runsOn.harness];
       await this.patchUncontrolled(id, { config: { ...meta.config, model }, activeModel: model });
     }
     await this.patchUncontrolled(id, { title: next.name });
@@ -1286,6 +1287,7 @@ export class SessionManager {
     const adapter = ownedAdapter(createAdapter(meta.config.harness, ctx), { sessionId: id });
     const active: ActiveSession = {
       adapter,
+      ...(meta.bot?.role === 'chat' ? { botRevision: this.deps.bots?.revision(meta) } : {}),
       startupDispatched: false,
       tearingDown: false,
       uncertain: false,
@@ -1723,7 +1725,7 @@ export class SessionManager {
     const state = this.routineStateDuringDispatch(id, ownDispatches);
     if (state === 'missing') throw new Error('Session not found or archived.');
     if (state === 'unsupported' || state === 'blocked' || (state === 'busy' && mode !== 'queue')) {
-      throw new Error('The session is busy or waiting for an answer.');
+      throw new Error('The session no longer accepts this message.');
     }
   }
 
@@ -1787,9 +1789,14 @@ export class SessionManager {
     this.schedulePersist(meta);
     this.pushSessions();
     // The transcript keeps what the user typed; the bot also sees where its jobs stand.
-    const context = source === 'user' && meta.bot?.role === 'chat' && !input.text.startsWith('/') ? await this.deps.bots?.context(meta) : undefined;
+    const context = source === 'user' && meta.bot?.role === 'chat' && !input.text.startsWith('/') ? this.deps.bots?.context(meta) : undefined;
     const text = promptWithFiles(input.text, files);
-    await this.dispatchInput(id, { ...input, files: undefined, text: context ? `${context}\n\n${text}` : text, transcriptItemId: userItem.id });
+    try {
+      await this.dispatchInput(id, { ...input, files: undefined, text: context ? `${context}\n\n${text}` : text, transcriptItemId: userItem.id });
+    } catch (error) {
+      if (context) this.deps.bots?.undelivered(meta);
+      throw error;
+    }
   }
 
   private recordDirectUserActivity(meta: SessionMeta, ts: number): void {
@@ -1860,7 +1867,17 @@ export class SessionManager {
     return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared, routine));
   }
 
+  /** A runtime reads who its bot is once. After an edit the next turn starts a new one; a turn under way finishes first. */
+  private async renewConversation(id: string): Promise<void> {
+    const meta = this.get(id);
+    const active = this.active.get(id);
+    if (!meta || active?.botRevision === undefined || active.botRevision === this.deps.bots?.revision(meta)) return;
+    if (active.starting || active.adapter.busy || active.turnPending || active.approvals.size || active.compactionInFlight || meta.queued) return;
+    await this.stopOrdinary(id);
+  }
+
   private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
+    if (this.active.get(id)?.botRevision !== undefined) await this.renewConversation(id);
     const active = await this.ensureActive(id, shared?.assertCurrent ?? routine?.check);
     routine?.check();
     // Compaction can run without marking an adapter busy. Keep a new turn from reading or
@@ -2846,7 +2863,7 @@ export class SessionManager {
     // A retired session has no runtime to drain. Never transfer its background work or grants.
     const retired = fromHarness === 'native';
     if (retired) await this.deps.routines?.pauseForRetirement(id);
-    const nativeGoal = (await this.goals.harnessGoal(harness)) ?? undefined;
+    const nativeGoal = (await this.goals.resolveNativeGoal({ config: { ...meta.config, harness }, bot: meta.bot })) ?? undefined;
     const systemPrompt = HARNESS_BY_ID[harness].capabilities.systemPrompt;
     const nextPermission = closestPermissionMode(harness, retired && meta.config.permissionMode !== 'plan' ? 'ask' : meta.config.permissionMode);
     const permissionClamped = nextPermission !== meta.config.permissionMode;

@@ -7,7 +7,8 @@ import { createInterface } from 'node:readline';
 const text = (description, maxLength) => ({ type: 'string', description, ...(maxLength ? { maxLength } : {}) });
 const job = text('Job id, such as job_ab12cd.');
 const effort = { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Thinking effort: low for mechanical changes, medium by default, high or above for hard or risky work, or what the user asked for.' };
-const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', additionalProperties: false, properties, required } });
+/** Always in the prompt: Claude Code otherwise keeps MCP tools behind a search, and a bot can't use what it doesn't see. */
+const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', additionalProperties: false, properties, required }, _meta: { 'anthropic/alwaysLoad': true } });
 
 export const TOOLS = [
   tool('start_job', 'Start one outcome in one project. The app creates its worktree, branch and session, and shows the user a live card. Only when the user asked for the work.', {

@@ -96,6 +96,22 @@ describe('what the owner can change', () => {
     expect(world.manager.get(bot.chatSessionId!)).toMatchObject({ title: 'Renamed', config: { harness: 'pi' } });
   });
 
+  it('renames a bot and changes its effort without interrupting what it is saying, but moves it to another model only when idle', async () => {
+    const world = await makeWorld();
+    const bot = await world.service.create(world.profile());
+    let release: () => void = () => undefined;
+    world.chat = async ({ say }) => { await new Promise<void>((resolve) => { release = resolve; }); say('Finished.'); };
+    await world.manager.send(bot.chatSessionId!, { text: 'Take your time' });
+    await vi.waitFor(() => expect(world.chatTurns).toHaveLength(1), { timeout: 5000 });
+    await world.service.update(bot.id, world.profile({ name: 'Renamed', effort: 'high' }));
+    await expect(world.service.update(bot.id, world.profile({ name: 'Renamed', effort: 'high', model: { provider: 'anthropic', model: 'two' } }))).rejects.toThrow('once it is idle');
+    release();
+    await vi.waitFor(() => expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'), { timeout: 5000 });
+    const items = await world.items(bot.chatSessionId!);
+    expect(items.findLast((item) => item.kind === 'turn')).toMatchObject({ status: 'completed' });
+    expect(world.manager.get(bot.chatSessionId!)).toMatchObject({ title: 'Renamed', activeEffort: 'high' });
+  });
+
   it('starts fresh with the same memory, and a removed bot takes its conversation with it', async () => {
     const world = await makeWorld();
     const { botId, chat, job } = await withJob(world);
@@ -126,6 +142,39 @@ describe('what the owner can change', () => {
     await world.service.setMemory(bot.id, '  ', first!.id);
     expect(world.service.snapshot().bots[0]!.memory).toEqual([]);
     await expect(world.service.setMemory(bot.id, 'x', first!.id)).rejects.toThrow('already gone');
+  });
+
+  it('tells the next turn what the owner changed, even mid-answer, and does not start over for what the bot saved itself', async () => {
+    const world = await makeWorld();
+    const bot = await world.service.create(world.profile());
+    const talk = async (text: string) => {
+      const before = world.chatTurns.length;
+      await world.manager.send(bot.chatSessionId!, { text });
+      await vi.waitFor(() => { expect(world.chatTurns).toHaveLength(before + 1); expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'); }, { timeout: 5000 });
+      return world.chatStarts.length;
+    };
+    world.chat = async ({ text, call }) => {
+      if (text.includes('Save')) await call('remember', { text: 'The bot’s own note.' });
+      if (text.includes('Slow')) await world.service.setMemory(bot.id, 'Changed meanwhile.');
+    };
+    expect(await talk('Hello')).toBe(1);
+    expect(await talk('Nothing changed')).toBe(1);
+    await world.service.setMemory(bot.id, 'Be brief.');
+    expect(await talk('After a memory')).toBe(2);
+    expect(world.chatStarts.at(-1)).toContain('Be brief.');
+    expect(await talk('Save that')).toBe(2);
+    expect(await talk('Still the same')).toBe(2);
+    expect(await talk('Slow one')).toBe(2);
+    expect(await talk('After an edit it was busy for')).toBe(3);
+    expect(world.chatStarts.at(-1)).toContain('Changed meanwhile.');
+    expect(world.chatStarts.at(-1)).toContain('The bot’s own note.');
+    await world.service.update(bot.id, world.profile({ role: 'Only answers questions.' }));
+    expect(await talk('After a new role')).toBe(4);
+    expect(world.chatStarts.at(-1)).toContain('Only answers questions.');
+    const other = path.join(world.dir, 'another');
+    world.settings.folders.push(other);
+    expect(await talk('After a new project')).toBe(5);
+    expect(world.chatStarts.at(-1)).toContain(other);
   });
 
   it('scans only folders that are projects', async () => {

@@ -494,7 +494,11 @@ describe('after a restart', () => {
       await new Promise(() => undefined);
     };
     await world.manager.send(bot.chatSessionId!, { text: 'Start both' });
-    await vi.waitFor(() => expect(Object.keys(world.jobOf('Finishes').seenTurns)).toHaveLength(1), soon);
+    await vi.waitFor(() => {
+      expect(Object.keys(world.jobOf('Finishes').seenTurns)).toHaveLength(1);
+      // The two start in either order.
+      expect(world.jobTurns).toContain('Hangs');
+    }, soon);
     expect(world.chatTurns).toHaveLength(1);
     world.service.close();
     const hanging = world.jobOf('Hangs').sessionIds[0]!;

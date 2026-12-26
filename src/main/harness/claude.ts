@@ -175,9 +175,11 @@ export class ClaudeAdapter implements HarnessAdapter {
       settingSources: s.claude.settingSources,
       // Flag-tier settings are an explicit SDK opt-in; never inherit a paid user preference.
       settings: { fastMode: this.fastMode && fastModeSupport(this.id, this.fastModeModel, s.providers).supported },
-      systemPrompt: append
-        ? { type: 'preset', preset: 'claude_code', append }
-        : { type: 'preset', preset: 'claude_code' },
+      systemPrompt: {
+        type: 'preset', preset: 'claude_code', ...(append ? { append } : {}),
+        // Claude records the prompt a session began with and ignores a later one; a bot's role and memory change.
+        ...(this.ctx.conversationOnly ? { snapshot: false } : {})
+      },
       maxBudgetUsd: cfg.maxBudgetUsd,
       enableFileCheckpointing: true,
       stderr: (line: string) => this.ctx.log('debug', `[claude] ${line}`),

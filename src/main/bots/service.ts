@@ -31,6 +31,8 @@ export class BotService implements SessionBots {
   private readonly tool: BotTools;
   private readonly spare: Leftovers;
   private readonly lanes = new Lanes();
+  /** How often the owner edited each bot since the app started. */
+  private readonly edits = new Map<string, number>();
   /** Briefs can be long, and opening a session's worktree can take a while. */
   private readonly endpoints = new SessionEndpoints({ bytes: 256 * 1024, answerMs: 110_000 });
   private pruneTimer?: NodeJS.Timeout;
@@ -112,6 +114,13 @@ export class BotService implements SessionBots {
     return job && jobInstructions(bot, job);
   }
 
+  revision(meta: SessionMeta): string {
+    const bot = this.botOf(meta);
+    return JSON.stringify([bot && this.edits.get(bot.id), bot && botProjects(bot, this.deps.settings().folders)]);
+  }
+
+  private edited(botId: string): void { this.edits.set(botId, (this.edits.get(botId) ?? 0) + 1); }
+
   async tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]> {
     const bot = this.deps.sessions.get(sessionId)?.bot;
     if (bot?.role !== 'chat') return [];
@@ -127,12 +136,14 @@ export class BotService implements SessionBots {
 
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
-  async context(meta: SessionMeta): Promise<string | undefined> {
+  context(meta: SessionMeta): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
     const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job)));
-    return stateText(lines, await this.wakes.drain(bot.id));
+    return stateText(lines, this.wakes.drain(bot.id));
   }
+
+  undelivered(meta: SessionMeta): void { if (meta.bot) this.wakes.undelivered(meta.bot.botId); }
 
   /** A job reports through its bot, and a bot with nothing to say stays quiet. */
   quietTurn(meta: SessionMeta): boolean {
@@ -155,7 +166,8 @@ export class BotService implements SessionBots {
         this.wakes.userWrote(owner.botId);
         void this.jobs.userWrote(owner.botId).catch(this.warn(`${owner.botId} limits`));
       }
-    } else if (item.kind === 'info' && item.mergeRequest?.outcome) this.jobs.onMergeCard(item.mergeRequest);
+    } else if (item.kind === 'turn') void this.wakes.turnEnded(owner.botId, item.status === 'failed').catch(this.warn(`${owner.botId} turn`));
+    else if (item.mergeRequest?.outcome) this.jobs.onMergeCard(item.mergeRequest);
   }
 
   onSessionsChanged(): void {
@@ -210,18 +222,12 @@ export class BotService implements SessionBots {
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
     });
-    await this.refreshChat(botId, moved || before.name !== profile.name);
+    this.edited(botId);
+    if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
+    const effort = profile.effort ?? this.deps.settings().defaultEffort;
+    if (chat && effort && before.effort !== profile.effort) await this.deps.sessions.setEffort(chat.id, effort);
     if (profile.proactivity !== 'off') this.wakes.schedule(botId);
     return this.ctx.bot(botId);
-  }
-
-  /** The conversation reads its role and memory when its runtime starts, so an idle one starts over. */
-  private async refreshChat(botId: string, replace = false): Promise<void> {
-    const { chatSessionId } = this.ctx.bot(botId);
-    const meta = chatSessionId ? this.deps.sessions.get(chatSessionId) : undefined;
-    if (!meta) return;
-    if (replace) await this.deps.sessions.reconfigureForBot(meta.id, this.ctx.bot(botId));
-    else if (this.ctx.settled(meta)) await this.deps.sessions.stop(meta.id);
   }
 
   /** A clean conversation; what the bot remembers stays. */
@@ -266,7 +272,7 @@ export class BotService implements SessionBots {
         draft.memory.push({ id: newId('mem'), text: text.trim(), by: 'you', at: this.ctx.now() });
       }
     });
-    await this.refreshChat(botId);
+    this.edited(botId);
   }
 
   async jobAction(jobId: string, action: JobAction): Promise<string> {
@@ -298,6 +304,7 @@ export class BotService implements SessionBots {
         owner.memory.push({ id: newId('mem'), text: `Don’t suggest “${suggestion.title}” or work like it.`, by: 'you', at: this.ctx.now() });
       }
     });
+    if (answer === 'never') this.edited(bot.id);
     if (answer !== 'started') return;
     const { projectRoot, title, brief } = suggestion;
     if (!botProjects(bot, this.deps.settings().folders).some((root) => samePath(root, projectRoot))) throw new Error('This bot no longer covers that project.');

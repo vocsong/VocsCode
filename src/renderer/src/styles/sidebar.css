@@ -152,13 +152,6 @@
   padding: 5px 6px;
   font-size: 12.5px;
 }
-/* When the preview adds a fourth destination, keep full labels rather than squeezing one row. */
-:root:not([data-ui='zen']) .sidebar-views:has(> :nth-child(4)) {
-  flex-wrap: wrap;
-}
-:root:not([data-ui='zen']) .sidebar-views:has(> :nth-child(4)) .sidebar-link {
-  flex-basis: max-content;
-}
 /* "Sessions" heading over the list; its Archived toggle swaps the list for archived rows. */
 .sidebar-section {
   display: flex;
@@ -200,6 +193,14 @@
   justify-content: center;
   gap: 5px;
   min-width: 0;
+}
+/* With a third list the words need the room their icons took. */
+.sidebar-viewswitch .segmented:has(> :nth-child(3)) > .segment {
+  flex: 1 1 auto;
+  padding-inline: 6px;
+}
+.sidebar-viewswitch .segmented:has(> :nth-child(3)) > .segment > .icon {
+  display: none;
 }
 /* A narrow sidebar shortens the labels instead of pushing Archived out of the row. */
 .sidebar-viewswitch .segment-label {

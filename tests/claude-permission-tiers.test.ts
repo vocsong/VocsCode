@@ -98,6 +98,8 @@ describe('a bot conversation', () => {
     const BOTS = { name: 'vocs-bots', source: 'dynamic' };
     // Not Claude's own plan mode, whose prompt would have the bot write plans instead of talk.
     expect(options.permissionMode).toBe('default');
+    // Claude otherwise keeps the prompt a conversation began with, and an edited role or memory never arrives.
+    expect(options.systemPrompt).toMatchObject({ snapshot: false });
     expect(options.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'EnterPlanMode']));
     for (const [tool, input] of [['Bash', { command: 'git status' }], ['PowerShell', { command: 'ls' }], ['Edit', inside()], ['Write', { file_path: path.join(ROOT, 'x'), content: '' }], ['mcp__github__create_issue', {}]] as const) {
       expect(await decide(tool, input, tool.startsWith('mcp__') ? GITHUB : undefined), tool).toBe('deny');
@@ -157,6 +159,7 @@ it('keeps Agent and Task available in the ordinary Claude tool set', async () =>
   const { options } = await makeAdapter('ask');
   // Leave the SDK's default tool set intact rather than filtering out delegation tools.
   expect(options.tools).toBeUndefined();
+  expect(options.systemPrompt).not.toHaveProperty('snapshot');
   expect(options.disallowedTools ?? []).toEqual([]);
 });
 

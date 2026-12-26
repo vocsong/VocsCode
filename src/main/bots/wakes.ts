@@ -13,6 +13,8 @@ const HOUR_MS = 60 * 60 * 1000;
 export const AWAY_MS = 30 * 60 * 1000;
 export const CHECK_IN_EVERY_MS = 4 * HOUR_MS;
 const WAITING_MS = 24 * HOUR_MS;
+/** After a bot could not be reached, how long until the next try, in units of `retryMs`. After the last it waits for the user. */
+const RETRY_STEPS = [1, 5, 15];
 
 /** Who the bot's current turn answers to; it decides what the bot's tools may do. */
 export type TurnOrigin = 'user' | 'schedule' | 'update' | 'checkin';
@@ -20,6 +22,15 @@ export type TurnOrigin = 'user' | 'schedule' | 'update' | 'checkin';
 export class BotWakes {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly delivering = new Set<string>();
+  /**
+   * What a bot's current turn was given, and what to save once that turn went well. The events stay
+   * saved as unread until then, so a failed turn or a closed app loses nothing.
+   */
+  private readonly handed = new Map<string, { events: Set<string>; done: (() => Promise<void>)[] }>();
+  /** Events whose turn went well, until they are gone from the saved state. */
+  private readonly heard = new Set<string>();
+  /** How many times in a row a bot could not answer. */
+  private readonly trouble = new Map<string, number>();
   private readonly origins = new Map<string, TurnOrigin>();
   private readonly silent = new Set<string>();
   private readonly checking = new Set<string>();
@@ -45,6 +56,7 @@ export class BotWakes {
   userWrote(botId: string): void {
     this.origins.set(botId, 'user');
     this.silent.delete(botId);
+    this.trouble.delete(botId);
   }
 
   routineFired(botId: string, routineId: string): void {
@@ -77,18 +89,55 @@ export class BotWakes {
     }
   }
 
-  pending(botId: string): BotEvent[] { return this.ctx.state.events.filter((event) => event.botId === botId); }
+  pending(botId: string): BotEvent[] {
+    const reading = this.handed.get(botId)?.events;
+    return this.ctx.state.events.filter((event) => event.botId === botId && !reading?.has(event.id) && !this.heard.has(event.id));
+  }
 
   /** Hands over everything unread, for a turn the user started. */
-  async drain(botId: string): Promise<BotEvent[]> {
+  drain(botId: string): BotEvent[] {
     const events = this.pending(botId);
-    if (events.length) await this.forget(events);
+    this.hand(botId, events);
     return events;
   }
 
-  private forget(events: readonly BotEvent[]): Promise<void> {
-    const read = new Set(events.map((event) => event.id));
-    return this.ctx.update((draft) => { draft.events = draft.events.filter((event) => !read.has(event.id)); });
+  private hand(botId: string, events: readonly BotEvent[], done?: () => Promise<void>): void {
+    const turn = this.handed.get(botId) ?? { events: new Set(), done: [] };
+    for (const event of events) turn.events.add(event.id);
+    if (done) turn.done.push(done);
+    this.handed.set(botId, turn);
+  }
+
+  /** The message never reached the bot, so what came with it is unread again. */
+  undelivered(botId: string): void { this.handed.delete(botId); }
+
+  /** A turn that failed is told again later; one that finished, or that the user stopped, has been heard. */
+  async turnEnded(botId: string, failed: boolean): Promise<void> {
+    // The app is closing and cut the turn off; the next start tells it again.
+    if (this.stopping.signal.aborted) return;
+    const turn = this.handed.get(botId);
+    // At once: the next turn may already be on its way with news of its own.
+    this.handed.delete(botId);
+    if (failed) {
+      if (turn) this.retryLater(botId);
+      return;
+    }
+    this.trouble.delete(botId);
+    if (!turn) return;
+    for (const id of turn.events) this.heard.add(id);
+    if (turn.events.size) await this.ctx.update((draft) => { draft.events = draft.events.filter((event) => !turn.events.has(event.id)); });
+    for (const id of turn.events) this.heard.delete(id);
+    for (const done of turn.done) await done();
+  }
+
+  /** A signed-out harness or an overloaded model rarely recovers at once, and every try starts a process. */
+  private retryLater(botId: string): void {
+    const times = (this.trouble.get(botId) ?? 0) + 1;
+    this.trouble.set(botId, times);
+    clearTimeout(this.timers.get(botId));
+    this.timers.delete(botId);
+    const step = RETRY_STEPS[times - 1];
+    if (step) this.schedule(botId, step * this.ctx.waits.retryMs);
   }
 
   /** Waits a moment so updates that belong together arrive together. */
@@ -109,6 +158,7 @@ export class BotWakes {
 
   private reachable(bot: Bot | undefined): bot is Bot & { chatSessionId: string } {
     if (!bot || bot.archived || bot.proactivity === 'off' || !bot.chatSessionId || this.delivering.has(bot.id)) return false;
+    if ((this.trouble.get(bot.id) ?? 0) > RETRY_STEPS.length) return false;
     const state = this.ctx.deps.sessions.routineState(bot.chatSessionId);
     return state === 'idle' || state === 'stopped';
   }
@@ -118,10 +168,10 @@ export class BotWakes {
     const events = this.pending(botId);
     if (!this.reachable(bot) || !events.some((event) => !event.quiet)) return;
     const titles = [...new Set(events.filter((event) => !event.quiet).map((event) => event.title.replace(/^\S+ · /, '')))];
-    await this.deliver(bot, updateText(events, false), 'update', titles.length > 1 ? `${titles[0]} and ${titles.length - 1} more` : titles[0], () => this.forget(events));
+    await this.deliver(bot, updateText(events, false), 'update', titles.length > 1 ? `${titles[0]} and ${titles.length - 1} more` : titles[0], () => this.hand(bot.id, events));
   }
 
-  private async deliver(bot: Bot & { chatSessionId: string }, text: string, origin: 'update' | 'checkin', title: string | undefined, sent: () => Promise<void>): Promise<void> {
+  private async deliver(bot: Bot & { chatSessionId: string }, text: string, origin: 'update' | 'checkin', title: string | undefined, hand: () => void): Promise<void> {
     this.delivering.add(bot.id);
     const before = this.origins.get(bot.id);
     this.origins.set(bot.id, origin);
@@ -130,18 +180,22 @@ export class BotWakes {
     try {
       await this.ctx.deps.sessions.deliverBot(bot.chatSessionId, text, { name: bot.name, kind: origin, ...(title ? { title } : {}) }, 'now', {
         signal: this.stopping.signal,
-        // From here on the bot may have read it, so it is never sent again.
-        handOff: () => { handedOver = true; }
+        // From here on it belongs to the bot's turn, whose end says whether it was heard.
+        handOff: () => { handedOver = true; hand(); }
       });
     } catch (error) {
-      if (!handedOver) {
-        // The user wrote first, or the session was not free after all. It stays unread.
+      if (handedOver) await this.turnEnded(bot.id, true);
+      else {
         if (this.origins.get(bot.id) === origin && before) this.origins.set(bot.id, before);
-        this.ctx.deps.log('debug', `bots: ${bot.id} was not free for an update: ${errorMessage(error)}`);
-      } else this.ctx.deps.log('warn', `bots: ${bot.id} update failed: ${errorMessage(error)}`);
+        const state = this.ctx.deps.sessions.routineState(bot.chatSessionId);
+        // Someone got there first: it hears when that turn ends. Otherwise its harness could not start.
+        if (state === 'idle' || state === 'stopped') this.retryLater(bot.id);
+      }
+      this.ctx.deps.log('warn', `bots: ${bot.id} did not get an update: ${errorMessage(error)}`);
     } finally {
-      // Marked as read first: a quick turn leaves the bot free again before this is saved.
-      try { if (handedOver) await sent(); } finally { this.delivering.delete(bot.id); }
+      this.delivering.delete(bot.id);
+      // Something may have come in meanwhile, and a quick turn may be over already.
+      if (this.pending(bot.id).some((event) => !event.quiet)) this.schedule(bot.id);
     }
   }
 
@@ -186,7 +240,7 @@ export class BotWakes {
     const free = this.ctx.state.bots.find((entry) => entry.id === botId);
     if (!this.reachable(free)) return 'skipped';
     const event: BotEvent = { id: '', botId, key: 'checkin', title: 'New since your last check-in', text: fresh.map((fact) => `- ${fact.text}`).join('\n'), at: now };
-    await this.deliver(free, updateText([event], true), 'checkin', 'Check-in', () => remember(now));
+    await this.deliver(free, updateText([event], true), 'checkin', 'Check-in', () => this.hand(botId, [], () => remember(now)));
     return 'told';
   }
 

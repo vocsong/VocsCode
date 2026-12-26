@@ -9,7 +9,7 @@ import path from 'node:path';
 import { expect, vi } from 'vitest';
 import type { BotGitHub } from '../../src/main/bots/context';
 import { BotService } from '../../src/main/bots/service';
-import { BotStore } from '../../src/main/bots/store';
+import { BotStore, type BotState } from '../../src/main/bots/store';
 import type { PrFacts } from '../../src/main/git';
 import { createAdapter } from '../../src/main/harness/registry';
 import type { HarnessAdapter, HarnessContext } from '../../src/main/harness/types';
@@ -56,7 +56,13 @@ export interface World {
   job: Script;
   chatTurns: string[];
   jobTurns: string[];
+  /** What each runtime of a bot's conversation was told it is, in the order they started. */
+  chatStarts: string[];
+  /** Set to make every start of a bot's conversation fail with this, as a signed-out harness does. */
+  chatRefuses?: string;
   clock: { now: number };
+  /** What is saved right now, including what the window is never shown. Reading the file instead would hold up its next save on Windows. */
+  state(): Readonly<BotState>;
   profile(over?: Partial<BotProfile>): BotProfile;
   jobOf(title: string): BotJob;
   sessionOf(job: BotJob, index?: number): SessionMeta;
@@ -111,7 +117,16 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
     };
     const adapter: HarnessAdapter = {
       id: 'claude', get busy() { return busy; }, workspaceWriterState: () => 'quiescent',
-      start: async () => { ctx.emit({ type: 'status', status: 'idle' }); },
+      start: async () => {
+        // As Claude Code does on every start; `/goal` being on offer says nothing about one running.
+        ctx.updateMeta({ harnessCommands: ['compact', 'goal'] });
+        const instructions = await ctx.appInstructions?.();
+        if (ctx.session().bot?.role === 'chat') {
+          world.chatStarts.push(instructions ?? '');
+          if (world.chatRefuses) throw new Error(world.chatRefuses);
+        }
+        ctx.emit({ type: 'status', status: 'idle' });
+      },
       send: async (input) => {
         busy = true;
         ctx.emit({ type: 'status', status: 'running' });
@@ -156,15 +171,16 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines: { add: vi.fn(async (sessionId: string, input: unknown) => ({ id: 'r_0123456789abcdef', sessionId, ...input as object }) as never) },
-    github, serverPath: 'vocs-bots.mjs', notify, changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, batchMs: 5, pollMs: 40 }
+    github, serverPath: 'vocs-bots.mjs', notify, changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, batchMs: 5, pollMs: 40, retryMs: 10 }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();
 
   const world: World = {
-    dir, repo, service, manager, store, settings, notify, prs, github, clock, chatTurns: [], jobTurns: [],
+    dir, repo, service, manager, store, settings, notify, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
     chat: () => undefined,
     job: ({ say }) => say('Done.'),
+    state: () => botStore.current,
     profile: (extra = {}) => ({
       name: 'Desktop Dev', role: 'Looks after the desktop app.', color: 'blue', harness: 'claude', projects: 'all', permissionMode: 'full-auto',
       merge: 'ask', proactivity: 'suggest', hours: { from: 0, to: 24 }, ...extra

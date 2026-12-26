@@ -15,10 +15,7 @@ const issue = (number: number): GitIssue => ({ number, title: `Issue ${number}`,
 const issues = (world: World, ...numbers: number[]) => world.github.issues.mockResolvedValue({ issues: numbers.map(issue), fetchedAt: 0 });
 
 /** The first look has been saved, so whatever comes next is new. */
-const learned = (world: World, seen: number) => vi.waitFor(async () => {
-  const saved = JSON.parse(await fs.readFile(path.join(world.dir, 'data', 'bots.json'), 'utf8')) as { checkIns: Record<string, { seen: string[] }> };
-  expect(Object.values(saved.checkIns)[0]?.seen).toHaveLength(seen);
-}, soon);
+const learned = (world: World, seen: number) => vi.waitFor(() => expect(Object.values(world.state().checkIns).map((look) => look.seen.length)).toEqual([seen]), soon);
 
 /** Leaves the window for long enough that coming back counts. */
 function comeBack(world: World, away = AWAY_MS): void {
@@ -106,6 +103,87 @@ describe('checking in', () => {
     await vi.waitFor(() => expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'), soon);
     await world.manager.send(bot.chatSessionId!, { text: 'Please do something' });
     await vi.waitFor(() => expect(answers.after).toContain('on its way'), soon);
+  });
+});
+
+describe('when the bot cannot answer', () => {
+  const updates = (world: World) => world.chatTurns.filter((text) => text.startsWith('Updates from Vocs Code'));
+
+  it('tells an update again after its turn failed, a few times and then no more, and never loses it', async () => {
+    const world = await makeWorld();
+    world.chat = () => { throw new Error('Overloaded'); };
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(updates(world)).toHaveLength(4), soon);
+    await pause(400);
+    expect(updates(world)).toHaveLength(4);
+    for (const text of updates(world)) expect(text).toContain('finished a turn');
+    world.chat = ({ say }) => say('Back.');
+    await world.manager.send(chat, { text: 'Are you there?' });
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    expect(world.chatTurns.at(-1)).toMatch(/finished a turn[^]*Are you there\?$/);
+    await pause(100);
+    expect(updates(world), 'what it has heard is not repeated').toHaveLength(4);
+  });
+
+  it('does not keep starting a harness that will not start, until the user writes', async () => {
+    const world = await makeWorld();
+    let release: () => void = () => undefined;
+    world.job = async ({ say }) => { await new Promise<void>((resolve) => { release = resolve; }); say('Done.'); };
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.stop(chat);
+    world.chatRefuses = 'Please sign in';
+    const before = world.chatStarts.length;
+    release();
+    await vi.waitFor(() => expect(world.chatStarts).toHaveLength(before + 4), soon);
+    await pause(400);
+    expect(world.chatStarts).toHaveLength(before + 4);
+
+    delete world.chatRefuses;
+    await world.manager.send(chat, { text: 'I signed in again' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/finished a turn[^]*I signed in again$/), soon);
+  });
+
+  it('gives back what a message carried when that message could not be sent', async () => {
+    const world = await makeWorld();
+    const { chat } = await withJob(world, 'Fix it', { proactivity: 'off' });
+    await vi.waitFor(() => expect(world.state().events).toHaveLength(1), soon);
+    await world.manager.stop(chat);
+    world.chatRefuses = 'Please sign in';
+    await expect(world.manager.send(chat, { text: 'How is it going?' })).rejects.toThrow('Please sign in');
+    delete world.chatRefuses;
+    await world.manager.send(chat, { text: 'And now?' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/finished a turn[^]*And now\?$/), soon);
+  });
+
+  it('tells an update again when the app closed before the bot had dealt with it', async () => {
+    const world = await makeWorld();
+    world.chat = () => new Promise(() => undefined);
+    await withJob(world);
+    await vi.waitFor(() => expect(updates(world)).toHaveLength(1), soon);
+    const again = await world.restart();
+    await vi.waitFor(() => expect(updates(again)).toHaveLength(1), soon);
+    expect(updates(again)[0]).toContain('finished a turn');
+    await pause(100);
+    expect(updates(again)).toHaveLength(1);
+  });
+
+  it('looks again at what a failed check-in was about to say', async () => {
+    const world = await makeWorld();
+    await world.service.create(world.profile());
+    issues(world);
+    comeBack(world);
+    await learned(world, 0);
+    issues(world, 7);
+    world.chat = () => { throw new Error('Overloaded'); };
+    comeBack(world);
+    await vi.waitFor(() => expect(world.chatTurns).toHaveLength(1), soon);
+    await pause();
+    world.chat = () => undefined;
+    comeBack(world);
+    await vi.waitFor(() => expect(world.chatTurns).toHaveLength(2), soon);
+    expect(world.chatTurns[1]).toContain('Issue 7');
+    await learned(world, 1);
   });
 });
 

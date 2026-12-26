@@ -23,6 +23,16 @@ export interface BotGitHub {
   issues(root: string): Promise<GitIssueList>;
 }
 
+export interface BotWaits {
+  /** How long a finished turn has to stay finished. */
+  settleMs: number;
+  /** How long updates gather before the bot hears them. */
+  batchMs: number;
+  pollMs: number;
+  /** The first wait after the bot could not be reached; later ones are longer. */
+  retryMs: number;
+}
+
 export interface BotsDeps {
   userData: string;
   store: BotStore;
@@ -39,7 +49,7 @@ export interface BotsDeps {
   log: Logger;
   now?: () => number;
   /** Test seam for the waits that batch updates and let a session settle. */
-  waits?: { settleMs: number; batchMs: number; pollMs: number };
+  waits?: BotWaits;
 }
 
 export type NewEvent = Omit<BotEvent, 'id' | 'at'>;
@@ -48,10 +58,10 @@ export const newId = (prefix: 'job' | 'mem' | 'sug' | 'ev'): string => `${prefix
 
 /** Typed access to one saved state, shared by every bot module. */
 export class BotContext {
-  readonly waits: { settleMs: number; batchMs: number; pollMs: number };
+  readonly waits: BotWaits;
 
   constructor(readonly deps: BotsDeps) {
-    this.waits = deps.waits ?? { settleMs: 1500, batchMs: 1200, pollMs: 60_000 };
+    this.waits = deps.waits ?? { settleMs: 1500, batchMs: 1200, pollMs: 60_000, retryMs: 60_000 };
   }
 
   now(): number { return this.deps.now?.() ?? Date.now(); }

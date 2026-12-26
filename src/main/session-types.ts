@@ -88,12 +88,16 @@ export type SessionSendSource = 'user' | 'goal' | 'routine' | 'bot';
 export interface SessionBots {
   /** Role, memory and working rules, read at each runtime start. */
   instructions(meta: SessionMeta): string | undefined;
+  /** Changes when the owner edits what those say, so the conversation's next turn starts a runtime that knows. */
+  revision(meta: SessionMeta): string;
   /** The conversation's own tools, bound to the runtime that is starting. */
   tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]>;
   /** That runtime is going away: its tools stop answering. */
   release(sessionId: string): void;
   /** Where its jobs stand, put in front of what the user typed. */
-  context(meta: SessionMeta): Promise<string | undefined>;
+  context(meta: SessionMeta): string | undefined;
+  /** That message could not be sent, so the bot never saw what was put in front of it. */
+  undelivered(meta: SessionMeta): void;
   /** True keeps a finished turn from being marked unread or announced. */
   quietTurn(meta: SessionMeta): boolean;
 }
@@ -150,6 +154,8 @@ export interface StreamCheckpoint {
 
 export interface ActiveSession {
   adapter: HarnessAdapter;
+  /** The version of its bot that a conversation's runtime was told about. */
+  botRevision?: string;
   /** Input acceptance is not a terminal turn observation (including ordinary source writers). */
   turnPending?: symbol;
   /** Only a settled assistant message can end a fallback turn with a merge handoff. */
