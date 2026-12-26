@@ -55,10 +55,12 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 | Preferred term | Meaning | Distinguish from |
 | --- | --- | --- |
 | **Subagent** | An agent run delegated by a parent session through its harness. | The parent session itself. A subagent can also do read-only work, such as review. |
-| **Vocs Bots** | The desktop feature for private bot profiles, personal preferences and managed jobs. See the [Vocs Bots spec](specs/2026-12-04-vocs-bots.md). | **Vox Bot**, the existing in-app assistant. |
-| **Bot profile** | A durable, versioned definition of a bot's role, instructions, skill selections and defaults. | A running process, provider account or repository. |
-| **Bot job** | One bounded work request with its own managed execution lifecycle. | A draft, bot conversation or ordinary manual session. A blocked receipt is not evidence of execution. |
-| **Gated preview** | The default-off Vocs Bots phase for profile management and blocked-state workflows before live runner qualification. | A live pilot, permission grant or provider qualification. |
+| **Vocs Bots** | Named teammates above sessions. You talk to a bot; it runs the sessions and worktrees the work needs and cleans up after them. See the [spec](specs/2026-12-26-bots-as-teammates.md). | **Vox Bot**, the in-app assistant that operates the app itself. |
+| **Bot** | One persona for an area of work: its name, role, harness, model, projects, memory and one conversation. | A running process, or a security boundary: every bot has your account's access. |
+| **Bot job** | One outcome a bot is responsible for, in one project. It owns one worktree and branch and one or more sessions, and ends when the app has cleaned them up. | A turn, or a session you started yourself. |
+| **Check-in** | A read-only turn the app gives a bot when you come back and something changed. It can suggest one thing. | An **update**, which tells a bot about a job it already owns. |
+| **Restore point** | A dropped job's commits and uncommitted files, kept in the repository for 30 days. | A backup of ignored files such as `node_modules`, which are not kept. |
+| **Leftovers** | Worktrees and landed branches no session or job accounts for, listed with what each still holds. | **Housekeep**, which archives old sessions. |
 | **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |
 
 ## Vocs Engine

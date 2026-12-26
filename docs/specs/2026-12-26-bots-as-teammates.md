@@ -1,6 +1,6 @@
 # Vocs Bots: teammates that own jobs
 
-Status: approved to build with delegated defaults · 26 December 2026 · replaces [Vocs Bots v0.4](2026-12-04-vocs-bots.md)
+Status: built, waiting for the owner's test · 26 December 2026 · replaces [Vocs Bots v0.4](2026-12-04-vocs-bots.md)
 
 A bot is a named teammate above sessions. You talk to the bot; it opens the sessions and worktrees a request needs, follows them up, asks you when it must, and the app cleans up when the work ends. Today every session leaves a worktree somebody has to remember: on the owner's PC 77 of 96 extra worktrees belong to no session, so Housekeep cannot remove them.
 
@@ -53,17 +53,19 @@ Defaults:
 | B-21 | A suggestion is shown | Start / Not now / Don't suggest this | Starts it as your request / hides it / hides it and adds an editable memory |
 | B-22 | A check-in is running | The bot tries to start, continue or merge work | Refused |
 | B-23 | Old worktrees exist | Review leftovers | Each shows what it holds; only ones proven to hold nothing unique are preselected; removal is your click and leaves a restore point |
+| B-24 | An update is waiting | The bot's turn fails, its harness can't start, or the app closes midway | It stays unread and is told again after 1, 5 and 15 minutes, then with your next message; a finished turn is never repeated |
+| B-25 | A bot with a running conversation | You change its role, memory or projects | Its next turn knows, in the same conversation; a turn under way finishes first |
 
 Owner of every row: the lead. Live provider behaviour is the owner's acceptance test.
 
 ## Test seams
 
-- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-18, B-22). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
 - **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, a corrupt file, and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
-- **Renderer** component tests, and one Electron suite that drives the real app with a scripted model server (B-01, B-02, B-05, B-07, B-11, B-14, B-21). L2.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, and hiding MCP tools behind a search.
 
 ## Prior art
 
@@ -82,12 +84,14 @@ Built in order on one branch, because the owner wants to test the whole. Each is
 | S5 | Bots tab, chat, jobs, memory, suggestions, leftovers | S2–S4 | `src/renderer/src/components/bots/`, sidebar, panel, transcript |
 | S6 | Integrated Electron acceptance and docs | S5 | `tests/e2e.bots.test.ts`, docs |
 
-- [ ] S1
-- [ ] S2
-- [ ] S3
-- [ ] S4
-- [ ] S5
-- [ ] S6
+- [x] S1
+- [x] S2
+- [x] S3
+- [x] S4
+- [x] S5
+- [x] S6
+
+Live provider behaviour is not covered: how well a real model writes briefs, judges results and stays quiet is the owner's acceptance test.
 
 ## Out of scope
 
