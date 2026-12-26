@@ -89,7 +89,8 @@ describe('the words don’t count', () => {
     ['the wrong branch', 'Merge it into staging', 'merge it into staging'], ['a no with a pause in it', 'Do not, whatever happens, merge it', 'merge it'],
     ['a time up front', 'Tomorrow morning, merge it', 'merge it'], ['someone’s return', 'As soon as Mika is back, merge it', 'merge it'], ['a proviso', 'Provided the docs are right, merge it', 'merge it'],
     ['a try of their own first', 'I’ll try it first, then merge it', 'then merge it'], ['a look first', 'Show me first, then merge it', 'then merge it'], ['someone else’s look', 'Let Mika look at it, then merge it', 'then merge it'],
-    ['an approval to get', 'Get Mika’s approval, then merge it', 'then merge it'], ['someone who can', 'Mika can check it and merge it', 'merge it']
+    ['an approval to get', 'Get Mika’s approval, then merge it', 'then merge it'], ['someone who can', 'Mika can check it and merge it', 'merge it'],
+    ['another pull request', 'Merge PR #999 please', 'merge pr #999 please'], ['another number', 'Merge 999', 'merge 999']
   ])('%s', (_what, text, quote) => {
     expect(may([typed(400, text)], quote, job('a', { pr: pr(1, 300) }))).toBe(false);
   });
@@ -113,7 +114,7 @@ describe('the words don’t count', () => {
     expect(may(items, 'merge it', target)).toBe(true);
   });
 
-  it.each(['Wait.', 'Hold off', 'hold on a second', 'Oh wait, not yet', 'No.', 'Actually, stop', 'Not yet please', 'Cancel that', 'Hmm, never mind', 'Hold off until I’ve tried it', 'Wait, I want to look at it first', 'I’d like to try it first', 'Let me check it first', 'hang on', 'One sec', 'Stop everything', 'I changed my mind', 'nvm', 'Let me look at the PR', 'Let’s hold off', 'Can you hold off?', 'Don’t.', 'dont do that', 'Leave it open for now', 'Give me a minute', 'I’m not sure yet', 'On second thought, no'])('when “%s” follows them', (text) => {
+  it.each(['Wait.', 'Hold off', 'hold on a second', 'Oh wait, not yet', 'No.', 'Actually, stop', 'Not yet please', 'Cancel that', 'Hmm, never mind', 'Hold off until I’ve tried it', 'Wait, I want to look at it first', 'I’d like to try it first', 'Let me check it first', 'hang on', 'One sec', 'Stop everything', 'I changed my mind', 'nvm', 'Let me look at the PR', 'Let’s hold off', 'Can you hold off?', 'Don’t.', 'dont do that', 'Leave it open for now', 'Give me a minute', 'I’m not sure yet', 'On second thought, no', 'Please wait for my approval.', 'Wait for Mika', 'Stop for now.', 'Stop please', 'please stop it now', 'Hold it for a bit', 'It’s not ready yet', 'Don’t proceed'])('when “%s” follows them', (text) => {
     const a = job('a', { title: 'Stop the flicker', askedIn: 'u90', pr: pr(1, 300) });
     const b = job('b', { title: 'Follow dark mode', pr: pr(2, 310) });
     expect(mergeWords([typed(90, 'Fix it and merge it when green.'), typed(400, text)], a, [a, b])).toEqual({ told: [], refused: true });
@@ -124,7 +125,7 @@ describe('the words don’t count', () => {
     expect([350, 450].map((at) => mergeWords([typed(400, text)], asked(at), [a, asked(at)]).refused)).toEqual([true, false]);
   });
 
-  it.each(['No new tests needed.', 'Don’t touch the CSS.', 'Stop the dev server when you’re done.', 'What does it do now?', 'No rush.', 'Never use tabs.', 'Cancel the old workflow run.', 'Let me know how it goes.', 'First fix the test.', 'I want a screenshot in the pull request.', 'Give me a summary at the end.', 'Leave the old tests alone.'])('but not when “%s” does', (text) => {
+  it.each(['No new tests needed.', 'Don’t touch the CSS.', 'Stop the dev server when you’re done.', 'What does it do now?', 'No rush.', 'Never use tabs.', 'Cancel the old workflow run.', 'Let me know how it goes.', 'First fix the test.', 'I want a screenshot in the pull request.', 'Give me a summary at the end.', 'Leave the old tests alone.', 'Wait for all the checks first.', 'Wait times are too long in that dialog.', 'Stop using tabs.'])('but not when “%s” does', (text) => {
     expect(may([typed(90, `Fix it and merge it when green. ${text}`)], 'merge it when green', job('a', { askedIn: 'u90', pr: pr(1, 300) }))).toBe(true);
   });
 
@@ -135,6 +136,6 @@ describe('the words don’t count', () => {
     expect(mergeWords([typed(400, 'Do not merge follow dark mode')], a, [a, b]).refused).toBe(false);
     expect(mergeWords([typed(400, 'Do not merge follow dark mode')], b, [a, b]).refused).toBe(true);
     expect(mergeWords([typed(400, 'Don’t merge yet')], a, [a, b]).refused, 'unclear which, so it stops both').toBe(true);
-    for (const text of ['Don’t merge anything else, and don’t merge stop the flicker either.', 'Don’t merge anything else, and don’t merge it either.', 'Don’t merge it or anything else.', 'Don’t merge it until the other bug is fixed.', 'Wait with the merge.']) expect(mergeWords([typed(90, 'Merge it.'), typed(400, text)], { ...a, askedIn: 'u90' }, [a]), text).toEqual({ told: [], refused: true });
+    for (const text of ['Don’t merge anything else, and don’t merge stop the flicker either.', 'Don’t merge anything else, and don’t merge it either.', 'Don’t merge it or anything else.', 'Don’t merge it until the other bug is fixed.', 'Wait with the merge.', 'Hold the merge.', 'Pause the merge please', 'Push it without merging', 'You can’t merge it yet']) expect(mergeWords([typed(90, 'Merge it.'), typed(400, text)], { ...a, askedIn: 'u90' }, [a]), text).toEqual({ told: [], refused: true });
   });
 });

@@ -10,15 +10,15 @@ import type { TranscriptItem } from '../../shared/types';
 type Typed = Extract<TranscriptItem, { kind: 'user' }>;
 
 const MENTIONS = /\bmerg(?:e|es|ed|ing)\b|\b(?:ship|land) it\b/g;
-const REFUSES = /\b(?:don't|dont|do not|never|not|no|hold off|hold on|wait|stop|cancel)\b/;
+const REFUSES = /\b(?:don't|dont|do not|can't|cannot|won't|shouldn't|mustn't|never|not|no|without|hold|wait|pause|stop|cancel|abort|skip|avoid|delay|postpone)\b/;
 /** "Wait." or "Hold off until I've tried it": once a merge is on its way, they stop it without saying "merge". */
 const HOLDS = new RegExp([
   String.raw`^(?:(?:oh|ah|uh|hm+|actually|sorry|but|and|ok|okay|no|please)\b[,. ]*)*(?:`,
   [
-    String.raw`(?:(?:let's |(?:can|could|would) you (?:please )?)?(?:wait|hang on|pause|hold (?:on|off|it|that)))\b(?! (?:for|time)\b)`,
-    String.raw`(?:(?:i'm )?not (?:yet|now|today|sure)|never ?mind|nvm|on second thoughts?|(?:one|give me (?:a|one)) (?:sec|second|moment|minute|bit|day))\b`,
+    String.raw`(?:(?:let's |(?:can|could|would) you (?:please )?)?(?:wait|hang on|pause|hold (?:on|off|it|that)))\b(?! times?\b| for (?:the |all |its )*(?:checks?|tests?|ci|builds?)\b)`,
+    String.raw`(?:(?:(?:i'm|it's|that's|this is) )?not (?:yet|now|today|sure|ready|done|finished|right|good|ok|okay)|never ?mind|nvm|on second thoughts?|(?:one|give me (?:a|one)) (?:sec|second|moment|minute|bit|day))\b`,
     String.raw`(?:i(?:'ve)? )?changed my mind\b`, String.raw`let me (?:check|look|try|test|see|think)\b`, String.raw`(?:let me|i'll|i'd|i want|i need)\b.*\bfirst\b`,
-    String.raw`(?:leave|keep) (?:it|this|that|the (?:pr|pull request)) (?:open|alone|for now)\b`, String.raw`(?:(?:stop|cancel|abort|hold)(?: (?:it|that|this|everything))?|(?:don'?t|do not)(?: do (?:it|that))?|no(?:pe)?)[,.!; ]*$`
+    String.raw`(?:leave|keep) (?:it|this|that|the (?:pr|pull request)) (?:open|alone|for now)\b`, String.raw`(?:(?:stop|cancel|abort|hold)(?: (?:it|that|this|everything))?|(?:don'?t|do not)(?: (?:do|proceed|continue|go ahead)(?: with)?(?: (?:it|that))?)?|no(?:pe)?)(?:,? (?:please|now|for now|here|thanks))*[,.!; ]*$`
   ].join('|'),
   ')'
 ].join(''));
@@ -113,6 +113,9 @@ export function mergeWords(items: readonly TranscriptItem[], job: BotJob, all: r
       }
       const command = said.endsWith('?') ? undefined : commandIn(said);
       if (!command || elsewhere) continue;
+      // A number names a pull request, and it has to be this one's.
+      const number = /\d+/.exec(command)?.[0];
+      if (number && Number(number) !== job.pr?.number) continue;
       // Said of a job by name, of the one just named, of all of them, or of the only one it can mean.
       if (!(here || (subject ? subject === 'this' : obvious || PLURAL.test(command)))) continue;
       told.push(sentence);

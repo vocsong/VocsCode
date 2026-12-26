@@ -593,6 +593,47 @@ describe('pull requests and merging', () => {
     expect(world.chatTurns.some((text) => text.endsWith('It looks a bit off'))).toBe(true);
   });
 
+  it.each([
+    ['stop the job', undefined], ['write “hold off”', 'You said not to merge it yet.'], ['turn the switch off', 'This bot is set to always ask.']
+  ] as const)('B-13: a merge doesn’t go through when you %s while GitHub is still answering', async (what, card) => {
+    const world = await makeWorld();
+    const { botId, chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job);
+    const preview = world.github.preview.getMockImplementation()!;
+    let answer: () => void = () => undefined;
+    const answering = new Promise<void>((resolve) => { answer = resolve; });
+    world.github.preview.mockImplementation(async (url) => { await answering; return preview(url); });
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
+    await world.manager.send(chat, { text: 'Ready?', mode: 'queue' });
+    await vi.waitFor(() => expect(world.github.preview).toHaveBeenCalled(), soon);
+    if (what === 'stop the job') expect(await world.service.jobAction(job.id, 'stop')).toContain('won’t be merged');
+    else if (what === 'turn the switch off') await world.service.update(botId, world.profile({ merge: 'ask' }));
+    else await world.manager.send(chat, { text: 'hold off', mode: 'queue' });
+    answer();
+    await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
+    const asked = (await world.items(chat)).flatMap((item) => item.kind === 'info' && item.mergeRequest ? [item.mergeRequest.reason] : []);
+    expect(asked).toEqual(card ? [card] : []);
+    if (!card) expect(answers[0]).toContain('stopped');
+    expect(world.github.merge).not.toHaveBeenCalled();
+  });
+
+  it('B-13: promises nothing about a merge that GitHub already has', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withPr(world, { merge: 'auto' });
+    world.openPr(job);
+    const merge = world.github.merge.getMockImplementation()!;
+    let answer: () => void = () => undefined;
+    const answering = new Promise<void>((resolve) => { answer = resolve; });
+    world.github.merge.mockImplementation(async (request) => { await answering; return merge(request); });
+    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x' }); };
+    await world.manager.send(chat, { text: 'Ready?', mode: 'queue' });
+    await vi.waitFor(() => expect(world.github.merge).toHaveBeenCalled(), soon);
+    expect(await world.service.jobAction(job.id, 'stop')).toBe('Stopped');
+    answer();
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker')).toMatchObject({ mergedBy: 'bot', ended: { outcome: 'landed' } }), soon);
+  });
+
   it.each(['the bot', 'you'])('B-13: stopping a job also stops a merge that waits for its checks, whether %s did it', async (who) => {
     const world = await makeWorld();
     const { chat, job } = await withPr(world, { merge: 'auto' });

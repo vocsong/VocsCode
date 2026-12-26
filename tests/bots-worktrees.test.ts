@@ -98,6 +98,8 @@ describe('removing a checkout', () => {
     const outside = path.join(base, 'shared-modules');
     await fs.mkdir(path.join(outside, 'left-pad'), { recursive: true });
     await write(path.join(outside, 'left-pad'), 'index.js', 'precious');
+    // A link is no folder to Git outside Windows, so there `node_modules/` doesn't cover it.
+    await fs.appendFile(path.join(root, '.git', 'info', 'exclude'), 'node_modules\n');
     const dir = await worktree('linked');
     await fs.symlink(outside, path.join(dir, 'node_modules'), 'junction');
     await fs.mkdir(path.join(dir, 'deep', 'er'), { recursive: true });

@@ -8,7 +8,7 @@ import {
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
-import type { EffortLevel, MergeCard, SessionMeta, TranscriptItem } from '../../shared/types';
+import type { EffortLevel, GitMergeRequest, MergeCard, SessionMeta, TranscriptItem } from '../../shared/types';
 import { git, gitRoot } from '../git/exec';
 import type { PrFacts } from '../git/github';
 import { errorMessage } from '../util/async';
@@ -74,6 +74,10 @@ export class BotJobs {
   private readonly repos = new Lanes();
   /** Jobs being started or written to. They count as working before their session does. */
   private readonly holds = new Set<{ job: string }>();
+  /** How often each job was stopped, so a merge that was being prepared meanwhile knows. */
+  private readonly stops = new Map<string, number>();
+  /** Jobs whose merge GitHub has right now, which is too late to stop. */
+  private readonly sending = new Set<string>();
   private readonly finishedTurns = new Map<string, Turn>();
   private readonly prSignatures = new Map<string, string>();
   private readonly polledAt = new Map<string, number>();
@@ -312,9 +316,10 @@ export class BotJobs {
 
   /** Stops its sessions, and a merge that still waits for its checks: nobody would be asked again before it happens. Says whether there was one. */
   async stop(id: string, byUser = false): Promise<boolean> {
+    this.stops.set(id, (this.stops.get(id) ?? 0) + 1);
     for (const sessionId of this.ctx.job(id).sessionIds) await this.ctx.deps.sessions.stop(sessionId);
     const job = this.ctx.job(id);
-    if (!mergeWaits(job)) return false;
+    if (!mergeWaits(job) || this.sending.has(id)) return false;
     await this.tell(byUser ? { botId: job.botId, jobId: id, key: `merge:${id}`, title: `${id} · ${job.title}`, quiet: true, text: 'The user stopped its merge. Don’t ask again until something changed or they say so.' } : [],
       this.ctx.jobChange(id, (draft) => { if (mergeWaits(draft)) delete draft.mergeRequest; }));
     return true;
@@ -530,6 +535,18 @@ export class BotJobs {
 
   async mayMerge(id: string, quote: string): Promise<boolean> { return allows(await this.words(this.ctx.job(id)), quote); }
 
+  /** Whether the app may merge this without a click. Nothing here waits for anything, so what it says still holds when the merge goes out. */
+  private leave(id: string, words: MergeWords, { again, stops }: { again: boolean; stops: number | undefined }): 'merge' | 'ask' | 'refused' | 'unread' | 'stopped' {
+    const { botId, mergeRequest: request } = this.ctx.job(id);
+    if (!request || this.stops.get(id) !== stops) return 'stopped';
+    if (words.refused) return 'refused';
+    const bot = this.ctx.bot(botId);
+    if (bot.merge !== 'auto' && !(request.allowedBy && allows(words, request.allowedBy))) return 'ask';
+    // They may be taking it back right now, in words that only the bot understands.
+    const talk = bot.chatSessionId && this.ctx.deps.sessions.get(bot.chatSessionId);
+    return talk && (again ? talk.queued : !this.ctx.settled(talk)) ? 'unread' : 'merge';
+  }
+
   /** `again`: the bot just asked for it, so a card that is already up doesn't stop the user's own words from counting. */
   private async tryMerge(id: string, again = false): Promise<string> {
     const job = this.ctx.job(id);
@@ -537,23 +554,28 @@ export class BotJobs {
     if (!pr || !request || pr.head !== request.head) return 'The pull request changed. Look at it and ask again.';
     if (pr.checks === 'running' || pr.checks === 'unknown') return 'Its checks are still running. The app carries on when they pass, and tells you if they don’t.';
     if (request.cardId && !again) return 'The user was already asked about this commit.';
-    const bot = this.ctx.bot(job.botId);
+    const since = { again, stops: this.stops.get(id) };
     // Read again every time: they may have changed their mind while the checks ran.
-    const words = await this.words(job);
-    let reason = words.refused ? 'You said not to merge it yet.' : 'This bot is set to always ask.';
-    if (!words.refused && (bot.merge === 'auto' || request.allowedBy && allows(words, request.allowedBy))) {
+    let leave = this.leave(id, await this.words(job), since);
+    let failure: string | undefined;
+    if (leave === 'merge') {
       if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
-      // They may be taking it back right now, in words that only the bot understands.
-      const talk = bot.chatSessionId && this.ctx.deps.sessions.get(bot.chatSessionId);
-      if (talk && (again ? talk.queued : !this.ctx.settled(talk))) return 'The user wrote something you haven’t read yet. End your turn and read it; the merge waits until then.';
-      const failure = await this.mergeNow(request.head, request.base, pr.url);
-      if (!failure) {
-        await this.confirmMerged(id, 'bot');
-        return 'Merged.';
+      const ready = await this.readyMerge(request.head, request.base, pr.url);
+      // And once more now that GitHub has answered, which can take a while.
+      leave = this.leave(id, await this.words(job), since);
+      if (leave === 'merge') {
+        failure = typeof ready === 'string' ? ready : await this.sendMerge(id, ready);
+        if (!failure) {
+          await this.confirmMerged(id, 'bot');
+          return 'Merged.';
+        }
       }
-      reason = `It could not be merged for you: ${failure}`;
     }
+    if (leave === 'stopped') return 'The job was stopped, so it isn’t merged. Ask again only once the user wants it.';
+    if (leave === 'unread') return 'The user wrote something you haven’t read yet. End your turn and read it; the merge waits until then.';
+    const reason = failure ? `It could not be merged for you: ${failure}` : leave === 'refused' ? 'You said not to merge it yet.' : 'This bot is set to always ask.';
     if (request.cardId) return `${reason} The user still has the card for it.`;
+    const bot = this.ctx.bot(job.botId);
     const chat = bot.chatSessionId;
     if (!chat) throw new Error('The bot’s conversation is gone.');
     const card: MergeCard = { url: pr.url, head: request.head, base: request.base, summary: request.summary, reason, sessionId: chat, source: 'tool' };
@@ -571,19 +593,24 @@ export class BotJobs {
     if (card?.kind === 'info' && card.mergeRequest && !card.mergeRequest.outcome) this.ctx.deps.sessions.resolveMergeCard(chat, card, outcome);
   }
 
-  /** Merges the exact commit that was judged, or says why not. */
-  private async mergeNow(head: string, base: string, url: string): Promise<string | undefined> {
-    const { github } = this.ctx.deps;
-    const preview = await github.preview(url);
+  /** What to send to merge the exact commit that was judged, or why that can't be. */
+  private async readyMerge(head: string, base: string, url: string): Promise<GitMergeRequest | string> {
+    const preview = await this.ctx.deps.github.preview(url);
     if ('error' in preview) return preview.error;
     if (preview.warning) return preview.warning;
     if (preview.hasHooks) return 'This branch has merge hooks.';
     if (preview.head !== head || preview.base !== base) return 'It changed after it was checked.';
     const method = preview.drafts.SQUASH ? 'SQUASH' as const : 'MERGE' as const;
     const draft = preview.drafts[method];
-    if (!draft) return 'GitHub offers no merge method for it.';
-    const result = await github.merge({ url, head, base, method, ...draft });
-    return result.ok ? undefined : result.output ?? 'GitHub did not confirm the merge.';
+    return draft ? { url, head, base, method, ...draft } : 'GitHub offers no merge method for it.';
+  }
+
+  private async sendMerge(id: string, request: GitMergeRequest): Promise<string | undefined> {
+    this.sending.add(id);
+    try {
+      const result = await this.ctx.deps.github.merge(request);
+      return result.ok ? undefined : result.output ?? 'GitHub did not confirm the merge.';
+    } finally { this.sending.delete(id); }
   }
 
   /** GitHub confirmed the merge itself; its lists can still say "open" for a moment. */
