@@ -14,7 +14,6 @@ import { createClaudeAgent, isPinnedModel, listClaudeAgents, setClaudeAgentModel
 import { configuredHousekeepReviewer, HousekeepService } from '../housekeep';
 import { scanHousekeepInventory } from '../housekeep-inventory';
 import { providerSecrets } from '../secret-ids';
-import { isManagedSession } from '../managed-session';
 import { errorMessage } from '../util/async';
 import {
   normalizeAgentImages,
@@ -24,7 +23,7 @@ import {
 } from './context';
 
 export function registerSessionHandlers(ctx: HandlerContext): void {
-  const { deps, handle, invokeChannel, ordinaryMeta, sessionFor, scheduleGitnexus, isHousekeepWriting, onShutdown } = ctx;
+  const { deps, handle, invokeChannel, sessionMeta, sessionFor, scheduleGitnexus, isHousekeepWriting, onShutdown } = ctx;
   const { settings, secrets, sessions, terminals, runtime } = deps;
 
   const housekeep = new HousekeepService({
@@ -50,14 +49,13 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     reviewer: () => configuredHousekeepReviewer(settings.get(), { getSecret: providerSecrets((id) => secrets.get(id)), log: deps.log })
   });
 
-  const ordinaryList = () => sessions.list().filter((meta) => !isManagedSession(meta));
-  handle('sessions:list', ordinaryList);
+  handle('sessions:list', () => sessions.list());
 
   const importSourceSchema = z.strictObject({ source: z.enum(['claude', 'codex']) });
   handle('sessions:importList', async (req) => {
     const { source } = importSourceSchema.parse(req);
     const scan = await discoverChatImports(source);
-    const existingSessions = ordinaryList();
+    const existingSessions = sessions.list();
     const folders = deps.settings.get().folders;
     return {
       candidates: scan.sessions.map(({ candidate }) => {
@@ -99,7 +97,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     scheduleGitnexus(session, 'session-start');
     return session;
   });
-  handle('sessions:get', ({ id }) => ordinaryMeta(id) ?? null);
+  handle('sessions:get', ({ id }) => sessionMeta(id) ?? null);
   handle('sessions:transcript', ({ id }) => sessions.transcript(id));
   handle('sessions:transcriptPage', async (req) => {
     if (typeof sessions.transcriptPage === 'function') return sessions.transcriptPage(req.id, req);
@@ -114,7 +112,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
 
   // Project subagent definitions. The project root is the session's (its main checkout), and the
   // templates come from the bundled pi resources, so both live with everything else pi loads.
-  const projectRootOf = (id: string): string | null => ordinaryMeta(id)?.config.projectRoot ?? null;
+  const projectRootOf = (id: string): string | null => sessionMeta(id)?.config.projectRoot ?? null;
   const templateDir = (): string | undefined => {
     try {
       return path.join(runtime.resource('pi', 'agents'));
@@ -150,7 +148,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   // Claude Code's own agent definitions. Same project root, different format and different rules:
   // a definition replaces the built-in it is named after, so the app only ever edits an existing one.
   const claudeSessionModel = (id: string): string | null => {
-    const meta = ordinaryMeta(id);
+    const meta = sessionMeta(id);
     return meta?.config.model?.model ?? meta?.activeModel?.model ?? null;
   };
   handle('claude-agents:list', async ({ id }) => {
@@ -177,7 +175,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
 
   handle('sessions:search', (req) => deps.search.search(req));
   handle('sessions:delete', async ({ id, removeWorktree }) => {
-    ordinaryMeta(id);
+    sessionMeta(id);
     // Shells hold their cwd open; take them down before the worktree is removed.
     const t0 = Date.now();
     await terminals.closeForSession(id);
@@ -245,7 +243,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:clearTranscript', ({ id }) => sessions.clearTranscript(id));
   handle('sessions:export', async ({ id }) => {
     const md = await sessions.exportMarkdown(id);
-    const meta = ordinaryMeta(id);
+    const meta = sessionMeta(id);
     const res = await deps.desktop.showSaveDialog({
       defaultPath: path.join(deps.desktop.documentsPath(), `${(meta?.title ?? 'session').replace(/[^\w.-]+/g, '_')}.md`),
       filters: [{ name: 'Markdown', extensions: ['md'] }]
@@ -285,8 +283,8 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   // shared/agent-manifest.ts — the registry itself serves keychain writes and raw PTY input.
   const vesta = new Vesta({
     getSettings: () => settings.get(),
-    listSessions: ordinaryList,
-    getSession: ordinaryMeta,
+    listSessions: () => sessions.list(),
+    getSession: sessionMeta,
     getSecret: providerSecrets((providerId) => secrets.get(providerId)),
     invoke: (channel, req) => invokeChannel(channel, req, 'agent'),
     push: (state) => deps.push(PUSH_CHANNELS.agentState, state),

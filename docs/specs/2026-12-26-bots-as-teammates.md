@@ -1,0 +1,98 @@
+# Vocs Bots: teammates that own jobs
+
+Status: approved to build with delegated defaults · 26 December 2026 · replaces [Vocs Bots v0.4](2026-12-04-vocs-bots.md)
+
+A bot is a named teammate above sessions. You talk to the bot; it opens the sessions and worktrees a request needs, follows them up, asks you when it must, and the app cleans up when the work ends. Today every session leaves a worktree somebody has to remember: on the owner's PC 77 of 96 extra worktrees belong to no session, so Housekeep cannot remove them.
+
+## Settled decisions
+
+From the owner:
+
+1. A bot is a persona for one area of work. Creating one includes choosing its harness and model. It keeps its own memory and covers one, several or all projects.
+2. Bots are a third sidebar list beside **Projects** and **Recent**.
+3. A bot manages its sessions and worktrees end to end. You only talk to the bot.
+4. **A bot always asks before merging.** A per-bot switch, or an instruction for one job, changes that.
+5. New bots start on **Jobs and suggestions**: they finish approved work unprompted and suggest new work, but never start new work or merge without you.
+6. The owner delegated the remaining choices. They are the defaults below.
+
+Defaults:
+
+- **Access.** A job has the same access as an ordinary session in the bot's permission mode. This replaces the v0.4 rule that bots stay blocked until isolation is proven. Separate bots are roles, not a security boundary.
+- **Harnesses.** Claude and Pi. The app blocks automated turns on Antigravity, and Cursor and Codex exec cannot call the bot's tools.
+- **The chat reads, jobs write.** A bot's chat can read files and call its own tools. The app refuses every other change at dispatch, whatever the bot's permission mode.
+- **Ordinary sessions underneath.** The chat and every job session is an ordinary session tagged with its bot, so the transcript, approvals, restart and search work as they do elsewhere. They stay out of Projects and Recent, and external controllers cannot see them.
+- **One conversation per bot.** Starting it fresh keeps the memory.
+- **Limits.** Three jobs work at once per bot; the rest queue.
+- **No preview flag.** Nothing runs until you create a bot. Profiles made in the v0.4 preview are carried over.
+- **Remote branches stay.** The app removes local worktrees and branches only.
+
+## Behaviour
+
+| ID | Starting state | Action | Expected outcome |
+| --- | --- | --- | --- |
+| B-01 | No bots | Create one with a name, role, harness, model and projects; restart | The bot and its memory persist; no process runs until you write to it |
+| B-02 | Bots tab | Select a bot | Its chat opens in the normal session view with Jobs and Memory in the side panel; its sessions are absent from Projects and Recent |
+| B-03 | Bot chat | The bot tries to edit a file or run a command there | Refused before it runs, in every permission mode; reading and the bot's own tools work |
+| B-04 | Bot covers project A only | It starts a job in project B | Refused; no session or worktree is created |
+| B-05 | Bot chat | The bot starts a job | One worktree, branch and session; a live job card in the chat; the job session starts on the brief at the chosen effort |
+| B-06 | Three jobs working | A fourth starts | It queues, then starts when a slot frees |
+| B-07 | Job session finishes, fails or asks something | — | The bot is woken once with every pending update; you get no notification from the job session itself |
+| B-08 | You are mid-conversation with the bot | A job finishes | The update waits until the bot is idle; your turn is not interrupted |
+| B-09 | A wake finds nothing worth saying | The bot reports nothing | No notification or unread mark |
+| B-10 | The same check fails three times, or ten automatic follow-ups pass without you | The bot tries again | The app refuses further automatic work on that job and marks it **Needs you** |
+| B-11 | A job's PR is ready | The bot asks to merge | A merge card appears in the bot's chat; nothing merges without your click |
+| B-12 | You told the bot to merge this job, or turned the switch on | Checks pass on the reviewed head | The app merges that exact head; a changed head, failed check or blocked PR falls back to asking |
+| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat after the job started |
+| B-14 | PR merged, nothing extra locally | — | Sessions archived, worktree and local branch removed, without anyone asking |
+| B-15 | Job dropped, or its PR closed | — | A restore point is kept for 30 days, then the worktree and branch go; **Restore** brings the branch back |
+| B-16 | Uncommitted files, or commits that never landed | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |
+| B-17 | Cleanup is interrupted at any step | Restart | It resumes from the recorded step and never repeats or guesses at a finished one |
+| B-18 | An agent made its own worktree during a job | The job ends | It is cleaned with the job if that job's transcript names it; otherwise it is left for review |
+| B-19 | You return after 30 minutes away, or a job lands | Facts changed since the last check-in | One read-only check-in, at most every 4 hours and inside the bot's hours; it may suggest one thing |
+| B-20 | Same, but nothing changed | — | No model runs |
+| B-21 | A suggestion is shown | Start / Not now / Don't suggest this | Starts it as your request / hides it / hides it and adds an editable memory |
+| B-22 | A check-in is running | The bot tries to start, continue or merge work | Refused |
+| B-23 | Old worktrees exist | Review leftovers | Each shows what it holds; only ones proven to hold nothing unique are preselected; removal is your click and leaves a restore point |
+
+Owner of every row: the lead. Live provider behaviour is the owner's acceptance test.
+
+## Test seams
+
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-18, B-22). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
+- **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
+- **Store** with injected write failures, a corrupt file, and v0.4 data.
+- **Leftovers** against a repository holding each kind of worktree (B-23).
+- **Renderer** component tests, and one Electron suite that drives the real app with a scripted model server (B-01, B-02, B-05, B-07, B-11, B-14, B-21). L2.
+
+## Prior art
+
+Routine delivery for guarded host-authored turns; the merge gateway for per-session tools; merge cards; Housekeep's checked worktree removal; the v0.4 profile store and its private-file guard.
+
+## Slices
+
+Built in order on one branch, because the owner wants to test the whole. Each is its own commit.
+
+| ID | Slice | Depends on | Owns |
+| --- | --- | --- | --- |
+| S1 | Retire the v0.4 managed runtime; keep the profile file guard | — | `src/main/bots/`, managed-session code and its tests |
+| S2 | Bot records, tagged sessions, chat gate and tools | S1 | `src/shared/bots.ts`, `src/main/bots/`, `resources/mcp/vocs-bots.mjs`, session and harness seams |
+| S3 | Jobs, wakes, follow-ups, merging | S2 | `src/main/bots/` |
+| S4 | Cleanup, restore points, leftovers | S3 | `src/main/bots/` |
+| S5 | Bots tab, chat, jobs, memory, suggestions, leftovers | S2–S4 | `src/renderer/src/components/bots/`, sidebar, panel, transcript |
+| S6 | Integrated Electron acceptance and docs | S5 | `tests/e2e.bots.test.ts`, docs |
+
+- [ ] S1
+- [ ] S2
+- [ ] S3
+- [ ] S4
+- [ ] S5
+- [ ] S6
+
+## Out of scope
+
+Other harnesses, bots talking to each other, webhooks and app connectors, running while Vocs Code is closed, phone or relay access, deleting remote branches, and moving bot jobs onto the Vocs Engine.
+
+## Open
+
+None.

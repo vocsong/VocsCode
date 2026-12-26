@@ -16,7 +16,6 @@ import { VocsAccountSettings } from './VocsAccountSettings';
 import { VoiceSection } from './VoiceSettings';
 import { AboutSection } from './settings/AboutSection';
 import { AppearanceSection } from './settings/AppearanceSection';
-import { BotsPreviewSection } from './settings/BotsPreviewSection';
 import { GeneralSection, HousekeepSection } from './settings/GeneralSection';
 import { AcpAgentsSection, HarnessesSection } from './settings/HarnessesSection';
 import { ProvidersSection } from './settings/ProvidersSection';
@@ -145,7 +144,7 @@ export function SettingsView() {
             </div>}
             {/* Searching never unmounts the current editor or throws away an unsaved draft. */}
             <div className="settings-content" hidden={searching}>
-              {section === 'general' && <><GeneralSection settings={settings} update={update} navigate={navigate} /><BotsPreviewSection /></>}
+              {section === 'general' && <GeneralSection settings={settings} update={update} navigate={navigate} />}
               {section === 'appearance' && <AppearanceSection settings={settings} update={update} />}
               {section === 'sessions' && <SessionDefaultsSection settings={settings} update={update} />}
               {section === 'assistant' && <BackgroundModelFields settings={settings} update={update} />}

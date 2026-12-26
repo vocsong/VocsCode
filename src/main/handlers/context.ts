@@ -137,7 +137,7 @@ export interface HandlerContext {
   deps: HandlerDeps;
   handle: RegisterHandler;
   invokeChannel(channel: string, req: unknown, actor?: 'user' | 'agent' | 'desktop'): Promise<unknown>;
-  ordinaryMeta(id: string): SessionMeta | undefined;
+  sessionMeta(id: string): SessionMeta | undefined;
   workspaceMeta(id: string): SessionMeta | undefined;
   workspaceFor(id: string): SessionMeta;
   sessionFor(id: unknown): SessionMeta;

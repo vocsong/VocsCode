@@ -1,9 +1,7 @@
 /** Binds the transport-agnostic handler registry (handlers.ts) to Electron's ipcMain and pushes events to the renderer window. */
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import { z } from 'zod';
-import { isBotsChannel } from '../shared/bots';
 import { isPrMergeChannel, PUSH_CHANNELS } from '../shared/ipc';
-import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
 import type { KeepAwake } from './keep-awake';
@@ -39,7 +37,7 @@ const SHARED_SKILLS_OWNER_REFUSAL = 'Shared skills require the local desktop own
 
 export function frameOwnerRefusal(channel: string, req: unknown): string | undefined {
   if (isPrMergeChannel(channel)) return 'PR merging requires the local desktop owner in the trusted desktop page.';
-  if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner in the trusted desktop page.';
+  if (channel.startsWith('bots:')) return 'Vocs Bots requires the local desktop owner in the trusted desktop page.';
   if (channel.startsWith('sharedSkills:')) return SHARED_SKILLS_OWNER_REFUSAL;
   if (isIntelligenceOwnerRequest(channel, req)) return 'Intelligence settings and memory management require the local desktop owner.';
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
@@ -170,7 +168,7 @@ function desktopBridge(deps: IpcDeps): DesktopBridge {
   };
 }
 
-export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): HandlerRegistry {
+export function registerIpc(deps: IpcDeps): HandlerRegistry {
   const trustedDocument = (contents: BrowserWindow['webContents']) => {
     const frame = contents.mainFrame;
     return frame && !frame.detached && !!deps.localControlDocument && frame.url.split('#', 1)[0] === deps.localControlDocument;
@@ -203,16 +201,13 @@ export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): Handle
     log: deps.log,
     push: (channel, payload) => pushToRenderer(deps.getWindow(), channel, payload),
     desktop: desktopBridge(deps)
-  }, scripted, (event) => {
-    const window = deps.getWindow();
-    if (window && !window.isDestroyed() && trustedDocument(window.webContents)) pushToRenderer(window, PUSH_CHANNELS.botsSessionEvent, event);
   });
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
     const ownerRefusal = frameOwnerRefusal(channel, req);
     if (ownerRefusal) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
-      const trustedPageOwner = isBotsChannel(channel) || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
+      const trustedPageOwner = channel.startsWith('bots:') || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
       const requiresAttachedFrame = trustedPageOwner || channel.startsWith('subscriptions:');
       if (!contents || event.sender !== contents || frame !== contents.mainFrame || requiresAttachedFrame && (!frame || frame.detached)) {
         throw new Error(ownerRefusal);

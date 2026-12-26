@@ -8,10 +8,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isPrMergeChannel, type IpcChannel, type IpcRequest, type IpcResponse } from '../shared/ipc';
-import { isBotsChannel } from '../shared/bots';
 import { SharedSkillsStore } from './shared-skills';
-import { registerBotHandlers } from './handlers/bots';
-import type { ScriptedBotRunner, PublishScriptedEvent } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
 import { spawnTool } from './harness/spawn';
@@ -19,7 +16,6 @@ import type { GitnexusIndexReason } from './mcp';
 import { ModelCatalogCache } from './model-catalog-cache';
 import { clearRuntimeProbeCache, which } from './runtime';
 import { errorMessage } from './util/async';
-import { assertOrdinarySession } from './managed-session';
 import { registerAccountRemoteHandlers } from './handlers/account-remote';
 import { registerAppHandlers } from './handlers/app';
 import {
@@ -53,7 +49,7 @@ export function desktopOwnerRefusal(channel: string, req: unknown): string | und
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
   if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
   if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
-  if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner.';
+  if (channel.startsWith('bots:')) return 'Vocs Bots requires the local desktop owner.';
   if (channel.startsWith('sharedSkills:')) return 'Shared skills require the local desktop owner.';
   // The playbook pack writes into the user's harness homes: the desktop owner only.
   if (channel.startsWith('skillPack:')) return 'Playbook skill sync requires the local desktop owner.';
@@ -67,7 +63,7 @@ export function desktopOwnerRefusal(channel: string, req: unknown): string | und
   return undefined;
 }
 
-export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotRunner, publishScripted?: PublishScriptedEvent): HandlerRegistry {
+export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   const { settings, sessions } = deps;
   const handlers = new Map<IpcChannel, (req: never, actor?: 'user' | 'agent' | 'desktop') => unknown>();
   const shutdownHooks: Array<() => Promise<void> | void> = [];
@@ -104,20 +100,17 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
     handlers.set(channel, fn as (req: never, actor?: 'user' | 'agent' | 'desktop') => unknown);
   }
 
-  const ordinaryMeta = (id: string) => {
-    const session = sessions.get(id);
-    assertOrdinarySession(session, id);
-    return session;
-  };
+  /** Every handler module resolves a session through here (tests/workspace-gate.test.ts). */
+  const sessionMeta = (id: string) => sessions.get(id);
 
   const workspaceMeta = (id: string) => {
-    const session = ordinaryMeta(id);
+    const session = sessionMeta(id);
     if (session && !session.cwd?.trim()) throw new Error('Session has no workspace');
     return session;
   };
 
   const sessionFor = (id: unknown): SessionMeta => {
-    const session = ordinaryMeta(sessionIdSchema.parse(id));
+    const session = sessionMeta(sessionIdSchema.parse(id));
     if (!session) throw new Error('Session not found');
     return session;
   };
@@ -159,7 +152,7 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
   function guardAgentBoundary(channel: string, input: unknown): void {
     if (channel === 'app:fileSaveAs') throw new Error('User export cannot originate from an agent tool.');
     const req = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-    if (channel === 'sessions:send' && typeof req.id === 'string' && ordinaryMeta(req.id)?.config.harness === 'antigravity') {
+    if (channel === 'sessions:send' && typeof req.id === 'string' && sessionMeta(req.id)?.config.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
     if (channel === 'sessions:switchHarness' && req.harness === 'antigravity') {
@@ -199,7 +192,7 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
     deps,
     handle,
     invokeChannel,
-    ordinaryMeta,
+    sessionMeta,
     workspaceMeta,
     workspaceFor,
     sessionFor,
@@ -233,7 +226,6 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
   let sharedSkills = deps.sharedSkills;
   const skills = () => sharedSkills ??= new SharedSkillsStore(path.join(deps.desktop.userDataPath(), 'shared-skills.json'));
   registerSharedSkillHandlers(ctx, skills);
-  registerBotHandlers(ctx, skills, scripted, publishScripted);
   registerMcpCuaHandlers(ctx);
   registerSessionHandlers(ctx);
   registerGitFsHandlers(ctx);

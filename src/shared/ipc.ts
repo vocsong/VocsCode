@@ -3,11 +3,6 @@ import type { VocsAccountSignInRequest, VocsAccountState, VocsHubConnectionReque
 import type { ControlGrantInput, ControlOwnerState } from './control';
 import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
-import type {
-  BotCatalog, BotChatRequest, BotChatResult, BotEditRequest, BotJobDraft, BotJobStartRequest, BotJobStartResult,
-  BotMemoryEditRequest, BotPreferences, BotPreflight, BotPreviewStatus, BotProfile, BotProfileInput,
-  BotBoundJob, BotManagedHistory, BotManagedSessionEvent, BotManagedStopResult, BotRevokeGrantRequest, BotResult, BotSnapshot, BotTemplate, BotVersionRequest
-} from './bots';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
@@ -244,25 +239,6 @@ export interface IpcContract {
   'skillPack:status': [void, SkillPackStatus];
   'skillPack:setEnabled': [{ harness: SkillHarness; enabled: boolean }, SkillPackStatus];
   'skillPack:dismissNotice': [void, SkillPackStatus];
-
-  /** Vocs Bots gated preview. These channels require the desktop owner. */
-  'bots:status': [void, BotPreviewStatus];
-  'bots:setPreview': [{ enabled: boolean }, BotResult<BotPreviewStatus>];
-  'bots:snapshot': [void, BotResult<BotSnapshot>];
-  'bots:catalog': [void, BotResult<BotCatalog>];
-  'bots:template': [{ id: BotTemplate['id'] }, BotResult<BotTemplate>];
-  'bots:create': [BotProfileInput, BotResult<BotProfile>];
-  'bots:edit': [BotEditRequest, BotResult<BotProfile>];
-  'bots:archive': [BotVersionRequest, BotResult<BotProfile>];
-  'bots:memoryEdit': [BotMemoryEditRequest, BotResult<BotPreferences>];
-  'bots:forget': [BotVersionRequest, BotResult<BotPreferences>];
-  'bots:preflight': [BotJobDraft, BotResult<BotPreflight>];
-  'bots:start': [BotJobStartRequest, BotResult<BotJobStartResult>];
-  'bots:chat': [BotChatRequest, BotResult<BotChatResult>];
-  'bots:history': [{ sessionId: string }, BotResult<BotManagedHistory>];
-  'bots:stop': [{ sessionId: string }, BotResult<BotManagedStopResult>];
-  'bots:clearCheck': [{ sessionId: string }, BotResult<BotBoundJob>];
-  'bots:revokeGrant': [BotRevokeGrantRequest, BotResult<BotBoundJob>];
 
   /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
   'sharedSkills:list': [void, SharedSkillInfo[]];
@@ -604,7 +580,6 @@ export type IpcResponse<K extends IpcChannel> = IpcContract[K][1];
 /** Push channels main -> renderer. */
 export const PUSH_CHANNELS = {
   sessionEvent: 'push:sessionEvent',
-  botsSessionEvent: 'push:botsSessionEvent',
   sessionsChanged: 'push:sessionsChanged',
   settingsChanged: 'push:settingsChanged',
   focusSession: 'push:focusSession',
@@ -633,7 +608,6 @@ export interface SessionListDelta {
 
 export type PushPayloads = {
   'push:sessionEvent': SessionEventEnvelope;
-  'push:botsSessionEvent': BotManagedSessionEvent;
   'push:sessionsChanged': SessionMeta[] | SessionListDelta;
   'push:settingsChanged': AppSettings;
   'push:focusSession': { sessionId: string };

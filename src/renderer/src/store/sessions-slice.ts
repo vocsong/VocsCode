@@ -126,7 +126,7 @@ function sameSessionMeta(a: SessionMeta, b: SessionMeta): boolean {
   }
   if (a.harnessCommandList !== b.harnessCommandList && (!b.harnessCommandList || !sameHarnessCommands(a.harnessCommandList, b.harnessCommandList))) return false;
   if (!shallowRecordEqual(a.harnessRef as Record<string, unknown>, b.harnessRef as Record<string, unknown>)) return false;
-  if (a.managed !== b.managed) return false;
+  if (a.bot?.botId !== b.bot?.botId || a.bot?.role !== b.bot?.role) return false;
   return true;
 }
 
