@@ -484,6 +484,64 @@ async function gitComments(cwd: string, kind: 'issue' | 'pr', number: number): P
   }
 }
 
+const PR_FACTS_FIELDS = 'number,url,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,comments';
+
+/** One pull request as a bot follows it: its exact head, checks, readiness and conversation. */
+export interface PrFacts extends Omit<SessionPullRequest, 'head'> {
+  state: 'open' | 'merged' | 'closed';
+  head?: string;
+  base?: string;
+  branch?: string;
+  conflicts: boolean;
+  decision?: string;
+  comments: GitComment[];
+}
+
+function prFactsOf(raw: Record<string, unknown> | null | undefined): PrFacts | undefined {
+  const link = typeof raw?.url === 'string' ? parseGitHubPullRequestUrl(raw.url) : undefined;
+  if (!raw || !link || raw.number !== link.number || !isPrState(raw.state)) return;
+  const head = typeof raw.headRefOid === 'string' && /^[0-9a-f]{40,64}$/i.test(raw.headRefOid) ? raw.headRefOid : undefined;
+  const checks = head ? githubPrChecks(raw.statusCheckRollup) : 'unknown';
+  return {
+    url: link.url, number: link.number, state: raw.state === 'OPEN' ? 'open' : raw.state === 'MERGED' ? 'merged' : 'closed',
+    ...(head ? { head } : {}), ...(typeof raw.baseRefName === 'string' ? { base: raw.baseRefName } : {}), ...(typeof raw.headRefName === 'string' ? { branch: raw.headRefName } : {}),
+    checks, merge: githubPrReadiness(raw, checks), conflicts: raw.mergeable === 'CONFLICTING',
+    ...(typeof raw.reviewDecision === 'string' && raw.reviewDecision ? { decision: raw.reviewDecision } : {}), comments: ghComments(raw.comments)
+  };
+}
+
+/** Undefined when GitHub could not be asked; null when there is no such pull request. */
+export async function gitPrFacts(target: { url: string } | { root: string; branch: string }): Promise<PrFacts | null | undefined> {
+  if (!ghBin()) return;
+  const args = 'url' in target ? ['pr', 'view', target.url, '--json', PR_FACTS_FIELDS]
+    : ['pr', 'list', '--head', target.branch, '--state', 'all', '--limit', '5', '--json', PR_FACTS_FIELDS];
+  const r = await gh('root' in target ? target.root : undefined, args, 20_000);
+  if (r.code !== 0 || r.truncated || timedOut(r)) return;
+  try {
+    const parsed: unknown = JSON.parse(r.stdout);
+    const found = (Array.isArray(parsed) ? parsed : [parsed]).map(prFactsOf).filter((pr) => pr !== undefined).sort((a, b) => b.number - a.number);
+    return found.find((pr) => pr.state === 'open') ?? found[0] ?? null;
+  } catch {
+    return;
+  }
+}
+
+/** The commits merged pull requests ended on, by branch; null when GitHub could not be asked. */
+export async function gitMergedHeads(root: string): Promise<Map<string, Set<string>> | null> {
+  if (!ghBin()) return null;
+  const r = await gh(root, ['pr', 'list', '--state', 'merged', '--limit', '1000', '--json', 'headRefName,headRefOid'], 45_000);
+  if (r.code !== 0 || r.truncated || timedOut(r)) return null;
+  try {
+    const heads = new Map<string, Set<string>>();
+    for (const { headRefName, headRefOid } of JSON.parse(r.stdout) as { headRefName?: string; headRefOid?: string }[]) {
+      if (headRefName && headRefOid) heads.set(headRefName, (heads.get(headRefName) ?? new Set()).add(headRefOid));
+    }
+    return heads;
+  } catch {
+    return null;
+  }
+}
+
 /** Pulls one issue's conversation comments, for the Git panel's issue preview. */
 export async function gitIssueComments(cwd: string, number: number): Promise<GitCommentList> {
   return gitComments(cwd, 'issue', number);

@@ -1,0 +1,37 @@
+/** The owner's actions on bots. Nothing here takes a session, path or permission from the renderer on trust. */
+import { z } from 'zod';
+import { profileSchema } from '../bots/store';
+import { BOT_LIMITS } from '../../shared/bots';
+import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
+import type { BotService } from '../bots/service';
+import type { HandlerContext } from './context';
+
+type BotChannel = Extract<IpcChannel, `bots:${string}`>;
+
+const id = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
+const one = z.strictObject({ id });
+
+export function registerBotHandlers({ deps, handle }: HandlerContext): void {
+  const on = <K extends BotChannel, S extends z.ZodType>(channel: K, schema: S, run: (bots: BotService, input: z.output<S>) => Promise<IpcResponse<K>> | IpcResponse<K>) =>
+    handle(channel, (async (raw: IpcRequest<K>) => {
+      if (!deps.bots) throw new Error('Bots are not available here.');
+      const input = schema.safeParse(raw);
+      if (!input.success) throw new Error(`Check the bot’s settings: ${input.error.issues[0]?.path.join(' ') || 'a value'} is not valid.`);
+      await deps.bots.start();
+      return run(deps.bots, input.data);
+    }) as Parameters<typeof handle<K>>[1]);
+
+  on('bots:snapshot', z.undefined(), (bots) => bots.snapshot());
+  on('bots:create', profileSchema, (bots, profile) => bots.create(profile));
+  on('bots:update', z.strictObject({ id, profile: profileSchema }), (bots, input) => bots.update(input.id, input.profile));
+  on('bots:open', one, async (bots, input) => ({ sessionId: await bots.openChat(input.id) }));
+  on('bots:fresh', one, async (bots, input) => ({ sessionId: await bots.startFresh(input.id) }));
+  on('bots:archive', z.strictObject({ id, archived: z.boolean() }), (bots, input) => bots.setArchived(input.id, input.archived));
+  on('bots:remove', one, (bots, input) => bots.remove(input.id));
+  on('bots:memory', z.strictObject({ id, memoryId: id.optional(), text: z.string().max(BOT_LIMITS.memory) }), (bots, input) => bots.setMemory(input.id, input.text, input.memoryId));
+  on('bots:job', z.strictObject({ id, action: z.enum(['stop', 'drop', 'clean', 'start']) }), async (bots, input) => ({ message: await bots.jobAction(input.id, input.action) }));
+  on('bots:suggestion', z.strictObject({ id, answer: z.enum(['started', 'later', 'never']) }), (bots, input) => bots.answerSuggestion(input.id, input.answer));
+  on('bots:restore', one, async (bots, input) => ({ branch: await bots.restore(input.id) }));
+  on('bots:scanLeftovers', z.strictObject({ root: z.string().min(1).max(4096) }), (bots, input) => bots.scanLeftovers(input.root));
+  on('bots:removeLeftovers', z.strictObject({ scanId: z.string().max(100), ids: z.array(z.string().max(100)).max(5000) }), (bots, input) => bots.removeLeftovers(input.scanId, input.ids));
+}

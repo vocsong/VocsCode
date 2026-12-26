@@ -3,6 +3,7 @@ import type { VocsAccountSignInRequest, VocsAccountState, VocsHubConnectionReque
 import type { ControlGrantInput, ControlOwnerState } from './control';
 import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
+import type { Bot, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
@@ -239,6 +240,26 @@ export interface IpcContract {
   'skillPack:status': [void, SkillPackStatus];
   'skillPack:setEnabled': [{ harness: SkillHarness; enabled: boolean }, SkillPackStatus];
   'skillPack:dismissNotice': [void, SkillPackStatus];
+
+  /** Vocs Bots. Every channel is desktop-owner-only. */
+  'bots:snapshot': [void, BotsSnapshot];
+  'bots:create': [BotProfile, Bot];
+  'bots:update': [{ id: string; profile: BotProfile }, Bot];
+  /** The bot's conversation, made on first use. */
+  'bots:open': [{ id: string }, { sessionId: string }];
+  /** A new conversation; the bot keeps its memory. */
+  'bots:fresh': [{ id: string }, { sessionId: string }];
+  'bots:archive': [{ id: string; archived: boolean }, void];
+  'bots:remove': [{ id: string }, void];
+  /** Without `memoryId` it adds; empty text removes. */
+  'bots:memory': [{ id: string; memoryId?: string; text: string }, void];
+  /** `clean` retries a cleanup that was held up; `start` stops waiting and tries again. */
+  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' }, { message: string }];
+  'bots:suggestion': [{ id: string; answer: 'started' | 'later' | 'never' }, void];
+  /** Brings a cleaned-up branch back and names it. */
+  'bots:restore': [{ id: string }, { branch: string }];
+  'bots:scanLeftovers': [{ root: string }, LeftoverScan];
+  'bots:removeLeftovers': [{ scanId: string; ids: string[] }, LeftoverResult[]];
 
   /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
   'sharedSkills:list': [void, SharedSkillInfo[]];
@@ -580,6 +601,7 @@ export type IpcResponse<K extends IpcChannel> = IpcContract[K][1];
 /** Push channels main -> renderer. */
 export const PUSH_CHANNELS = {
   sessionEvent: 'push:sessionEvent',
+  botsChanged: 'push:botsChanged',
   sessionsChanged: 'push:sessionsChanged',
   settingsChanged: 'push:settingsChanged',
   focusSession: 'push:focusSession',
@@ -608,6 +630,7 @@ export interface SessionListDelta {
 
 export type PushPayloads = {
   'push:sessionEvent': SessionEventEnvelope;
+  'push:botsChanged': BotsSnapshot;
   'push:sessionsChanged': SessionMeta[] | SessionListDelta;
   'push:settingsChanged': AppSettings;
   'push:focusSession': { sessionId: string };

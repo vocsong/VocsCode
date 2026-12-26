@@ -6,6 +6,7 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   AppSettings,
+  BotSessionTag,
   CreateSessionRequest,
   EffortLevel,
   GitMergeMethod,
@@ -22,7 +23,7 @@ import type {
   UserInput
 } from '../shared/types';
 import { handoffSuggestion, mergeSuggestion } from './merge-suggestion';
-import { MergeGateway } from './mcp/merge-gateway';
+import { SessionEndpoints } from './mcp/session-endpoints';
 import { branchNameFromText, branchSlug, normalizeBranchPrefix } from '../shared/branch-prefix';
 import { fastModeSupport } from '../shared/fast-mode';
 import { HARNESS_BY_ID, assertPermissionModeOffered, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
@@ -86,7 +87,7 @@ class ControlledStartRefused extends Error {}
 const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Shared skill turn.';
 
 /** Internal only: never read the payload or authority for a Shared turn from a generic UserInput. */
-type RoutineReceipt = { provenance: Pick<Routine, 'id' | 'name'>; delivery?: RoutineDelivery };
+type HostReceipt = { item: Pick<Extract<TranscriptItem, { kind: 'user' }>, 'routine' | 'bot'>; label: string; delivery?: RoutineDelivery };
 interface RoutineAdmission {
   handOff?: () => void;
   check(): void;
@@ -196,6 +197,7 @@ export class SessionManager {
       getSession: (id) => this.get(id),
       isControlled: (id) => this.controlled.has(id),
       isViewing: (id) => this.deps.isViewing?.(id) ?? false,
+      isQuiet: (meta) => this.isQuiet(meta),
       appendTranscript: (sessionId, item) => this.appendTranscript(sessionId, item),
       writeTranscriptItem: (sessionId, item) => this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)),
       publish: (sessionId, event) => this.publish(sessionId, event),
@@ -315,7 +317,9 @@ export class SessionManager {
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
   }
 
-  private readonly mergeGateway = new MergeGateway();
+  /** The only operation a runtime can request here is posting a suggestion in its own transcript. No
+   * GitHub credentials, GitHub reads or writes, or approval resolvers live on this transport. */
+  private readonly mergeGateway = new SessionEndpoints();
 
   // A pending suggestion belongs to the session, not the adapter that posted it. Restore only
   // on demand; ordinary turns and runtime starts never need to load the transcript for this.
@@ -325,7 +329,8 @@ export class SessionManager {
   private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff', connected = () => true): boolean | Promise<boolean> {
     const meta = this.get(id);
     const active = this.active.get(id);
-    if (!meta || !active || active.tearingDown || active.sharedSkillTurn || this.controlled.has(id) ||
+    // A bot asks for its jobs' merges itself, in its own conversation.
+    if (!meta || meta.bot || !active || active.tearingDown || active.sharedSkillTurn || this.controlled.has(id) ||
         meta.archived || meta.config.permissionMode === 'plan') return false;
     const settings = this.settings();
     if (settings.mcpDisabledBuiltins?.includes('vocs-merge') || settings.mcpProjectState?.[meta.config.projectRoot]?.disabledBuiltin?.includes('vocs-merge')) return false;
@@ -475,6 +480,50 @@ export class SessionManager {
     return this.createWithId(req, shortId('s_'));
   }
 
+  /** A bot's conversation or job session. It adds no folder to the sidebar and sends nothing yet. */
+  async createForBot(req: CreateSessionRequest, bot: BotSessionTag): Promise<SessionMeta> {
+    if (req.initialPrompt !== undefined || req.goal !== undefined) throw new Error('A bot session starts with a bot turn');
+    return this.createWithId(req, shortId('s_'), undefined, undefined, undefined, bot);
+  }
+
+  /** The bot decides when its sessions end; the generic session actions must not do it underneath. */
+  private assertNotBotOwned(id: string): void {
+    const bot = this.get(id)?.bot;
+    if (bot) throw new Error(bot.role === 'chat' ? 'Change this in the bot’s settings.' : 'A bot manages this session. Stop or drop its job instead.');
+  }
+
+  /** Stops a bot's session and files it away. Its folder is the bot's to clean up. */
+  async archiveForBot(id: string): Promise<void> {
+    if (!this.get(id)?.bot) throw new Error('Not a bot session');
+    await this.withoutControlled(id, () => this.archiveUncontrolled(id, true, false, false));
+  }
+
+  /** Follows a bot's new name, harness or model. Only an idle conversation can change what it runs on. */
+  async reconfigureForBot(id: string, next: { name: string; harness: HarnessId; model?: ModelRef }): Promise<void> {
+    const meta = this.get(id);
+    if (meta?.bot?.role !== 'chat') throw new Error('Not a bot conversation');
+    if (meta.config.harness !== next.harness) await this.switchOwned(id, next.harness, next.model ? { model: next.model } : {});
+    else {
+      await this.stop(id);
+      const model = next.model ?? this.settings().defaultModelByHarness[next.harness];
+      await this.patchUncontrolled(id, { config: { ...meta.config, model }, activeModel: model });
+    }
+    await this.patchUncontrolled(id, { title: next.name });
+  }
+
+  /** Removes a bot's conversation with its transcript. */
+  async deleteForBot(id: string): Promise<void> {
+    if (!this.get(id)?.bot) throw new Error('Not a bot session');
+    await this.deleteUncontrolled(id, false);
+  }
+
+  /** Posts a card the host authored, whether or not a runtime is up. */
+  postCard(id: string, card: Pick<Extract<TranscriptItem, { kind: 'info' }>, 'text' | 'mergeRequest' | 'botJob' | 'botSuggestion'>): string {
+    const item: TranscriptItem = { id: shortId(card.mergeRequest ? 'merge_' : 'i_'), kind: 'info', ts: Date.now(), level: 'info', ...card };
+    this.emit(id, { type: 'item.upsert', item });
+    return item.id;
+  }
+
   /** Desktop-owner entry point; reject invalid or stale selections before worktree/session effects. */
   async createWithSharedSkill(req: CreateSessionRequest, resolve: SharedSkillResolver, expected?: string): Promise<SessionMeta> {
     const text = req.initialPrompt ?? '';
@@ -518,7 +567,7 @@ export class SessionManager {
 
   private async createWithId(
     req: CreateSessionRequest, id: string, controlCreation?: SessionMeta['controlCreation'], confineTo?: string,
-    shared?: { text: string; resolve: SharedSkillResolver; revision: string }
+    shared?: { text: string; resolve: SharedSkillResolver; revision: string }, bot?: BotSessionTag
   ): Promise<SessionMeta> {
     if (req.config.fastMode !== undefined && typeof req.config.fastMode !== 'boolean') throw new Error('Fast mode must be a boolean');
     const settings = this.settings();
@@ -593,6 +642,7 @@ export class SessionManager {
     const meta: SessionMeta = {
       id,
       ...(controlCreation ? { controlCreation } : {}),
+      ...(bot ? { bot } : {}),
       title,
       titleIsPlaceholder: chosenTitle ? undefined : true,
       titleIsAutomatic: !chosenTitle,
@@ -610,7 +660,7 @@ export class SessionManager {
       queued: 0
     };
     seedSessionPreamble(meta);
-    if (this.deps.knowledgeDigest && this.settings().knowledge?.prime !== false) await this.preamble.primeKnowledge(meta);
+    if (this.deps.knowledgeDigest && bot?.role !== 'chat' && this.settings().knowledge?.prime !== false) await this.preamble.primeKnowledge(meta);
     if (nativeGoal) {
       meta.nativeGoal = nativeGoal;
     } else if (objective) {
@@ -628,10 +678,12 @@ export class SessionManager {
     await this.deps.store.upsert(meta);
     this.deps.log('info', `[${id}] session created: harness=${cfg.harness} model=${describeModel(meta.activeModel)} permissions=${cfg.permissionMode} cwd=${cwd}${worktreeBranch ? ` worktree=${worktreeBranch}` : ''}${meta.goal ? ' goal=yes' : ''}${meta.nativeGoal ? ` native-goal=${meta.nativeGoal}` : ''}`);
     this.deps.analytics.touchSession(meta);
-    const recent = [cfg.projectRoot, ...s.recentProjects.filter((p) => p !== cfg.projectRoot)].slice(0, 12);
-    // The folder keeps its sidebar entry even after its last session is archived or deleted.
-    const folders = s.folders.includes(cfg.projectRoot) ? s.folders : [...s.folders, cfg.projectRoot];
-    await this.deps.settings.update({ recentProjects: recent, folders });
+    if (!bot) {
+      const recent = [cfg.projectRoot, ...s.recentProjects.filter((p) => p !== cfg.projectRoot)].slice(0, 12);
+      // The folder keeps its sidebar entry even after its last session is archived or deleted.
+      const folders = s.folders.includes(cfg.projectRoot) ? s.folders : [...s.folders, cfg.projectRoot];
+      await this.deps.settings.update({ recentProjects: recent, folders });
+    }
     if (shared) {
       // Like a regular first prompt, Start returns the created session while its first turn starts.
       // Reserve through the same admission path before exposing the session to the renderer.
@@ -677,6 +729,7 @@ export class SessionManager {
   }
 
   async delete(id: string, removeWt = false): Promise<void> {
+    this.assertNotBotOwned(id);
     if (await this.deleteOne(id, removeWt)) this.pushSessions();
   }
 
@@ -688,6 +741,7 @@ export class SessionManager {
   async deleteMany(ids: string[]): Promise<number> {
     let removed = 0;
     for (const id of ids) {
+      if (this.get(id)?.bot) continue;
       const removeWt = !!this.get(id)?.worktreeBranch;
       if (await this.deleteOne(id, removeWt)) removed++;
     }
@@ -733,7 +787,7 @@ export class SessionManager {
   }
 
   private async patchUncontrolled(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
-    if ('controlCreation' in patch) throw new Error('Control creation identity is host-owned');
+    if ('controlCreation' in patch || 'bot' in patch) throw new Error('Session ownership is host-owned');
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (patch.config && patch.config.harness !== meta.config.harness) throw new Error('Use Switch harness to change a session’s harness.');
@@ -815,7 +869,7 @@ export class SessionManager {
 
   private housekeepIdle(id: string): boolean {
     const meta = this.get(id);
-    if (!meta || meta.archived || meta.pinned || hasOngoingWork(meta) || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
+    if (!meta || meta.bot || meta.archived || meta.pinned || hasOngoingWork(meta) || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
         this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) || this.harnessSwitches.has(id)) return false;
     const activity = this.activity(id);
     return !activity.active && activity.quiescent;
@@ -859,6 +913,7 @@ export class SessionManager {
 
   /** Archives a session; with `removeWt` it also deletes the worktree (the branch is kept so unarchive can restore it). */
   async setArchived(id: string, archived: boolean, removeWt = false, forceWt = false): Promise<SessionMeta> {
+    this.assertNotBotOwned(id);
     return this.withoutControlled(id, () => this.archiveUncontrolled(id, archived, removeWt, forceWt));
   }
 
@@ -1105,6 +1160,7 @@ export class SessionManager {
     // govern the approvals it raises while it shuts down.
     const session = () => this.get(id) ?? meta;
     const readCachedCodex = this.deps.cachedCodexModels;
+    const conversationOnly = meta.bot?.role === 'chat';
     return {
       sessionId: id,
       session,
@@ -1113,8 +1169,11 @@ export class SessionManager {
       sessionDir,
       // A session saved before its harness's tiers were enforced may carry one it does not offer;
       // the adapter runs the closest stricter tier, never a looser one.
-      permissionMode: () => closestPermissionMode(session().config.harness, session().config.permissionMode),
-      ...(this.deps.appInstructions ? { appInstructions: () => this.deps.appInstructions!(session().config.harness) } : {}),
+      permissionMode: () => conversationOnly ? 'plan' : closestPermissionMode(session().config.harness, session().config.permissionMode),
+      ...(conversationOnly ? { conversationOnly } : {}),
+      ...(this.deps.appInstructions || meta.bot ? {
+        appInstructions: async () => [await this.deps.appInstructions?.(session().config.harness), this.deps.bots?.instructions(session())].filter(Boolean).join('\n\n') || undefined
+      } : {}),
       ...(readCachedCodex ? { cachedCodexModels: () => readCachedCodex() } : {}),
       effort: () => {
         const m = session();
@@ -1129,6 +1188,8 @@ export class SessionManager {
         const available = () => current() && runtime?.()?.tearingDown !== true;
         if (!available()) throw new Error('Session runtime is no longer current');
         const m = session();
+        // A conversation gets the bot's own tools and nothing that could reach a project around them.
+        if (conversationOnly) return await this.deps.bots?.tools(id, available) ?? [];
         const servers = await resolveForSession(
           { settings: this.settings(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, branch: m.worktreeBranch, sessionId: id, readOnly: m.config.permissionMode === 'plan' },
           {
@@ -1145,7 +1206,8 @@ export class SessionManager {
           }
         );
         if (!available()) throw new Error('Session runtime is no longer current');
-        return servers;
+        // A job's bot asks for the merge, in its own conversation.
+        return m.bot ? servers.filter(({ def }) => def.id !== 'vocs-merge') : servers;
       },
       ownedMcpIds: () => builtinServerIds(),
       emit: (event) => { if (current()) this.emit(id, event, runtime?.()); },
@@ -1645,16 +1707,23 @@ export class SessionManager {
 
   async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
     delivery?.signal.throwIfAborted();
-    const receipt = { provenance: { id: routine.id, name: routine.name }, delivery };
+    const receipt = { item: { routine: { id: routine.id, name: routine.name } }, label: `Routine "${routine.name}"`, delivery };
     this.assertRoutineDispatch(id, mode, 0);
     await this.sendAs(id, { text: routine.prompt, mode }, 'routine', routine.prompt, receipt);
+  }
+
+  /** A turn a bot authored, admitted like a routine: never spliced into a turn or an approval. */
+  async deliverBot(id: string, text: string, bot: NonNullable<Extract<TranscriptItem, { kind: 'user' }>['bot']>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
+    delivery?.signal.throwIfAborted();
+    this.assertRoutineDispatch(id, mode, 0);
+    await this.sendAs(id, { text, mode }, 'bot', text, { item: { bot }, label: `${bot.name}'s message`, delivery });
   }
 
   private assertRoutineDispatch(id: string, mode: UserInput['mode'], ownDispatches: number): void {
     const state = this.routineStateDuringDispatch(id, ownDispatches);
     if (state === 'missing') throw new Error('Session not found or archived.');
     if (state === 'unsupported' || state === 'blocked' || (state === 'busy' && mode !== 'queue')) {
-      throw new Error('Session no longer accepts this routine fire.');
+      throw new Error('The session is busy or waiting for an answer.');
     }
   }
 
@@ -1666,11 +1735,11 @@ export class SessionManager {
    * `source` is host provenance, never supplied by a renderer or model. A host-authored send is not a user
    * action: it confers no new authority and must not affect user recency.
    */
-  private async sendAs(id: string, input: UserInput, source: SessionSendSource, originalText = input.text, routine?: RoutineReceipt): Promise<void> {
-    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText, routine));
+  private async sendAs(id: string, input: UserInput, source: SessionSendSource, originalText = input.text, receipt?: HostReceipt): Promise<void> {
+    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText, receipt));
   }
 
-  private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, routine?: RoutineReceipt): Promise<void> {
+  private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, receipt?: HostReceipt): Promise<void> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     assertRunnableHarness(meta.config.harness);
@@ -1686,17 +1755,17 @@ export class SessionManager {
       id: shortId('u_'), kind: 'user', ts: Date.now(), text: input.text,
       images: input.images, files: files.length ? files : undefined, queuedAs: input.mode,
       userInput: source === 'user' ? measureUserInput(id, originalText) : undefined,
-      ...(routine ? { routine: routine.provenance } : {})
+      ...receipt?.item
     };
-    if (source === 'routine') {
+    if (receipt) {
       await this.dispatchInput(id, { ...input, transcriptItemId: userItem.id }, undefined, {
         check: () => {
-          routine?.delivery?.signal.throwIfAborted();
+          receipt.delivery?.signal.throwIfAborted();
           this.assertRoutineDispatch(id, input.mode, 2);
         },
-        handOff: routine?.delivery?.handOff,
+        handOff: receipt.delivery?.handOff,
         record: () => this.emit(id, { type: 'item.upsert', item: userItem }),
-        reportFailure: (error) => this.note(id, `Routine "${routine?.provenance.name}" could not be delivered: ${errorMessage(error)}`, 'warn')
+        reportFailure: (error) => this.note(id, `${receipt.label} could not be delivered: ${errorMessage(error)}`, 'warn')
       });
       return;
     }
@@ -1717,7 +1786,10 @@ export class SessionManager {
     }
     this.schedulePersist(meta);
     this.pushSessions();
-    await this.dispatchInput(id, { ...input, files: undefined, text: promptWithFiles(input.text, files), transcriptItemId: userItem.id });
+    // The transcript keeps what the user typed; the bot also sees where its jobs stand.
+    const context = source === 'user' && meta.bot?.role === 'chat' && !input.text.startsWith('/') ? await this.deps.bots?.context(meta) : undefined;
+    const text = promptWithFiles(input.text, files);
+    await this.dispatchInput(id, { ...input, files: undefined, text: context ? `${context}\n\n${text}` : text, transcriptItemId: userItem.id });
   }
 
   private recordDirectUserActivity(meta: SessionMeta, ts: number): void {
@@ -1913,6 +1985,7 @@ export class SessionManager {
     // A late dispose from a retired runtime must never revoke its replacement's capability.
     if (this.active.get(id) === active) {
       this.mergeGateway.revoke(id);
+      this.deps.bots?.release(id);
       this.deps.revokeMemoryGateway?.(id);
     }
     return this.retireOrdinary(id, active, status === 'idle');
@@ -2058,6 +2131,7 @@ export class SessionManager {
 
   async setModel(id: string, model: ModelRef): Promise<SessionMeta> {
     this.assertNotControlled(id);
+    this.assertNotBotOwned(id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
@@ -2153,6 +2227,7 @@ export class SessionManager {
   }
 
   async setPermissionMode(id: string, mode: PermissionMode): Promise<SessionMeta> {
+    this.assertNotBotOwned(id);
     return this.withoutControlled(id, () => this.setPermissionUncontrolled(id, mode));
   }
 
@@ -2615,6 +2690,10 @@ export class SessionManager {
       });
   }
 
+  private isQuiet(meta: SessionMeta): boolean {
+    return !!meta.bot && this.deps.bots?.quietTurn(meta) === true;
+  }
+
   private finishTurnNotice(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>, active: ActiveSession | undefined,
     text: string, skipFollowup: boolean): void {
     const ongoingActive = !!active && hasOngoingWork(meta);
@@ -2625,15 +2704,16 @@ export class SessionManager {
       active.deferredTurnNotice = { ts: turn.ts, status: turn.status, ...(turn.error ? { error: turn.error } : {}) };
     } else {
       // A turn that ends with nobody looking stays "done · not viewed" until the session is viewed.
-      // An interrupt is the user's own doing.
-      if (turn.status !== 'interrupted' && !meta.archived && !this.deps.isViewing?.(meta.id)) {
+      // An interrupt is the user's own doing, and a bot speaks for its jobs itself.
+      const quiet = this.isQuiet(meta);
+      if (turn.status !== 'interrupted' && !quiet && !meta.archived && !this.deps.isViewing?.(meta.id)) {
         meta.unseenAt = turn.ts;
         if (turn.status === 'failed') meta.unseenFailed = true;
         else delete meta.unseenFailed;
         this.schedulePersist(meta);
         this.pushSessions();
       }
-      if (turn.status !== 'interrupted') {
+      if (turn.status !== 'interrupted' && !quiet) {
         this.deps.notify(
           meta.id,
           meta.title,
@@ -2651,6 +2731,7 @@ export class SessionManager {
   }
 
   async goal(id: string, action: GoalAction, opts: GoalActionOpts): Promise<SessionMeta> {
+    this.assertNotBotOwned(id);
     return this.withoutControlled(id, () => this.goals.applyAction(id, action, opts));
   }
 
@@ -2668,6 +2749,7 @@ export class SessionManager {
    * provider resume state is tied to the old directory, so it is dropped (the app transcript stays).
    */
   async moveTo(id: string, cwd: string): Promise<SessionMeta> {
+    this.assertNotBotOwned(id);
     return this.withoutControlled(id, () => this.moveUncontrolled(id, cwd));
   }
 
@@ -2676,6 +2758,11 @@ export class SessionManager {
    * Any running harness is stopped first and prior conversation is handed over on the next message.
    */
   async switchHarness(id: string, harness: HarnessId, opts: { model?: ModelRef; acpAgent?: string } = {}): Promise<SessionMeta> {
+    this.assertNotBotOwned(id);
+    return this.switchOwned(id, harness, opts);
+  }
+
+  private async switchOwned(id: string, harness: HarnessId, opts: { model?: ModelRef; acpAgent?: string }): Promise<SessionMeta> {
     this.assertNotControlled(id);
     if (this.antigravityModeUpdates.has(id)) throw new Error('Wait for the Antigravity permission update to finish.');
     const meta = this.get(id);
@@ -2920,6 +3007,8 @@ export class SessionManager {
   }
 
   async fork(id: string, harness?: HarnessId): Promise<SessionMeta | null> {
+    // A job can be forked into a session of the user's own; a conversation has no workspace to fork.
+    if (this.get(id)?.bot?.role === 'chat') this.assertNotBotOwned(id);
     this.assertNotSwitchingHarness(id);
     return this.withConfigDispatch(id, () =>
       forkSession(

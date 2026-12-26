@@ -30,6 +30,8 @@ export interface HarnessContext {
   /** Per-session scratch/storage directory. */
   sessionDir: string;
   permissionMode(): PermissionMode;
+  /** A bot's conversation: it reads and uses the bot's own tools, and never changes anything itself. */
+  readonly conversationOnly?: boolean;
   /**
    * The app's own instruction layer for this session's harness: the shared file plus this
    * harness family's addition. Read live, so a new session picks up an edit without a restart.

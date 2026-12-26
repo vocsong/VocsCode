@@ -1,0 +1,183 @@
+import { randomBytes } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
+import type { PermissionMode } from '../../shared/types';
+import type { Logger } from '../log';
+import { errorMessage } from '../util/async';
+import { writeJson } from '../util/fs';
+import { BOT_STORE_FILENAME } from './private-files';
+
+/** Something a bot has not been told yet. */
+export interface BotEvent {
+  id: string;
+  botId: string;
+  jobId?: string;
+  /** A newer event with the same key replaces an older one the bot has not read. */
+  key: string;
+  title: string;
+  text: string;
+  /** Told with the next update or message, but not a reason to wake the bot. */
+  quiet?: boolean;
+  at: number;
+}
+
+export interface BotState {
+  version: 2;
+  bots: Bot[];
+  jobs: BotJob[];
+  suggestions: BotSuggestion[];
+  restore: BotRestorePoint[];
+  events: BotEvent[];
+  /** Per bot: when it last checked in, and the facts it has already seen. */
+  checkIns: Record<string, { at: number; seen: string[] }>;
+  /** Routines that carry the user's own request, so their turns may start work. */
+  schedules: string[];
+}
+
+const text = (max: number) => z.string().max(max);
+const time = z.number().int().nonnegative();
+const effort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const model = z.object({ provider: z.string().min(1), model: z.string().min(1) });
+const permissionMode = z.enum(['ask', 'accept-edits', 'plan', 'auto', 'full-auto'] as const satisfies readonly PermissionMode[]);
+
+export const profileSchema = z.strictObject({
+  name: text(BOT_LIMITS.name).trim().min(1).regex(/^[^\r\n]+$/),
+  role: text(BOT_LIMITS.role),
+  color: z.enum(BOT_COLORS),
+  harness: z.enum(BOT_HARNESSES),
+  model: model.optional(),
+  effort: effort.optional(),
+  projects: z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(100)]),
+  permissionMode,
+  merge: z.enum(['ask', 'auto']),
+  proactivity: z.enum(BOT_PROACTIVITY),
+  hours: z.strictObject({ from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) }).refine(({ from, to }) => from < to)
+});
+
+const memory = z.object({ id: z.string(), text: text(BOT_LIMITS.memory), by: z.enum(['you', 'bot']), at: time });
+const bot = profileSchema.extend({ id: z.string().min(1), createdAt: time, updatedAt: time, archived: z.boolean().optional(), chatSessionId: z.string().nullable(), memory: z.array(memory) });
+const place = z.object({ path: z.string(), branch: z.string() });
+const job = z.object({
+  id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
+  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()),
+  worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place),
+  pr: z.object({
+    url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
+    checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown'])
+  }).optional(),
+  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, allowedBy: z.string().optional(), cardId: z.string().optional() }).optional(),
+  attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup']), text: z.string(), at: time }).optional(),
+  autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
+  seenReview: z.object({ comments: z.number(), decision: z.string().optional() }).optional(),
+  ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
+  cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), reason: z.string().optional(), restoreId: z.string().optional(), at: time }).optional(),
+  mergedBy: z.enum(['you', 'bot']).optional()
+});
+const stateSchema = z.object({
+  version: z.literal(2), bots: z.array(bot), jobs: z.array(job),
+  suggestions: z.array(z.object({
+    id: z.string(), botId: z.string(), title: z.string(), reason: z.string(), projectRoot: z.string(), brief: z.string(),
+    state: z.enum(['open', 'started', 'later', 'never']), at: time
+  })),
+  restore: z.array(z.object({
+    id: z.string(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), label: z.string(), at: time, expiresAt: time
+  })),
+  events: z.array(z.object({
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), at: time
+  })),
+  checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
+  schedules: z.array(z.string())
+});
+
+/** What is kept from a v0.4 preview profile: who the bot is and what it was told to remember. */
+const previewSchema = z.object({
+  schemaVersion: z.literal(1),
+  profiles: z.array(z.object({
+    revisions: z.array(z.object({ name: z.string(), instructions: z.string(), harness: z.string().nullable(), createdAt: time, archived: z.boolean() })).min(1),
+    preferences: z.object({ text: z.string().nullable(), updatedAt: time })
+  }))
+});
+
+export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [] });
+
+/** `desktop-dev-k3f9ab`: readable in a folder name or a log, and never reused. */
+export function newBotId(name: string, taken: readonly Bot[]): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'bot';
+  let id: string;
+  do { id = `${slug}-${randomBytes(3).toString('hex')}`; } while (taken.some((entry) => entry.id === id));
+  return id;
+}
+
+function fromPreview(raw: unknown): BotState | undefined {
+  const parsed = previewSchema.safeParse(raw);
+  if (!parsed.success) return;
+  const state = emptyState();
+  for (const { revisions, preferences } of parsed.data.profiles) {
+    const [first] = revisions;
+    const last = revisions.at(-1);
+    if (!first || !last) continue;
+    const at = last.createdAt;
+    const name = last.name.replace(/\s+/g, ' ').trim().slice(0, BOT_LIMITS.name) || 'Bot';
+    const lines = (preferences.text ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    state.bots.push({
+      id: newBotId(name, state.bots), name, role: last.instructions.slice(0, BOT_LIMITS.role), color: BOT_COLORS[state.bots.length % BOT_COLORS.length] ?? 'blue',
+      harness: BOT_HARNESSES.find((id) => id === last.harness) ?? 'claude', projects: 'all', permissionMode: 'auto', merge: 'ask', proactivity: 'suggest',
+      hours: { from: 8, to: 20 }, createdAt: first.createdAt, updatedAt: at, ...(last.archived ? { archived: true } : {}), chatSessionId: null,
+      memory: lines.slice(0, BOT_LIMITS.memories).map((line, index) => ({ id: `mem_${index}`, text: line.slice(0, BOT_LIMITS.memory), by: 'you', at: preferences.updatedAt }))
+    });
+  }
+  return state;
+}
+
+/** One file under userData. A file that cannot be read is never replaced: every change is refused instead. */
+export class BotStore {
+  readonly file: string;
+  private state = emptyState();
+  private loaded?: Promise<void>;
+  private chain: Promise<unknown> = Promise.resolve();
+  problem?: string;
+
+  constructor(userData: string, private readonly log: Logger = () => undefined) {
+    this.file = path.join(userData, BOT_STORE_FILENAME);
+  }
+
+  load(): Promise<void> {
+    return this.loaded ??= this.read();
+  }
+
+  private async read(): Promise<void> {
+    try {
+      const raw: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
+      const current = stateSchema.safeParse(raw);
+      const state = current.success ? current.data : fromPreview(raw);
+      if (state) this.state = state;
+      else this.problem = 'Your saved bots are in a format this version cannot read. They have not been changed.';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.problem = 'Your saved bots could not be read. They have not been changed.';
+      this.log('warn', `bots: ${this.file} could not be read: ${errorMessage(error)}`);
+    }
+  }
+
+  /** The live state; callers must not mutate it. */
+  get current(): Readonly<BotState> {
+    return this.state;
+  }
+
+  /** Serialized. A change is visible only once it is on disk. */
+  update<T>(change: (draft: BotState) => T): Promise<T> {
+    const run = this.chain.then(async () => {
+      await this.load();
+      if (this.problem) throw new Error(this.problem);
+      const draft = structuredClone(this.state);
+      const result = change(draft);
+      await writeJson(this.file, draft, { mode: 0o600 });
+      this.state = draft;
+      return result;
+    });
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+}

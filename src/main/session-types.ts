@@ -76,11 +76,27 @@ export interface SessionManagerDeps {
     removeForSession(sessionId: string): Promise<void>;
     pauseForRetirement(sessionId: string): Promise<void>;
   };
+  /** The bots feature; absent in hosts without it. */
+  bots?: SessionBots;
   /** Test seam: how long an ordinary Stop waits for its adapter's disposal before releasing the session. */
   disposeWaitMs?: number;
 }
 
-export type SessionSendSource = 'user' | 'goal' | 'routine';
+export type SessionSendSource = 'user' | 'goal' | 'routine' | 'bot';
+
+/** What the bots feature adds to its own sessions. */
+export interface SessionBots {
+  /** Role, memory and working rules, read at each runtime start. */
+  instructions(meta: SessionMeta): string | undefined;
+  /** The conversation's own tools, bound to the runtime that is starting. */
+  tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]>;
+  /** That runtime is going away: its tools stop answering. */
+  release(sessionId: string): void;
+  /** Where its jobs stand, put in front of what the user typed. */
+  context(meta: SessionMeta): Promise<string | undefined>;
+  /** True keeps a finished turn from being marked unread or announced. */
+  quietTurn(meta: SessionMeta): boolean;
+}
 
 export interface ControlledTurnResult {
   outcome: 'succeeded' | 'failed' | 'interrupted' | 'unknown';

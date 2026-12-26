@@ -1,0 +1,295 @@
+/** Job cleanup and leftovers against real repositories: what counts as landed, and what is never lost. */
+import { execFileSync } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Leftovers } from '../src/main/bots/leftovers';
+import {
+  checkoutState, deleteBranch, dropRestorePoint, LandedChanges, listWorktrees, projectBase, removeCheckout, restoreBranch, saveRestorePoint
+} from '../src/main/bots/worktrees';
+import type { BotRestorePoint } from '../src/shared/bots';
+
+let base: string;
+let root: string;
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
+  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.invalid', GIT_CONFIG_NOSYSTEM: '1' }
+}).trim();
+const write = (dir: string, name: string, text: string | Buffer) => fs.writeFile(path.join(dir, name), text);
+const head = (cwd: string) => git(cwd, 'rev-parse', 'HEAD');
+const there = (target: string) => fs.lstat(target).then(() => true, () => false);
+
+async function commit(cwd: string, name: string, text: string | Buffer, message = `Change ${name}`): Promise<string> {
+  await write(cwd, name, text);
+  git(cwd, 'add', '--', name);
+  git(cwd, 'commit', '-qm', message);
+  return head(cwd);
+}
+
+async function worktree(name: string): Promise<string> {
+  const dir = path.join(root, '.vocs-code', 'worktrees', name);
+  git(root, 'worktree', 'add', '-q', '-b', `job/${name}`, dir);
+  return dir;
+}
+
+beforeEach(async () => {
+  base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-wt-')));
+  root = path.join(base, 'repo');
+  await fs.mkdir(root);
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'config', 'core.autocrlf', 'false');
+  await write(root, '.gitignore', 'node_modules/\n.vocs-code/\n.env\n');
+  await write(root, 'app.txt', 'one\ntwo\nthree\n');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'Start');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await fs.rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+describe('what counts as landed', () => {
+  it('recognises a merged branch, a squash of several commits and a copied commit, and nothing else', async () => {
+    const squashed = await worktree('squashed');
+    await commit(squashed, 'a.txt', 'first\n');
+    const squashedHead = await commit(squashed, 'app.txt', 'one\nTWO\nthree\n');
+    const copied = await worktree('copied');
+    await commit(copied, 'c1.txt', 'c1\n');
+    const copiedHead = await commit(copied, 'c2.txt', 'c2\n');
+    const unique = await worktree('unique');
+    const uniqueHead = await commit(unique, 'u.txt', 'only here\n');
+    const partly = await worktree('partly');
+    const partlyFirst = await commit(partly, 'p1.txt', 'p1\n');
+    const partlyHead = await commit(partly, 'p2.txt', 'p2\n');
+    const picture = await worktree('picture');
+    const pictureHead = await commit(picture, 'logo.png', Buffer.from([0, 1, 2, 3, 0, 9]));
+
+    await commit(root, 'other.txt', 'unrelated\n');
+    git(root, 'merge', '--squash', '-q', 'job/squashed');
+    git(root, 'commit', '-qm', 'Squashed (PR 1)');
+    for (const sha of git(root, 'rev-list', '--reverse', 'main..job/copied').split('\n')) git(root, 'cherry-pick', '-x', sha);
+    git(root, 'cherry-pick', partlyFirst);
+    await commit(root, 'logo.png', Buffer.from([0, 1, 2, 3, 0, 8]));
+
+    const main = head(root);
+    const landed = new LandedChanges(root);
+    expect(await landed.contains(main, main)).toBe(true);
+    expect(await landed.contains(squashedHead, main)).toBe(true);
+    expect(await landed.contains(copiedHead, main)).toBe(true);
+    expect(await landed.contains(uniqueHead, main)).toBe(false);
+    expect(await landed.contains(partlyHead, main)).toBe(false);
+    // Same path, different bytes: a binary change is never taken on trust.
+    expect(await landed.contains(pictureHead, main)).toBe(false);
+  });
+
+  it('picks the base a project works from and refuses one that does not exist', async () => {
+    expect(await projectBase(root)).toMatchObject({ name: 'main', ref: 'main', sha: head(root) });
+    git(root, 'branch', 'develop');
+    expect(await projectBase(root)).toMatchObject({ name: 'develop' });
+    expect(await projectBase(root, 'nope')).toBeNull();
+  });
+});
+
+describe('removing a checkout', () => {
+  it('deletes the folder but never what a junction inside it points at', async () => {
+    const outside = path.join(base, 'shared-modules');
+    await fs.mkdir(path.join(outside, 'left-pad'), { recursive: true });
+    await write(path.join(outside, 'left-pad'), 'index.js', 'precious');
+    const dir = await worktree('linked');
+    await fs.symlink(outside, path.join(dir, 'node_modules'), 'junction');
+    await fs.mkdir(path.join(dir, 'deep', 'er'), { recursive: true });
+    await commit(dir, 'deep/er/file.txt', 'x\n');
+    await fs.symlink(outside, path.join(dir, 'deep', 'node_modules'), 'junction');
+
+    await removeCheckout(root, dir, { head: head(dir) });
+
+    expect(await there(dir)).toBe(false);
+    expect(await fs.readFile(path.join(outside, 'left-pad', 'index.js'), 'utf8')).toBe('precious');
+    expect(await listWorktrees(root)).toEqual([]);
+    expect(git(root, 'branch', '--list', 'job/linked')).toContain('job/linked');
+    expect(await fs.readdir(path.join(root, '.vocs-code', 'worktrees'))).toEqual([]);
+  });
+
+  it('leaves everything in place when files or commits appeared after the check', async () => {
+    const dir = await worktree('busy');
+    const checked = head(dir);
+    await write(dir, 'new.txt', 'not committed\n');
+    await expect(removeCheckout(root, dir, { head: checked })).rejects.toThrow('uncommitted');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'Late');
+    await expect(removeCheckout(root, dir, { head: checked })).rejects.toThrow('newer commits');
+    await expect(deleteBranch(root, 'job/busy', checked)).rejects.toThrow('newer commits');
+    expect(await fs.readFile(path.join(dir, 'new.txt'), 'utf8')).toBe('not committed\n');
+    expect(await listWorktrees(root)).toHaveLength(1);
+  });
+
+  it('refuses a locked worktree and one with another checkout inside', async () => {
+    const locked = await worktree('locked');
+    git(root, 'worktree', 'lock', locked);
+    await expect(removeCheckout(root, locked, { head: head(locked) })).rejects.toThrow('locked');
+    const outer = await worktree('outer');
+    git(root, 'worktree', 'add', '-q', '-b', 'job/inner', path.join(outer, 'node_modules', 'inner'));
+    await expect(removeCheckout(root, outer, { head: head(outer) })).rejects.toThrow('Another checkout');
+    expect(await there(path.join(outer, 'app.txt'))).toBe(true);
+  });
+
+  it('finishes a removal that was cut off after the folder moved aside', async () => {
+    const dir = await worktree('half');
+    const sha = head(dir);
+    const parent = path.join(path.dirname(dir), '.vocs-removing-abc');
+    await fs.mkdir(parent);
+    git(root, 'worktree', 'move', dir, path.join(parent, 'half'));
+    await removeCheckout(root, path.join(parent, 'half'), { head: sha });
+    expect(await listWorktrees(root)).toEqual([]);
+    expect(await there(parent)).toBe(false);
+  });
+
+  it('clears the registration of a folder somebody already deleted', async () => {
+    const dir = await worktree('gone');
+    const sha = head(dir);
+    await fs.rm(dir, { recursive: true, force: true });
+    await removeCheckout(root, dir, { head: sha });
+    expect(await listWorktrees(root)).toEqual([]);
+  });
+
+  it.runIf(process.platform === 'win32')('keeps a folder whole while a program has a file open in it', async () => {
+    const dir = await worktree('open');
+    await fs.mkdir(path.join(dir, 'node_modules'));
+    await write(path.join(dir, 'node_modules'), 'a.txt', 'a');
+    // A process whose working folder is the worktree holds it, as a dev server would.
+    const { spawn } = await import('node:child_process');
+    const child = spawn(process.execPath, ['-e', 'console.log("up"); setInterval(() => {}, 1000)'], { cwd: dir });
+    await new Promise((resolve) => child.stdout.once('data', resolve));
+    try {
+      await expect(removeCheckout(root, dir, { head: head(dir) })).rejects.toThrow('still has a file open');
+      expect((await fs.readdir(dir)).sort()).toEqual(expect.arrayContaining(['app.txt', 'node_modules']));
+      expect((await listWorktrees(root))?.[0]?.path).toBe(dir);
+    } finally {
+      child.kill();
+      await new Promise((resolve) => child.once('exit', resolve));
+    }
+  });
+});
+
+describe('restore points', () => {
+  it('bring back commits and uncommitted files, without touching the staging area or ignored files', async () => {
+    const dir = await worktree('dropped');
+    const sha = await commit(dir, 'work.txt', 'committed\n');
+    await write(dir, 'app.txt', 'one\nedited\nthree\n');
+    await write(dir, 'draft.md', 'never added\n');
+    await write(dir, '.env', 'SECRET=1\n');
+    git(dir, 'rm', '-q', '--cached', 'work.txt');
+    const staged = git(dir, 'diff', '--cached', '--name-status');
+    const state = await checkoutState(dir);
+    expect(state.changed).toEqual(expect.arrayContaining(['app.txt', 'draft.md', 'work.txt']));
+    expect(state.ignored).toEqual(['.env']);
+
+    const { point, tree } = await saveRestorePoint({ root, head: sha, branch: 'job/dropped', label: 'Dropped job', checkout: dir, changed: state.changed! });
+    expect(git(dir, 'diff', '--cached', '--name-status')).toBe(staged);
+    expect(point).toMatchObject({ uncommitted: true, branch: 'job/dropped' });
+    await removeCheckout(root, dir, { head: sha, tree });
+    await deleteBranch(root, 'job/dropped', sha);
+    git(root, 'gc', '-q', '--prune=now');
+
+    git(root, 'branch', 'job/dropped');
+    expect(await restoreBranch(point)).toBe('job/dropped-2');
+    expect(git(root, 'show', 'job/dropped-2:draft.md')).toBe('never added');
+    expect(git(root, 'show', 'job/dropped-2:app.txt')).toContain('edited');
+    expect(git(root, 'show', 'job/dropped-2:work.txt')).toBe('committed');
+    expect(git(root, 'ls-tree', '-r', '--name-only', 'job/dropped-2')).not.toContain('.env');
+    expect(git(root, 'for-each-ref', 'refs/vocs-code/')).toBe('');
+  });
+
+  it('refuses uncommitted work it could not bring back', async () => {
+    const dir = await worktree('nested');
+    await fs.mkdir(path.join(dir, 'vendored'));
+    git(path.join(dir, 'vendored'), 'init', '-q');
+    await commit(path.join(dir, 'vendored'), 'x.txt', 'x\n');
+    const state = await checkoutState(dir);
+    await expect(saveRestorePoint({ root, head: head(dir), branch: 'job/nested', label: 'x', checkout: dir, changed: state.changed! })).rejects.toThrow('Another repository');
+  });
+
+  it('only ever deletes its own refs', async () => {
+    await dropRestorePoint({ root, ref: 'refs/heads/main' });
+    expect(git(root, 'rev-parse', '--verify', 'refs/heads/main')).toBe(head(root));
+  });
+});
+
+describe('leftovers', () => {
+  const kept: BotRestorePoint[] = [];
+  const leftovers = (over: Partial<ConstructorParameters<typeof Leftovers>[0]> = {}) => new Leftovers({
+    inUse: () => ({ folders: [], branches: [] }), mergedHeads: async () => null, keep: async (point) => { kept.push(point); }, ...over
+  });
+  beforeEach(() => { kept.length = 0; });
+
+  it('says what each holds, preselects only what is proven spare, and leaves used ones out', async () => {
+    const done = await worktree('done');
+    await fs.mkdir(path.join(done, 'node_modules'));
+    await write(path.join(done, 'node_modules'), 'x', 'x');
+    const merged = await worktree('merged');
+    const mergedHead = await commit(merged, 'm.txt', 'm\n');
+    const work = await worktree('work');
+    await commit(work, 'w.txt', 'w\n');
+    await write(work, 'loose.txt', 'loose\n');
+    const spareButDirty = await worktree('dirty');
+    await write(spareButDirty, 'note.txt', 'note\n');
+    const using = await worktree('using');
+    git(root, 'branch', 'old-landed');
+    git(root, 'branch', 'busy-landed');
+    git(root, 'branch', 'develop');
+
+    const scan = await leftovers({
+      inUse: () => ({ folders: [using], branches: ['busy-landed'] }),
+      mergedHeads: async () => new Map([['job/merged', new Set([mergedHead])]])
+    }).scan(root);
+
+    const by = (name: string) => scan.items.find((item) => item.branch === name);
+    expect(scan.inUse).toBe(1);
+    expect(by('job/using')).toBeUndefined();
+    expect(by('job/done')).toMatchObject({ kind: 'worktree', safe: true, ignored: ['node_modules'] });
+    expect(by('job/merged')).toMatchObject({ safe: true, detail: 'Its pull request was merged' });
+    expect(by('job/work')).toMatchObject({ safe: false, detail: '1 commit that never landed and 1 uncommitted file' });
+    expect(by('job/dirty')).toMatchObject({ safe: false });
+    expect(scan.items.filter((item) => item.kind === 'branch').map((item) => item.branch)).toEqual(['old-landed']);
+  });
+
+  it('removes only what was picked and keeps a way back for anything unique', async () => {
+    const done = await worktree('done');
+    const work = await worktree('work');
+    await commit(work, 'w.txt', 'w\n');
+    await write(work, 'loose.txt', 'loose\n');
+    const other = await worktree('other');
+    await commit(other, 'o.txt', 'o\n');
+    const trash = vi.fn(async (dir: string) => { await fs.rm(dir, { recursive: true }); });
+    const service = leftovers({ trash });
+    const scan = await service.scan(root);
+    const pick = (name: string) => scan.items.find((item) => item.branch === name)!.id;
+
+    const results = await service.remove(scan.id, [pick('job/done'), pick('job/work')]);
+
+    expect(results.map((result) => result.ok)).toEqual([true, true]);
+    expect([await there(done), await there(work), await there(other)]).toEqual([false, false, true]);
+    expect(trash).toHaveBeenCalledOnce();
+    expect(kept).toHaveLength(1);
+    expect(git(root, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['job/other', 'main']);
+    await restoreBranch(kept[0]!);
+    expect(git(root, 'show', 'job/work:loose.txt')).toBe('loose');
+  });
+
+  it('checks again at removal: a session that started, or a file that appeared, keeps the folder', async () => {
+    const dir = await worktree('raced');
+    const taken = await worktree('taken');
+    let folders: string[] = [];
+    const service = leftovers({ inUse: () => ({ folders, branches: [] }) });
+    const scan = await service.scan(root);
+    await write(dir, 'late.txt', 'late\n');
+    folders = [taken];
+    const results = await service.remove(scan.id, scan.items.map((item) => item.id));
+    expect(results.every((result) => !result.ok)).toBe(true);
+    expect([await there(path.join(dir, 'late.txt')), await there(taken)]).toEqual([true, true]);
+    await expect(service.remove('nope', [])).rejects.toThrow('out of date');
+  });
+});

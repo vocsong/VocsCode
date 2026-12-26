@@ -12,7 +12,7 @@ import { AnalyticsStore } from './analytics';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
 import { watchEventLoop } from './diag';
-import { gitIdentityFacts, gitResolveCommit, setGitLog } from './git';
+import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
 import { resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
 import { registerRoutineHandlers } from './handlers/routines';
@@ -67,6 +67,9 @@ import { ControlService } from './control/service';
 import { windowsLocalPipe } from './control/windows-pipe';
 import type { ControlResourceGuard } from './control/workspace';
 import { projectSessions } from './bootstrap-sessions';
+import { BotService } from './bots/service';
+import { BotStore } from './bots/store';
+import { mergePullRequest, previewMerge } from './git/pr-merge';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
@@ -410,6 +413,7 @@ async function main(): Promise<void> {
   let analyticsSync: AnalyticsSync | null = null;
   let processesRef: ProcessTracker | null = null;
   let quitting = false;
+  let bots: BotService | null = null;
   const processSource = createProcessSource(runtime.resource('processes', 'windows-process-snapshot.ps1'));
   const readBuilderActivity = createBuilderActivityReader({
     resolveCheckout: resolveBuilderCheckout, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: process.platform
@@ -429,6 +433,32 @@ async function main(): Promise<void> {
   }, logTo);
   const modelCatalog = new ModelCatalogCache(userData, { log });
   let turnScanRevision = 0;
+  const notifySession: ConstructorParameters<typeof SessionManager>[0]['notify'] = (sessionId, title, body, soundEvent) => {
+    // Suppress notification cues and banners for off-screen test windows.
+    if (e2eQuiet) return;
+    const win = currentWindow();
+    const prefs = settings.get();
+    deliverSessionNotificationSound(prefs, soundEvent, (channel, cue) => pushToRenderer(win, channel, cue));
+    const session = store.get(sessionId);
+    const displayTitle = session ? sessionTitleText({ title, config: session.config }) : title;
+    deliverSessionNotificationBanner(prefs, { sessionId, title: displayTitle, body, event: soundEvent },
+      (channel, payload) => pushToRenderer(win, channel, payload));
+    if (!prefs.notifications) return;
+    if (win?.isFocused()) return;
+    if (!Notification.isSupported()) return;
+    const n = new Notification({
+      title: displayTitle,
+      body: body.slice(0, 200),
+      silent: true
+    });
+    n.on('click', () => {
+      const target = currentWindow();
+      target?.show();
+      target?.focus();
+      pushAll(PUSH_CHANNELS.focusSession, { sessionId });
+    });
+    n.show();
+  };
   sessions = new SessionManager({
     routines,
     store,
@@ -454,6 +484,8 @@ async function main(): Promise<void> {
     gitnexusProxyPath: runtime.resource('mcp', 'gitnexus-scope.mjs'),
     memoryServerPath: runtime.resource('mcp', 'vocs-memory.mjs'),
     mergeServerPath: runtime.resource('mcp', 'vocs-merge.mjs'),
+    // Built right after the manager it drives.
+    get bots() { return bots ?? undefined; },
     memoryUserData: userData,
     memoryGateway: (sessionId) => memoryGateway.attach(sessionId),
     hubServers: () => vocsHub.servers(),
@@ -510,38 +542,32 @@ async function main(): Promise<void> {
       analyticsSync?.notify();
       pushAll(PUSH_CHANNELS.sessionsChanged, list);
     },
-    notify: (sessionId, title, body, soundEvent) => {
-      // Suppress notification cues and banners for off-screen test windows.
-      if (e2eQuiet) return;
-      const win = currentWindow();
-      const prefs = settings.get();
-      deliverSessionNotificationSound(prefs, soundEvent, (channel, cue) => pushToRenderer(win, channel, cue));
-      const session = store.get(sessionId);
-      const displayTitle = session ? sessionTitleText({ title, config: session.config }) : title;
-      deliverSessionNotificationBanner(prefs, { sessionId, title: displayTitle, body, event: soundEvent },
-        (channel, payload) => pushToRenderer(win, channel, payload));
-      if (!prefs.notifications) return;
-      if (win?.isFocused()) return;
-      if (!Notification.isSupported()) return;
-      const n = new Notification({
-        title: displayTitle,
-        body: body.slice(0, 200),
-        silent: true
-      });
-      n.on('click', () => {
-        const target = currentWindow();
-        target?.show();
-        target?.focus();
-        pushAll(PUSH_CHANNELS.focusSession, { sessionId });
-      });
-      n.show();
-    },
+    notify: notifySession,
     log
   });
 
   const sessionsRef = sessions;
 
   const pushAll = (channel: string, payload: unknown) => pushToRenderer(currentWindow(), channel, payload);
+
+  const botService = bots = new BotService({
+    userData,
+    store: new BotStore(userData, logTo),
+    sessions: sessionsRef,
+    settings: () => settings.get(),
+    routines,
+    github: {
+      facts: gitPrFacts, mergedHeads: gitMergedHeads, preview: previewMerge, merge: (request) => mergePullRequest(request, true),
+      pullRequests: gitPullRequests, issues: gitIssues
+    },
+    serverPath: runtime.resource('mcp', 'vocs-bots.mjs'),
+    trash: (dir) => shell.trashItem(dir),
+    notify: notifySession,
+    changed: () => pushAll(PUSH_CHANNELS.botsChanged, botService.snapshot()),
+    log: logTo
+  });
+  sessionsRef.subscribe((env) => botService.onEvent(env));
+  sessionsChangedHooks.push(() => botService.onSessionsChanged());
 
   // Which session the desktop window is on (unseen-turn marks, the graph's selected session). The
   // window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a target that
@@ -684,6 +710,7 @@ async function main(): Promise<void> {
     settings,
     secrets,
     sessions,
+    bots: botService,
     keepAwake,
     terminals,
     runtime,
@@ -766,7 +793,10 @@ async function main(): Promise<void> {
     identity,
     settings,
     log: logTo,
-    onWindowFocus: (focused) => desktopFocus.setWindowFocused(focused),
+    onWindowFocus: (focused) => {
+      desktopFocus.setWindowFocused(focused);
+      botService.windowFocused(focused);
+    },
     watchRenderer,
     onDidStartLoading: () => terminals?.detachAll()
   });
@@ -803,6 +833,7 @@ async function main(): Promise<void> {
   const disposeRoutineIpc = registerRoutineHandlers<IpcMainInvokeEvent>(ipcMain, routines,
     () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
   void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
+  void botService.start().catch((error) => log('warn', `bots: startup failed: ${describeError(error)}`));
 
   winController.open();
   // Resume the relay connection across restarts AFTER opening the window so a slow/offline relay
@@ -847,6 +878,7 @@ async function main(): Promise<void> {
     e.preventDefault();
     harnessUpdateScheduler?.stop();
     disposeRoutineIpc();
+    botService.close();
     const routineDrain = withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)));
     void routineDrain.then(() => runGracefulShutdown({
       localControl,

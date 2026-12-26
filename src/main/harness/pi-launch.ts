@@ -263,10 +263,14 @@ export async function preparePiLaunch(
   const ephemeral = gatewayServers;
   const persisted = mcpServers.filter((server) => !gatewayServers.includes(server));
   const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
-  const extensionPaths = ['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-models.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
+  const extensionPaths = ['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-models.ts',
+    // A bot's conversation delegates through jobs, and its schedules belong to the app.
+    ...(ctx.conversationOnly ? [] : ['vocs-code-subagents.ts', 'vocs-code-schedule.ts'])]
     .map((name) => ctx.runtime.resource('pi', name));
   // The SDK worker settles a duplicate watcher exactly from Pi's own conflict report.
-  if (selected.mode === 'cli' && await piCliProfileProvidesBuilderWatch({
+  if (ctx.conversationOnly) {
+    ctx.log('debug', '[pi] a bot conversation starts without the subagent, schedule and builder extensions');
+  } else if (selected.mode === 'cli' && await piCliProfileProvidesBuilderWatch({
     env: baseEnv, cwd: meta.cwd, extraArgs: s.pi.extraArgs ?? [], log: (message) => ctx.log('warn', `[pi] ${message}`)
   })) {
     ctx.log('info', '[pi] the Pi profile already has the builder watcher; skipping the bundled copy');
@@ -301,6 +305,7 @@ export async function preparePiLaunch(
     contextTrace = 'off';
   }
   env.VOCS_CODE_CONTEXT_TRACE = contextTrace;
+  env.VOCS_CODE_CONVERSATION_ONLY = ctx.conversationOnly ? '1' : '0';
   // Never inherit another session's MCP config or gateway capabilities.
   const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG',
     ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];

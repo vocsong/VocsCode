@@ -1,0 +1,83 @@
+/**
+ * Standalone stdio MCP bridge for a bot's conversation. It only relays: the app checks every call
+ * against the bot, its projects and what the current turn is allowed to do.
+ */
+import { createInterface } from 'node:readline';
+
+const text = (description, maxLength) => ({ type: 'string', description, ...(maxLength ? { maxLength } : {}) });
+const job = text('Job id, such as job_ab12cd.');
+const effort = { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Thinking effort: low for mechanical changes, medium by default, high or above for hard or risky work, or what the user asked for.' };
+const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', additionalProperties: false, properties, required } });
+
+export const TOOLS = [
+  tool('start_job', 'Start one outcome in one project. The app creates its worktree, branch and session, and shows the user a live card. Only when the user asked for the work.', {
+    project: text('Project name or path from your list.'),
+    title: text('Short name for the outcome.', 120),
+    brief: text('Everything someone with no context needs: goal, constraints, what done means and how to check it.', 16000),
+    effort,
+    after: text('Optional. Job id this one waits for; it starts when that job is done.'),
+    base: text('Optional. Branch to start from instead of the project default.')
+  }, ['project', 'title', 'brief']),
+  tool('add_session', 'Open another session in an existing job\'s worktree, for example a fresh reviewer.', { job, brief: text('What this session should do.', 16000), effort }, ['job', 'brief']),
+  tool('list_jobs', 'Every open job and where it stands, plus the last few that ended.'),
+  tool('read_job', 'One job in detail: its latest replies, changed files and pull request.', { job }, ['job']),
+  tool('message_job', 'Send a follow-up to a job\'s session: an answer, a correction or the next step.', { job, text: text('The message.', 16000), effort }, ['job', 'text']),
+  tool('stop_job', 'Stop a job\'s sessions where they are. The work stays.', { job }, ['job']),
+  tool('request_merge', 'The pull request is ready at its current commit. The app waits for its checks, then asks the user, or merges when they allowed it.', {
+    job,
+    summary: text('One line: what changed and how it was checked.', 1000),
+    user_instruction: text('Only when the user told you in this chat to merge this job: their exact words.', 500)
+  }, ['job', 'summary']),
+  tool('finish_job', 'End a job. "done": the work landed or needed no change. "dropped": the user no longer wants it. The app then checks and cleans up.', {
+    job, outcome: { type: 'string', enum: ['done', 'dropped'] }, summary: text('One line on how it ended.', 1000)
+  }, ['job', 'outcome', 'summary']),
+  tool('project_status', 'A project\'s branch, open pull requests and open issues.', { project: text('Project name or path from your list.') }, ['project']),
+  tool('remember', 'Keep one lasting preference or rule the user gave you. Not project facts, secrets or what happened in one job.', { text: text('The rule, in one or two sentences.', 1000) }, ['text']),
+  tool('forget', 'Remove something you remember.', { memory: text('Memory id, such as mem_ab12cd.') }, ['memory']),
+  tool('follow_up', 'Wake yourself once later to check on something you can\'t be told about. Job updates and checks already arrive on their own.', {
+    in: { type: 'string', pattern: '^[1-9]\\d{0,3}(m|h)$', description: 'How long from now, such as 30m or 2h; at most 24h.' }, note: text('What to check.', 1000)
+  }, ['in', 'note']),
+  tool('schedule', 'Set up repeating work the user asked for. They can pause or remove it.', {
+    name: text('Short name.', 60),
+    every: { type: 'string', pattern: '^[1-9]\\d{0,3}(m|h)$', description: 'Interval, such as 2h. Give this or at.' },
+    at: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', description: 'Daily local time, such as 09:00. Give this or every.' },
+    task: text('What to do each time.', 4000)
+  }, ['name', 'task']),
+  tool('suggest', 'Offer the user one new piece of work, with Start, Not now and Don\'t suggest this. Only something concrete you saw.', {
+    project: text('Project name or path from your list.'), title: text('Short name.', 120), reason: text('What you saw and why it matters.', 1000), brief: text('The brief the job would start with.', 16000)
+  }, ['project', 'title', 'reason', 'brief']),
+  tool('nothing_to_report', 'End an update or check-in the user doesn\'t need to hear about. Write nothing else in that turn.')
+];
+
+async function call(name, args) {
+  const url = process.env.VOCS_BOTS_URL;
+  const token = process.env.VOCS_BOTS_TOKEN;
+  const failed = (message) => ({ isError: true, content: [{ type: 'text', text: message }] });
+  if (!token || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url ?? '')) return failed('This bot is not connected to the app. Nothing was done.');
+  const response = await fetch(url, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(110_000),
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ tool: name, args })
+  }).catch(() => null);
+  if (!response) return failed('The app did not answer. Check with list_jobs before trying again.');
+  if (response.status !== 200) return failed('The app refused this call. Nothing was done.');
+  const result = await response.json().catch(() => null);
+  if (typeof result?.text !== 'string') return failed('The app sent an unreadable answer. Check with list_jobs before trying again.');
+  return { ...(result.ok ? {} : { isError: true }), content: [{ type: 'text', text: result.text }] };
+}
+
+for await (const line of createInterface({ input: process.stdin })) {
+  let msg;
+  try { msg = JSON.parse(line); } catch { continue; }
+  if (msg?.id == null) continue;
+  const reply = { jsonrpc: '2.0', id: msg.id };
+  const respond = () => process.stdout.write(JSON.stringify(reply) + '\n');
+  if (msg.method === 'initialize') reply.result = { protocolVersion: msg.params?.protocolVersion ?? '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'vocs-bots', version: '1.0.0' } };
+  else if (msg.method === 'ping') reply.result = {};
+  else if (msg.method === 'tools/list') reply.result = { tools: TOOLS };
+  else if (msg.method === 'tools/call' && TOOLS.some((entry) => entry.name === msg.params?.name)) {
+    // Starting a job can take a while; keep answering other calls meanwhile.
+    void call(msg.params.name, msg.params.arguments ?? {}).then((result) => { reply.result = result; respond(); });
+    continue;
+  } else reply.error = { code: -32601, message: 'Unsupported method' };
+  respond();
+}

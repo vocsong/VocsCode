@@ -42,7 +42,7 @@ Defaults:
 | B-10 | The same check fails three times, or ten automatic follow-ups pass without you | The bot tries again | The app refuses further automatic work on that job and marks it **Needs you** |
 | B-11 | A job's PR is ready | The bot asks to merge | A merge card appears in the bot's chat; nothing merges without your click |
 | B-12 | You told the bot to merge this job, or turned the switch on | Checks pass on the reviewed head | The app merges that exact head; a changed head, failed check or blocked PR falls back to asking |
-| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat after the job started |
+| B-13 | The bot claims you allowed a merge | You never wrote it | Refused: the quoted instruction must be in a message you typed in that chat, no earlier than the request that started the job |
 | B-14 | PR merged, nothing extra locally | — | Sessions archived, worktree and local branch removed, without anyone asking |
 | B-15 | Job dropped, or its PR closed | — | A restore point is kept for 30 days, then the worktree and branch go; **Restore** brings the branch back |
 | B-16 | Uncommitted files, or commits that never landed | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |

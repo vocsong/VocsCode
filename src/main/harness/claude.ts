@@ -42,6 +42,7 @@ import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type Task
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
   askClaudeUserQuestion,
+  CONVERSATION_DISALLOWED_TOOLS,
   EDIT_TOOLS,
   extractText,
   previewClaudeChange,
@@ -53,7 +54,7 @@ import {
 } from './claude-tools';
 import { ClaudeUsageTracker } from './claude-usage';
 import { reportHarnessCommands } from './commands';
-import { gateAction, OPTIONS_ALLOW_DENY, PLAN_MODE_DENIAL, requiresPathApproval, type GateVerdict } from './permissions';
+import { CONVERSATION_DENIAL, gateAction, OPTIONS_ALLOW_DENY, PLAN_MODE_DENIAL, requiresPathApproval, type GateVerdict } from './permissions';
 import { sessionAppendPrompt } from './system-prompt';
 import { ClaudePlan } from './claude-plan';
 import { formatToolTitle, type PlanEntry } from './tool-presentation';
@@ -159,7 +160,9 @@ export class ClaudeAdapter implements HarnessAdapter {
     const options: Options = {
       cwd: meta.cwd,
       model: cfg.model?.model || meta.activeModel?.model,
-      permissionMode: toSdkMode(mode),
+      // A conversation is gated like Plan, without the CLI's plan-mode prompt telling it to write a plan.
+      permissionMode: this.ctx.conversationOnly ? 'default' : toSdkMode(mode),
+      ...(this.ctx.conversationOnly ? { disallowedTools: [...CONVERSATION_DISALLOWED_TOOLS] } : {}),
       canUseTool: this.canUseTool,
       includePartialMessages: true,
       includeHookEvents: true,
@@ -283,6 +286,10 @@ export class ClaudeAdapter implements HarnessAdapter {
     return !mcpServer || mcpServer.name === server && mcpServer.source === source;
   }
 
+  private get denial(): string {
+    return this.ctx.conversationOnly ? CONVERSATION_DENIAL : PLAN_MODE_DENIAL;
+  }
+
   /** The tier's verdict for one call, without asking anyone. */
   private async gateTool(toolName: string, input: Record<string, unknown>, mcpServer?: { name: string; source: string }): Promise<{ verdict: GateVerdict; isEdit: boolean; command?: string; outsideWorkspace: boolean }> {
     const mode = this.ctx.permissionMode();
@@ -303,7 +310,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     const cwd = this.ctx.session().cwd;
     const { verdict, isEdit, command, outsideWorkspace } = await this.gateTool(toolName, input, mcpServer);
     if (verdict === 'allow') return { behavior: 'allow', updatedInput: input };
-    if (verdict === 'deny') return { behavior: 'deny', message: PLAN_MODE_DENIAL };
+    if (verdict === 'deny') return { behavior: 'deny', message: this.denial };
 
     const changes = isEdit ? await previewClaudeChange(cwd, toolName, input) : undefined;
     const decision = await this.ctx.requestApproval({
@@ -338,7 +345,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       // canUseTool even past an allow rule, which shows the one approval card; 'allow' also lifts
       // the CLI's plan-mode block for the built-in read-only tools. A settings deny rule still wins.
       const { verdict } = await this.gateTool(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, input.mcp_server);
-      if (verdict === 'deny') return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PLAN_MODE_DENIAL } };
+      if (verdict === 'deny') return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: this.denial } };
       tierDecision = verdict;
     }
     if (input.hook_event_name === 'PreToolUse' && EDIT_TOOLS.has(input.tool_name)) {

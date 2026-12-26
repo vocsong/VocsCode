@@ -1,0 +1,312 @@
+/**
+ * Git facts and the few destructive steps behind job cleanup and leftovers. Nothing here decides
+ * that work is finished; callers do, and every removal is checked again right before it happens.
+ */
+import { randomBytes } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { RESTORE_DAYS, type BotRestorePoint } from '../../shared/bots';
+import { git, gitRoot, gitBin, logGit, BASE_BRANCHES } from '../git/exec';
+import { spawnTool } from '../harness/spawn';
+import { runCapture } from '../runtime';
+import { errorMessage } from '../util/async';
+import { exists } from '../util/fs';
+import { isWithin, pathKey, samePath } from '../util/paths';
+
+/** Something already gone reads as nothing; any other failure is still a failure. */
+function absent(error: NodeJS.ErrnoException): undefined {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+  throw error;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const RESTORE_REFS = 'refs/vocs-code/restore/';
+/** A folder on its way out sits here, so an interrupted removal is recognisable. */
+const REMOVING = '.vocs-removing-';
+/** More than this in files Git has never seen is not copied into a restore point. */
+const MAX_SNAPSHOT_BYTES = 200 * 1024 * 1024;
+
+export interface WorktreeEntry {
+  path: string;
+  head: string;
+  branch?: string;
+  locked: boolean;
+}
+
+/** Every registered worktree but the main checkout; null when Git could not list them. */
+export async function listWorktrees(root: string): Promise<WorktreeEntry[] | null> {
+  const listed = await git(root, ['worktree', 'list', '--porcelain', '-z']);
+  if (listed.code !== 0 || listed.truncated) return null;
+  const entries = listed.stdout.split('\0\0').filter(Boolean).map((record): WorktreeEntry => {
+    const fields = record.split('\0').filter(Boolean);
+    const field = (name: string) => fields.find((line) => line.startsWith(`${name} `))?.slice(name.length + 1);
+    const branch = field('branch')?.replace(/^refs\/heads\//, '');
+    return {
+      path: path.resolve(field('worktree') ?? ''), head: field('HEAD') ?? '', ...(branch ? { branch } : {}),
+      locked: fields.some((line) => line === 'locked' || line.startsWith('locked '))
+    };
+  });
+  return entries.slice(1);
+}
+
+/** The branch work starts from and lands on: the freshest view of the remote's, or the local one. */
+export async function projectBase(root: string, wanted?: string, refresh = false): Promise<{ name: string; ref: string; sha: string } | null> {
+  const remote = (await git(root, ['remote'])).stdout.split(/\r?\n/).includes('origin');
+  const has = async (ref: string) => {
+    const found = await git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+    return found.code === 0 ? found.stdout.trim() : undefined;
+  };
+  for (const name of wanted ? [wanted] : BASE_BRANCHES) {
+    // Offline, or no access: the last fetched commit still beats a stale local branch.
+    if (remote && refresh) await git(root, ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${name}:refs/remotes/origin/${name}`], 30_000);
+    const tracked = remote ? await has(`refs/remotes/origin/${name}`) : undefined;
+    if (tracked) return { name, ref: `origin/${name}`, sha: tracked };
+    const local = await has(`refs/heads/${name}`);
+    if (local) return { name, ref: name, sha: local };
+  }
+  if (wanted) return null;
+  const head = await has('HEAD');
+  return head ? { name: 'HEAD', ref: 'HEAD', sha: head } : null;
+}
+
+export async function isAncestor(root: string, commit: string, of: string): Promise<boolean> {
+  return (await git(root, ['merge-base', '--is-ancestor', commit, of])).code === 0;
+}
+
+/** Runs `producer | git patch-id`, which can be far larger than a captured command allows. */
+function patchIds(root: string, producer: string[], timeoutMs: number): Promise<Set<string> | null> {
+  return new Promise((resolve) => {
+    const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
+    const from = spawnTool(gitBin(), producer, { cwd: root, env });
+    const to = spawnTool(gitBin(), ['patch-id', '--stable'], { cwd: root, env });
+    const ids = new Set<string>();
+    let rest = '';
+    let failed = false;
+    const stop = () => { failed = true; from.kill(); to.kill(); };
+    const timer = setTimeout(stop, timeoutMs);
+    if (!from.stdout || !to.stdin || !to.stdout) { stop(); clearTimeout(timer); resolve(null); return; }
+    from.stderr?.resume();
+    to.stderr?.resume();
+    from.on('error', stop);
+    to.on('error', stop);
+    from.on('exit', (code) => { if (code !== 0) stop(); });
+    to.stdin.on('error', stop);
+    from.stdout.pipe(to.stdin);
+    to.stdout.on('data', (chunk: Buffer) => {
+      const lines = (rest + chunk.toString('utf8')).split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) ids.add(line.slice(0, line.indexOf(' ')));
+    });
+    to.on('close', () => { clearTimeout(timer); resolve(failed ? null : ids); });
+  });
+}
+
+const PATCH = ['-p', '--no-ext-diff', '--no-textconv', '--full-index'];
+
+/** The changes recently landed on a base, so a squash of a branch can be recognised by content. */
+export class LandedChanges {
+  private readonly bases = new Map<string, Promise<Set<string> | null>>();
+
+  constructor(private readonly root: string) {}
+
+  private landed(base: string): Promise<Set<string> | null> {
+    let ids = this.bases.get(base);
+    if (!ids) this.bases.set(base, ids = patchIds(this.root, ['log', ...PATCH, '--no-merges', '-n', '900', '--format=commit %H', base], 45_000));
+    return ids;
+  }
+
+  /** Whether everything on `head` is already in `base`: as commits, or as the same change squashed. */
+  async contains(head: string, base: string): Promise<boolean> {
+    if (await isAncestor(this.root, head, base)) return true;
+    const fork = await git(this.root, ['merge-base', base, head]);
+    const from = fork.stdout.trim();
+    if (fork.code !== 0 || !from) return false;
+    const [landed, whole] = await Promise.all([this.landed(base), patchIds(this.root, ['diff', ...PATCH.slice(1), from, head], 20_000)]);
+    if (!landed || !whole) return false;
+    // No difference at all: the branch undid itself, or only merged the base.
+    if (!whole.size) return true;
+    // A patch id can miss what changed inside a binary file; only matching commits prove those.
+    const files = await git(this.root, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', from, head]);
+    if (files.code !== 0 || files.truncated || files.stdout.split('\0').some((line) => line.startsWith('-\t-\t'))) return false;
+    if ([...whole].every((id) => landed.has(id))) return true;
+    const each = await patchIds(this.root, ['log', ...PATCH, '--format=commit %H', `${from}..${head}`], 20_000);
+    return !!each?.size && [...each].every((id) => landed.has(id));
+  }
+}
+
+export interface CheckoutState {
+  /** Files with changes that are in no commit. Null when Git could not say. */
+  changed: string[] | null;
+  /** Ignored entries, such as node_modules. */
+  ignored: string[];
+  /** A rebase, merge or similar is unfinished. */
+  midOperation: boolean;
+}
+
+export async function checkoutState(cwd: string): Promise<CheckoutState> {
+  const [status, admin] = await Promise.all([
+    git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none'], 60_000),
+    git(cwd, ['rev-parse', '--path-format=absolute', '--git-dir'])
+  ]);
+  const changed: string[] = [];
+  const ignored: string[] = [];
+  if (status.code !== 0 || status.truncated || status.timedOut || admin.code !== 0) return { changed: null, ignored, midOperation: false };
+  const records = status.stdout.split('\0').filter(Boolean);
+  for (let record = records.shift(); record; record = records.shift()) {
+    const code = record.slice(0, 2);
+    if (code === '!!') ignored.push(record.slice(3));
+    else {
+      changed.push(record.slice(3));
+      if (/[RC]/.test(code)) records.shift(); // The old name follows as its own record.
+    }
+  }
+  const names = await fs.readdir(admin.stdout.trim()).catch(absent) ?? [];
+  const midOperation = names.some((name) => ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START'].includes(name));
+  return { changed, ignored, midOperation };
+}
+
+/** Runs Git against an index of its own, leaving the checkout's staging area alone. */
+async function withOwnIndex<T>(run: (command: (args: string[]) => Promise<string>) => Promise<T>, cwd: string): Promise<T> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-snapshot-'));
+  const identity = { GIT_AUTHOR_NAME: 'Vocs Code', GIT_AUTHOR_EMAIL: 'vocs-code@localhost', GIT_COMMITTER_NAME: 'Vocs Code', GIT_COMMITTER_EMAIL: 'vocs-code@localhost' };
+  try {
+    return await run(async (args) => {
+      const out = await runCapture(gitBin(), args, { cwd, timeoutMs: 60_000, env: { ...process.env, ...identity, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: path.join(dir, 'index') } });
+      if (out.code !== 0 || out.truncated) throw new Error('Could not save the uncommitted files.');
+      return out.stdout.trim();
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+const workingTree = (cwd: string, head: string): Promise<string> => withOwnIndex(async (command) => {
+  await command(['read-tree', head]);
+  await command(['add', '--all']);
+  return command(['write-tree']);
+}, cwd);
+
+/**
+ * Keeps a commit, and any uncommitted files on top of it, reachable after its branch is gone.
+ * Ignored files are not part of it.
+ */
+export async function saveRestorePoint(input: { root: string; head: string; branch: string; label: string; checkout?: string; changed?: readonly string[]; now?: number }): Promise<{ point: BotRestorePoint; tree?: string }> {
+  const { root, head, branch, label, checkout, changed = [], now = Date.now() } = input;
+  const id = `rp_${randomBytes(5).toString('hex')}`;
+  let sha = head;
+  let tree: string | undefined;
+  if (checkout && changed.length) {
+    if (changed.some((name) => name.endsWith('/'))) throw new Error('Another repository lives inside it. Move it out first.');
+    let bytes = 0;
+    for (const name of changed) bytes += (await fs.lstat(path.join(checkout, name)).catch(absent))?.size ?? 0;
+    if (bytes > MAX_SNAPSHOT_BYTES) throw new Error('Its uncommitted files are too large to keep a copy of. Commit or remove them first.');
+    const files = tree = await workingTree(checkout, head);
+    sha = await withOwnIndex((command) => command(['commit-tree', files, '-p', head, '-m', `Uncommitted files when Vocs Code cleaned up ${label}`]), checkout);
+  }
+  const ref = `${RESTORE_REFS}${id}`;
+  const saved = await git(root, ['update-ref', ref, sha, '']);
+  if (saved.code !== 0 || (await git(root, ['rev-parse', '--verify', '--quiet', ref])).stdout.trim() !== sha) throw new Error('Could not save a restore point.');
+  return { point: { id, root, ref, sha, branch, uncommitted: !!tree, label, at: now, expiresAt: now + RESTORE_DAYS * DAY_MS }, ...(tree ? { tree } : {}) };
+}
+
+export async function dropRestorePoint(point: Pick<BotRestorePoint, 'root' | 'ref'>): Promise<void> {
+  if (point.ref.startsWith(RESTORE_REFS)) await git(point.root, ['update-ref', '-d', point.ref]);
+}
+
+/** Brings a cleaned-up branch back under its old name, or the next free one. */
+export async function restoreBranch(point: BotRestorePoint): Promise<string> {
+  const taken = async (name: string) => (await git(point.root, ['show-ref', '--verify', '--quiet', `refs/heads/${name}`])).code === 0;
+  let name = point.branch;
+  for (let n = 2; await taken(name); n++) name = `${point.branch}-${n}`;
+  const created = await git(point.root, ['branch', '--no-track', name, point.sha]);
+  if (created.code !== 0) throw new Error('The saved work could not be brought back as a branch.');
+  await dropRestorePoint(point);
+  return name;
+}
+
+/** Junctions and symlinks go first and only as links, so deleting the folder cannot reach what they point at. */
+async function unlinkLinks(dir: string): Promise<void> {
+  const pending = [dir];
+  while (pending.length) {
+    await Promise.all(pending.splice(0, 32).map(async (folder) => {
+      for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+        const target = path.join(folder, entry.name);
+        if (entry.isSymbolicLink()) await fs.unlink(target);
+        else if (entry.isDirectory()) pending.push(target);
+      }
+    }));
+  }
+}
+
+/** An empty holding folder left behind is untidy, not a failed removal. */
+async function dropEmpty(dir: string): Promise<void> {
+  try { await fs.rmdir(dir); } catch (error) { logGit('debug', `could not remove ${dir}: ${errorMessage(error)}`); }
+}
+
+/** A folder an earlier, interrupted removal had already moved aside. */
+const isHalfRemoved = (location: string): boolean => path.basename(path.dirname(location)).startsWith(REMOVING);
+
+/**
+ * Deletes one registered worktree folder and its registration; the branch stays. The folder is moved
+ * aside first, which Windows refuses while anything still has it open, so a folder in use is left whole.
+ */
+export async function removeCheckout(root: string, target: string, expect: { head: string; tree?: string; dispose?: (dir: string) => Promise<void> }): Promise<void> {
+  const main = await gitRoot(root);
+  const entries = await listWorktrees(root) ?? [];
+  const entry = entries.find((candidate) => samePath(candidate.path, target));
+  if (!main || !entry) throw new Error('Git no longer lists this worktree.');
+  if (entry.locked) throw new Error('The worktree is locked.');
+  if (isWithin(target, main, { allowRoot: true }) || entries.some((other) => other !== entry && isWithin(target, other.path, { allowRoot: true }))) {
+    throw new Error('Another checkout lives inside this folder.');
+  }
+  let staged = entry.path;
+  if (await exists(entry.path)) {
+    const stat = await fs.lstat(entry.path);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('The worktree path is a link, not a folder.');
+    if (!isHalfRemoved(entry.path)) {
+      if (entry.head !== expect.head) throw new Error('The worktree has newer commits than the ones that were checked.');
+      const state = await checkoutState(entry.path);
+      if (!state.changed) throw new Error('Git could not check the worktree for uncommitted files.');
+      if (state.changed.length && (!expect.tree || await workingTree(entry.path, expect.head) !== expect.tree)) throw new Error('The worktree has uncommitted files.');
+      const parent = await fs.mkdtemp(path.join(path.dirname(entry.path), REMOVING));
+      staged = path.join(parent, path.basename(entry.path));
+      const moved = await git(root, ['worktree', 'move', '--', entry.path, staged], 60_000);
+      if (moved.code !== 0) {
+        await dropEmpty(parent);
+        throw new Error(/submodule/i.test(moved.stderr) ? 'It contains submodules, which Git will not move or remove.' : 'A program still has a file open in this worktree. Close it and try again.');
+      }
+    }
+    await unlinkLinks(staged);
+    if (expect.dispose) await expect.dispose(staged);
+    else await fs.rm(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    if (await exists(staged)) throw new Error('Some files in the worktree could not be deleted.');
+    if (isHalfRemoved(staged)) await dropEmpty(path.dirname(staged));
+  }
+  const unregistered = await git(root, ['worktree', 'remove', '--force', '--', staged], 60_000);
+  if (unregistered.code !== 0 && (await listWorktrees(root))?.some((candidate) => samePath(candidate.path, staged))) throw new Error('Git kept the worktree registration.');
+}
+
+/** Deletes a local branch only while it still points at the commit that was checked. */
+export async function deleteBranch(root: string, branch: string, head: string): Promise<void> {
+  const tip = await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+  if (tip.code !== 0) return;
+  if (tip.stdout.trim() !== head) throw new Error(`Branch ${branch} has newer commits than the ones that were checked.`);
+  const removed = await git(root, ['branch', '-D', '--', branch]);
+  if (removed.code !== 0) throw new Error(`Branch ${branch} is still in use.`);
+}
+
+/** The worktree a branch is checked out in, wherever it was moved to. */
+export async function worktreeOf(root: string, branch: string): Promise<WorktreeEntry | undefined> {
+  return (await listWorktrees(root))?.find((entry) => entry.branch === branch);
+}
+
+/** When Git registered this worktree, from the bookkeeping folder it made for it. */
+export async function registeredAt(location: string): Promise<number | undefined> {
+  const pointer = await fs.readFile(path.join(location, '.git'), 'utf8').catch(absent) ?? '';
+  const admin = /^gitdir: (.+)$/m.exec(pointer)?.[1]?.trim();
+  const stat = admin ? await fs.stat(path.resolve(location, admin)).catch(absent) : undefined;
+  return stat ? stat.birthtimeMs || stat.mtimeMs : undefined;
+}
+
+export const worktreeKey = pathKey;

@@ -108,7 +108,7 @@ describe('session instruction preamble', () => {
     expect(post()).toBe(false);
     get.mockReturnValueOnce({ ...meta, config: { ...meta.config, permissionMode: 'plan' } });
     expect(post()).toBe(false);
-    get.mockReturnValueOnce({ ...meta, id: 'managed_fixture' });
+    get.mockReturnValueOnce({ ...meta, bot: { botId: 'dev', role: 'job', jobId: 'job_1' } });
     expect(post()).toBe(false);
     get.mockRestore();
     const controlled = vi.spyOn(manager['controlled'], 'has').mockReturnValueOnce(true);

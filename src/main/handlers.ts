@@ -29,6 +29,8 @@ import {
   type SaveDialogOptions
 } from './handlers/context';
 import { registerGitFsHandlers } from './handlers/git-fs';
+import { isBotsChannel } from '../shared/bots';
+import { registerBotHandlers } from './handlers/bots';
 import { registerHarnessHandlers } from './handlers/harnesses';
 import { registerKnowledgeTerminalHandlers } from './handlers/knowledge-terminal';
 import { registerMcpCuaHandlers } from './handlers/mcp-cua';
@@ -49,7 +51,7 @@ export function desktopOwnerRefusal(channel: string, req: unknown): string | und
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
   if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
   if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
-  if (channel.startsWith('bots:')) return 'Vocs Bots requires the local desktop owner.';
+  if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner.';
   if (channel.startsWith('sharedSkills:')) return 'Shared skills require the local desktop owner.';
   // The playbook pack writes into the user's harness homes: the desktop owner only.
   if (channel.startsWith('skillPack:')) return 'Playbook skill sync requires the local desktop owner.';
@@ -228,6 +230,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   registerSharedSkillHandlers(ctx, skills);
   registerMcpCuaHandlers(ctx);
   registerSessionHandlers(ctx);
+  registerBotHandlers(ctx);
   registerGitFsHandlers(ctx);
   registerKnowledgeTerminalHandlers(ctx);
 

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { BUILTIN_APP_PROMPT } from '../src/main/app-instructions';
 import { isWorkItem } from '../src/renderer/src/components/transcript/grouping';
 import { handoffSuggestion, mergeSuggestion } from '../src/main/merge-suggestion';
-import { MergeGateway } from '../src/main/mcp/merge-gateway';
+import { SessionEndpoints } from '../src/main/mcp/session-endpoints';
 import { connectServer } from '../src/main/mcp/client';
 import { resolveForSession } from '../src/main/mcp';
 import { defaultSettings } from '../src/main/settings';
@@ -39,7 +39,7 @@ it('recognizes only a complete, bounded final handoff', () => {
 });
 
 it('delivers the real MCP tool only to supported harnesses, scopes it and never accepts a decision', async () => {
-  const gateway = new MergeGateway();
+  const gateway = new SessionEndpoints();
   const received: unknown[] = [];
   let current = true;
   const endpoint = await gateway.open('s', () => current, input => {

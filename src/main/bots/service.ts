@@ -1,0 +1,326 @@
+/** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, type Bot, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
+import type { McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
+import type { ResolvedServer } from '../mcp/effective';
+import { SessionEndpoints } from '../mcp/session-endpoints';
+import { which } from '../runtime';
+import type { SessionBots } from '../session-types';
+import { errorMessage } from '../util/async';
+import { samePath } from '../util/paths';
+import { BotContext, Lanes, newId, type BotsDeps } from './context';
+import { BotJobs } from './jobs';
+import { Leftovers } from './leftovers';
+import { chatInstructions, jobInstructions, jobLine, stateText } from './prompts';
+import { newBotId } from './store';
+import { BotTools } from './tools';
+import { BotWakes } from './wakes';
+import { dropRestorePoint, restoreBranch } from './worktrees';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long a finished job stays listed. */
+const KEEP_ENDED_MS = 90 * DAY_MS;
+
+export type JobAction = 'stop' | 'drop' | 'clean' | 'start';
+
+export class BotService implements SessionBots {
+  private readonly ctx: BotContext;
+  private readonly wakes: BotWakes;
+  private readonly jobs: BotJobs;
+  private readonly tool: BotTools;
+  private readonly spare: Leftovers;
+  private readonly lanes = new Lanes();
+  /** Briefs can be long, and opening a session's worktree can take a while. */
+  private readonly endpoints = new SessionEndpoints({ bytes: 256 * 1024, answerMs: 110_000 });
+  private pruneTimer?: NodeJS.Timeout;
+  private ready?: Promise<void>;
+
+  constructor(private readonly deps: BotsDeps) {
+    this.ctx = new BotContext(deps);
+    this.wakes = new BotWakes(this.ctx);
+    this.jobs = new BotJobs(this.ctx, (event) => this.wakes.tell(event), (botId) => this.wakes.checkInSoon(botId));
+    this.tool = new BotTools(this.ctx, this.jobs, this.wakes);
+    this.spare = new Leftovers({
+      inUse: () => this.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
+      keep: (point) => this.ctx.update((draft) => { draft.restore.push(point); }), ...(deps.trash ? { trash: deps.trash } : {})
+    });
+  }
+
+  private warn(what: string) {
+    return (error: unknown) => this.deps.log('warn', `bots: ${what}: ${errorMessage(error)}`);
+  }
+
+  /** Reads saved bots, then picks up what the last run left unfinished. */
+  start(): Promise<void> {
+    return this.ready ??= (async () => {
+      await this.deps.store.load();
+      if (this.deps.store.problem) return;
+      await this.jobs.recover();
+      await this.prune();
+      this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
+      this.pruneTimer.unref?.();
+      this.wakes.retryAll();
+    })();
+  }
+
+  close(): void {
+    clearInterval(this.pruneTimer);
+    this.wakes.close();
+    this.jobs.close();
+  }
+
+  private async prune(): Promise<void> {
+    const now = this.ctx.now();
+    const { restore, jobs } = this.ctx.state;
+    const expired = restore.filter((point) => point.expiresAt <= now);
+    for (const point of expired) await dropRestorePoint(point);
+    const old = jobs.filter((job) => !isOpenJob(job) && now - (job.ended?.at ?? now) > KEEP_ENDED_MS);
+    if (!expired.length && !old.length) return;
+    await this.ctx.update((draft) => {
+      draft.restore = draft.restore.filter((point) => !expired.some((gone) => gone.id === point.id));
+      draft.jobs = draft.jobs.filter((job) => !old.some((gone) => gone.id === job.id));
+    });
+  }
+
+  private inUse(): { folders: string[]; branches: string[] } {
+    const sessions = this.deps.sessions.list().filter((meta) => !meta.archived);
+    const places = this.ctx.state.jobs.filter(isOpenJob).flatMap((job) => [...(job.worktree ? [job.worktree] : []), ...job.extras]);
+    return {
+      folders: [...sessions.map((meta) => meta.cwd), ...places.map((place) => place.path)],
+      branches: [...sessions.flatMap((meta) => meta.worktreeBranch ?? []), ...places.map((place) => place.branch)].filter(Boolean)
+    };
+  }
+
+  snapshot(): BotsSnapshot {
+    if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
+    const { bots, jobs, suggestions, restore } = this.ctx.state;
+    return structuredClone({ bots, jobs, suggestions, restore });
+  }
+
+  // ---- what the session manager asks ----------------------------------------------------------
+
+  private botOf(meta: SessionMeta): Bot | undefined {
+    return this.ctx.state.bots.find((bot) => bot.id === meta.bot?.botId);
+  }
+
+  instructions(meta: SessionMeta): string | undefined {
+    const bot = this.botOf(meta);
+    if (!bot) return;
+    if (meta.bot?.role !== 'job') return chatInstructions(bot, botProjects(bot, this.deps.settings().folders));
+    const job = this.ctx.findJob(meta.bot.jobId);
+    return job && jobInstructions(bot, job);
+  }
+
+  async tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]> {
+    const bot = this.deps.sessions.get(sessionId)?.bot;
+    if (bot?.role !== 'chat') return [];
+    const endpoint = await this.endpoints.open(sessionId, current, async (input) => JSON.stringify(await this.tool.call(bot.botId, input)));
+    if (!endpoint) throw new Error('This bot’s tools could not start.');
+    const node = which('node');
+    const def: McpServerDef = {
+      id: 'vocs-bots', builtin: 'vocs-bots', transport: 'stdio', command: node ?? process.execPath, args: [this.deps.serverPath], timeoutMs: 110_000,
+      env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token }
+    };
+    return [{ def, missing: [], secretEnvKeys: ['VOCS_BOTS_TOKEN'], secretHeaderKeys: [] }];
+  }
+
+  release(sessionId: string): void { this.endpoints.revoke(sessionId); }
+
+  async context(meta: SessionMeta): Promise<string | undefined> {
+    const bot = this.botOf(meta);
+    if (!bot) return;
+    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job)));
+    return stateText(lines, await this.wakes.drain(bot.id));
+  }
+
+  /** A job reports through its bot, and a bot with nothing to say stays quiet. */
+  quietTurn(meta: SessionMeta): boolean {
+    return meta.bot?.role === 'job' || !!meta.bot && this.wakes.isSilent(meta.bot.botId);
+  }
+
+  onEvent({ sessionId, event }: SessionEventEnvelope): void {
+    if (event.type !== 'item.upsert') return;
+    const { item } = event;
+    if (item.kind !== 'user' && item.kind !== 'turn' && item.kind !== 'info') return;
+    const owner = this.deps.sessions.get(sessionId)?.bot;
+    if (!owner) return;
+    if (owner.role === 'job') {
+      if (item.kind === 'turn') this.jobs.onTurn(sessionId, item);
+      return;
+    }
+    if (item.kind === 'user') {
+      if (item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
+      else if (!item.bot && !item.origin) {
+        this.wakes.userWrote(owner.botId);
+        void this.jobs.userWrote(owner.botId).catch(this.warn(`${owner.botId} limits`));
+      }
+    } else if (item.kind === 'info' && item.mergeRequest?.outcome) this.jobs.onMergeCard(item.mergeRequest);
+  }
+
+  onSessionsChanged(): void {
+    this.jobs.onSessionsChanged();
+    this.wakes.retryAll();
+  }
+
+  windowFocused(focused: boolean): void { this.wakes.windowFocused(focused); }
+
+  // ---- the owner's actions --------------------------------------------------------------------
+
+  /** The bot's own folder: its conversation has to run somewhere, and that is no project. */
+  private home(botId: string): string { return path.join(this.deps.userData, 'bots', botId); }
+
+  async create(profile: BotProfile): Promise<Bot> {
+    const at = this.ctx.now();
+    const bot = await this.ctx.update((draft) => {
+      const created: Bot = { ...profile, id: newBotId(profile.name, draft.bots), createdAt: at, updatedAt: at, chatSessionId: null, memory: [] };
+      draft.bots.push(created);
+      return created;
+    });
+    await this.openChat(bot.id);
+    return this.ctx.bot(bot.id);
+  }
+
+  /** The conversation, made on first use. Nothing runs until something is sent to it. */
+  openChat(botId: string): Promise<string> {
+    return this.lanes.run(botId, async () => {
+      const bot = this.ctx.bot(botId);
+      if (bot.archived) throw new Error('Restore this bot first.');
+      if (bot.chatSessionId && this.deps.sessions.get(bot.chatSessionId)) return bot.chatSessionId;
+      const home = this.home(botId);
+      await fs.mkdir(home, { recursive: true });
+      const meta = await this.deps.sessions.createForBot({
+        title: bot.name,
+        // The conversation is gated on its own; this only has to be a mode every harness offers.
+        config: { harness: bot.harness, ...(bot.model ? { model: bot.model } : {}), ...(bot.effort ? { effort: bot.effort } : {}), projectRoot: home, permissionMode: 'ask', useWorktree: false }
+      }, { botId, role: 'chat' });
+      await this.ctx.editBot(botId, (draft) => { draft.chatSessionId = meta.id; });
+      return meta.id;
+    });
+  }
+
+  async update(botId: string, profile: BotProfile): Promise<Bot> {
+    const before = this.ctx.bot(botId);
+    const moved = before.harness !== profile.harness || JSON.stringify(before.model) !== JSON.stringify(profile.model);
+    const chat = before.chatSessionId ? this.deps.sessions.get(before.chatSessionId) : undefined;
+    if (moved && chat && !this.ctx.settled(chat)) throw new Error('This bot is in the middle of a turn. Change its harness or model once it is idle.');
+    await this.ctx.editBot(botId, (draft) => {
+      Object.assign(draft, profile);
+      // An unset choice has to clear the old one, which a merge alone would keep.
+      if (!profile.model) delete draft.model;
+      if (!profile.effort) delete draft.effort;
+    });
+    await this.refreshChat(botId, moved || before.name !== profile.name);
+    if (profile.proactivity !== 'off') this.wakes.schedule(botId);
+    return this.ctx.bot(botId);
+  }
+
+  /** The conversation reads its role and memory when its runtime starts, so an idle one starts over. */
+  private async refreshChat(botId: string, replace = false): Promise<void> {
+    const { chatSessionId } = this.ctx.bot(botId);
+    const meta = chatSessionId ? this.deps.sessions.get(chatSessionId) : undefined;
+    if (!meta) return;
+    if (replace) await this.deps.sessions.reconfigureForBot(meta.id, this.ctx.bot(botId));
+    else if (this.ctx.settled(meta)) await this.deps.sessions.stop(meta.id);
+  }
+
+  /** A clean conversation; what the bot remembers stays. */
+  async startFresh(botId: string): Promise<string> {
+    const { chatSessionId } = this.ctx.bot(botId);
+    if (chatSessionId && this.deps.sessions.get(chatSessionId)) await this.deps.sessions.archiveForBot(chatSessionId);
+    await this.ctx.editBot(botId, (draft) => { draft.chatSessionId = null; });
+    return this.openChat(botId);
+  }
+
+  async setArchived(botId: string, archived: boolean): Promise<void> {
+    if (archived && this.ctx.state.jobs.some((job) => job.botId === botId && !job.ended)) throw new Error('Finish or drop its open jobs first.');
+    await this.ctx.editBot(botId, (draft) => { if (archived) draft.archived = true; else delete draft.archived; });
+    const { chatSessionId } = this.ctx.bot(botId);
+    if (archived && chatSessionId) await this.deps.sessions.stop(chatSessionId);
+  }
+
+  /** Forgets the bot, its memory and its conversation. Job sessions stay in the archive. */
+  async remove(botId: string): Promise<void> {
+    if (this.ctx.state.jobs.some((job) => job.botId === botId && isOpenJob(job))) throw new Error('Finish or drop its open jobs first.');
+    for (const meta of this.deps.sessions.list().filter((entry) => entry.bot?.botId === botId && entry.bot.role === 'chat')) await this.deps.sessions.deleteForBot(meta.id);
+    await this.ctx.update((draft) => {
+      const other = (entry: { botId: string }) => entry.botId !== botId;
+      draft.bots = draft.bots.filter((bot) => bot.id !== botId);
+      draft.jobs = draft.jobs.filter(other);
+      draft.suggestions = draft.suggestions.filter(other);
+      draft.events = draft.events.filter(other);
+      delete draft.checkIns[botId];
+    });
+    await fs.rm(this.home(botId), { recursive: true, force: true });
+  }
+
+  /** `id` absent adds; empty text removes. */
+  async setMemory(botId: string, text: string, id?: string): Promise<void> {
+    await this.ctx.editBot(botId, (draft) => {
+      const entry = draft.memory.find((memory) => memory.id === id);
+      if (id && !entry) throw new Error('That memory is already gone.');
+      if (!text.trim()) draft.memory = draft.memory.filter((memory) => memory !== entry);
+      else if (entry) Object.assign(entry, { text: text.trim(), by: 'you', at: this.ctx.now() });
+      else {
+        if (draft.memory.length >= BOT_LIMITS.memories) throw new Error('This bot’s memory is full. Remove something first.');
+        draft.memory.push({ id: newId('mem'), text: text.trim(), by: 'you', at: this.ctx.now() });
+      }
+    });
+    await this.refreshChat(botId);
+  }
+
+  async jobAction(jobId: string, action: JobAction): Promise<string> {
+    const job = this.ctx.job(jobId);
+    switch (action) {
+      case 'stop':
+        await this.jobs.stop(jobId);
+        return 'Stopped';
+      case 'drop':
+        return this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
+      case 'clean':
+        return this.jobs.retryCleanup(jobId);
+      case 'start':
+        await this.ctx.editJob(jobId, (draft) => { delete draft.attention; delete draft.after; });
+        this.jobs.launchReady(job.botId);
+        return 'Starting';
+    }
+  }
+
+  async answerSuggestion(id: string, answer: 'started' | 'later' | 'never'): Promise<void> {
+    const suggestion = this.ctx.state.suggestions.find((entry) => entry.id === id);
+    if (suggestion?.state !== 'open') throw new Error('That suggestion was already answered.');
+    const bot = this.ctx.bot(suggestion.botId);
+    await this.ctx.update((draft) => {
+      const entry = draft.suggestions.find((candidate) => candidate.id === id);
+      if (entry) entry.state = answer;
+      const owner = draft.bots.find((candidate) => candidate.id === bot.id);
+      if (answer === 'never' && owner && owner.memory.length < BOT_LIMITS.memories) {
+        owner.memory.push({ id: newId('mem'), text: `Don’t suggest “${suggestion.title}” or work like it.`, by: 'you', at: this.ctx.now() });
+      }
+    });
+    if (answer !== 'started') return;
+    const { projectRoot, title, brief } = suggestion;
+    if (!botProjects(bot, this.deps.settings().folders).some((root) => samePath(root, projectRoot))) throw new Error('This bot no longer covers that project.');
+    const job = await this.jobs.start(bot.id, { projectRoot, title, brief });
+    if (bot.chatSessionId) this.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
+    await this.wakes.tell({ botId: bot.id, jobId: job.id, key: `suggestion:${id}`, title: `${job.id} · ${title}`, quiet: true, text: 'The user accepted your suggestion, so this job started.' });
+  }
+
+  /** Puts cleaned-up work back as a branch, and says which one. */
+  async restore(id: string): Promise<string> {
+    const point = this.ctx.state.restore.find((entry) => entry.id === id);
+    if (!point) throw new Error('That restore point is gone.');
+    const branch = await restoreBranch(point);
+    await this.ctx.update((draft) => { draft.restore = draft.restore.filter((entry) => entry.id !== id); });
+    return branch;
+  }
+
+  /** Only folders the app already knows as projects. */
+  scanLeftovers(root: string): Promise<LeftoverScan> {
+    const known = [...this.deps.settings().folders, ...this.deps.sessions.list().map((meta) => meta.config.projectRoot)];
+    if (!known.some((folder) => folder && samePath(folder, root))) throw new Error('That folder is not one of your projects.');
+    return this.spare.scan(root);
+  }
+
+  removeLeftovers(scanId: string, ids: readonly string[]): Promise<LeftoverResult[]> { return this.spare.remove(scanId, ids); }
+}

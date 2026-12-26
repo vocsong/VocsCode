@@ -82,7 +82,9 @@ export const DANGEROUS: RegExp[] = [
   /:\(\)\s*\{\s*:\|:&\s*\};:/
 ];
 
-export const PLAN_REASON = 'Plan mode is active in Vocs Code: no file edits or shell commands. Describe the plan instead.';
+export const PLAN_REASON = process.env.VOCS_CODE_CONVERSATION_ONLY === '1'
+  ? 'This conversation is read-only. Start a job, or message one, to change files or run commands.'
+  : 'Plan mode is active in Vocs Code: no file edits or shell commands. Describe the plan instead.';
 export const DECLINED_REASON = 'The user declined this action in Vocs Code.';
 
 export function isDangerous(command: string): boolean {

@@ -1,0 +1,221 @@
+/** What a bot's own tools do. Every call is checked against the bot, its projects and whose turn it is. */
+import path from 'node:path';
+import { z } from 'zod';
+import { BOT_LIMITS, botProjects, isOpenJob, type Bot, type BotJob } from '../../shared/bots';
+import type { EffortLevel, TranscriptItem } from '../../shared/types';
+import { git, gitFolderBranch } from '../git/exec';
+import { errorMessage } from '../util/async';
+import { samePath } from '../util/paths';
+import { newId, type BotContext } from './context';
+import { shorten, type BotJobs } from './jobs';
+import { jobLine } from './prompts';
+import type { BotWakes, TurnOrigin } from './wakes';
+import { checkoutState } from './worktrees';
+
+const effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly EffortLevel[]).optional();
+const line = (max: number) => z.string().trim().min(1).max(max);
+const jobId = z.string().regex(/^job_[a-f0-9]{6}$/, 'Use a job id such as job_ab12cd.');
+const branch = z.string().regex(/^[\w][\w./-]*$/, 'That is not a branch name.').optional();
+
+const schemas = {
+  start_job: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title), brief: line(BOT_LIMITS.brief), effort, after: jobId.optional(), base: branch }),
+  add_session: z.strictObject({ job: jobId, brief: line(BOT_LIMITS.brief), effort }),
+  list_jobs: z.strictObject({}),
+  read_job: z.strictObject({ job: jobId }),
+  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief), effort }),
+  stop_job: z.strictObject({ job: jobId }),
+  request_merge: z.strictObject({ job: jobId, summary: line(1000), user_instruction: line(500).optional() }),
+  finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000) }),
+  project_status: z.strictObject({ project: line(500) }),
+  remember: z.strictObject({ text: line(BOT_LIMITS.memory) }),
+  forget: z.strictObject({ memory: z.string() }),
+  follow_up: z.strictObject({ in: z.string().regex(/^[1-9]\d{0,3}(m|h)$/), note: line(1000) }),
+  schedule: z.strictObject({ name: line(60), every: z.string().optional(), at: z.string().optional(), task: line(4000) })
+    .refine((input) => !!input.every !== !!input.at, 'Give exactly one of every and at.'),
+  suggest: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title), reason: line(1000), brief: line(BOT_LIMITS.brief) }),
+  nothing_to_report: z.strictObject({})
+};
+type ToolName = keyof typeof schemas;
+type Args<K extends ToolName> = z.output<(typeof schemas)[K]>;
+
+const READS: readonly ToolName[] = ['list_jobs', 'read_job', 'project_status'];
+
+/** Why this turn may not make this call, or nothing. The model's own account of its authority is never used. */
+export function refusal(tool: ToolName, origin: TurnOrigin): string | undefined {
+  if (READS.includes(tool) || tool === 'nothing_to_report') return;
+  if (origin === 'checkin') return tool === 'suggest' ? undefined : 'A check-in can only read, suggest one thing, or report nothing.';
+  if (tool === 'start_job' && origin === 'update') return 'Only the user starts work. Offer it with suggest, or ask.';
+  if (tool === 'schedule' && origin !== 'user') return 'Only the user sets up repeating work. Ask them first.';
+  return undefined;
+}
+
+const normal = (text: string): string => text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * Whether the user really wrote this instruction to merge: it must be in something they typed, no
+ * earlier than the message that led to the job, and nothing around it may take it back.
+ */
+export function userAllowedMerge(quote: string, items: readonly TranscriptItem[], jobStartedAt: number): boolean {
+  const wanted = normal(quote);
+  if (!/\bmerg(e|es|ed|ing)\b|\bship it\b|\bland it\b/.test(wanted)) return false;
+  const typed = items.flatMap((item) => item.kind === 'user' && !item.bot && !item.routine && !item.origin ? [item] : []);
+  const from = typed.findLastIndex((item) => item.ts <= jobStartedAt);
+  return typed.slice(Math.max(0, from)).some((item) => normal(item.text).split(/(?<=[.!?;])\s|\n/).some((sentence) =>
+    sentence.includes(wanted) && !/\b(don't|dont|do not|never|not|wait|without|before|unless|ask)\b/.test(sentence)));
+}
+
+export class BotTools {
+  constructor(private readonly ctx: BotContext, private readonly jobs: BotJobs, private readonly wakes: BotWakes) {}
+
+  async call(botId: string, raw: unknown): Promise<{ ok: boolean; text: string }> {
+    try {
+      const { tool, args } = z.object({ tool: z.string(), args: z.unknown() }).parse(raw);
+      if (!Object.hasOwn(schemas, tool)) return { ok: false, text: 'There is no such tool.' };
+      const name = tool as ToolName;
+      const parsed = schemas[name].safeParse(args);
+      if (!parsed.success) return { ok: false, text: `Not done: ${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`).join('; ')}` };
+      const no = refusal(name, this.wakes.origin(botId));
+      if (no) return { ok: false, text: no };
+      const bot = this.ctx.bot(botId);
+      if (bot.archived) return { ok: false, text: 'This bot is archived.' };
+      return { ok: true, text: await this.run(name, bot, parsed.data) };
+    } catch (error) {
+      return { ok: false, text: errorMessage(error) };
+    }
+  }
+
+  private run(name: ToolName, bot: Bot, args: unknown): Promise<string> {
+    return (this.actions[name] as (bot: Bot, args: unknown) => Promise<string>)(bot, args);
+  }
+
+  private project(bot: Bot, wanted: string): string {
+    const projects = botProjects(bot, this.ctx.deps.settings().folders);
+    const byName = projects.filter((root) => path.basename(root).toLowerCase() === wanted.trim().toLowerCase());
+    const found = projects.find((root) => path.isAbsolute(wanted) && samePath(root, wanted)) ?? (byName.length === 1 ? byName[0] : undefined);
+    if (!found) throw new Error(byName.length > 1 ? `Several projects are called ${wanted}. Use the full path.` : `${wanted} is not one of your projects.`);
+    return found;
+  }
+
+  private own(bot: Bot, id: string): BotJob {
+    const job = this.ctx.job(id);
+    if (job.botId !== bot.id) throw new Error('There is no such job.');
+    return job;
+  }
+
+  private readonly actions: { [K in ToolName]: (bot: Bot, args: Args<K>) => Promise<string> } = {
+    start_job: async (bot, { project, title, brief, effort: level, after, base }) => {
+      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...(level ? { effort: level } : {}), ...(after ? { after } : {}), ...(base ? { from: base } : {}) });
+      if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
+      return `${job.id} is on its way. The user sees its card, and you’ll be told when it reports.`;
+    },
+    add_session: async (bot, { job, brief, effort: level }) => {
+      await this.jobs.addSession(this.own(bot, job).id, brief, level);
+      return 'The session is working. You’ll be told when it reports.';
+    },
+    list_jobs: async (bot) => {
+      const jobs = this.ctx.state.jobs.filter((job) => job.botId === bot.id);
+      const shown = [...jobs.filter(isOpenJob), ...jobs.filter((job) => !isOpenJob(job)).slice(-5)];
+      return shown.map((job) => `- ${jobLine(job, this.ctx.sessionsOf(job))}`).join('\n') || 'No jobs yet.';
+    },
+    read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id)),
+    message_job: async (bot, { job, text, effort: level }) => {
+      const origin = this.wakes.origin(bot.id);
+      await this.jobs.message(this.own(bot, job).id, text, { ...(level ? { effort: level } : {}), byUser: origin === 'user' || origin === 'schedule' });
+      return 'Sent. You’ll be told when it reports.';
+    },
+    stop_job: async (bot, { job }) => {
+      await this.jobs.stop(this.own(bot, job).id);
+      return 'Stopped. Its work is still there.';
+    },
+    request_merge: async (bot, { job: id, summary, user_instruction: quote }) => {
+      const job = this.own(bot, id);
+      const allowed = !!quote && !!bot.chatSessionId && userAllowedMerge(quote, await this.ctx.deps.sessions.transcript(bot.chatSessionId), job.createdAt);
+      const result = await this.jobs.requestMerge(job.id, summary, allowed ? quote : undefined);
+      return quote && !allowed && bot.merge !== 'auto' ? `Those aren’t words the user typed about merging this, so they decide. ${result}` : result;
+    },
+    finish_job: async (bot, { job, outcome, summary }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.wakes.origin(bot.id) === 'user'),
+    project_status: async (bot, { project }) => {
+      const root = this.project(bot, project);
+      const { github } = this.ctx.deps;
+      const [folder, prs, issues] = await Promise.all([gitFolderBranch(root), github.pullRequests(root), github.issues(root)]);
+      const open = prs.prs.filter((pr) => pr.state === 'OPEN');
+      const list = (items: { number: number; title: string; url: string }[]) => items.slice(0, 20).map((item) => `- ${item.number} ${item.title} ${item.url}`).join('\n') || '- none';
+      return [
+        `${path.basename(root)} is on ${folder.branch ?? 'no branch'}.`,
+        `Open pull requests:\n${prs.error ?? list(open)}`,
+        `Open issues:\n${issues.error ?? list(issues.issues.filter((issue) => issue.state === 'OPEN'))}`
+      ].join('\n');
+    },
+    remember: async (bot, { text }) => {
+      if (bot.memory.length >= BOT_LIMITS.memories) throw new Error('Your memory is full. Forget something first.');
+      const id = await this.ctx.editBot(bot.id, (draft) => {
+        const entry = { id: newId('mem'), text, by: 'bot' as const, at: this.ctx.now() };
+        draft.memory.push(entry);
+        return entry.id;
+      });
+      return `Remembered as ${id}. The user can see and edit it.`;
+    },
+    forget: async (bot, { memory }) => {
+      const gone = await this.ctx.editBot(bot.id, (draft) => {
+        const before = draft.memory.length;
+        draft.memory = draft.memory.filter((entry) => entry.id !== memory);
+        return draft.memory.length < before;
+      });
+      if (!gone) throw new Error('You don’t remember anything under that id.');
+      return 'Forgotten.';
+    },
+    follow_up: async (bot, { in: spec, note }) => {
+      if (Number(spec.slice(0, -1)) * (spec.endsWith('h') ? 60 : 1) > 24 * 60) throw new Error('Follow up within 24 hours.');
+      await this.ctx.deps.routines.add(this.chat(bot), { name: 'Follow-up', kind: 'in', spec, prompt: `You asked to be woken to check on this: ${note}` });
+      return `You’ll be woken in ${spec}.`;
+    },
+    schedule: async (bot, { name, every, at, task }) => {
+      const routine = await this.ctx.deps.routines.add(this.chat(bot), { name, kind: every ? 'every' : 'at', spec: every ?? at ?? '', prompt: task });
+      await this.ctx.update((draft) => { draft.schedules.push(routine.id); });
+      return `Set up. The user can pause or remove it under Routines.`;
+    },
+    suggest: async (bot, { project, title, reason, brief }) => {
+      if (bot.proactivity !== 'suggest' && this.wakes.origin(bot.id) !== 'user') throw new Error('The user turned suggestions off for you.');
+      const projectRoot = this.project(bot, project);
+      const same = (text: string) => normal(text) === normal(title);
+      const open = this.ctx.state.suggestions.filter((entry) => entry.botId === bot.id);
+      if (open.some((entry) => entry.state === 'never' && same(entry.title))) throw new Error('The user asked not to be offered this again.');
+      if (open.some((entry) => entry.state === 'open')) throw new Error('One suggestion is already waiting for the user.');
+      const id = newId('sug');
+      await this.ctx.update((draft) => {
+        draft.suggestions = [...draft.suggestions.slice(-199), { id, botId: bot.id, title, reason, projectRoot, brief, state: 'open', at: this.ctx.now() }];
+      });
+      this.ctx.deps.sessions.postCard(this.chat(bot), { text: `Suggestion: ${title}`, botSuggestion: id });
+      return 'The user sees it as a card with Start, Not now and Don’t suggest this. Don’t repeat it in words.';
+    },
+    nothing_to_report: async (bot) => {
+      if (!this.wakes.staySilent(bot.id)) throw new Error('The user wrote to you, so answer them.');
+      return 'Fine. End your turn now without writing anything.';
+    }
+  };
+
+  private chat(bot: Bot): string {
+    if (!bot.chatSessionId) throw new Error('This conversation is gone.');
+    return bot.chatSessionId;
+  }
+
+  private async readJob(job: BotJob): Promise<string> {
+    const parts = [jobLine(job, this.ctx.sessionsOf(job)), `Brief: ${shorten(job.brief, 1500)}`];
+    for (const sessionId of job.sessionIds) {
+      const items = await this.ctx.deps.sessions.transcript(sessionId);
+      const replies = items.flatMap((item) => item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim() ? [item.text] : []).slice(-3);
+      if (replies.length) parts.push(`Latest replies${job.sessionIds.length > 1 ? ` from session ${job.sessionIds.indexOf(sessionId) + 1}` : ''}:\n${replies.map((reply) => shorten(reply, 4000)).join('\n---\n')}`);
+    }
+    if (job.worktree && !job.ended) {
+      const { path: cwd, base } = job.worktree;
+      const [stat, state] = await Promise.all([base ? git(cwd, ['diff', '--stat', `${base}...HEAD`]) : undefined, checkoutState(cwd)]);
+      if (stat?.code === 0) parts.push(`Committed changes:\n${shorten(stat.stdout, 3000) || 'none'}`);
+      if (state.changed?.length) parts.push(`Uncommitted files: ${state.changed.slice(0, 20).join(', ')}`);
+    }
+    if (job.pr) {
+      const facts = await this.ctx.deps.github.facts({ url: job.pr.url });
+      if (facts) parts.push(`Pull request ${facts.url}: ${facts.state}, checks ${facts.checks}${facts.conflicts ? ', has conflicts' : ''}${facts.decision ? `, review ${facts.decision}` : ''}.${facts.comments.length ? `\nLast comments:\n${facts.comments.slice(-5).map((comment) => `${comment.author}: ${shorten(comment.body ?? '', 1000)}`).join('\n')}` : ''}`);
+    }
+    return parts.join('\n\n');
+  }
+}

@@ -1,5 +1,6 @@
 /** Binds the transport-agnostic handler registry (handlers.ts) to Electron's ipcMain and pushes events to the renderer window. */
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
+import { isBotsChannel } from '../shared/bots';
 import { z } from 'zod';
 import { isPrMergeChannel, PUSH_CHANNELS } from '../shared/ipc';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
@@ -37,7 +38,7 @@ const SHARED_SKILLS_OWNER_REFUSAL = 'Shared skills require the local desktop own
 
 export function frameOwnerRefusal(channel: string, req: unknown): string | undefined {
   if (isPrMergeChannel(channel)) return 'PR merging requires the local desktop owner in the trusted desktop page.';
-  if (channel.startsWith('bots:')) return 'Vocs Bots requires the local desktop owner in the trusted desktop page.';
+  if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner in the trusted desktop page.';
   if (channel.startsWith('sharedSkills:')) return SHARED_SKILLS_OWNER_REFUSAL;
   if (isIntelligenceOwnerRequest(channel, req)) return 'Intelligence settings and memory management require the local desktop owner.';
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
@@ -59,6 +60,7 @@ export interface IpcDeps {
   settings: SettingsStore;
   secrets: SecretStore;
   sessions: SessionManager;
+  bots?: HandlerDeps['bots'];
   keepAwake?: KeepAwake;
   terminals: TerminalManager;
   runtime: RuntimeResolver;
@@ -178,6 +180,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     settings: deps.settings,
     secrets: deps.secrets,
     sessions: deps.sessions,
+    bots: deps.bots,
     terminals: deps.terminals,
     runtime: deps.runtime,
     analytics: deps.analytics,
@@ -207,7 +210,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     if (ownerRefusal) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
-      const trustedPageOwner = channel.startsWith('bots:') || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
+      const trustedPageOwner = isBotsChannel(channel) || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
       const requiresAttachedFrame = trustedPageOwner || channel.startsWith('subscriptions:');
       if (!contents || event.sender !== contents || frame !== contents.mainFrame || requiresAttachedFrame && (!frame || frame.detached)) {
         throw new Error(ownerRefusal);
