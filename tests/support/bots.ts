@@ -7,7 +7,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
-import type { BotGitHub } from '../../src/main/bots/context';
+import type { BotGitHub, BotWaits } from '../../src/main/bots/context';
 import { BotService } from '../../src/main/bots/service';
 import { BotStore, type BotState } from '../../src/main/bots/store';
 import type { PrFacts } from '../../src/main/git';
@@ -34,7 +34,7 @@ export interface Turn {
   /** Says something. */
   say(text: string): void;
   /** Records a tool call, as an agent running a command would. */
-  ran(command: string): void;
+  ran(command: string, output?: string): void;
   /** Calls one of the bot's own tools over its real endpoint. */
   call(tool: string, args?: object): Promise<{ ok: boolean; text: string }>;
 }
@@ -63,8 +63,16 @@ export interface World {
   chatRefuses?: string;
   /** The same for a job's session, once this has an answer. */
   jobRefuses?: (meta: SessionMeta) => string | undefined | Promise<string | undefined>;
+  /** A message is refused once the turn for it has begun, as Pi does without a usable model. */
+  promptRefuses?: ((meta: SessionMeta) => string | undefined) | undefined;
   /** What a start of the bot's conversation waits for. */
   chatOpening?: Promise<void>;
+  /** What ending a turn early waits for. */
+  interrupting?: Promise<void>;
+  /** A turn that is stopped or crashes stays without an end, as in Pi. */
+  leavesOpen?: boolean;
+  /** What the last look at a pull request waits for, right before GitHub gets the merge. */
+  lastLook?: Promise<void>;
   /** What going back to an earlier message waits for. */
   rewinding?: Promise<void>;
   clock: { now: number };
@@ -84,7 +92,7 @@ export interface World {
 const worlds: World[] = [];
 let item = 0;
 
-export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock'] } = {}): Promise<World> {
+export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits> } = {}): Promise<World> {
   const fresh = !over.dir;
   const dir = over.dir ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-')));
   const repo = path.join(dir, 'repo');
@@ -141,18 +149,25 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
         ctx.emit({ type: 'status', status: 'idle' });
       },
       send: async (input) => {
-        if (busy && input.mode === 'steer') finish('interrupted');
+        // Claude Code would start a turn of its own for it later, and Pi would end this one: nobody could tell what was read when.
+        if (busy) throw new Error('A message went into the middle of a turn.');
         const turn = ++turns;
         busy = true;
         ctx.emit({ type: 'status', status: 'running' });
         const meta = ctx.session();
         const chat = meta.bot?.role === 'chat';
+        const refusal = world.promptRefuses?.(meta);
+        if (refusal) {
+          busy = false;
+          ctx.emit({ type: 'status', status: 'idle' });
+          throw new Error(refusal);
+        }
         (chat ? world.chatTurns : world.jobTurns).push(input.text);
-        const ran = (command: string) => ctx.emit({ type: 'item.upsert', item: { id: `c_${++item}`, kind: 'tool', ts: Date.now(), name: 'Bash', input: { command }, status: 'done' } });
+        const ran = (command: string, output?: string) => ctx.emit({ type: 'item.upsert', item: { id: `c_${++item}`, kind: 'tool', ts: Date.now(), name: 'Bash', input: { command }, ...(output === undefined ? {} : { output }), status: 'done' } });
         void Promise.resolve().then(() => (chat ? world.chat : world.job)({ text: input.text, meta, ctx, say, ran, call }))
           .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
-      interrupt: async () => finish('interrupted'), dispose: async () => finish('interrupted'),
+      interrupt: async () => { await world.interrupting; finish('interrupted'); }, dispose: async () => { if (world.leavesOpen) busy = false; else finish('interrupted'); },
       setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => { await world.rewinding; return true; }
     };
     return adapter;
@@ -173,7 +188,9 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       const pr = prs.get(url)!;
       return { head: pr.head!, branch: pr.branch!, base: pr.base!, drafts: { SQUASH: { title: 'Squash', body: '' } } };
     }),
-    merge: vi.fn(async ({ url }) => {
+    merge: vi.fn(async ({ url }, wanted) => {
+      await world.lastLook;
+      if (!wanted()) return { ok: false, output: 'It was taken back before it was sent.' };
       const pr = prs.get(url)!;
       git(repo, 'merge', '--squash', '-q', pr.head!);
       git(repo, 'commit', '-qm', `Squashed ${pr.number}`);
@@ -186,7 +203,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines: { add: vi.fn(async (sessionId: string, input: unknown) => ({ id: 'r_0123456789abcdef', sessionId, ...input as object }) as never) },
-    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, batchMs: 5, pollMs: 40, retryMs: 10 }
+    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();
@@ -227,7 +244,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       return makeWorld({ dir, files: prs, clock });
     },
     close: async () => {
-      service.close();
+      await service.close();
       await manager.stopAll();
       await manager.flushPendingPersists();
     }

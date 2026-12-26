@@ -22,6 +22,7 @@ function absent(error: NodeJS.ErrnoException): undefined {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const RESTORE_REFS = 'refs/vocs-code/restore/';
+export const expiry = (now: number): number => now + RESTORE_DAYS * DAY_MS;
 /** A folder on its way out sits here, so an interrupted removal is recognisable. */
 const REMOVING = '.vocs-removing-';
 /** More than this in files Git has never seen is not copied into a restore point. */
@@ -299,7 +300,7 @@ export async function saveRestorePoint(input: { root: string; head: string; bran
   const ref = `${RESTORE_REFS}${id}`;
   const saved = await git(root, ['update-ref', ref, sha, '']);
   if (saved.code !== 0 || (await git(root, ['rev-parse', '--verify', '--quiet', ref])).stdout.trim() !== sha) throw new Error('Could not save a restore point.');
-  return { point: { id, ...(jobId ? { jobId } : {}), root, ref, sha, branch, uncommitted: !!tree, ...(landed ? { landed } : {}), label, at: now, expiresAt: now + RESTORE_DAYS * DAY_MS }, ...(tree ? { tree } : {}) };
+  return { point: { id, ...(jobId ? { jobId } : {}), root, ref, sha, branch, uncommitted: !!tree, ...(landed ? { landed } : {}), label, at: now, expiresAt: expiry(now) }, ...(tree ? { tree } : {}) };
 }
 
 export async function dropRestorePoint(point: Pick<BotRestorePoint, 'root' | 'ref'>): Promise<void> {

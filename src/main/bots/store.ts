@@ -36,6 +36,8 @@ export interface BotState {
   checkIns: Record<string, { at: number; seen: string[] }>;
   /** Routines that carry the user's own request, so their turns may start work. */
   schedules: string[];
+  /** What the user typed to a bot, until the bot has it. */
+  unread: { botId: string; item: string; text: string }[];
 }
 
 const text = (max: number) => z.string().max(max);
@@ -63,7 +65,7 @@ const bot = profileSchema.extend({ id: z.string().min(1), createdAt: time, updat
 const place = z.object({ path: z.string(), branch: z.string() });
 const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
-  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()),
+  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), briefs: z.record(z.string(), z.string()).optional(),
   outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
   worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place), moved: z.array(z.string()).optional(),
   pr: z.object({
@@ -91,7 +93,8 @@ const stateSchema = z.object({
     id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
-  schedules: z.array(z.string())
+  schedules: z.array(z.string()),
+  unread: z.array(z.object({ botId: z.string(), item: z.string(), text: z.string() })).default([])
 });
 
 /** What is kept from a v0.4 preview profile: who the bot is and what it was told to remember. */
@@ -103,7 +106,7 @@ const previewSchema = z.object({
   }))
 });
 
-export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [] });
+export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [] });
 
 /** `desktop-dev-k3f9ab`: readable in a folder name or a log, and never reused. */
 export function newBotId(name: string, taken: readonly Bot[]): string {
@@ -168,6 +171,9 @@ export class BotStore {
   get current(): Readonly<BotState> {
     return this.state;
   }
+
+  /** Resolves once everything asked for so far is on disk, or could not be put there. */
+  async flush(): Promise<void> { await this.chain; }
 
   /** Serialized. A change is visible only once it is on disk. */
   update<T>(change: (draft: BotState) => T): Promise<T> {

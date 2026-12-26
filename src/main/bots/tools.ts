@@ -51,7 +51,11 @@ export function refusal(tool: ToolName, origin: TurnOrigin): string | undefined 
 }
 
 export class BotTools {
-  constructor(private readonly ctx: BotContext, private readonly jobs: BotJobs, private readonly wakes: BotWakes) {}
+  constructor(
+    private readonly ctx: BotContext, private readonly jobs: BotJobs, private readonly wakes: BotWakes,
+    /** What the user changed about a bot since its harness was told who it is. Asking passes it on. */
+    private readonly changed: (botId: string) => string | undefined
+  ) {}
 
   async call(botId: string, raw: unknown): Promise<{ ok: boolean; text: string }> {
     try {
@@ -62,6 +66,8 @@ export class BotTools {
       if (!parsed.success) return { ok: false, text: `Not done: ${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`).join('; ')}` };
       const no = refusal(name, this.wakes.origin(botId));
       if (no) return { ok: false, text: no };
+      const changed = READS.includes(name) ? undefined : this.changed(botId);
+      if (changed) return { ok: false, text: `Not done yet, because the user has just changed how you work. This is what holds now:\n\n${changed}\n\nIf this call still makes sense, make it again.` };
       const bot = this.ctx.bot(botId);
       if (bot.archived) return { ok: false, text: 'This bot is archived.' };
       return { ok: true, text: await this.run(name, bot, parsed.data) };
@@ -110,8 +116,10 @@ export class BotTools {
     message_job: async (bot, { job, text, effort: level }) => {
       return this.jobs.message(this.own(bot, job).id, text, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
-    stop_job: async (bot, { job }) => {
-      return await this.jobs.stop(this.own(bot, job).id) ? 'Stopped. It won’t be merged without asking the user. Its work is still there.' : 'Stopped. Its work is still there.';
+    stop_job: async (bot, { job: id }) => {
+      const job = this.own(bot, id);
+      if (!job.ended && !job.sessionIds.length) throw new Error('It has not started yet. If it should not start at all, drop it with finish_job.');
+      return await this.jobs.stop(id) ? 'Stopped. It won’t be merged without asking the user. Its work is still there.' : 'Stopped. Its work is still there.';
     },
     request_merge: async (bot, { job, summary }) => this.jobs.requestMerge(this.own(bot, job).id, summary, this.said(bot)),
     finish_job: async (bot, { job, outcome, summary }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.byUser(bot)),

@@ -46,6 +46,20 @@ it('reads the conversation, reviews and comments on lines, oldest first, each un
   expect(await gitPrFacts({ root: 'C:/app', branch: 'vocscode/fix' })).toEqual(facts);
 });
 
+it('reads past the first hundred reviews, and says so when there may be more comments on lines than it got', async () => {
+  const review = (n: number) => ({ id: `PRR_${n}`, author: { login: 'mika' }, authorAssociation: 'MEMBER', body: `Review ${n}`, submittedAt: '2026-12-26T10:05:00Z', state: 'COMMENTED' });
+  const all = Array.from({ length: 117 }, (_, n) => review(n));
+  // A list of pull requests only comes with the first page of each.
+  runCapture.mockImplementation(async (_bin: string, args: string[]) => ({
+    stderr: '', ...(args[0] === 'api' ? answers.lines : { code: 0, stdout: JSON.stringify(args[1] === 'list' ? [view({ reviews: all.slice(0, 100) })] : view({ reviews: all })) })
+  }));
+  const facts = await gitPrFacts({ root: 'C:/app', branch: 'vocscode/fix' });
+  expect(facts!.comments.filter(({ id }) => id.startsWith('PRR_'))).toHaveLength(117);
+  expect(facts).not.toHaveProperty('incomplete');
+  answers.lines.stdout = JSON.stringify(Array.from({ length: 100 }, (_, n) => ({ ...lines[1], id: n })));
+  expect((await gitPrFacts({ url }))!.incomplete).toBe(true);
+});
+
 it('says when the comments on lines could not be read, and asks for none once it is merged', async () => {
   answers.lines = { code: 1, stdout: '{"message":"Not Found"}' };
   const facts = await gitPrFacts({ url });

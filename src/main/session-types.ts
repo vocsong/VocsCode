@@ -97,11 +97,13 @@ export interface SessionBots {
   /** The user sends this now, or an earlier message anew. It is unread until it is delivered, or turns out not to be. */
   typed(meta: SessionMeta, message: { item: string; text: string }): void;
   /** The user's message is about to go out. Returns where its jobs stand, to put in front of what they typed. */
-  userTurn(meta: SessionMeta, turn: { item: string; withState: boolean; joined: boolean }): string | undefined;
-  /** That message is handed to the bot now. */
+  userTurn(meta: SessionMeta, turn: { item: string; withState: boolean }): string | undefined;
+  /** That message starts a turn now. */
   delivered(meta: SessionMeta, item: string): void;
-  /** That message could not be sent, so the bot never saw it or what was put in front of it. */
+  /** That message could not be sent, so nobody saw it or what was put in front of it. */
   undelivered(meta: SessionMeta, item: string): void;
+  /** Someone stops what this session is doing. */
+  halted(meta: SessionMeta): void;
   /** Its bot's name, which a job's session is announced under. */
   nameOf(meta: SessionMeta): string | undefined;
   /** True keeps a finished turn from being marked unread or announced. */

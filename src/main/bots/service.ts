@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, type Bot, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
-import type { McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
+import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import type { ResolvedServer } from '../mcp/effective';
 import { SessionEndpoints } from '../mcp/session-endpoints';
 import { which } from '../runtime';
@@ -10,7 +10,7 @@ import type { SessionBots } from '../session-types';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
-import { BotJobs } from './jobs';
+import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
 import { chatInstructions, jobInstructions, jobLine, stateText } from './prompts';
 import { newBotId, type BotState } from './store';
@@ -37,6 +37,10 @@ export class BotService implements SessionBots {
   private readonly endpoints = new SessionEndpoints({ bytes: 256 * 1024, answerMs: 110_000 });
   /** What the user typed to each bot that has not reached it yet. */
   private readonly unread = new Map<string, Set<string>>();
+  /** Bots whose running harness was told who they are before the user last changed that. */
+  private readonly outdated = new Set<string>();
+  /** Bots' sessions in the middle of a turn, and whether someone stopped it. */
+  private readonly turning = new Map<string, { stopped: boolean }>();
   private pruneTimer?: NodeJS.Timeout;
   private ready?: Promise<void>;
 
@@ -44,7 +48,7 @@ export class BotService implements SessionBots {
     this.ctx = new BotContext(deps);
     this.wakes = new BotWakes(this.ctx);
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.wakes.checkInSoon(botId));
-    this.tool = new BotTools(this.ctx, this.jobs, this.wakes);
+    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.outdated.delete(botId) ? this.chatText(this.ctx.bot(botId)) : undefined);
     this.spare = new Leftovers({
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
       keep: (point) => this.ctx.update((draft) => { draft.restore.push(point); }),
@@ -62,6 +66,7 @@ export class BotService implements SessionBots {
       await this.deps.store.load();
       if (this.deps.store.problem) return;
       await this.wakes.reconcile();
+      await this.tellUnread();
       await this.jobs.recover();
       await this.prune();
       this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
@@ -70,10 +75,28 @@ export class BotService implements SessionBots {
     })();
   }
 
-  close(): void {
+  /**
+   * What the user typed last time and no bot ever got, because the app closed first. It is told as news and not
+   * sent after all: it may be long ago, so nothing starts or merges on the strength of it.
+   */
+  private async tellUnread(): Promise<void> {
+    const { unread } = this.ctx.state;
+    if (!unread.length) return;
+    await this.wakes.tell(unread.map(({ botId, item, text }) => ({
+      botId, key: `unread:${item}`, title: 'A message from the user', text: `The user wrote this to you, and Vocs Code closed before you got it:\n${text}\nAnswer it now. If it asks for something only the user can allow, check with them first.`
+    })), (draft) => { draft.unread = []; });
+    for (const botId of new Set(unread.map((entry) => entry.botId))) {
+      const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
+      if (bot?.chatSessionId && this.deps.sessions.get(bot.chatSessionId)) this.deps.sessions.note(bot.chatSessionId, `Vocs Code closed before ${bot.name} got your last message. It gets it with its next turn.`);
+    }
+  }
+
+  /** Starts nothing new, and resolves once what the user just typed or clicked is saved. */
+  close(): Promise<void> {
     clearInterval(this.pruneTimer);
     this.wakes.close();
     this.jobs.close();
+    return this.deps.store.flush();
   }
 
   private async prune(): Promise<void> {
@@ -104,10 +127,15 @@ export class BotService implements SessionBots {
   instructions(meta: SessionMeta): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
-    if (meta.bot?.role !== 'job') return chatInstructions(bot, botProjects(bot, this.deps.settings().folders));
+    if (meta.bot?.role !== 'job') {
+      this.outdated.delete(bot.id);
+      return this.chatText(bot);
+    }
     const job = this.ctx.findJob(meta.bot.jobId);
     return job && jobInstructions(bot, job);
   }
+
+  private chatText(bot: Bot): string { return chatInstructions(bot, botProjects(bot, this.deps.settings().folders)); }
 
   revision(meta: SessionMeta): string {
     const bot = this.botOf(meta);
@@ -116,8 +144,12 @@ export class BotService implements SessionBots {
 
   /** Every change the owner makes to a bot goes through here: it decides again about its merges at once, and its next turn knows. */
   private async editing<T>(botId: string, change: () => Promise<T>): Promise<T> {
+    const before = this.chatText(this.ctx.bot(botId));
     this.jobs.reconsider(botId);
     const result = await change();
+    // Once more, for what it asked while this was being saved.
+    this.jobs.reconsider(botId);
+    if (this.chatText(this.ctx.bot(botId)) !== before) this.outdated.add(botId);
     this.edits.set(botId, (this.edits.get(botId) ?? 0) + 1);
     return result;
   }
@@ -137,35 +169,58 @@ export class BotService implements SessionBots {
 
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
-  typed(meta: SessionMeta, { item, text }: { item: string; text: string }): void {
-    if (meta.bot?.role !== 'chat') return;
-    const { botId } = meta.bot;
-    this.unread.set(botId, (this.unread.get(botId) ?? new Set()).add(item));
-    void this.jobs.userSaid(botId, text).catch(this.warn(`${botId} message`));
+  typed({ bot }: SessionMeta, { item, text }: { item: string; text: string }): void {
+    if (!bot) return;
+    const { botId } = bot;
+    const failed = this.warn(`${botId} message`);
+    if (bot.role === 'job') {
+      void this.jobs.userWritesTo(bot.jobId, item, text).catch(failed);
+      return;
+    }
+    this.unread.set(botId, (this.unread.get(botId) ?? new Set<string>()).add(item));
+    void this.ctx.update((draft) => { draft.unread.push({ botId, item, text: text.trim().slice(0, BOT_LIMITS.brief) || '(something without words)' }); }).catch(failed);
+    void this.jobs.userSaid(botId, text).catch(failed);
   }
 
-  userTurn(meta: SessionMeta, { item, withState, joined }: { item: string; withState: boolean; joined: boolean }): string | undefined {
+  /** The bot has it, or never will. */
+  private read(botId: string, item: string): void {
+    if (!this.unread.get(botId)?.delete(item)) return;
+    void this.ctx.update((draft) => { draft.unread = draft.unread.filter((entry) => entry.item !== item); }).catch(this.warn(`${botId} message`));
+  }
+
+  userTurn(meta: SessionMeta, { item, withState }: { item: string; withState: boolean }): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
-    const news = this.wakes.userTurn(bot.id, item, { withNews: withState, joined });
+    const news = this.wakes.userTurn(bot.id, item, withState);
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
     const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job), bot));
     return stateText(lines, news);
   }
 
-  delivered(meta: SessionMeta, item: string): void {
-    if (!meta.bot) return;
-    this.unread.get(meta.bot.botId)?.delete(item);
-    this.wakes.delivered(meta.bot.botId, item);
+  delivered({ bot }: SessionMeta, item: string): void {
+    if (bot?.role === 'job') this.jobs.userWroteTo(bot.jobId, item, true);
+    if (bot?.role !== 'chat') return;
+    this.read(bot.botId, item);
+    this.wakes.delivered(bot.botId, item);
     // Editing an earlier message takes away everything after it.
-    this.jobs.restoreCards(meta.bot.botId);
+    this.jobs.restoreCards(bot.botId);
   }
 
-  undelivered(meta: SessionMeta, item: string): void {
-    if (!meta.bot) return;
-    this.unread.get(meta.bot.botId)?.delete(item);
-    this.wakes.undelivered(meta.bot.botId, item);
+  undelivered({ bot }: SessionMeta, item: string): void {
+    if (bot?.role === 'job') this.jobs.userWroteTo(bot.jobId, item, false);
+    if (bot?.role !== 'chat') return;
+    this.read(bot.botId, item);
+    this.wakes.undelivered(bot.botId, item);
+  }
+
+  /** Stopping a bot also stops what it was asking for, and one of its jobs is not what it called ready any more. */
+  halted({ id, bot }: SessionMeta): void {
+    this.ctx.forgetBackground(id);
+    const turn = this.turning.get(id);
+    if (turn) turn.stopped = true;
+    if (bot?.role === 'job') this.jobs.touch(bot.jobId);
+    else if (bot) this.jobs.reconsider(bot.botId);
   }
 
   nameOf(meta: SessionMeta): string | undefined { return this.botOf(meta)?.name; }
@@ -176,22 +231,41 @@ export class BotService implements SessionBots {
   }
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
-    if (event.type !== 'item.upsert') return;
-    const { item } = event;
-    if (item.kind !== 'user' && item.kind !== 'turn' && item.kind !== 'info') return;
+    if (event.type !== 'item.upsert' && event.type !== 'status') return;
     const owner = this.deps.sessions.get(sessionId)?.bot;
     if (!owner) return;
-    if (owner.role === 'job') {
-      if (item.kind === 'turn') this.jobs.onTurn(sessionId, item);
+    if (event.type === 'status') {
+      if (event.status !== 'running') return;
+      if (!this.turning.has(sessionId)) this.turning.set(sessionId, { stopped: false });
+      this.ctx.forgetBackground(sessionId);
       return;
     }
-    if (item.kind === 'user') {
-      if (item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
-    } else if (item.kind === 'turn') void this.wakes.turnEnded(owner.botId, item.status, item.id).catch(this.warn(`${owner.botId} turn`));
-    else if (item.mergeRequest?.outcome) this.jobs.onMergeCard(item.id, item.mergeRequest);
+    const { item } = event;
+    if (item.kind === 'turn') this.turnOver(sessionId, owner, item);
+    else if (owner.role === 'job') return;
+    else if (item.kind === 'user' && item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
+    else if (item.kind === 'info' && item.mergeRequest?.outcome) this.jobs.onMergeCard(item.id, item.mergeRequest);
+  }
+
+  private turnOver(sessionId: string, { botId, role }: BotSessionTag, turn: TurnEnd): void {
+    this.turning.delete(sessionId);
+    if (role === 'job') this.jobs.onTurn(sessionId, turn);
+    else void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id).catch(this.warn(`${botId} turn`));
+  }
+
+  /** Not every harness ends a turn it is stopped in, crashes in, or began for a message it then refused. */
+  private endCutTurns(): void {
+    for (const [sessionId, { stopped }] of this.turning) {
+      const meta = this.deps.sessions.get(sessionId);
+      if (!meta?.bot) this.turning.delete(sessionId);
+      else if (this.ctx.settled(meta)) {
+        this.turnOver(sessionId, meta.bot, { id: newId('ev'), status: stopped ? 'interrupted' : 'failed', ...(!stopped && meta.statusDetail ? { error: meta.statusDetail } : {}), cut: 'stopped' });
+      }
+    }
   }
 
   onSessionsChanged(): void {
+    this.endCutTurns();
     this.jobs.onSessionsChanged();
     this.wakes.retryAll();
   }
@@ -278,6 +352,7 @@ export class BotService implements SessionBots {
       draft.jobs = draft.jobs.filter(other);
       draft.suggestions = draft.suggestions.filter(other);
       draft.events = draft.events.filter(other);
+      draft.unread = draft.unread.filter(other);
       delete draft.checkIns[botId];
     });
     await fs.rm(this.home(botId), { recursive: true, force: true });
@@ -300,14 +375,19 @@ export class BotService implements SessionBots {
   async jobAction(jobId: string, action: JobAction): Promise<string> {
     this.ctx.job(jobId);
     switch (action) {
-      case 'stop':
-        return await this.jobs.stop(jobId, true) ? 'Stopped. It will ask before it merges.' : 'Stopped';
+      case 'stop': {
+        const late = this.jobs.isSending(jobId);
+        const held = await this.jobs.stop(jobId, true);
+        return late ? 'Stopped, but GitHub already has its merge' : held ? 'Stopped. It will ask before it merges.' : 'Stopped';
+      }
       case 'merge':
         await this.jobs.letThrough(jobId);
         return 'It merges once it’s ready and its checks pass';
-      case 'ask':
+      case 'ask': {
+        const late = this.jobs.isSending(jobId);
         await this.jobs.askFirst([this.ctx.job(jobId)], true);
-        return 'It will ask you first';
+        return late ? 'Too late to hold this one back: GitHub already has its merge' : 'It will ask you first';
+      }
       case 'drop': {
         const said = await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
         const { cleanup, ended } = this.ctx.job(jobId);

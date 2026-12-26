@@ -262,6 +262,71 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(git(world!.project, 'show', '--name-only', '--format=', dropped.worktree!.branch)).toBe('risky.txt');
   }, 240_000);
 
+  it('B-07, B-13: merges nothing past a message its job has not answered, whether that waited for a turn or cut one short', async () => {
+    const step = () => {
+      let answer: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => { answer = resolve; });
+      return { begun: false, answered, answer };
+    };
+    const orders = { 'Look at the header too': step(), 'Undo the migration first': step(), 'Leave the migration in after all': step() };
+    const [header, undo, leave] = Object.values(orders) as [ReturnType<typeof step>, ReturnType<typeof step>, ReturnType<typeof step>];
+    const asked: string[] = [];
+    await open({
+      answer: async (turn) => {
+        if (!isBot(turn)) {
+          // Its side requests, such as naming the session, carry no tools.
+          if (!turn.tools.includes('Bash')) return { text: 'Title' };
+          for (const [words, order] of Object.entries(orders).reverse()) {
+            if (!turn.prompt.includes(words)) continue;
+            order.begun = true;
+            await order.answered;
+            return { text: `Done: ${words}.` };
+          }
+          return fix(turn, 'footer.ts', 'fixed', 'Fix the footer');
+        }
+        if (turn.prompt.endsWith('Fix the footer, please')) return turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Fix the footer', brief: 'The footer is broken.' } }] };
+        if (turn.prompt.endsWith('Tell it to undo the migration')) return turn.step ? { text: turn.results[0]! } : { calls: [{ tool: 'message_job', args: { job: jobIn(turn.prompt), text: 'Undo the migration first' } }] };
+        // From here on this bot can't wait to merge.
+        if (!header.begun || !turn.prompt.includes('Updates from Vocs Code')) return { text: 'Noted.' };
+        if (!turn.step) return { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'Checked.' } }] };
+        asked.push(turn.results[0]!);
+        return { text: 'Noted.' };
+      }
+    });
+    const bot = await world!.invoke('bots:create', { name: 'Helper', role: '', color: 'blue', harness: 'claude', projects: 'all', permissionMode: 'full-auto', merge: 'auto', proactivity: 'suggest', hours: { from: 0, to: 24 } });
+    const chat = bot.chatSessionId!;
+    const send = (id: string, text: string, mode: 'now' | 'steer' = 'now') => world!.invoke('sessions:send', { id, input: { text, mode } });
+    const idle = (id: string) => expect.poll(async () => (await world!.invoke('sessions:get', { id }))?.status, soon).toMatch(/idle|pr/);
+    const merged = async () => (await world!.github()).prs[0]?.state === 'MERGED';
+    await send(chat, 'Fix the footer, please');
+    await expect.poll(async () => (await jobs())[0]?.pr?.state, soon).toBe('open');
+    const session = (await jobs())[0]!.sessionIds[0]!;
+    await idle(session);
+    await idle(chat);
+
+    await send(session, 'Look at the header too');
+    await expect.poll(() => header.begun, soon).toBe(true);
+    await send(chat, 'Tell it to undo the migration');
+    await expect.poll(async () => (await jobs())[0]?.outbox?.length, soon).toBe(1);
+    await idle(chat);
+    header.answer();
+    // Its model is slow to say its first word, which is all the session has to go by.
+    await expect.poll(() => undo.begun, soon).toBe(true);
+    await expect.poll(() => asked.length, soon).toBe(1);
+    expect(asked[0]).toContain('still working');
+
+    await send(session, 'Leave the migration in after all', 'steer');
+    await expect.poll(() => leave.begun, soon).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    expect(asked, 'the bot has not even heard of a turn that ended').toHaveLength(1);
+    expect(await merged()).toBe(false);
+    leave.answer();
+    await expect.poll(merged, soon).toBe(true);
+    await expect.poll(() => asked.at(-1), soon).toContain('Merged.');
+    const heard = world!.model.turns.filter((turn) => isBot(turn) && told(turn, 'wrote to it themselves'));
+    expect(heard.at(-1)?.prompt).toMatch(/Leave the migration in after all[^]*Done: Leave the migration in after all\./);
+  });
+
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });
     const old = path.join(world!.project, '.vocs-code', 'worktrees');

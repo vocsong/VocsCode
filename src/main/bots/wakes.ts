@@ -26,8 +26,6 @@ interface Handed {
   events: ReadonlySet<string>;
   /** Saved once that turn went well. */
   done?: () => Promise<void>;
-  /** It was steered into a turn already running, which may be cut short to make room for it. */
-  joined?: boolean;
 }
 
 export class BotWakes {
@@ -70,9 +68,9 @@ export class BotWakes {
   answering(botId: string): string | undefined { return this.origin(botId) === 'user' ? this.answers.get(botId) : undefined; }
 
   /** The user's message is about to go out. Returns the unread updates to put in front of it. */
-  userTurn(botId: string, item: string, { withNews, joined }: { withNews: boolean; joined: boolean }): BotEvent[] {
+  userTurn(botId: string, item: string, withNews: boolean): BotEvent[] {
     const events = withNews ? this.pending(botId) : [];
-    this.hand(botId, { item, events: new Set(events.map((event) => event.id)), ...(joined ? { joined } : {}) });
+    this.hand(botId, { item, events: new Set(events.map((event) => event.id)) });
     return events;
   }
 
@@ -127,13 +125,9 @@ export class BotWakes {
 
   private hasNews(botId: string): boolean { return this.pending(botId).some((event) => !event.quiet); }
 
+  /** Saved too, so after a crash the transcript can say whether the turn that got these ever finished. */
   private hand(botId: string, batch: Handed): void {
     this.handed.set(botId, [...this.handed.get(botId) ?? [], batch]);
-    this.saveGiven(botId, batch);
-  }
-
-  /** Saved too, so after a crash the transcript can say whether the turn that got these ever finished. */
-  private saveGiven(botId: string, batch: Handed): void {
     if (!batch.events.size) return;
     const after = this.lastTurn.get(botId);
     const given = { item: batch.item, ...(after ? { after } : {}) };
@@ -151,12 +145,8 @@ export class BotWakes {
     if (turnId) this.lastTurn.set(botId, turnId);
     // The app is closing and cut the turn off; the next start tells it again.
     if (this.stopping.signal.aborted) return;
-    const batches = this.handed.get(botId) ?? [];
-    // Steering ends one turn to start another, and what came with the message belongs to that one.
-    const next = status === 'interrupted' ? batches.filter((batch) => batch.joined) : [];
-    this.handed.set(botId, next.map(({ joined: _joined, ...batch }) => batch));
-    for (const batch of next) this.saveGiven(botId, batch);
-    const over = batches.filter((batch) => !next.includes(batch));
+    const over = this.handed.get(botId) ?? [];
+    this.handed.delete(botId);
     if (status === 'failed') {
       if (over.some((batch) => batch.events.size || batch.done)) this.retryLater(botId);
       return;

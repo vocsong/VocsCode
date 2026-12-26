@@ -22,7 +22,7 @@ export const TOOLS = [
   tool('add_session', 'Open another session in an existing job\'s worktree, for example a fresh reviewer.', { job, brief: text('What this session should do.', 16000), effort }, ['job', 'brief']),
   tool('list_jobs', 'Every open job and where it stands, plus the last few that ended.'),
   tool('read_job', 'One job in detail: its latest replies, changed files and pull request.', { job }, ['job']),
-  tool('message_job', 'Send a follow-up to a job\'s session: an answer, a correction or the next step.', { job, text: text('The message.', 16000), effort }, ['job', 'text']),
+  tool('message_job', 'Send a follow-up to a job\'s session: an answer, a correction or the next step. A job at work gets it once that turn is over.', { job, text: text('The message.', 16000), effort }, ['job', 'text']),
   tool('stop_job', 'Stop a job where it is: its sessions, and a merge it is waiting for. After this it only merges once the user says so. The work stays.', { job }, ['job']),
   tool('request_merge', 'The pull request is ready at its current commit. The app waits for its checks, then asks the user, or merges if they let the job through before.', {
     job,

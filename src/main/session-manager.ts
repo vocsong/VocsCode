@@ -86,6 +86,14 @@ class ControlledStartRefused extends Error {}
 
 const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Shared skill turn.';
 
+/** A message for a bot's session that waits for a turn of its own. */
+interface HeldMessage {
+  item: string;
+  send: () => Promise<void>;
+  /** The turn under way ends for it. */
+  urgent: boolean;
+}
+
 /** Internal only: never read the payload or authority for a Shared turn from a generic UserInput. */
 /** A host-authored turn on its way. `handOff` names the transcript item it went out as. */
 type HostDelivery = { signal: AbortSignal; handOff(item: string): void };
@@ -123,8 +131,8 @@ export class SessionManager {
   private antigravityModeUpdates = new Set<string>();
   /** Count ordinary operations across awaits; callers do not exclude one another. */
   private configDispatches = new Map<string, number>();
-  /** Messages for a bot's conversation that came while it was answering. Each starts a turn of its own once that one is over. */
-  private held = new Map<string, { item: string; send: () => Promise<void> }[]>();
+  /** Messages for a bot's session that came during a turn. Each starts a turn of its own once that one is over. */
+  private held = new Map<string, HeldMessage[]>();
   /** Exclusive admission across in-place harness switch and handoff discard persistence. */
   private harnessSwitches = new Map<string, symbol>();
   /** Sessions whose previous runtime disposal failed or left writers unproven; cleared on explicit Stop or deletion. */
@@ -1233,8 +1241,8 @@ export class SessionManager {
           const { title: _title, statusDetail: _detail, ...safe } = patch;
           patch = safe;
         }
-        // Nothing waits inside a conversation's harness; what waits, waits here.
-        if (conversationOnly && 'queued' in patch) patch = { ...patch, queued: this.held.get(id)?.length ?? 0 };
+        // What waits for a bot's session waits here, and a conversation's harness has nothing to add to that.
+        if (meta.bot && 'queued' in patch) patch = { ...patch, queued: (conversationOnly ? 0 : patch.queued ?? 0) + (this.held.get(id)?.length ?? 0) };
         Object.assign(m, patch);
         // A harness may discover its actual model only after startup. Refresh the analytics
         // snapshot immediately so tool calls before the first usage update are not unattributed.
@@ -1712,7 +1720,7 @@ export class SessionManager {
         this.retiring.has(id) || this.unprovenDisposals.has(id) || (this.configDispatches.get(id) ?? 0) > ownDispatches) return 'blocked';
     if (!active) return 'stopped';
     // A message being let through now doesn't wait for the ones behind it.
-    const queued = meta.bot?.role === 'chat' && ownDispatches ? 0 : meta.queued;
+    const queued = meta.bot && ownDispatches ? 0 : meta.queued;
     if (active.starting || active.adapter.busy || active.turnPending || queued || meta.status === 'running' || meta.status === 'starting') {
       // Codex exec rejects busy sends despite advertising queue support in harness metadata.
       return active.adapter.id === 'codex-exec' || !HARNESS_BY_ID[meta.config.harness].capabilities.queue ? 'blocked' : 'busy';
@@ -1777,13 +1785,16 @@ export class SessionManager {
       userInput: source === 'user' ? measureUserInput(id, originalText) : undefined,
       ...receipt?.item
     };
-    const conversation = meta.bot?.role === 'chat';
     const running = this.active.get(id);
-    const busy = !!running && (!!running.starting || running.adapter.busy || !!running.turnPending) || !!this.held.get(id)?.length;
-    // A bot's conversation takes one message at a time. Queued inside its harness, a message could be
-    // folded into a turn that runs on someone else's authority and from an older view of its jobs.
-    const waits = conversation && busy && input.mode === 'queue';
+    // A bot's sessions take one message at a time, each as a turn of its own. Handed to a harness in the
+    // middle of a turn, nobody could tell when it is read, on whose authority, or whether the session is
+    // free: until a turn that starts by itself says its first word, it looks like nothing is going on.
+    const waits = !!meta.bot && (
+      // Counting this one: another is on its way there already, or being stopped.
+      (this.configDispatches.get(id) ?? 0) > 1 || !!this.held.get(id)?.length || !!running && (!!running.starting || running.adapter.busy || !!running.turnPending)
+    );
     const mode = waits ? 'now' : input.mode;
+    const urgent = input.mode === 'steer';
     if (receipt) {
       const dispatch = () => this.dispatchInput(id, { ...input, mode, transcriptItemId: userItem.id }, undefined, {
         check: () => {
@@ -1794,7 +1805,7 @@ export class SessionManager {
         record: () => this.emit(id, { type: 'item.upsert', item: userItem }),
         reportFailure: (error) => this.note(id, `${receipt.label} could not be delivered: ${errorMessage(error)}`, 'warn')
       });
-      if (waits) this.hold(id, userItem.id, dispatch);
+      if (waits) this.hold(id, { item: userItem.id, send: dispatch, urgent });
       else await dispatch();
       return;
     }
@@ -1816,26 +1827,32 @@ export class SessionManager {
     this.schedulePersist(meta);
     this.pushSessions();
     const text = promptWithFiles(input.text, files);
-    const dispatch = () => this.dispatchUserInput(meta, { ...input, mode, files: undefined, text, transcriptItemId: userItem.id }, { command: input.text.startsWith('/'), joined: busy && !waits });
-    if (waits) this.hold(id, userItem.id, dispatch);
+    const dispatch = () => this.dispatchUserInput(meta, { ...input, mode, files: undefined, text, transcriptItemId: userItem.id }, input.text.startsWith('/'));
+    if (waits) this.hold(id, { item: userItem.id, send: dispatch, urgent });
     else await dispatch();
   }
 
   /** The transcript keeps what the user typed; a bot also sees where its jobs stand, and from here on the turn is the user's. */
-  private async dispatchUserInput(meta: SessionMeta, input: UserInput & { transcriptItemId: string }, { command, joined }: { command: boolean; joined: boolean }): Promise<void> {
+  private async dispatchUserInput(meta: SessionMeta, input: UserInput & { transcriptItemId: string }, command: boolean): Promise<void> {
     const item = input.transcriptItemId;
-    const state = meta.bot?.role === 'chat' ? this.deps.bots?.userTurn(meta, { item, withState: !command, joined }) : undefined;
+    const state = meta.bot?.role === 'chat' ? this.deps.bots?.userTurn(meta, { item, withState: !command }) : undefined;
     try {
       await this.dispatchInput(meta.id, state ? { ...input, text: `${state}\n\n${input.text}` } : input, undefined, undefined, () => this.deps.bots?.delivered(meta, item));
     } catch (error) {
-      if (meta.bot?.role === 'chat') this.deps.bots?.undelivered(meta, item);
+      this.deps.bots?.undelivered(meta, item);
       throw error;
     }
   }
 
-  private hold(id: string, item: string, send: () => Promise<void>): void {
-    this.held.set(id, [...this.held.get(id) ?? [], { item, send }]);
+  /** An urgent message goes before those that only wait, and ends the turn under way instead of waiting for its end. */
+  private hold(id: string, message: HeldMessage): void {
+    const held = this.held.get(id) ?? [];
+    const at = message.urgent ? held.filter(({ urgent }) => urgent).length : held.length;
+    this.held.set(id, [...held.slice(0, at), message, ...held.slice(at)]);
     this.showHeld(id);
+    if (message.urgent && this.active.get(id)?.adapter.busy) {
+      void this.interrupt(id).catch((error: unknown) => this.deps.log('warn', `[${id}] could not end the turn for a new message: ${errorMessage(error)}`));
+    }
   }
 
   private showHeld(id: string): void {
@@ -1870,6 +1887,7 @@ export class SessionManager {
     this.held.delete(id);
     const meta = this.get(id);
     if (meta) for (const { item } of dropped) this.deps.bots?.undelivered(meta, item);
+    if (meta && waiting) meta.queued = 0;
     if (waiting) this.note(id, `${waiting === 1 ? 'A waiting message was' : `${waiting} waiting messages were`} not sent, because the session stopped.`, 'warn');
   }
 
@@ -1939,7 +1957,7 @@ export class SessionManager {
     meta.lastUserMessageAt = Date.now();
     this.schedulePersist(meta);
     this.pushSessions();
-    await this.dispatchUserInput(meta, { text: promptWithFiles(revised.text, files), images: revised.images, mode: 'now', transcriptItemId: userItemId }, { command: revised.text.startsWith('/'), joined: false });
+    await this.dispatchUserInput(meta, { text: promptWithFiles(revised.text, files), images: revised.images, mode: 'now', transcriptItemId: userItemId }, revised.text.startsWith('/'));
     return this.transcript(id);
   }
 
@@ -2168,6 +2186,7 @@ export class SessionManager {
 
   async interrupt(id: string): Promise<void> {
     this.assertNotSwitchingHarness(id);
+    this.haltsBot(id);
     const skill = this.sharedSkillAdmissions.get(id);
     if (skill) skill.canceled = true;
     const controlled = this.controlled.get(id);
@@ -2184,9 +2203,15 @@ export class SessionManager {
     });
   }
 
+  private haltsBot(id: string): void {
+    const meta = this.get(id);
+    if (meta?.bot) this.deps.bots?.halted(meta);
+  }
+
   /** User Stop (also Archive, Delete and Move): never fails or wedges an ordinary session. */
   async stop(id: string): Promise<void> {
     this.assertNotSwitchingHarness(id);
+    this.haltsBot(id);
     return this.withConfigDispatch(id, async () => {
       // An explicit Stop acknowledges earlier failed disposals when nothing is still retiring.
       if (!this.retiring.get(id)?.size) this.unprovenDisposals.delete(id);
@@ -2214,6 +2239,9 @@ export class SessionManager {
 
   /** App quit. Never rejects, so the caller still flushes persistence and analytics afterwards. */
   async stopAll(): Promise<void> {
+    // A session that goes idle lets the next message through, which would start a new harness now. Bots keep
+    // what never reached them, and hear of it when the app is back.
+    this.held.clear();
     const ids = [...new Set([...this.active.keys(), ...this.controlled.keys(), ...this.sharedSkillAdmissions.keys()])];
     if (ids.length) this.deps.log('info', `stopping ${ids.length} running session(s)`);
     const results = await Promise.allSettled(ids.map((id) => this.stopOrdinary(id)));

@@ -526,7 +526,7 @@ function prReviews(v: unknown): PrComment[] {
 /** Comments on lines of code, which `gh pr view` leaves out: the newest hundred, or null when they could not be read. */
 async function lineComments(url: string): Promise<PrComment[] | null> {
   const [owner, repo, , number] = new URL(url).pathname.split('/').slice(1);
-  const r = await gh(undefined, ['api', '-X', 'GET', `repos/${owner}/${repo}/pulls/${number}/comments`, '-f', 'per_page=100', '-f', 'sort=created', '-f', 'direction=desc'], 20_000);
+  const r = await gh(undefined, ['api', '-X', 'GET', `repos/${owner}/${repo}/pulls/${number}/comments`, '-f', `per_page=${PAGE}`, '-f', 'sort=created', '-f', 'direction=desc'], 20_000);
   if (r.code !== 0 || r.truncated || timedOut(r)) return null;
   try {
     const parsed: unknown = JSON.parse(r.stdout);
@@ -559,6 +559,9 @@ function prFactsOf(raw: Record<string, unknown> | null | undefined): PrFacts | u
   };
 }
 
+/** GitHub lists this many comments, or reviews, at a time. */
+const PAGE = 100;
+
 /** Undefined when GitHub could not be asked; null when there is no such pull request. */
 export async function gitPrFacts(target: { url: string } | { root: string; branch: string }): Promise<PrFacts | null | undefined> {
   if (!ghBin()) return;
@@ -568,11 +571,15 @@ export async function gitPrFacts(target: { url: string } | { root: string; branc
   if (r.code !== 0 || r.truncated || timedOut(r)) return;
   try {
     const parsed: unknown = JSON.parse(r.stdout);
-    const found = (Array.isArray(parsed) ? parsed : [parsed]).map(prFactsOf).filter((pr) => pr !== undefined).sort((a, b) => b.number - a.number);
+    const raw = (Array.isArray(parsed) ? parsed : [parsed]) as ({ url?: unknown; comments?: unknown; reviews?: unknown } | null)[];
+    const found = raw.map(prFactsOf).filter((pr) => pr !== undefined).sort((a, b) => b.number - a.number);
     const pr = found.find((candidate) => candidate.state === 'open') ?? found[0] ?? null;
     if (pr?.state !== 'open') return pr;
+    // A list only has the first page of each; asked for by its address, a pull request comes with all of them.
+    const listed = 'root' in target ? raw.find((entry) => entry?.url === pr.url) : undefined;
+    if ([listed?.comments, listed?.reviews].some((page) => Array.isArray(page) && page.length >= PAGE)) return await gitPrFacts({ url: pr.url });
     const lines = await lineComments(pr.url);
-    return { ...pr, comments: written([...pr.comments, ...lines ?? []]), ...(lines ? {} : { incomplete: true }) };
+    return { ...pr, comments: written([...pr.comments, ...lines ?? []]), ...(lines && lines.length < PAGE ? {} : { incomplete: true }) };
   } catch {
     return;
   }

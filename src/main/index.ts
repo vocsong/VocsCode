@@ -557,7 +557,7 @@ async function main(): Promise<void> {
     settings: () => settings.get(),
     routines,
     github: {
-      facts: gitPrFacts, mergedHeads: gitMergedHeads, preview: previewMerge, merge: (request) => mergePullRequest(request, true),
+      facts: gitPrFacts, mergedHeads: gitMergedHeads, preview: previewMerge, merge: (request, wanted) => mergePullRequest(request, true, wanted),
       pullRequests: gitPullRequests, issues: gitIssues
     },
     serverPath: runtime.resource('mcp', 'vocs-bots.mjs'),
@@ -883,9 +883,11 @@ async function main(): Promise<void> {
     e.preventDefault();
     harnessUpdateScheduler?.stop();
     disposeRoutineIpc();
-    botService.close();
-    const routineDrain = withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)));
-    void routineDrain.then(() => runGracefulShutdown({
+    const drained = Promise.all([
+      withTimeout(botService.close(), 3000, 'Bots shutdown').catch((error) => log('warn', describeError(error))),
+      withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)))
+    ]);
+    void drained.then(() => runGracefulShutdown({
       localControl,
       keepAwake,
       updater,

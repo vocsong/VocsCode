@@ -20,7 +20,7 @@ Each harness's capabilities are declared in `src/shared/harness-meta.ts`; the ad
 
 - The app's own instruction layer (`src/main/app-instructions.ts`) can only add to an engine's prompt, never override it. It is *not* a harness's global file: `APPEND_SYSTEM.md`, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` stay untouched and keep applying through their own engine.
 - Split view: panes are views, not sessions.
-- Vocs Bots: who started a turn (you, your schedule, an update, a check-in) decides what a bot's tools may do. The app sets that when it delivers the turn; nothing the model says changes it. Whether a job is finished, landed or safe to clean up is read from sessions, Git and GitHub, never from the bot's word.
+- Vocs Bots: who started a turn (you, your schedule, an update, a check-in) decides what a bot's tools may do. The app sets that when it delivers the turn; nothing the model says changes it. Whether a job is finished, landed or safe to clean up is read from sessions, Git and GitHub, never from the bot's word. A bot's sessions take one message at a time: the app holds what comes during a turn instead of handing it to the harness, so it always knows which turn has read what.
 - An app-wide process that a session's call may start lazily must be spawned under `withProcessOwner({ label })`, or it is attributed to whichever session asked first.
 - Never loosen the Markdown URI allowlist or the renderer's CSP, whether to expose filesystem paths or to make a Mermaid diagram work.
 - Tokens → **User input (est.)** is not a model tokenizer or a billing measurement; language and code affect accuracy.

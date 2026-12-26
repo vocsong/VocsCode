@@ -129,7 +129,7 @@ export interface BotJob {
   effort?: EffortLevel;
   createdAt: number;
   updatedAt: number;
-  /** Follow-ups that wait for a free place among the jobs that work at once. */
+  /** Follow-ups that wait for its turn to end, or for a free place among the jobs that work at once. */
   outbox?: { text: string; effort?: EffortLevel }[];
   /** Starts only after this job lands or finishes. */
   after?: string;
@@ -137,6 +137,8 @@ export interface BotJob {
   from?: string;
   /** In the order they were opened; the first created the worktree. Empty while queued. */
   sessionIds: string[];
+  /** What each of its sessions is to start on, until that has reached it. */
+  briefs?: Record<string, string>;
   /** The project is a plain folder: its jobs work in it directly, one at a time. */
   plain?: boolean;
   /** Absent until it starts, and for a plain folder. */
@@ -160,7 +162,7 @@ export interface BotJob {
   seenReview?: { comments: string[]; decision?: string };
   /** Where its branches stood when it last reported, and every other commit its bot was told of since. */
   reported?: string[];
-  /** Last turn each session finished that the bot has been told about. */
+  /** The last thing in each session's transcript that the bot has been told about: the end of a turn, or where one was cut off. */
   seenTurns: Record<string, string>;
   ended?: { outcome: BotJobOutcome; summary: string; at: number };
   cleanup?: { state: 'pending' | 'blocked' | 'done'; reason?: string; at: number };
@@ -202,9 +204,12 @@ const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'tas
 /** What a session left running that nobody has to wait for. */
 export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
 
+/** Work that goes on outside a turn, and brings on another once it is done. */
+export const inBackground = (session: SessionState, now = Date.now()): boolean => !!session.ongoing?.some((item) => !isServer(item, now));
+
 /** A turn is running or about to, or work in the background will bring one on. */
 export const isWorking = (session: SessionState, now = Date.now()): boolean =>
-  session.status === 'running' || session.status === 'starting' || !!session.queued || !!session.ongoing?.some((item) => !isServer(item, now));
+  session.status === 'running' || session.status === 'starting' || !!session.queued || inBackground(session, now);
 
 export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJobStatus {
   if (job.ended) {

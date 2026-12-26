@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { isOpenJob, isWorking, type Bot, type BotJob } from '../../shared/bots';
+import { inBackground, isOpenJob, isWorking, type Bot, type BotJob } from '../../shared/bots';
 import type { NotificationSoundEvent } from '../../shared/notification-sounds';
 import type { AppSettings, GitIssueList, GitMergePreview, GitMergeRequest, GitPullRequestList, SessionMeta } from '../../shared/types';
 import type { PrFacts } from '../git/github';
@@ -20,7 +20,8 @@ export interface BotGitHub {
   facts(target: { url: string } | { root: string; branch: string }): Promise<PrFacts | null | undefined>;
   mergedHeads(root: string): Promise<ReadonlyMap<string, ReadonlySet<string>> | null>;
   preview(url: string): Promise<GitMergePreview | { error: string }>;
-  merge(request: GitMergeRequest): Promise<PrResult>;
+  /** `wanted` is asked right before GitHub gets it, and can still call it off. */
+  merge(request: GitMergeRequest, wanted: () => boolean): Promise<PrResult>;
   pullRequests(root: string): Promise<GitPullRequestList>;
   issues(root: string): Promise<GitIssueList>;
 }
@@ -28,6 +29,8 @@ export interface BotGitHub {
 export interface BotWaits {
   /** How long a finished turn has to stay finished. */
   settleMs: number;
+  /** How long an agent may take to go on by itself after its work in the background is done. */
+  continueMs: number;
   /** How long updates gather before the bot hears them. */
   batchMs: number;
   pollMs: number;
@@ -77,9 +80,11 @@ async function sessionsOfProfile(profile: string): Promise<z.output<typeof saved
 /** Typed access to one saved state, shared by every bot module. */
 export class BotContext {
   readonly waits: BotWaits;
+  /** When each session last had work going on in the background, until its next turn starts. */
+  private readonly background = new Map<string, number>();
 
   constructor(readonly deps: BotsDeps) {
-    this.waits = deps.waits ?? { settleMs: 1500, batchMs: 1200, pollMs: 60_000, retryMs: 60_000 };
+    this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000 };
   }
 
   now(): number { return this.deps.now?.() ?? Date.now(); }
@@ -104,7 +109,18 @@ export class BotContext {
   }
 
   /** Nothing in this session is running, waiting or about to run. */
-  settled(meta: SessionMeta): boolean { return meta.status !== 'awaiting' && !isWorking(meta); }
+  settled(meta: SessionMeta): boolean {
+    if (meta.status === 'awaiting' || isWorking(meta)) return false;
+    // Its agent goes on from what came of that, but the session looks free until the first word of that turn.
+    const last = meta.status === 'stopped' || meta.status === 'error' ? undefined : this.background.get(meta.id);
+    return last === undefined || Date.now() - last >= this.waits.continueMs;
+  }
+
+  /** Call whenever a session changed. */
+  watchBackground(meta: SessionMeta): void { if (inBackground(meta)) this.background.set(meta.id, Date.now()); }
+
+  /** Its next turn has begun, or someone stopped it, so none is still to come. */
+  forgetBackground(sessionId: string): void { this.background.delete(sessionId); }
 
   /** Every session that isn't filed away, in this copy of the app and any other. */
   async liveSessions(): Promise<(Pick<SessionMeta, 'cwd' | 'worktreeBranch'> & Partial<Pick<SessionMeta, 'title' | 'bot'>>)[]> {

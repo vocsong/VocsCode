@@ -167,6 +167,16 @@ describe('when the bot cannot answer', () => {
     expect(updates(world), 'what it has heard is not repeated').toHaveLength(4);
   });
 
+  it('tells an update again when the harness refused it, though its turn had begun', async () => {
+    const world = await makeWorld();
+    let refusals = 0;
+    world.job = ({ say }) => { world.promptRefuses = ({ bot }) => bot?.role === 'chat' && refusals++ < 2 ? 'No API key' : undefined; say('Done.'); };
+    await withJob(world);
+    await vi.waitFor(() => expect(world.chatTurns.join('\n')).toContain('Done.'), soon);
+    expect(refusals).toBe(3);
+    await vi.waitFor(() => expect(world.state().events).toEqual([]), soon);
+  });
+
   it('does not keep starting a harness that will not start, until the user writes', async () => {
     const world = await makeWorld();
     let release: () => void = () => undefined;
@@ -225,6 +235,23 @@ describe('when the bot cannot answer', () => {
     const again = await world.restart();
     await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('Never sent.'), soon);
     expect(again.chatTurns.join('\n')).not.toContain('Heard already.');
+  });
+
+  it.each([false, true])('tells an update again when its harness crashed in the middle of it and said nothing about that (a message was waiting: %s)', async (waiting) => {
+    const world = await makeWorld();
+    world.leavesOpen = true;
+    let crash: (() => void) | undefined;
+    world.chat = ({ text, ctx }) => {
+      if (!text.startsWith('Updates from') || crash) return;
+      return new Promise<void>(() => { crash = () => ctx.emit({ type: 'status', status: 'stopped', detail: 'pi exited (1)' }); });
+    };
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(crash).toBeDefined(), soon);
+    if (waiting) await world.manager.send(chat, { text: 'And another thing', mode: 'queue' });
+    crash!();
+    await vi.waitFor(() => expect(world.chatTurns.filter((text) => text.includes('Done.'))).toHaveLength(2), soon);
+    await vi.waitFor(() => expect(world.state().events).toEqual([]), soon);
+    expect(world.manager.get(chat)?.queued).toBe(0);
   });
 
   it('looks again at what a failed check-in was about to say', async () => {
@@ -322,6 +349,43 @@ describe('a message while the bot is busy', () => {
     await vi.waitFor(() => expect(world.chatTurns).toEqual(['First', 'Second', 'Third']), soon);
     expect(world.chatStarts).toHaveLength(2);
     expect((await world.items(chat)).filter((item) => item.kind === 'turn')).toHaveLength(3);
+  });
+
+  it('B-22: gives a turn the user’s authority only if it began with their message', async () => {
+    const world = await makeWorld();
+    let go: () => void = () => undefined;
+    let end: () => void = () => undefined;
+    world.interrupting = new Promise<void>((resolve) => { end = resolve; });
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (text.startsWith('Updates from')) await new Promise<void>((resolve) => { go = resolve; });
+      if (/^Updates from|dark mode$/.test(text)) answers.push((await call('start_job', { project: 'repo', title: 'Dark mode', brief: 'Dark mode' })).text);
+      if (text.startsWith('Updates from')) await new Promise(() => undefined);
+    };
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/^Updates from/), soon);
+    await world.manager.send(chat, { text: 'Add dark mode', mode: 'steer' });
+    go();
+    await vi.waitFor(() => expect(answers[0]).toContain('Only the user starts work'), soon);
+    end();
+    await vi.waitFor(() => expect(answers[1]).toContain('on its way'), soon);
+  });
+
+  it('B-22: what the user writes in a job’s own session gives its bot no authority', async () => {
+    const world = await makeWorld();
+    let go: () => void = () => undefined;
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (!text.startsWith('Updates from')) return;
+      await new Promise<void>((resolve) => { go = resolve; });
+      answers.push((await call('start_job', { project: 'repo', title: 'Dark mode', brief: 'Dark mode' })).text);
+    };
+    const { job } = await withJob(world);
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/^Updates from/), soon);
+    await world.manager.send(job.sessionIds[0]!, { text: 'Rename it too' });
+    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Rename it too'), soon);
+    go();
+    await vi.waitFor(() => expect(answers[0]).toContain('Only the user starts work'), soon);
   });
 
   it('B-24: knows after a restart that a steered message was answered, though steering ended another turn first', async () => {
