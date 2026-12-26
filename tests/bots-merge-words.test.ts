@@ -19,7 +19,10 @@ describe('the words count', () => {
     ['said another way', [typed(400, 'Looks good, ship it')], 'ship it'],
     ['however politely', [typed(400, 'You can go ahead and merge it once the checks pass, thanks')], 'go ahead and merge it once the checks pass'],
     ['next to something about yourself', [typed(400, 'I’m off now. Please merge it when the tests are green.')], 'merge it when the tests are green'],
-    ['about the job named just before', [typed(400, 'Task a looks right. Merge it.')], 'merge it']
+    ['about the job named just before', [typed(400, 'Task a looks right. Merge it.')], 'merge it'],
+    ['after a word of thanks', [typed(400, 'I’m happy with it, merge it')], 'merge it'],
+    ['with a colon', [typed(400, 'One thing: merge it, please.')], 'merge it, please'],
+    ['in a hurry', [typed(400, 'merge when green')], 'merge when green']
   ])('%s', (_when, items, quote) => {
     expect(may(items, quote, job('a', { askedIn: 'u90', pr: pr(1, 300) }))).toBe(true);
   });
@@ -43,8 +46,9 @@ describe('the words count', () => {
     const tests = job('a', { title: 'Tests', pr: pr(1, 300) });
     const other = job('b', { title: 'Follow dark mode', pr: pr(2, 310) });
     expect(may([typed(400, 'Merge it when the tests pass')], 'merge it when the tests pass', tests, other)).toBe(false);
-    expect(may([typed(400, 'Merge the UI')], 'merge the ui', job('c', { title: 'Build', pr: pr(3, 300) }))).toBe(true);
-    expect(may([typed(400, 'Merge dark mode only')], 'merge dark mode only', job('c', { title: 'Build', pr: pr(3, 300) }), { ...other, title: 'Dark mode', ended: { outcome: 'landed', summary: '', at: 350 } })).toBe(false);
+    const past = { ended: { outcome: 'landed' as const, summary: '', at: 350 } };
+    expect(may([typed(400, 'The build is fine, merge it')], 'merge it', job('c', { title: 'Fix the setup', pr: pr(3, 300) }), job('d', { title: 'UI', ...past })), '“build” is not about the job called UI').toBe(true);
+    expect(may([typed(400, 'UI is fine, merge it')], 'merge it', job('c', { title: 'Fix the setup', pr: pr(3, 300) }), job('d', { title: 'UI', ...past }))).toBe(false);
   });
 
   it('for the one that had something to merge, and not for the next one afterwards', () => {
@@ -63,7 +67,8 @@ describe('the words count', () => {
 
   it('for every job one request asked for, and not for a job made before it', () => {
     const items = [typed(90, 'Fix A and B, and merge them when they pass.')];
-    expect(may(items, 'merge them when they pass', job('a', { askedIn: 'u90' }), job('b', { askedIn: 'u90' }), job('x'))).toBe(true);
+    const [a, b] = [job('a', { askedIn: 'u90' }), job('b', { askedIn: 'u90' })];
+    expect([may(items, 'merge them when they pass', a, b, job('x')), may(items, 'merge them when they pass', b, a, job('x'))]).toEqual([true, true]);
     expect(may([typed(90, 'Merge the old thing.')], 'merge the old thing', job('a'))).toBe(false);
   });
 });
@@ -74,7 +79,10 @@ describe('the words don’t count', () => {
     ['a condition nobody can check', 'Merge it if Mika agrees', 'merge it if mika agrees'], ['something they never said', 'Fix the flicker', 'merge it'], ['no instruction in the quote', 'Merge it', 'it'],
     ['the name of a thing', 'Show me the merge diff', 'merge diff'], ['a conflict', 'Fix the merge conflict and push', 'merge conflict'], ['another merge', 'Rebase, merge main into it and push', 'merge main into it'],
     ['doing it themselves', 'I’ll merge it myself', 'merge it'], ['doing it after a look', 'I’ll look it over and merge it', 'merge it'], ['a team’s plan', 'We merge it on Mondays', 'merge it'], ['someone’s approval', 'Merge it once Mika approved', 'merge it once mika approved'],
-    ['some other time', 'Merge it tomorrow', 'merge it tomorrow'], ['a no with a pause in it', 'Do not, whatever happens, merge it', 'merge it']
+    ['some other time', 'Merge it tomorrow', 'merge it tomorrow'],
+    ['a test nobody ran', 'Merge it if it passes the Windows smoke test', 'merge it if it passes the windows smoke test'], ['a step before it', 'Run the migration on staging, and merge it if that works', 'merge it if that works'],
+    ['other things to merge', 'Merge these two JSON files', 'merge these two json files'], ['other things, all of them', 'Merge all the duplicate helpers', 'merge all'], ['a condition up front', 'If Mika agrees, merge it', 'merge it'], ['someone else', 'Mika will check and merge it', 'merge it'],
+    ['the wrong branch', 'Merge it into staging', 'merge it into staging'], ['a no with a pause in it', 'Do not, whatever happens, merge it', 'merge it']
   ])('%s', (_what, text, quote) => {
     expect(may([typed(400, text)], quote, job('a', { pr: pr(1, 300) }))).toBe(false);
   });
@@ -98,6 +106,21 @@ describe('the words don’t count', () => {
     expect(may(items, 'merge it', target)).toBe(true);
   });
 
+  it.each(['Wait.', 'Hold off', 'hold on a second', 'Oh wait, not yet', 'No.', 'Actually, stop', 'Not yet please', 'Cancel that', 'Hmm, never mind', 'Hold off until I’ve tried it', 'Wait, I want to look at it first'])('when “%s” follows them', (text) => {
+    const a = job('a', { title: 'Stop the flicker', askedIn: 'u90', pr: pr(1, 300) });
+    const b = job('b', { title: 'Follow dark mode', pr: pr(2, 310) });
+    expect(mergeWords([typed(90, 'Fix it and merge it when green.'), typed(400, text)], a, [a, b])).toEqual({ told: [], refused: true });
+    expect(mergeWords([typed(90, `Fix it and merge it when green. ${text}`)], a, [a, b]).refused).toBe(true);
+    // Nothing was going to merge this one, so there is nothing to take back, until its bot asks for that by itself.
+    expect(mergeWords([typed(400, text)], b, [a, b])).toEqual({ told: [], refused: false });
+    const asked = (at: number) => ({ ...b, mergeRequest: { head: 'a', base: 'main', summary: '', at } });
+    expect([350, 450].map((at) => mergeWords([typed(400, text)], asked(at), [a, asked(at)]).refused)).toEqual([true, false]);
+  });
+
+  it.each(['No new tests needed.', 'Don’t touch the CSS.', 'Stop the dev server when you’re done.', 'What does it do now?', 'No rush.', 'Never use tabs.', 'Cancel the old workflow run.'])('but not when “%s” does', (text) => {
+    expect(may([typed(90, `Fix it and merge it when green. ${text}`)], 'merge it when green', job('a', { askedIn: 'u90', pr: pr(1, 300) }))).toBe(true);
+  });
+
   it('takes “don’t merge anything else” and a refusal for another job as just that', () => {
     const a = job('a', { title: 'Stop the flicker', askedIn: 'u90' });
     const b = job('b', { title: 'Follow dark mode' });
@@ -105,6 +128,6 @@ describe('the words don’t count', () => {
     expect(mergeWords([typed(400, 'Do not merge follow dark mode')], a, [a, b]).refused).toBe(false);
     expect(mergeWords([typed(400, 'Do not merge follow dark mode')], b, [a, b]).refused).toBe(true);
     expect(mergeWords([typed(400, 'Don’t merge yet')], a, [a, b]).refused, 'unclear which, so it stops both').toBe(true);
-    for (const text of ['Don’t merge it or anything else.', 'Don’t merge it until the other bug is fixed.', 'Wait with the merge.']) expect(mergeWords([typed(90, 'Merge it.'), typed(400, text)], { ...a, askedIn: 'u90' }, [a]), text).toEqual({ told: [], refused: true });
+    for (const text of ['Don’t merge anything else, and don’t merge stop the flicker either.', 'Don’t merge anything else, and don’t merge it either.', 'Don’t merge it or anything else.', 'Don’t merge it until the other bug is fixed.', 'Wait with the merge.']) expect(mergeWords([typed(90, 'Merge it.'), typed(400, text)], { ...a, askedIn: 'u90' }, [a]), text).toEqual({ told: [], refused: true });
   });
 });

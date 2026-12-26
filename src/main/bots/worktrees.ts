@@ -248,13 +248,19 @@ async function dropEmpty(dir: string): Promise<void> {
   try { await fs.rmdir(dir); } catch (error) { logGit('debug', `could not remove ${dir}: ${errorMessage(error)}`); }
 }
 
+/** The folder is gone by now, so what is left of its holding place is only untidy. */
+async function dropHolding(dir: string): Promise<void> {
+  try { await fs.rm(path.join(dir, CHECKED), { force: true }); } catch (error) { logGit('debug', `could not remove ${dir}: ${errorMessage(error)}`); }
+  await dropEmpty(dir);
+}
+
 /** A process that was just told to stop can hold its folder a moment longer. */
 const LET_GO_MS = [200, 600, 1500];
 
 /** Left beside a folder once it was checked in its holding place. Only then does its deletion start. */
-const CHECKED = 'checked';
+const CHECKED = '.vocs-checked';
 const isHeld = (location: string): boolean => path.basename(path.dirname(location)).startsWith(REMOVING);
-const isChecked = (location: string): Promise<boolean> => exists(path.join(path.dirname(location), CHECKED));
+const isChecked = async (location: string): Promise<boolean> => (await fs.lstat(path.join(path.dirname(location), CHECKED)).catch(absent))?.isFile() === true;
 
 /** An earlier removal was cut short while deleting this folder: all it held had been looked at, and saved if it mattered. */
 export const isHalfRemoved = async (location: string): Promise<boolean> => isHeld(location) && await isChecked(location);
@@ -330,10 +336,7 @@ export async function removeCheckout(root: string, target: string, expect: {
   }
   const unregistered = await git(root, ['worktree', 'remove', '--force', '--', staged], 60_000);
   if (unregistered.code !== 0 && (await listWorktrees(root))?.some((candidate) => samePath(candidate.path, staged))) throw new RemovalCutShort('Git kept the worktree registration.');
-  if (isHeld(staged)) {
-    await fs.rm(path.join(path.dirname(staged), CHECKED), { force: true });
-    await dropEmpty(path.dirname(staged));
-  }
+  if (isHeld(staged)) await dropHolding(path.dirname(staged));
 }
 
 /** Deletes a local branch only while it still points at the commit that was checked. */

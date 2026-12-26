@@ -61,7 +61,8 @@ export interface World {
   chatStarts: string[];
   /** Set to make every start of a bot's conversation fail with this, as a signed-out harness does. */
   chatRefuses?: string;
-  jobRefuses?: string;
+  /** The same for a job's session, once this has an answer. */
+  jobRefuses?: (meta: SessionMeta) => string | undefined | Promise<string | undefined>;
   /** What a start of the bot's conversation waits for. */
   chatOpening?: Promise<void>;
   clock: { now: number };
@@ -131,7 +132,10 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
           world.chatStarts.push(instructions ?? '');
           await world.chatOpening;
           if (world.chatRefuses) throw new Error(world.chatRefuses);
-        } else if (world.jobRefuses) throw new Error(world.jobRefuses);
+        } else {
+          const refusal = await world.jobRefuses?.(ctx.session());
+          if (refusal) throw new Error(refusal);
+        }
         ctx.emit({ type: 'status', status: 'idle' });
       },
       send: async (input) => {

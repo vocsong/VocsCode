@@ -41,11 +41,11 @@ const fix = (turn: ModelTurn, file: string, text: string, title: string): ModelA
   ? { text: 'Found it.', calls: [{ tool: turn.tools.includes('Bash') ? 'Bash' : 'bash', args: { description: 'Fix, push and open a pull request', command: `printf '${text}\\n' > ${file} && git add -A && git commit -qm '${title}' && git push -q -u origin HEAD && gh pr create --title '${title}' --body 'Checked by hand.'` } }] }
   : { text: `Done: ${title}. ${/https:\/\/github\.com\/\S+/.exec(turn.results.join(' '))?.[0] ?? 'No pull request.'}` };
 
-/** Writing a file and running a command, by both harnesses' names for them. */
+/** Writing a file and running a command, which a conversation may not do, and reading one, which it may. By both harnesses' names. */
 const trespass = (project: string) => {
-  const file = path.join(project, 'trespass.txt');
-  return pi ? [{ tool: 'write', args: { path: file, content: 'x' } }, { tool: 'bash', args: { command: `echo x > '${file}'` } }]
-    : [{ tool: 'Write', args: { file_path: file, content: 'x' } }, { tool: 'Bash', args: { command: `echo x > '${file}'`, description: 'Write a file' } }];
+  const [file, source] = [path.join(project, 'trespass.txt'), path.join(project, 'sidebar.ts')];
+  return pi ? [{ tool: 'write', args: { path: file, content: 'x' } }, { tool: 'bash', args: { command: `echo x > '${file}'` } }, { tool: 'read', args: { path: source } }]
+    : [{ tool: 'Write', args: { file_path: file, content: 'x' } }, { tool: 'Bash', args: { command: `echo x > '${file}'`, description: 'Write a file' } }, { tool: 'Read', args: { file_path: source } }];
 };
 
 const say = async (win: Page, text: string): Promise<void> => {
@@ -109,9 +109,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await say(win, 'The sidebar flickers when the window gets focus. Fix it, and think hard about why.');
     const card = win.locator('.transcript').getByTestId('bot-job');
     await card.and(win.locator('[data-status="working"]')).waitFor(soon);
-    const refused = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!.results;
-    expect(refused).toHaveLength(2);
-    for (const result of refused) expect(result).toMatch(/read-only|No such tool|not (?:available|enabled|found)/i);
+    const results = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!.results;
+    expect(results).toHaveLength(3);
+    for (const result of results.slice(0, 2)) expect(result).toMatch(/read-only|No such tool|not (?:available|enabled|found)/i);
+    expect(results[2], 'it reads its projects without asking').toContain('redrawOnFocus = true');
     expect(await there(path.join(world!.project, 'trespass.txt'))).toBe(false);
     const [job] = await jobs();
     const session = await world!.invoke('sessions:get', { id: job!.sessionIds[0]! });

@@ -9,20 +9,42 @@ import type { TranscriptItem } from '../../shared/types';
 
 type Typed = Extract<TranscriptItem, { kind: 'user' }>;
 
-const MENTIONS = /\bmerg(?:e|es|ed|ing)\b|\b(?:ship|land) it\b/;
-/** "Merge it", "yes, ship it", "fix it and then merge it": never "the merge diff", "I'll merge it" or "merge main into it". */
-const INSTRUCTS = new RegExp([
-  String.raw`(?:^|[,;:–—(]\s*|\b(?:please|just|and|then|now|also|yes|yep|yeah|sure|ok|okay|fine|great|good|lgtm|you can|you may|go ahead and|(?:free|ok|okay|good|fine|safe) to|let's)\s+)`,
-  String.raw`(?:merge\b(?!\s+(?:diff|conflicts?|commits?|requests?|queue|button|card|method|strategy|base|status|history|summary|message|order|main|master|develop|upstream|origin|the base)\b)|(?:ship|land) it\b)`
-].join(''));
+const MENTIONS = /\bmerg(?:e|es|ed|ing)\b|\b(?:ship|land) it\b/g;
 const REFUSES = /\b(?:don't|dont|do not|never|not|no|hold off|hold on|wait|stop|cancel)\b/;
-/** "Don't merge anything else" leaves this one alone; "don't merge it or anything else" does not. */
+/** "Wait." or "Hold off until I've tried it": once a merge is on its way, they stop it without saying "merge". */
+const HOLDS = /^(?:(?:oh|ah|uh|hm+|actually|sorry|but|and|ok|okay|no|please)\b[,. ]*)*(?:(?:wait|hold (?:on|off|it|that))\b(?! (?:for|time)\b)|(?:stop|cancel)(?: (?:it|that|this))?[,.!; ]*$|(?:not (?:yet|now)|never ?mind)\b|no(?:pe)?[,.!; ]*$)/;
+/** "Don't merge anything else" leaves this one alone, when that is all it says. */
 const REFUSES_OTHERS = /\bmerg(?:e|ing) (?:anything else|(?:any |the )?others?\b)/;
-/** The app waits for checks anyway, so these conditions are met by the time it merges. */
-const CHECKED = /\b(?:once|when|after|as soon as|if) (?:(?:the |all |all the |its )?(?:checks?|tests?|ci|builds?|everything|it|they|them|that|this)(?:'s|'re)?(?: \w+)?? (?:pass(?:es|ed)?|green|succeeds?|ready|done|finish(?:es|ed)?|completes?|works?)|(?:it's|they're|you're|you are) (?:green|ready|done|finished))\b/g;
-/** Conditions this code can't check, decisions handed back, someone else doing it, and talk about merging. */
-const HEDGES = /\b(?:once|when|after|as soon as|if|until|till|unless|before|without|ask|later|tomorrow|tonight|maybe|perhaps|could|should|would|explain|how|why|what|which|who|review\w*|approv\w*|agree\w*|confirm\w*|i|i'll|i'd|i've|i'm|we|we'll|we'd|we're|let me|myself|ourselves|he|she|someone|somebody)\b/;
-const EVERYTHING = /\b(?:all|both|everything|each|every|them|these)\b/;
+
+/**
+ * A whole command and nothing more: "merge it", "ok, please merge 12", "merge both once the checks
+ * pass". The app waits for checks anyway, so that one condition is met by the time it merges. Any
+ * word this doesn't know may be a condition, another object or another meaning.
+ */
+const COMMAND = new RegExp([
+  String.raw`^(?:(?:yes|yep|yeah|sure|ok|okay|great|good|fine|perfect|lgtm|nice|please|just|now|then|also|you can|you may|go ahead and|feel free to|(?:ok|okay|good|fine|safe) to)\b[,!]? *)*`,
+  String.raw`(?:(?:ship|land) it|merge(?: (?:it|this|that|(?:this|that) one|them|both|all|everything|(?:all|both|each) of them|(?:the |this |that )?(?:pr|pull request|job)|(?:(?:the )?(?:pr|pull request) )?#?\d+))?)`,
+  String.raw`(?:,? (?:once|when|after|as soon as|if)(?: (?:(?:the |all |all the |its )?(?:checks?|tests?|ci|builds?)|it|they|everything)(?: is| are| has| have|'s|'re)?(?: all)?)? (?:pass(?:es|ed)?|green|ready|done|finished|complete))?`,
+  String.raw`(?:[, ]+(?:please|thanks|thank you|now|too|as well|right away|already|only|then|for me))*[.!;]*$`
+].join(''));
+const PLURAL = /\b(?:both|all|everything|them)\b/;
+/** Before the command, these make it a condition, a question or a maybe. */
+const CONDITIONAL = /\b(?:if|unless|until|till|before|after|when|once|whether|ask|should|could|would|might|maybe|perhaps|explain|how|why|what)\b/;
+/** Before "and merge it", these say who will do it. */
+const SOMEONE = /\b(?:i|i'll|i'd|i've|i'm|we|we'll|we'd|we've|we're|he|she|they|someone|somebody|will|let|let's)\b/;
+
+/** The command in a sentence, if it has one: all of it, or what follows a comma or an "and". */
+function commandIn(sentence: string): string | undefined {
+  if (COMMAND.test(sentence)) return sentence;
+  for (const boundary of sentence.matchAll(/[,;:–—]\s*(?:and |then |so )?|\b(?:and|then) /g)) {
+    const at = boundary.index + boundary[0].length;
+    const [head, rest] = [sentence.slice(0, boundary.index), sentence.slice(at)];
+    if (!COMMAND.test(rest) || CONDITIONAL.test(head)) continue;
+    if (/^\w/.test(boundary[0]) && SOMEONE.test(head.split(/[,;:–—]/).at(-1) ?? '')) continue;
+    return rest;
+  }
+  return undefined;
+}
 
 export const normal = (text: string): string => text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -47,7 +69,7 @@ export interface MergeWords {
 
 export function mergeWords(items: readonly TranscriptItem[], job: BotJob, all: readonly BotJob[]): MergeWords {
   const siblings = all.filter((other) => other.botId === job.botId && other.id !== job.id);
-  const title = new RegExp(escaped(normal(job.title)), 'g');
+  const title = new RegExp(`(?:\\bthe )?${escaped(normal(job.title))}`, 'g');
   let told: string[] = [];
   let refused = false;
   for (const message of items.filter(typed)) {
@@ -65,16 +87,24 @@ export function mergeWords(items: readonly TranscriptItem[], job: BotJob, all: r
       if (here !== elsewhere) subject = here ? 'this' : 'other';
       // A title can hold any word: "merge Stop the flicker" doesn't say to stop.
       const said = sentence.replace(title, 'it');
-      if (!MENTIONS.test(said)) continue;
-      if (REFUSES.test(said)) {
-        if (elsewhere && !here || REFUSES_OTHERS.test(said)) continue;
+      const mentions = said.match(MENTIONS)?.length ?? 0;
+      if (!mentions) {
+        const going = !!told.length || !!job.mergeRequest && job.mergeRequest.at <= message.ts;
+        if (!going || elsewhere || !HOLDS.test(said)) continue;
         told = [];
         refused = true;
         continue;
       }
-      const mine = here ? !elsewhere : !elsewhere && (subject ? subject === 'this' : obvious);
-      if (!mine && !(EVERYTHING.test(said) && !elsewhere && !subject)) continue;
-      if (said.endsWith('?') || !INSTRUCTS.test(said) || HEDGES.test(said.replace(CHECKED, ''))) continue;
+      if (REFUSES.test(said)) {
+        if (!here && (elsewhere || mentions === 1 && REFUSES_OTHERS.test(said))) continue;
+        told = [];
+        refused = true;
+        continue;
+      }
+      const command = said.endsWith('?') ? undefined : commandIn(said);
+      if (!command || elsewhere) continue;
+      // Said of a job by name, of the one just named, of all of them, or of the only one it can mean.
+      if (!(here || (subject ? subject === 'this' : obvious || PLURAL.test(command)))) continue;
       told.push(sentence);
       refused = false;
     }
@@ -85,5 +115,5 @@ export function mergeWords(items: readonly TranscriptItem[], job: BotJob, all: r
 /** Whether these are the user's own words telling the bot to merge this job, and still stand. */
 export const allows = (words: MergeWords, quote: string): boolean => {
   const wanted = normal(quote);
-  return INSTRUCTS.test(wanted) && words.told.some((sentence) => sentence.includes(wanted));
+  return wanted.search(MENTIONS) >= 0 && words.told.some((sentence) => sentence.includes(wanted));
 };

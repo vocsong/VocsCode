@@ -72,7 +72,8 @@ export class BotJobs {
   private readonly lanes = new Lanes();
   /** Adding, moving and removing worktrees takes locks in the shared repository, so those take turns. */
   private readonly repos = new Lanes();
-  private readonly launching = new Set<string>();
+  /** Jobs being started or written to. They count as working before their session does. */
+  private readonly holds = new Set<{ job: string }>();
   private readonly finishedTurns = new Map<string, Turn>();
   private readonly prSignatures = new Map<string, string>();
   private readonly polledAt = new Map<string, number>();
@@ -118,8 +119,17 @@ export class BotJobs {
     return job;
   }
 
+  private isHeld(id: string): boolean { return [...this.holds].some(({ job }) => job === id); }
+
+  /** Its place is taken from here on, not only once its session runs. */
+  private async holding<T>(job: string, step: () => Promise<T>): Promise<T> {
+    const hold = { job };
+    this.holds.add(hold);
+    try { return await step(); } finally { this.holds.delete(hold); }
+  }
+
   private isWorking(job: BotJob): boolean {
-    return this.launching.has(job.id) || this.ctx.sessionsOf(job).some((meta) => !this.ctx.settled(meta));
+    return this.isHeld(job.id) || this.ctx.sessionsOf(job).some((meta) => !this.ctx.settled(meta));
   }
 
   private openJobs(botId: string): BotJob[] { return this.ctx.state.jobs.filter((job) => job.botId === botId && !job.ended); }
@@ -137,22 +147,29 @@ export class BotJobs {
     if (this.closed || !this.ctx.state.bots.some((bot) => bot.id === botId && !bot.archived)) return;
     const jobs = this.openJobs(botId);
     for (const job of jobs) {
-      if (!job.outbox?.length || this.isWorking(job) || this.mustWait(job)) continue;
-      this.launching.add(job.id);
-      this.lane(job.id, 'follow-up', () => this.sendOutbox(job.id).finally(() => this.launching.delete(job.id)));
+      if (job.outbox?.length && !job.attention && !this.isWorking(job) && !this.mustWait(job)) this.begin(job.id, 'follow-up', () => this.sendOutbox(job.id));
     }
     for (const job of jobs) {
-      if (job.sessionIds.length || job.attention || this.launching.has(job.id)) continue;
+      if (job.sessionIds.length || job.attention || this.isHeld(job.id)) continue;
       const before = job.after ? this.ctx.findJob(job.after) : undefined;
       if (before && !before.ended) continue;
       if (before?.ended?.outcome === 'dropped') {
         this.lane(job.id, 'wait', () => this.needsUser(job.id, 'start', `“${before.title}”, which it was waiting for, was dropped.`));
         continue;
       }
-      if (this.mustWait(job)) continue;
-      this.launching.add(job.id);
-      this.lane(job.id, 'launch', () => this.launch(job.id).finally(() => this.launching.delete(job.id)));
+      if (!this.mustWait(job)) this.begin(job.id, 'launch', () => this.launch(job.id));
     }
+  }
+
+  private begin(id: string, what: string, step: () => Promise<void>): void {
+    // Not after an error: a job whose trouble can't even be saved would start over at once, again and again.
+    void this.holding(id, () => this.lanes.run(id, async () => { if (!this.closed) await step(); })).then(() => this.passOn(id)).catch(this.warn(`${id} ${what}`));
+  }
+
+  /** If this job didn't get going after all, its place is free for the next one. */
+  private passOn(id: string): void {
+    const job = this.ctx.findJob(id);
+    if (!job || !this.isWorking(job)) this.launchNext();
   }
 
   /** A place came free, in this bot's jobs or in a folder another bot's jobs wait for. */
@@ -201,7 +218,9 @@ export class BotJobs {
 
   /** The session is already open and shown; only its first turn is still on its way. */
   private brief(job: BotJob, meta: SessionMeta, text: string): void {
-    void this.send(job, meta, text, 'brief').catch((error: unknown) => this.needsUser(job.id, 'start', `Its session could not start working: ${errorMessage(error)}`)).catch(this.warn(`${job.id} brief`));
+    void this.holding(job.id, () => this.send(job, meta, text, 'brief'))
+      .catch((error: unknown) => this.needsUser(job.id, 'start', `Its session could not start working: ${errorMessage(error)}`))
+      .then(() => this.passOn(job.id)).catch(this.warn(`${job.id} brief`));
   }
 
   private send(job: BotJob, meta: SessionMeta, text: string, kind: 'brief' | 'message'): Promise<void> {
@@ -247,28 +266,28 @@ export class BotJobs {
     if (!this.ctx.sessionsOf(job).length) throw new Error('It has not started yet.');
     await this.spend(job, byUser);
     const waits = this.mustWait(job);
-    // Its place is taken from here on, not only once its session runs.
-    if (!waits) this.launching.add(id);
     const entry = { text, ...(effort ? { effort } : {}) };
-    try {
-      // Open again before it hears: a quick turn is over before this returns, and an ended job reports nothing.
-      await this.ctx.editJob(id, (draft) => {
-        delete draft.ended;
-        delete draft.cleanup;
-        delete draft.attention;
-        if (waits) draft.outbox = [...draft.outbox ?? [], entry];
-        if (!byUser) draft.autoTurns++;
-      });
-      if (waits) return 'Other jobs are working already, so it gets your message as soon as there is room.';
-      await this.follow(job, entry);
-      return 'Sent. You’ll be told when it reports.';
-    } catch (error) {
-      const { ended, cleanup, attention } = job;
-      await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(attention ? { attention } : {}) }); });
-      throw error;
-    } finally {
-      if (!waits) this.launching.delete(id);
-    }
+    const deliver = async (): Promise<string> => {
+      try {
+        // Open again before it hears: a quick turn is over before this returns, and an ended job reports nothing.
+        await this.ctx.editJob(id, (draft) => {
+          delete draft.ended;
+          delete draft.cleanup;
+          delete draft.attention;
+          if (waits) draft.outbox = [...draft.outbox ?? [], entry];
+          if (!byUser) draft.autoTurns++;
+        });
+        if (waits) return 'Other jobs are working already, so it gets your message as soon as there is room.';
+        await this.follow(job, entry);
+        return 'Sent. You’ll be told when it reports.';
+      } catch (error) {
+        const { ended, cleanup, attention } = job;
+        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(attention ? { attention } : {}) }); });
+        throw error;
+      }
+    };
+    if (waits) return deliver();
+    try { return await this.holding(id, deliver); } finally { this.passOn(id); }
   }
 
   private async follow(job: BotJob, { text, effort }: { text: string; effort?: EffortLevel }): Promise<void> {
@@ -490,8 +509,8 @@ export class BotJobs {
       if (job.pr.checks === 'failed') throw new Error('Its checks failed. Fix them first.');
       if (job.mergeRequest?.head === job.pr.head && job.mergeRequest.cardId && !allowedBy) return 'The user was already asked about this commit.';
       const { head, base } = job.pr;
-      const cardId = job.mergeRequest?.head === head ? job.mergeRequest.cardId : undefined;
-      await this.ctx.editJob(id, (draft) => { draft.mergeRequest = { head, base, summary, at: this.ctx.now(), ...(allowedBy ? { allowedBy } : {}), ...(cardId ? { cardId } : {}) }; });
+      const { at = this.ctx.now(), cardId } = job.mergeRequest?.head === head ? job.mergeRequest : {};
+      await this.ctx.editJob(id, (draft) => { draft.mergeRequest = { head, base, summary, at, ...(allowedBy ? { allowedBy } : {}), ...(cardId ? { cardId } : {}) }; });
       return this.tryMerge(id, true);
     });
   }

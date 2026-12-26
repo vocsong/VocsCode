@@ -389,6 +389,23 @@ describe('leftovers', () => {
     expect(git(root, 'show', `${await restoreBranch(kept[0]!)}:draft.txt`)).toBe('draft');
   });
 
+  it.each(['checked', 'unlucky'])('keeps the way back when a removal finished but its tidying did not, for a folder called %s', async (name) => {
+    const dir = await worktree(name);
+    await write(dir, 'draft.txt', 'draft\n');
+    const service = leftovers({ trash: async (folder) => {
+      await fs.rm(folder, { recursive: true });
+      // Something in the holding place that can't be removed as a file.
+      const marker = path.join(path.dirname(folder), '.vocs-checked');
+      await fs.rm(marker);
+      await fs.mkdir(marker);
+    } });
+    const scan = await service.scan(root);
+    expect(scan.items).toMatchObject([{ safe: false }]);
+    expect(await service.remove(scan.id, [scan.items[0]!.id])).toMatchObject([{ ok: true }]);
+    expect(await there(dir)).toBe(false);
+    expect(git(root, 'show', `${await restoreBranch(kept[0]!)}:draft.txt`)).toBe('draft');
+  });
+
   it('checks again at removal: a session that started, or a file that appeared, keeps the folder', async () => {
     const dir = await worktree('raced');
     const taken = await worktree('taken');

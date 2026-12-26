@@ -194,9 +194,50 @@ describe('starting work', () => {
     await vi.waitFor(() => expect(world.jobTurns).toEqual(['First', 'Second', 'One more']), soon);
   });
 
+  it.each(['session', 'harness'])('lets the next job into a plain folder when the %s of the one before it would not start', async (what) => {
+    const world = await makeWorld();
+    const plain = path.join(world.dir, 'notes');
+    await fs.mkdir(plain);
+    world.settings.folders.push(plain);
+    const create = world.manager.createForBot.bind(world.manager);
+    let fail: () => void = () => undefined;
+    const failing = new Promise<void>((resolve) => { fail = resolve; });
+    if (what === 'harness') world.jobRefuses = ({ title }) => title === 'First' ? failing.then(() => 'No room on the disk.') : undefined;
+    else vi.spyOn(world.manager, 'createForBot').mockImplementation(async (req, tag) => {
+      if (req.title !== 'First') return create(req, tag);
+      await failing;
+      throw new Error('No room on the disk.');
+    });
+    const [one, two] = [await world.service.create(world.profile({ name: 'One' })), await world.service.create(world.profile({ name: 'Two' }))];
+    world.chat = async ({ text, call }) => { if (text.startsWith('Start ')) await call('start_job', { project: 'notes', title: text.slice(6), brief: text.slice(6) }); };
+    await world.manager.send(one.chatSessionId!, { text: 'Start First' });
+    await vi.waitFor(() => expect(world.jobOf('First')).toBeDefined(), soon);
+    await world.manager.send(two.chatSessionId!, { text: 'Start Second' });
+    await vi.waitFor(() => expect(world.jobOf('Second')).toBeDefined(), soon);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(world.jobTurns).toEqual([]);
+    fail();
+    await vi.waitFor(() => expect(world.jobTurns).toEqual(['Second']), soon);
+    expect(world.jobOf('First').attention?.text).toContain('No room on the disk');
+  });
+
+  it('tries a job once, not over and over, while nothing can be saved', async () => {
+    const world = await makeWorld();
+    const bot = await world.service.create(world.profile());
+    const create = vi.spyOn(world.manager, 'createForBot').mockImplementation(async () => {
+      vi.spyOn(BotStore.prototype, 'update').mockRejectedValue(new Error('No room on the disk.'));
+      throw new Error('No room on the disk.');
+    });
+    world.chat = async ({ call }) => { await call('start_job', { project: 'repo', title: 'Fix it', brief: 'The brief' }); };
+    await world.manager.send(bot.chatSessionId!, { text: 'Do it' });
+    await vi.waitFor(() => expect(create).toHaveBeenCalled(), soon);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it('gives the brief again when the session was there but its harness would not start', async () => {
     const world = await makeWorld();
-    world.jobRefuses = 'Please sign in';
+    world.jobRefuses = () => 'Please sign in';
     const bot = await world.service.create(world.profile());
     world.chat = async ({ text, call }) => { if (text.includes('Do it')) await call('start_job', { project: 'repo', title: 'Fix it', brief: 'The brief' }); };
     await world.manager.send(bot.chatSessionId!, { text: 'Do it' });
@@ -495,15 +536,22 @@ describe('pull requests and merging', () => {
     expect(world.jobOf('Beta fix').pr?.state).toBe('open');
   });
 
-  it('B-13: a “don’t” that arrives while checks run still counts', async () => {
+  it.each([
+    ['your words', 'ask', 'Fix the flicker and merge it.', 'Actually, don’t merge it yet.'],
+    ['your words', 'ask', 'Fix the flicker and merge it.', 'Wait, hold off'],
+    ['the switch', 'auto', 'Fix the flicker.', 'Wait, hold off']
+  ] as const)('B-13: a merge that %s allowed (%s, “%s”) stops at “%s” while its checks run', async (_by, merge, ask, stop) => {
     const world = await makeWorld();
-    const { chat, job } = await withPr(world, {}, 'Fix the flicker and merge it.');
+    const { chat, job } = await withPr(world, { merge }, ask);
     const pr = world.openPr(job, { checks: 'running' });
-    world.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) await call('request_merge', { job: job.id, summary: 'x', user_instruction: 'merge it' }); };
-    await world.manager.send(chat, { text: 'Ready?' });
-    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest?.allowedBy).toBe('merge it'), soon);
-    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
-    await world.manager.send(chat, { text: 'Actually, don’t merge it yet.' });
+    world.chat = async ({ text, call }) => { if (!text.includes('did not write this and')) await call('request_merge', { job: job.id, summary: 'x', user_instruction: 'merge it' }); };
+    const say = async (text: string) => { await world.manager.send(chat, { text }); await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon); };
+    await say('Ready?');
+    await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergeRequest).toBeDefined(), soon);
+    expect(world.jobOf('Fix the flicker').mergeRequest?.allowedBy).toBe(merge === 'ask' ? 'merge it' : undefined);
+    world.clock.now += 60_000;
+    // Asking for the same commit once more doesn't get around it.
+    await say(stop);
     world.prs.set(pr.url, { ...pr, checks: 'passed' });
     world.clock.now += 60_000;
     await vi.waitFor(async () => expect((await world.items(chat)).find((item) => item.kind === 'info' && !!item.mergeRequest)).toMatchObject({ mergeRequest: { reason: 'You said not to merge it yet.' } }), soon);
@@ -805,7 +853,7 @@ describe('after a restart', () => {
     const parent = path.join(path.dirname(folder), '.vocs-removing-abc');
     await fs.mkdir(parent);
     git(world.repo, 'worktree', 'move', folder, path.join(parent, path.basename(folder)));
-    await fs.writeFile(path.join(parent, 'checked'), '');
+    await fs.writeFile(path.join(parent, '.vocs-checked'), '');
     for (const name of ['work.txt', 'draft.txt']) await fs.rm(path.join(parent, path.basename(folder), name));
     const file = path.join(world.dir, 'data', 'bots.json');
     const state = JSON.parse(await fs.readFile(file, 'utf8')) as { jobs: object[]; restore: object[] };
