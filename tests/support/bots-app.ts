@@ -88,6 +88,13 @@ export async function launchBotsApp({ answer, files = {}, projectName = 'desktop
     sidebarView: 'recent', ...settings
   }));
 
+  if (harness === 'pi') {
+    // Pi knows a provider only from its own profile.
+    const profile = path.join(home, '.pi', 'agent');
+    await fs.mkdir(profile, { recursive: true });
+    await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ 'scripted-pi': { type: 'api_key', key: 'fixture-not-a-credential' } }));
+    await fs.writeFile(path.join(profile, 'models.json'), JSON.stringify({ providers: { 'scripted-pi': { baseUrl: `${model.url}/v1`, api: 'openai-completions', models: [{ id: 'scripted', name: 'Scripted', reasoning: true }] } } }));
+  }
   const env = isolatedEnv(userData, {
     HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), PI_CODING_AGENT_DIR: path.join(home, '.pi', 'agent'), GH_CONFIG_DIR: path.join(home, 'gh'),

@@ -70,6 +70,7 @@ export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly 
   const [first] = waiting;
   if (first) return { needs, working, line: `Needs you: ${first.job.title}` };
   if (chat?.status === 'running' || chat?.status === 'starting') return { needs, working, line: 'Thinking…' };
+  if (chat?.status === 'error' || chat?.unseenFailed) return { needs, working, line: 'Couldn’t answer. Open it to see why.' };
   if (working) return { needs, working, line: `${many(working, 'job')} working` };
   const rest = open.length;
   return { needs, working, line: rest ? many(rest, 'open job') : 'Idle' };
