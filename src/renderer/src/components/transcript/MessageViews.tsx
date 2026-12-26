@@ -66,13 +66,24 @@ export function UserMessage({ item, sessionId, canEdit = true, onImageExpand }: 
     }
   };
 
+  // What the app told a bot is context, not something anyone said: one line that opens.
+  if (item.bot?.kind === 'update' || item.bot?.kind === 'checkin') {
+    return (
+      <details className="bot-update" data-testid="bot-update">
+        <summary><Icon name={item.bot.kind === 'checkin' ? 'clock' : 'refresh'} size={13} /> <span>{item.bot.kind === 'checkin' ? 'Checked in' : `Update${item.bot.title ? ` · ${item.bot.title}` : ''}`}</span><Stamp ts={item.ts} className="info-time" /></summary>
+        <pre>{item.text}</pre>
+      </details>
+    );
+  }
+
   return (
     <div className="msg msg-user">
       <div className="msg-bubble">
         {item.queuedAs && item.queuedAs !== 'now' && <Badge tone="blue">{item.queuedAs}</Badge>}
         {item.sharedSkill && <Badge tone="neutral" title={`Shared skill revision ${item.sharedSkill.revision}`}>Shared skill: {item.sharedSkill.name}</Badge>}
         {item.routine && <Badge tone="neutral">Routine · {item.routine.name}</Badge>}
-        {editing && !item.routine ? (
+        {item.bot && <Badge tone="neutral">From {item.bot.name}</Badge>}
+        {editing && !item.routine && !item.bot ? (
           <div className="msg-edit">
             <textarea aria-label="Edit message" value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.max(2, Math.min(8, draft.split('\n').length))} autoFocus />
             <div className="msg-edit-actions">
@@ -112,7 +123,7 @@ export function UserMessage({ item, sessionId, canEdit = true, onImageExpand }: 
       <div className="msg-user-meta">
         <Stamp ts={item.ts} />
         <button type="button" className="msg-action" title="Copy message" aria-label="Copy message" onClick={() => void copy()}><Icon name="copy" size={14} /></button>
-        {sessionId && canEdit && !item.sharedSkill && !item.routine && <button type="button" className="msg-action" title="Edit and rerun message" aria-label="Edit and rerun message" onClick={() => setEditing(true)} disabled={rerunning}><Icon name="edit" size={14} /></button>}
+        {sessionId && canEdit && !item.sharedSkill && !item.routine && !item.bot && <button type="button" className="msg-action" title="Edit and rerun message" aria-label="Edit and rerun message" onClick={() => setEditing(true)} disabled={rerunning}><Icon name="edit" size={14} /></button>}
       </div>
     </div>
   );

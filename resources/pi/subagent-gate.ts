@@ -82,7 +82,13 @@ export const DANGEROUS: RegExp[] = [
   /:\(\)\s*\{\s*:\|:&\s*\};:/
 ];
 
-export const PLAN_REASON = 'Plan mode is active in Vocs Code: no file edits or shell commands. Describe the plan instead.';
+const CONVERSATION_ONLY = process.env.VOCS_CODE_CONVERSATION_ONLY === '1';
+/** All a bot's conversation may use besides the bot's own tools. Any other tool, such as one from the user's Pi profile, could change something. */
+const CONVERSATION_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'rg', 'glob', 'ask_user']);
+
+export const PLAN_REASON = CONVERSATION_ONLY
+  ? 'This conversation is read-only. Start a job, or message one, to change files or run commands.'
+  : 'Plan mode is active in Vocs Code: no file edits or shell commands. Describe the plan instead.';
 export const DECLINED_REASON = 'The user declined this action in Vocs Code.';
 
 export function isDangerous(command: string): boolean {
@@ -159,6 +165,8 @@ export interface GateInput {
    * third-party tool still follows the tier.
    */
   readOnlyMcp?: ReadonlySet<string>;
+  /** A bot's conversation, by default as the host launched this process. */
+  conversationOnly?: boolean;
 }
 
 export type GateDecision =
@@ -170,8 +178,9 @@ export type GateDecision =
  * The single decision function. `ask` means the caller must obtain explicit approval and may only
  * execute on `Allow once` / `Allow for session`; it must never be treated as a default allow.
  */
-export async function decideToolCall({ tool, input, cwd, mode, sessionAllowed, readOnlyMcp }: GateInput): Promise<GateDecision> {
+export async function decideToolCall({ tool, input, cwd, mode, sessionAllowed, readOnlyMcp, conversationOnly = CONVERSATION_ONLY }: GateInput): Promise<GateDecision> {
   const isBridgeMcp = tool.startsWith(MCP_PREFIX);
+  if (conversationOnly) return CONVERSATION_TOOLS.has(tool) || isBridgeMcp && readOnlyMcp?.has(tool) ? { action: 'allow' } : { action: 'block', reason: PLAN_REASON };
   if (!MUTATING.has(tool) && !isBridgeMcp && !NATIVE_MCP_RESOURCES.has(tool)) return { action: 'allow' };
   // This exemption is for app bridge tools only, never Pi's native third-party resources.
   if (isBridgeMcp && readOnlyMcp?.has(tool)) return { action: 'allow' };

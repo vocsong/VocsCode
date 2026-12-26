@@ -34,6 +34,22 @@ it('uses GitHub defaults for allowed methods only and never exposes merge channe
   expect(JSON.parse(String(opts?.input)).variables).toEqual({ owner: 'other', repo: 'repo', number: 17 });
 });
 
+it('asks whether the merge is still wanted after its own last look, and sends nothing if it is not', async () => {
+  const order: string[] = [];
+  capture().mockImplementation(async (_bin, _args, options) => {
+    const mutation = String(options?.input).includes('mutation');
+    order.push(mutation ? 'merge' : 'look');
+    return reply(mutation ? { mergePullRequest: { pullRequest: { id: pr.id, merged: true } } } : { repository });
+  });
+  const unchanged = { ...request, title: pr.squashTitle, body: pr.squashBody };
+  const still = (answer: boolean) => () => { order.push('asked'); return answer; };
+  expect(await mergePullRequest(unchanged, true, still(false))).toMatchObject({ ok: false });
+  expect(order).toEqual(['look', 'asked']);
+  order.length = 0;
+  expect(await mergePullRequest(unchanged, true, still(true))).toEqual({ ok: true, url });
+  expect(order).toEqual(['look', 'asked', 'merge']);
+});
+
 it('signals merge hooks to the card without changing the editable dialog warning', async () => {
   capture().mockResolvedValueOnce(reply({ repository: { ...repository, pullRequest: { ...pr, mergeStateStatus: 'HAS_HOOKS' } } }));
   const preview = await previewMerge(url);

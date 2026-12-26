@@ -82,7 +82,6 @@ export const FIRST_PAINT_DEFERRED = [
   'src/renderer/src/components/HousekeepDialog.tsx',
   'src/renderer/src/components/OnboardingWizard.tsx',
   'src/renderer/src/components/FilePreviewPane.tsx',
-  'src/renderer/src/components/bots/BotsView.tsx',
   'src/renderer/src/components/Vesta.tsx',
   // Panel tabs other than the default Changes view.
   'src/renderer/src/components/KnowledgeTab.tsx',

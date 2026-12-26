@@ -484,6 +484,123 @@ async function gitComments(cwd: string, kind: 'issue' | 'pr', number: number): P
   }
 }
 
+const PR_FACTS_FIELDS = 'number,url,author,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,comments,reviews';
+
+/** What a person or a review bot wrote on a pull request: in its conversation, as a review, or on a line of code. */
+export interface PrComment {
+  id: string;
+  author?: string;
+  body: string;
+  /** The file and line it is about. */
+  where?: string;
+  createdAt?: number;
+}
+
+/** One pull request as a bot follows it: its exact head, checks, readiness and everything written on it. */
+export interface PrFacts extends Omit<SessionPullRequest, 'head'> {
+  state: 'open' | 'merged' | 'closed';
+  head?: string;
+  base?: string;
+  branch?: string;
+  conflicts: boolean;
+  decision?: string;
+  /** The account that opened it. */
+  author?: string;
+  comments: PrComment[];
+  /** Some comments could not be read. */
+  incomplete?: boolean;
+}
+
+const written = (comments: readonly PrComment[]): PrComment[] => comments.filter(({ body }) => body.trim()).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+
+/** `gh pr view --json reviews`. One without words of its own comes with comments on lines, or with the review decision. */
+function prReviews(v: unknown): PrComment[] {
+  if (!Array.isArray(v)) return [];
+  return (v as { id?: unknown; author?: { login?: unknown } | null; body?: unknown; submittedAt?: unknown }[]).flatMap((review) => {
+    if (typeof review?.id !== 'string' || typeof review.body !== 'string') return [];
+    const createdAt = isoMs(review.submittedAt);
+    return [{ id: review.id, body: review.body, ...(typeof review.author?.login === 'string' ? { author: review.author.login } : {}), ...(createdAt === undefined ? {} : { createdAt }) }];
+  });
+}
+
+/** Comments on lines of code, which `gh pr view` leaves out: the newest hundred, or null when they could not be read. */
+async function lineComments(url: string): Promise<PrComment[] | null> {
+  const [owner, repo, , number] = new URL(url).pathname.split('/').slice(1);
+  const r = await gh(undefined, ['api', '-X', 'GET', `repos/${owner}/${repo}/pulls/${number}/comments`, '-f', `per_page=${PAGE}`, '-f', 'sort=created', '-f', 'direction=desc'], 20_000);
+  if (r.code !== 0 || r.truncated || timedOut(r)) return null;
+  try {
+    const parsed: unknown = JSON.parse(r.stdout);
+    if (!Array.isArray(parsed)) return null;
+    return (parsed as { id?: unknown; user?: { login?: unknown } | null; body?: unknown; path?: unknown; line?: unknown; created_at?: unknown }[]).flatMap((comment) => {
+      if (typeof comment?.id !== 'number' || typeof comment.body !== 'string') return [];
+      const createdAt = isoMs(comment.created_at);
+      return [{
+        id: `line-${comment.id}`, body: comment.body, ...(typeof comment.user?.login === 'string' ? { author: comment.user.login } : {}),
+        ...(typeof comment.path === 'string' ? { where: `${comment.path}${typeof comment.line === 'number' ? `:${comment.line}` : ''}` } : {}), ...(createdAt === undefined ? {} : { createdAt })
+      }];
+    });
+  } catch {
+    return null;
+  }
+}
+
+function prFactsOf(raw: Record<string, unknown> | null | undefined): PrFacts | undefined {
+  const link = typeof raw?.url === 'string' ? parseGitHubPullRequestUrl(raw.url) : undefined;
+  if (!raw || !link || raw.number !== link.number || !isPrState(raw.state)) return;
+  const head = typeof raw.headRefOid === 'string' && /^[0-9a-f]{40,64}$/i.test(raw.headRefOid) ? raw.headRefOid : undefined;
+  const checks = head ? githubPrChecks(raw.statusCheckRollup) : 'unknown';
+  return {
+    url: link.url, number: link.number, state: raw.state === 'OPEN' ? 'open' : raw.state === 'MERGED' ? 'merged' : 'closed',
+    ...(head ? { head } : {}), ...(typeof raw.baseRefName === 'string' ? { base: raw.baseRefName } : {}), ...(typeof raw.headRefName === 'string' ? { branch: raw.headRefName } : {}),
+    checks, merge: githubPrReadiness(raw, checks), conflicts: raw.mergeable === 'CONFLICTING',
+    ...(typeof raw.reviewDecision === 'string' && raw.reviewDecision ? { decision: raw.reviewDecision } : {}),
+    ...(typeof (raw.author as { login?: unknown } | null)?.login === 'string' ? { author: (raw.author as { login: string }).login } : {}),
+    comments: written([...ghComments(raw.comments).map(({ author, body = '', createdAt, url = '' }) => ({ id: url.split('#')[1] ?? `${author}-${createdAt}`, body, ...(author ? { author } : {}), ...(createdAt === undefined ? {} : { createdAt }) })), ...prReviews(raw.reviews)])
+  };
+}
+
+/** GitHub lists this many comments, or reviews, at a time. */
+const PAGE = 100;
+
+/** Undefined when GitHub could not be asked; null when there is no such pull request. */
+export async function gitPrFacts(target: { url: string } | { root: string; branch: string }): Promise<PrFacts | null | undefined> {
+  if (!ghBin()) return;
+  const args = 'url' in target ? ['pr', 'view', target.url, '--json', PR_FACTS_FIELDS]
+    : ['pr', 'list', '--head', target.branch, '--state', 'all', '--limit', '5', '--json', PR_FACTS_FIELDS];
+  const r = await gh('root' in target ? target.root : undefined, args, 20_000);
+  if (r.code !== 0 || r.truncated || timedOut(r)) return;
+  try {
+    const parsed: unknown = JSON.parse(r.stdout);
+    const raw = (Array.isArray(parsed) ? parsed : [parsed]) as ({ url?: unknown; comments?: unknown; reviews?: unknown } | null)[];
+    const found = raw.map(prFactsOf).filter((pr) => pr !== undefined).sort((a, b) => b.number - a.number);
+    const pr = found.find((candidate) => candidate.state === 'open') ?? found[0] ?? null;
+    if (pr?.state !== 'open') return pr;
+    // A list only has the first page of each; asked for by its address, a pull request comes with all of them.
+    const listed = 'root' in target ? raw.find((entry) => entry?.url === pr.url) : undefined;
+    if ([listed?.comments, listed?.reviews].some((page) => Array.isArray(page) && page.length >= PAGE)) return await gitPrFacts({ url: pr.url });
+    const lines = await lineComments(pr.url);
+    return { ...pr, comments: written([...pr.comments, ...lines ?? []]), ...(lines && lines.length < PAGE ? {} : { incomplete: true }) };
+  } catch {
+    return;
+  }
+}
+
+/** The commits merged pull requests ended on, by branch; null when GitHub could not be asked. */
+export async function gitMergedHeads(root: string): Promise<Map<string, Set<string>> | null> {
+  if (!ghBin()) return null;
+  const r = await gh(root, ['pr', 'list', '--state', 'merged', '--limit', '1000', '--json', 'headRefName,headRefOid'], 45_000);
+  if (r.code !== 0 || r.truncated || timedOut(r)) return null;
+  try {
+    const heads = new Map<string, Set<string>>();
+    for (const { headRefName, headRefOid } of JSON.parse(r.stdout) as { headRefName?: string; headRefOid?: string }[]) {
+      if (headRefName && headRefOid) heads.set(headRefName, (heads.get(headRefName) ?? new Set()).add(headRefOid));
+    }
+    return heads;
+  } catch {
+    return null;
+  }
+}
+
 /** Pulls one issue's conversation comments, for the Git panel's issue preview. */
 export async function gitIssueComments(cwd: string, number: number): Promise<GitCommentList> {
   return gitComments(cwd, 'issue', number);

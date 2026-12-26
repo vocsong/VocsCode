@@ -1,225 +1,192 @@
-import { isUtf8 } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_AUDIT_KINDS, BOT_AUDIT_LIMIT, BOT_AUDIT_REASONS, BOT_LIFECYCLE_STATES, BOT_SCHEMA_VERSION, BOT_STOP_REASONS, type BotAuditEvent, type BotErrorCode } from '../../shared/bots';
-import { SHARED_SKILL_NAME } from '../../shared/shared-skills';
+import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
+import type { PermissionMode } from '../../shared/types';
+import type { Logger } from '../log';
+import { errorMessage } from '../util/async';
 import { writeJson } from '../util/fs';
 import { BOT_STORE_FILENAME } from './private-files';
 
-export class BotFault extends Error {
-  constructor(readonly code: BotErrorCode) { super(code); }
+/** Something a bot has not been told yet. */
+export interface BotEvent {
+  id: string;
+  botId: string;
+  jobId?: string;
+  /** A newer event with the same key replaces an older one the bot has not read, so only news that is outdated by it may share one. */
+  key: string;
+  title: string;
+  text: string;
+  /** Told with the next update or message, but not a reason to wake the bot. */
+  quiet?: boolean;
+  /** The message it went out with, and the last turn that had ended by then. It is gone once the message's own turn ended well. */
+  given?: { item: string; after?: string };
+  at: number;
 }
 
-const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/);
-const uuid = z.uuidv4();
-const version = z.int().min(1);
-const time = z.int().nonnegative();
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const plain = (max: number) => z.string().max(max).refine((value) => !/[\p{Cs}\p{Cc}]/u.test(value.replace(/[\t\n\r]/g, '')));
-const nonblank = (max: number) => plain(max).refine((value) => /[^\s\p{Cf}]/u.test(value));
-const model = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_./:@+-]*(?:\[\d+m\])?$/);
-const unique = <T>(items: readonly T[], key: (item: T) => string): boolean => new Set(items.map(key)).size === items.length;
-const skill = z.strictObject({ name: z.string().max(64).regex(SHARED_SKILL_NAME), revision: digest });
-const profile = z.strictObject({
-  name: nonblank(100).refine((value) => !/[\r\n\t]/.test(value)), instructions: nonblank(16_000),
-  skills: z.array(skill).max(32).refine((items) => unique(items, (item) => item.name)),
-  harness: id.nullable(), model: model.nullable(), hostOverrideId: id.nullable()
-});
-const revision = profile.extend({ version, createdAt: time, archived: z.boolean() });
-const preferences = z.strictObject({ version: time, text: nonblank(8_000).nullable(), updatedAt: time });
-const storedProfile = z.strictObject({ id: uuid, ownerId: uuid, revisions: z.array(revision).min(1), preferences });
-const target = z.strictObject({ botId: uuid, expectedVersion: version });
-const grantSelection = z.strictObject({ projectId: id, access: z.enum(['read', 'write']) });
-const draft = target.extend({ brief: plain(16_000), projectId: id.nullable(), grants: z.array(grantSelection).max(32).refine((items) => unique(items, (item) => item.projectId)), hostOverrideId: id.nullable() });
-export const botRequest = {
-  none: z.undefined(),
-  preview: z.strictObject({ enabled: z.boolean() }),
-  template: z.strictObject({ id: z.literal('review') }),
-  profile,
-  edit: target.extend({ profile }),
-  archive: target,
-  memoryEdit: target.extend({ expectedVersion: time, text: nonblank(8_000) }),
-  forget: target.extend({ expectedVersion: time }),
-  draft,
-  start: z.strictObject({ draft, actionId: id }),
-  chat: target.extend({ text: nonblank(16_000) }),
-  session: z.strictObject({ sessionId: z.string().regex(/^managed_[A-Za-z0-9-]{36}$/) }),
-  revokeGrant: z.strictObject({ sessionId: z.string().regex(/^managed_[A-Za-z0-9-]{36}$/), grantId: uuid, expectedVersion: version })
-};
+export interface BotState {
+  version: 2;
+  bots: Bot[];
+  jobs: BotJob[];
+  suggestions: BotSuggestion[];
+  restore: BotRestorePoint[];
+  events: BotEvent[];
+  /** Per bot: when it last checked in, and the facts it has already seen. */
+  checkIns: Record<string, { at: number; seen: string[] }>;
+  /** Routines that carry the user's own request, so their turns may start work. */
+  schedules: string[];
+  /** What the user typed to a bot, until the bot has it. */
+  unread: { botId: string; item: string; text: string }[];
+}
 
-const binding = z.strictObject({ hostId: uuid, harness: id, model, billingRoute: z.enum(['unknown', 'subscription', 'api']), policyVersion: version, runner: z.enum(['scripted', 'qualified']) });
-const run = z.strictObject({ id: uuid, botId: uuid, botVersion: version, ownerId: uuid, sessionId: id, binding });
-const conversation = run.extend({ mode: z.literal('chat-safe') });
-const grant = grantSelection.extend({ id: uuid, ownerId: uuid, jobId: uuid, issuedBy: uuid, workspaceRef: id, issuedAt: time, revokedAt: time.nullable() });
-const jobBase = { brief: nonblank(16_000), grantsVersion: version, createdAt: time, updatedAt: time };
-const job = z.union([
-  run.extend({
-    ...jobBase, projectId: id, grants: z.array(grant).max(32), workspaceRef: id.nullable(),
-    state: z.enum(BOT_LIFECYCLE_STATES), checkRequired: z.boolean(), stopReason: z.enum(BOT_STOP_REASONS).optional()
-  }),
-  run.extend({
-    ...jobBase, brief: plain(16_000), projectId: id.nullable(), binding: z.null(), grants: z.tuple([]),
-    workspaceRef: z.null(), sessionId: z.null(), state: z.literal('blocked'), checkRequired: z.literal(false)
-  })
-]);
-const receipt = z.strictObject({ ownerId: uuid, botId: uuid, actionId: id, requestDigest: digest, jobId: uuid, sessionId: id.nullable(), createdAt: time });
-const audit = z.strictObject({
-  sequence: version, ownerId: uuid, botId: uuid, jobId: uuid.nullable(), actor: z.literal('owner'),
-  kind: z.enum(BOT_AUDIT_KINDS),
-  at: time, policyVersion: version, reason: z.enum(BOT_AUDIT_REASONS).nullable()
-});
-const stateSchema = z.strictObject({
-  schemaVersion: z.literal(BOT_SCHEMA_VERSION), previewEnabled: z.boolean(),
-  owner: z.strictObject({ id: uuid, defaultHostId: uuid }), host: z.strictObject({ id: uuid, kind: z.literal('local') }),
-  profiles: z.array(storedProfile), conversations: z.array(conversation), jobs: z.array(job), receipts: z.array(receipt), audit: z.array(audit).max(BOT_AUDIT_LIMIT)
-});
-export type BotState = z.infer<typeof stateSchema>;
+const text = (max: number) => z.string().max(max);
+const time = z.number().int().nonnegative();
+const effort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const model = z.object({ provider: z.string().min(1), model: z.string().min(1) });
+const permissionMode = z.enum(['ask', 'accept-edits', 'plan', 'auto', 'full-auto'] as const satisfies readonly PermissionMode[]);
 
-function consistent(state: BotState): boolean {
-  const { owner, host, profiles, jobs, receipts, conversations, audit: events } = state;
-  if (owner.defaultHostId !== host.id || owner.id === host.id || !unique(profiles, (p) => p.id)) return false;
-  const byBot = new Map(profiles.map((p) => [p.id, p]));
-  for (const p of profiles) {
-    if (p.ownerId !== owner.id || p.revisions.some((r, index) => r.version !== index + 1 || (r.archived && (index === 0 || index !== p.revisions.length - 1)))) return false;
-    if (p.preferences.version === 0 && (p.preferences.text !== null || p.preferences.updatedAt !== 0)) return false;
+export const profileSchema = z.strictObject({
+  name: text(BOT_LIMITS.name).trim().min(1).regex(/^[^\r\n]+$/),
+  role: text(BOT_LIMITS.role),
+  color: z.enum(BOT_COLORS),
+  harness: z.enum(BOT_HARNESSES),
+  model: model.optional(),
+  effort: effort.optional(),
+  projects: z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(100)]),
+  permissionMode,
+  merge: z.enum(['ask', 'auto']),
+  proactivity: z.enum(BOT_PROACTIVITY),
+  hours: z.strictObject({ from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) }).refine(({ from, to }) => from < to)
+});
+
+const memory = z.object({ id: z.string(), text: text(BOT_LIMITS.memory), by: z.enum(['you', 'bot']), at: time });
+const bot = profileSchema.extend({ id: z.string().min(1), createdAt: time, updatedAt: time, archived: z.boolean().optional(), chatSessionId: z.string().nullable(), memory: z.array(memory) });
+const place = z.object({ path: z.string(), branch: z.string() });
+const job = z.object({
+  id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
+  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), briefs: z.record(z.string(), z.string()).optional(),
+  outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
+  worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place), moved: z.array(z.string()).optional(),
+  pr: z.object({
+    url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
+    checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), openedAt: time.optional(), headAt: time.optional(), incomplete: z.boolean().optional()
+  }).optional(),
+  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
+  attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup']), text: z.string(), at: time }).optional(),
+  autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
+  reported: z.array(z.string()).optional(), seenReview: z.object({ comments: z.array(z.string()), decision: z.string().optional() }).optional(),
+  ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
+  cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), reason: z.string().optional(), at: time }).optional(),
+  mergedBy: z.enum(['you', 'bot']).optional()
+});
+const stateSchema = z.object({
+  version: z.literal(2), bots: z.array(bot), jobs: z.array(job),
+  suggestions: z.array(z.object({
+    id: z.string(), botId: z.string(), title: z.string(), reason: z.string(), projectRoot: z.string(), brief: z.string(),
+    state: z.enum(['open', 'started', 'later', 'never']), at: time
+  })),
+  restore: z.array(z.object({
+    id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), landed: z.boolean().optional(), label: z.string(), at: time, expiresAt: time
+  })),
+  events: z.array(z.object({
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
+  })),
+  checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
+  schedules: z.array(z.string()),
+  unread: z.array(z.object({ botId: z.string(), item: z.string(), text: z.string() })).default([])
+});
+
+/** What is kept from a v0.4 preview profile: who the bot is and what it was told to remember. */
+const previewSchema = z.object({
+  schemaVersion: z.literal(1),
+  profiles: z.array(z.object({
+    revisions: z.array(z.object({ name: z.string(), instructions: z.string(), harness: z.string().nullable(), createdAt: time, archived: z.boolean() })).min(1),
+    preferences: z.object({ text: z.string().nullable(), updatedAt: time })
+  }))
+});
+
+export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [] });
+
+/** `desktop-dev-k3f9ab`: readable in a folder name or a log, and never reused. */
+export function newBotId(name: string, taken: readonly Bot[]): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'bot';
+  let id: string;
+  do { id = `${slug}-${randomBytes(3).toString('hex')}`; } while (taken.some((entry) => entry.id === id));
+  return id;
+}
+
+function fromPreview(raw: unknown): BotState | undefined {
+  const parsed = previewSchema.safeParse(raw);
+  if (!parsed.success) return;
+  const state = emptyState();
+  for (const { revisions, preferences } of parsed.data.profiles) {
+    const [first] = revisions;
+    const last = revisions.at(-1);
+    if (!first || !last) continue;
+    const at = last.createdAt;
+    const name = last.name.replace(/\s+/g, ' ').trim().slice(0, BOT_LIMITS.name) || 'Bot';
+    const lines = (preferences.text ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    state.bots.push({
+      id: newBotId(name, state.bots), name, role: last.instructions.slice(0, BOT_LIMITS.role), color: BOT_COLORS[state.bots.length % BOT_COLORS.length] ?? 'blue',
+      harness: BOT_HARNESSES.find((id) => id === last.harness) ?? 'claude', projects: 'all', permissionMode: 'auto', merge: 'ask', proactivity: 'suggest',
+      hours: { from: 8, to: 20 }, createdAt: first.createdAt, updatedAt: at, ...(last.archived ? { archived: true } : {}), chatSessionId: null,
+      memory: lines.slice(0, BOT_LIMITS.memories).map((line, index) => ({ id: `mem_${index}`, text: line.slice(0, BOT_LIMITS.memory), by: 'you', at: preferences.updatedAt }))
+    });
   }
-  const runs = [...jobs, ...conversations];
-  if (!unique(runs, (r) => r.id) || !unique(runs.filter((r) => r.sessionId !== null), (r) => r.sessionId)) return false;
-  if (runs.some((r) => r.ownerId !== owner.id || (r.binding && r.binding.hostId !== host.id) || !byBot.get(r.botId)?.revisions[r.botVersion - 1])) return false;
-  const byJob = new Map(jobs.map((j) => [j.id, j]));
-  if (jobs.some((j) => !unique(j.grants, (g) => g.id) || j.grants.some((g) => g.ownerId !== owner.id || g.issuedBy !== owner.id || g.jobId !== j.id))) return false;
-  if (jobs.length !== receipts.length || !unique(receipts, (r) => r.jobId) || !unique(receipts, (r) => JSON.stringify([r.botId, r.actionId]))) return false;
-  if (receipts.some((r) => {
-    const j = byJob.get(r.jobId);
-    return !j || r.ownerId !== owner.id || r.botId !== j.botId || r.sessionId !== j.sessionId;
-  })) return false;
-  return events.every((e, index) => {
-    const previous = events[index - 1];
-    return e.ownerId === owner.id && byBot.has(e.botId) && (e.jobId === null || byJob.get(e.jobId)?.botId === e.botId) &&
-      (previous ? e.sequence === previous.sequence + 1 : events.length === BOT_AUDIT_LIMIT || e.sequence === 1);
-  });
+  return state;
 }
 
-export function appendBotAudit(state: BotState, event: Omit<BotAuditEvent, 'ownerId' | 'actor' | 'sequence' | 'policyVersion'>): void {
-  state.audit.push({ ...event, ownerId: state.owner.id, actor: 'owner', sequence: (state.audit.at(-1)?.sequence ?? 0) + 1, policyVersion: 1 });
-  if (state.audit.length > BOT_AUDIT_LIMIT) state.audit.splice(0, state.audit.length - BOT_AUDIT_LIMIT);
-}
-
-/** JSON.parse handles grammar; walk the valid source before using its last-member-wins result. */
-function parseAuthorityJson(text: string): unknown {
-  const parsed: unknown = JSON.parse(text);
-  const members: Set<string>[] = [];
-  // Consume entire strings, including escapes. Only a member name can precede a colon
-  // in valid JSON. Array nesting doesn't affect which object owns a member.
-  for (const [token, key] of text.matchAll(/("(?:[^"\\]|\\[\s\S])*")(?=[\t\r\n ]*:)|"(?:[^"\\]|\\[\s\S])*"|[{}]/g)) {
-    if (key !== undefined) {
-      const name = JSON.parse(key) as string;
-      const current = members.at(-1);
-      if (!current || current.has(name)) throw new BotFault('store_unavailable');
-      current.add(name);
-    } else if (token === '{') members.push(new Set());
-    else if (token === '}') members.pop();
-  }
-  return parsed;
-}
-
-/** One desktop owns userData. Re-read within the per-file queue; never reset an unreadable file. */
-const queues = new Map<string, Promise<void>>();
+/** One file under userData. A file that cannot be read is never replaced: every change is refused instead. */
 export class BotStore {
-  private readonly file: string;
-  private observedFile = false;
+  readonly file: string;
+  private state = emptyState();
+  private loaded?: Promise<void>;
+  private chain: Promise<unknown> = Promise.resolve();
+  problem?: string;
 
-  constructor(userData: string) {
-    this.file = path.resolve(userData, BOT_STORE_FILENAME);
+  constructor(userData: string, private readonly log: Logger = () => undefined) {
+    this.file = path.join(userData, BOT_STORE_FILENAME);
   }
 
-  private ordered<T>(work: () => Promise<T>): Promise<T> {
-    const run = (queues.get(this.file) ?? Promise.resolve()).then(work);
-    const tail = run.then(() => undefined, () => undefined);
-    queues.set(this.file, tail);
-    return run.finally(() => { if (queues.get(this.file) === tail) queues.delete(this.file); });
+  load(): Promise<void> {
+    return this.loaded ??= this.read();
   }
 
-  private async load(): Promise<BotState | null> {
+  private async read(): Promise<void> {
     try {
-      // Distinguish absence from a dangling link (also reported ENOENT by readFile).
-      const stat = await fs.lstat(this.file).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
-      });
-      if (!stat && !this.observedFile) return null;
-      this.observedFile = true;
-      if (!stat?.isFile() || stat.nlink !== 1 || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))) throw new BotFault('store_unavailable');
-      const bytes = await fs.readFile(this.file);
-      if (!isUtf8(bytes)) throw new BotFault('store_unavailable');
-      const raw = parseAuthorityJson(bytes.toString('utf8'));
-      if (typeof raw === 'object' && raw !== null && 'schemaVersion' in raw && Number.isSafeInteger(raw.schemaVersion) && raw.schemaVersion !== BOT_SCHEMA_VERSION) {
-        throw new BotFault('unsupported_schema');
-      }
-      const parsed = stateSchema.safeParse(raw);
-      if (!parsed.success || !consistent(parsed.data)) throw new BotFault('store_unavailable');
-      return parsed.data;
+      const raw: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
+      const current = stateSchema.safeParse(raw);
+      const state = current.success ? current.data : fromPreview(raw);
+      if (state) this.state = state;
+      else this.problem = 'Your saved bots are in a format this version cannot read. They have not been changed.';
     } catch (error) {
-      if (error instanceof BotFault) throw error;
-      throw new BotFault('store_unavailable');
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.problem = 'Your saved bots could not be read. They have not been changed.';
+      this.log('warn', `bots: ${this.file} could not be read: ${errorMessage(error)}`);
     }
   }
 
-  read(): Promise<BotState | null> {
-    return this.ordered(() => this.load());
+  /** The live state; callers must not mutate it. */
+  get current(): Readonly<BotState> {
+    return this.state;
   }
 
-  inspect<T>(read: (state: BotState | null) => T): Promise<T> {
-    return this.ordered(async () => read(await this.load()));
-  }
+  /** Resolves once everything asked for so far is on disk, or could not be put there. */
+  async flush(): Promise<void> { await this.chain; }
 
-  setPreview<T>(enabled: boolean, change: (state: BotState) => T): Promise<T | undefined> {
-    return this.ordered(async () => {
-      const prior = await this.load();
-      if ((prior?.previewEnabled ?? false) === enabled) return undefined;
-      return this.update(prior, (state) => { state.previewEnabled = enabled; return change(state); });
+  /** Serialized. A change is visible only once it is on disk. */
+  update<T>(change: (draft: BotState) => T): Promise<T> {
+    const run = this.chain.then(async () => {
+      await this.load();
+      if (this.problem) throw new Error(this.problem);
+      const draft = structuredClone(this.state);
+      const result = change(draft);
+      await writeJson(this.file, draft, { mode: 0o600 });
+      this.state = draft;
+      return result;
     });
-  }
-
-  /** Only trusted main code may write. Reject before commit; no partially published memory state. */
-  transact<T>(update: (state: BotState) => T | Promise<T>): Promise<T> {
-    return this.ordered(async () => this.update(await this.load(), update));
-  }
-
-  /** Reconcile only an existing store with outstanding work under the same lock as reservations. */
-  reconcile(needed: (state: BotState) => boolean, update: (state: BotState) => null): Promise<null> {
-    return this.ordered(async () => {
-      const state = await this.load();
-      return state && needed(state) ? this.update(state, update) : null;
-    });
-  }
-
-  /** Look up a durable result under the same lock that would reserve a new one. */
-  transactOnce<T>(lookup: (state: Readonly<BotState>) => T | undefined, reserve: (state: BotState) => T | Promise<T>): Promise<T> {
-    return this.ordered(async () => {
-      const prior = await this.load();
-      const existing = prior ? lookup(prior) : undefined;
-      return existing === undefined ? this.update(prior, reserve) : existing;
-    });
-  }
-
-  private async update<T>(prior: BotState | null, update: (state: BotState) => T | Promise<T>): Promise<T> {
-    const hostId = prior?.host.id ?? randomUUID();
-    const next: BotState = prior ?? {
-      schemaVersion: BOT_SCHEMA_VERSION, previewEnabled: false, owner: { id: randomUUID(), defaultHostId: hostId },
-      host: { id: hostId, kind: 'local' }, profiles: [], conversations: [], jobs: [], receipts: [], audit: []
-    };
-    const value = await update(next);
-    const parsed = stateSchema.safeParse(next);
-    if (!parsed.success || !consistent(parsed.data)) throw new BotFault('store_unavailable');
-    try {
-      await writeJson(this.file, parsed.data, { mode: 0o600 });
-    } catch {
-      throw new BotFault('write_failed');
-    }
-    this.observedFile = true;
-    return value;
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
   }
 }

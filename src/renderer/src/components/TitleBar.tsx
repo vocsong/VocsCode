@@ -39,7 +39,7 @@ export function TitleBar() {
   const navForward = useStore((s) => s.navForward);
   const view = useStore((s) => s.view);
   const session = useActiveSession();
-  const destination = view === 'bots' ? 'Vocs Bots' : view === 'settings' ? 'Settings' : null;
+  const destination = view === 'settings' ? 'Settings' : null;
   const place = destination ?? (session ? sessionTitleText(session) : null);
   const title = place ? `${place} · Vocs Code` : 'Vocs Code';
 

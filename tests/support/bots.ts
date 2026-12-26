@@ -1,0 +1,274 @@
+/**
+ * A bots world for tests: the real service, session manager, session store and Git, with the model
+ * and GitHub scripted. Import after mocking `../src/main/harness/registry`.
+ */
+import { execFileSync } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { expect, vi } from 'vitest';
+import type { BotGitHub, BotWaits } from '../../src/main/bots/context';
+import { BotService } from '../../src/main/bots/service';
+import { BotStore, type BotState } from '../../src/main/bots/store';
+import type { PrFacts } from '../../src/main/git';
+import { createAdapter } from '../../src/main/harness/registry';
+import type { HarnessAdapter, HarnessContext } from '../../src/main/harness/types';
+import { SessionManager, type SessionManagerDeps } from '../../src/main/session-manager';
+import { defaultSettings } from '../../src/main/settings';
+import { SessionStore } from '../../src/main/store';
+import type { BotJob, BotProfile } from '../../src/shared/bots';
+import type { AppSettings, SessionMeta, TranscriptItem } from '../../src/shared/types';
+
+export const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
+  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.invalid', GIT_CONFIG_NOSYSTEM: '1' }
+}).trim();
+
+export const there = (target: string) => fs.lstat(target).then(() => true, () => false);
+
+export interface Turn {
+  /** What the harness was sent, including anything put in front of it. */
+  text: string;
+  meta: SessionMeta;
+  ctx: HarnessContext;
+  /** Says something. */
+  say(text: string): void;
+  /** Records a tool call, as an agent running a command would. */
+  ran(command: string, output?: string): void;
+  /** Calls one of the bot's own tools over its real endpoint. */
+  call(tool: string, args?: object): Promise<{ ok: boolean; text: string }>;
+}
+type Script = (turn: Turn) => void | Promise<void>;
+
+export interface World {
+  dir: string;
+  repo: string;
+  service: BotService;
+  manager: SessionManager;
+  store: SessionStore;
+  settings: AppSettings;
+  notify: ReturnType<typeof vi.fn<SessionManagerDeps['notify']>>;
+  endProcesses: ReturnType<typeof vi.fn<(sessionIds: readonly string[]) => Promise<void>>>;
+  prs: Map<string, PrFacts>;
+  github: { [K in keyof BotGitHub]: ReturnType<typeof vi.fn<BotGitHub[K]>> };
+  /** What the bot's conversation does with each turn. */
+  chat: Script;
+  /** What each job session does with each turn. */
+  job: Script;
+  chatTurns: string[];
+  jobTurns: string[];
+  /** What each runtime of a bot's conversation was told it is, in the order they started. */
+  chatStarts: string[];
+  /** Set to make every start of a bot's conversation fail with this, as a signed-out harness does. */
+  chatRefuses?: string;
+  /** The same for a job's session, once this has an answer. */
+  jobRefuses?: (meta: SessionMeta) => string | undefined | Promise<string | undefined>;
+  /** A message is refused once the turn for it has begun, as Pi does without a usable model. */
+  promptRefuses?: ((meta: SessionMeta) => string | undefined) | undefined;
+  /** What a start of the bot's conversation waits for. */
+  chatOpening?: Promise<void>;
+  /** What ending a turn early waits for. */
+  interrupting?: Promise<void>;
+  /** A turn that is stopped or crashes stays without an end, as in Pi. */
+  leavesOpen?: boolean;
+  /** What the last look at a pull request waits for, right before GitHub gets the merge. */
+  lastLook?: Promise<void>;
+  /** What going back to an earlier message waits for. */
+  rewinding?: Promise<void>;
+  clock: { now: number };
+  /** What is saved right now, including what the window is never shown. Reading the file instead would hold up its next save on Windows. */
+  state(): Readonly<BotState>;
+  profile(over?: Partial<BotProfile>): BotProfile;
+  jobOf(title: string): BotJob;
+  sessionOf(job: BotJob, index?: number): SessionMeta;
+  items(id: string): Promise<TranscriptItem[]>;
+  /** Commits a file in a job's worktree. */
+  commit(cwd: string, name: string, text: string): Promise<string>;
+  openPr(job: BotJob, over?: Partial<PrFacts>): PrFacts;
+  restart(): Promise<World>;
+  close(): Promise<void>;
+}
+
+const worlds: World[] = [];
+let item = 0;
+
+export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits> } = {}): Promise<World> {
+  const fresh = !over.dir;
+  const dir = over.dir ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-')));
+  const repo = path.join(dir, 'repo');
+  if (fresh) {
+    await fs.mkdir(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', 'core.autocrlf', 'false');
+    await fs.writeFile(path.join(repo, '.gitignore'), 'node_modules/\n.vocs-code/\n');
+    await fs.writeFile(path.join(repo, 'app.txt'), 'one\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'Start');
+  }
+  const userData = path.join(dir, 'data');
+  await fs.mkdir(userData, { recursive: true });
+  const store = new SessionStore(userData);
+  await store.load();
+  const settings: AppSettings = { ...defaultSettings(), providers: [], autoCompactionThreshold: undefined, folders: [repo] };
+  const clock = over.clock ?? { now: Date.now() };
+  const prs = over.files ?? new Map<string, PrFacts>();
+  const notify = vi.fn<SessionManagerDeps['notify']>();
+  const endProcesses = vi.fn<(sessionIds: readonly string[]) => Promise<void>>(async () => undefined);
+
+  vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
+    let busy = false;
+    let turns = 0;
+    const say = (text: string) => ctx.emit({ type: 'item.upsert', item: { id: `a_${++item}`, kind: 'assistant', ts: Date.now(), text } });
+    const finish = (status: 'completed' | 'interrupted' | 'failed', error?: string) => {
+      if (!busy) return;
+      busy = false;
+      ctx.emit({ type: 'item.upsert', item: { id: `t_${++item}`, kind: 'turn', ts: Date.now(), status, ...(error ? { error } : {}) } });
+      ctx.emit({ type: 'status', status: 'idle' });
+    };
+    const call: Turn['call'] = async (tool, args = {}) => {
+      const [server] = await ctx.mcpServers();
+      const { VOCS_BOTS_URL: url, VOCS_BOTS_TOKEN: token } = server!.def.env!;
+      const response = await fetch(url!, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ tool, args }) });
+      expect(response.status).toBe(200);
+      return response.json() as Promise<{ ok: boolean; text: string }>;
+    };
+    const adapter: HarnessAdapter = {
+      id: 'claude', get busy() { return busy; }, workspaceWriterState: () => 'quiescent',
+      start: async () => {
+        // As Claude Code does on every start; `/goal` being on offer says nothing about one running.
+        ctx.updateMeta({ harnessCommands: ['compact', 'goal'] });
+        const instructions = await ctx.appInstructions?.();
+        if (ctx.session().bot?.role === 'chat') {
+          world.chatStarts.push(instructions ?? '');
+          await world.chatOpening;
+          if (world.chatRefuses) throw new Error(world.chatRefuses);
+        } else {
+          const refusal = await world.jobRefuses?.(ctx.session());
+          if (refusal) throw new Error(refusal);
+        }
+        ctx.emit({ type: 'status', status: 'idle' });
+      },
+      send: async (input) => {
+        // Claude Code would start a turn of its own for it later, and Pi would end this one: nobody could tell what was read when.
+        if (busy) throw new Error('A message went into the middle of a turn.');
+        const turn = ++turns;
+        busy = true;
+        ctx.emit({ type: 'status', status: 'running' });
+        const meta = ctx.session();
+        const chat = meta.bot?.role === 'chat';
+        const refusal = world.promptRefuses?.(meta);
+        if (refusal) {
+          busy = false;
+          ctx.emit({ type: 'status', status: 'idle' });
+          throw new Error(refusal);
+        }
+        (chat ? world.chatTurns : world.jobTurns).push(input.text);
+        const ran = (command: string, output?: string) => ctx.emit({ type: 'item.upsert', item: { id: `c_${++item}`, kind: 'tool', ts: Date.now(), name: 'Bash', input: { command }, ...(output === undefined ? {} : { output }), status: 'done' } });
+        void Promise.resolve().then(() => (chat ? world.chat : world.job)({ text: input.text, meta, ctx, say, ran, call }))
+          .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
+      },
+      interrupt: async () => { await world.interrupting; finish('interrupted'); }, dispose: async () => { if (world.leavesOpen) busy = false; else finish('interrupted'); },
+      setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => { await world.rewinding; return true; }
+    };
+    return adapter;
+  });
+
+  // The manager and the service know each other; the service arrives second.
+  const late: { service?: BotService } = {};
+  const manager: SessionManager = new SessionManager({
+    store, settings: { get: () => settings, update: async (patch: Partial<AppSettings>) => Object.assign(settings, patch) } as never, runtime: {} as never,
+    analytics: { touchSession: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordTurn: vi.fn(), recordUserMessage: vi.fn(), recordSubagent: vi.fn(), recordUserInputs: vi.fn(), flush: vi.fn() } as never,
+    getSecret: async () => undefined, pushEvent: vi.fn(), pushSessions: () => late.service?.onSessionsChanged(), notify, log: vi.fn(), disposeWaitMs: 20,
+    get bots() { return late.service; }
+  });
+  const github: World['github'] = {
+    facts: vi.fn(async (target) => 'url' in target ? prs.get(target.url) ?? null : [...prs.values()].find((pr) => pr.branch === target.branch) ?? null),
+    mergedHeads: vi.fn(async () => null),
+    preview: vi.fn(async (url) => {
+      const pr = prs.get(url)!;
+      return { head: pr.head!, branch: pr.branch!, base: pr.base!, drafts: { SQUASH: { title: 'Squash', body: '' } } };
+    }),
+    merge: vi.fn(async ({ url }, wanted) => {
+      await world.lastLook;
+      if (!wanted()) return { ok: false, output: 'It was taken back before it was sent.' };
+      const pr = prs.get(url)!;
+      git(repo, 'merge', '--squash', '-q', pr.head!);
+      git(repo, 'commit', '-qm', `Squashed ${pr.number}`);
+      prs.set(url, { ...pr, state: 'merged' });
+      return { ok: true, url };
+    }),
+    pullRequests: vi.fn(async () => ({ prs: [], fetchedAt: 0 })), issues: vi.fn(async () => ({ issues: [], fetchedAt: 0 }))
+  };
+  const botStore = new BotStore(userData);
+  const service = late.service = new BotService({
+    userData, store: botStore, sessions: manager, settings: () => settings,
+    routines: { add: vi.fn(async (sessionId: string, input: unknown) => ({ id: 'r_0123456789abcdef', sessionId, ...input as object }) as never) },
+    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log: vi.fn(), now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, ...over.waits }
+  });
+  manager.subscribe((env) => service.onEvent(env));
+  await service.start();
+
+  const world: World = {
+    dir, repo, service, manager, store, settings, notify, endProcesses, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
+    chat: () => undefined,
+    job: ({ say }) => say('Done.'),
+    state: () => botStore.current,
+    profile: (extra = {}) => ({
+      name: 'Desktop Dev', role: 'Looks after the desktop app.', color: 'blue', harness: 'claude', projects: 'all', permissionMode: 'full-auto',
+      merge: 'ask', proactivity: 'suggest', hours: { from: 0, to: 24 }, ...extra
+    }),
+    jobOf: (title) => {
+      const found = world.service.snapshot().jobs.find((entry) => entry.title === title);
+      if (!found) throw new Error(`No job ${title}`);
+      return found;
+    },
+    sessionOf: (job, index = 0) => manager.get(job.sessionIds[index]!)!,
+    items: (id) => manager.transcript(id),
+    commit: async (cwd, name, text) => {
+      await fs.writeFile(path.join(cwd, name), text);
+      git(cwd, 'add', '--', name);
+      git(cwd, 'commit', '-qm', `Change ${name}`);
+      return git(cwd, 'rev-parse', 'HEAD');
+    },
+    openPr: (job, extra = {}) => {
+      const number = prs.size + 1;
+      const pr: PrFacts = {
+        url: `https://github.com/o/r/pull/${number}`, number, state: 'open', head: git(repo, 'rev-parse', job.worktree!.branch), base: 'main', branch: job.worktree!.branch,
+        checks: 'passed', merge: 'ready', conflicts: false, author: 'me', comments: [], ...extra
+      };
+      prs.set(pr.url, pr);
+      return pr;
+    },
+    restart: async () => {
+      await world.close();
+      return makeWorld({ dir, files: prs, clock });
+    },
+    close: async () => {
+      await service.close();
+      await manager.stopAll();
+      await manager.flushPendingPersists();
+    }
+  };
+  worlds.push(world);
+  return world;
+}
+
+export async function closeWorlds(): Promise<void> {
+  const dirs = new Set(worlds.map((world) => world.dir));
+  for (const world of worlds.splice(0)) await world.close();
+  for (const dir of dirs) await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
+
+/** A bot with its conversation, and a first message that starts one job. */
+export async function withJob(world: World, title = 'Fix the flicker', profile: Partial<BotProfile> = {}, ask = `Please do this: ${title}`): Promise<{ botId: string; chat: string; job: BotJob }> {
+  const bot = await world.service.create(world.profile(profile));
+  const react = world.chat;
+  world.chat = async (turn) => {
+    if (turn.text.includes(ask)) expect(await turn.call('start_job', { project: 'repo', title, brief: `Brief for ${title}` })).toMatchObject({ ok: true });
+    else await react(turn);
+  };
+  await world.manager.send(bot.chatSessionId!, { text: ask });
+  await vi.waitFor(() => expect(world.jobOf(title).sessionIds.length).toBeGreaterThan(0), { timeout: 8000 });
+  await vi.waitFor(() => expect(world.jobTurns.length).toBeGreaterThan(0), { timeout: 8000 });
+  return { botId: bot.id, chat: bot.chatSessionId!, job: world.jobOf(title) };
+}

@@ -3,7 +3,8 @@ import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } fro
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
-import { useStore } from '../store';
+import { toastError, useStore } from '../store';
+import { openJobPullRequest } from '../store/bots';
 import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
 import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
@@ -345,8 +346,9 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     if (!el) return;
     const openLink = (url: string) => {
       const state = useStore.getState();
-      if (canOpenTranscriptPullRequest(session, state.activeId) && state.openPullRequestLink(session.id, url)) return;
-      void invoke('app:openExternal', { url });
+      const outside = () => void invoke('app:openExternal', { url });
+      if (session.bot?.role === 'chat') void openJobPullRequest(url).then((opened) => { if (!opened) outside(); }).catch(toastError);
+      else if (!canOpenTranscriptPullRequest(session, state.activeId) || !state.openPullRequestLink(session.id, url)) outside();
     };
     return installMarkdownHandlers(el, openLink, openFile);
   }, [openFile, session]);
@@ -436,7 +438,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const userChunks = useMemo(() => {
     const prev = userChunksCache.current;
     const isUserChunk = (c: RenderChunk | undefined) =>
-      !!c && c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine;
+      !!c && c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine && !c.item.bot;
     let indices: number[];
     let startAt = 0;
     if (prev) {

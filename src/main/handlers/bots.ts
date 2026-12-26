@@ -1,80 +1,37 @@
-import type { z } from 'zod';
-import type { BotError, BotErrorCode, BotResult } from '../../shared/bots';
-import type { ScriptedBotRunner, PublishScriptedEvent } from '../bots/scripted-seam';
-import { BotService } from '../bots/service';
-import { BotFault, BotStore, botRequest } from '../bots/store';
-import type { SharedSkillsStore } from '../shared-skills';
+/** The owner's actions on bots. Nothing here takes a session, path or permission from the renderer on trust. */
+import { z } from 'zod';
+import { profileSchema } from '../bots/store';
+import { BOT_LIMITS } from '../../shared/bots';
+import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
+import type { BotService } from '../bots/service';
 import type { HandlerContext } from './context';
-import type { Logger } from '../log';
 
-export async function recoverBotsAtStartup(status: () => Promise<unknown>, log: Logger) {
-  try {
-    const result = await status();
-    if (result && typeof result === 'object' && 'error' in result && result.error) log('warn', 'Vocs Bots recovery unavailable.');
-  } catch {
-    log('warn', 'Vocs Bots recovery unavailable.');
-  }
-}
+type BotChannel = Extract<IpcChannel, `bots:${string}`>;
 
-const messages: Record<BotErrorCode, string> = {
-  preview_off: 'Enable the Vocs Bots gated preview to manage bots.',
-  invalid_request: 'Invalid Vocs Bots request.',
-  not_found: 'Bot profile or managed session not found.',
-  session_unavailable: 'The managed session could not be launched. Its reservation was retained.' ,
-  version_conflict: 'This bot changed. Reload it before saving or starting work.',
-  archived: 'This bot is archived.',
-  skill_unavailable: 'A selected skill revision is not available and reviewed. Reload the Shared Skills catalog.',
-  store_unavailable: 'Private bot data could not be read or validated. Bot changes are blocked.',
-  unsupported_schema: 'This version of Vocs Code cannot read the private bot data format.',
-  follow_up_failed: 'The change was saved, but a follow-up step failed. Refresh Vocs Bots to check the saved state.',
-  write_failed: 'Private bot data could not be saved. No changes were committed.',
-  action_conflict: 'This action ID is already in use with a different request.',
-  check_required: 'Check the interrupted job before using this host again.'
-};
+const id = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
+const one = z.strictObject({ id });
 
-function failure(error: unknown): BotError {
-  const code = error instanceof BotFault ? error.code : 'store_unavailable';
-  return { code, message: messages[code] };
-}
+export function registerBotHandlers({ deps, handle }: HandlerContext): void {
+  const on = <K extends BotChannel, S extends z.ZodType>(channel: K, schema: S, run: (bots: BotService, input: z.output<S>) => Promise<IpcResponse<K>> | IpcResponse<K>) =>
+    handle(channel, (async (raw: IpcRequest<K>) => {
+      if (!deps.bots) throw new Error('Bots are not available here.');
+      const input = schema.safeParse(raw);
+      if (!input.success) throw new Error(`Check the bot’s settings: ${input.error.issues[0]?.path.join(' ') || 'a value'} is not valid.`);
+      await deps.bots.start();
+      return run(deps.bots, input.data);
+    }) as Parameters<typeof handle<K>>[1]);
 
-function validate<S extends z.ZodType, T>(schema: S, run: (request: z.output<S>) => Promise<T>): (raw: unknown) => Promise<BotResult<T>> {
-  return async (raw) => {
-    try {
-      const parsed = schema.safeParse(raw);
-      if (!parsed.success) throw new BotFault('invalid_request');
-      return { ok: true, value: await run(parsed.data) };
-    } catch (error) {
-      return { ok: false, error: failure(error) };
-    }
-  };
-}
-
-export function registerBotHandlers({ deps, handle }: HandlerContext, skills: () => SharedSkillsStore, scripted?: ScriptedBotRunner, publish?: PublishScriptedEvent): void {
-  let service: BotService | undefined;
-  const bots = () => service ??= new BotService(new BotStore(deps.desktop.userDataPath()), { list: () => skills().list(), resolve: (name) => skills().resolve(name) }, deps.sessions, scripted, publish, deps.log);
-  const validated = <S extends z.ZodType, T>(schema: S, run: (request: z.output<S>) => Promise<T>) => validate(schema, async (request) => {
-    await bots().ready();
-    return run(request);
-  });
-  const readStatus = validated(botRequest.none, () => bots().status());
-  handle('bots:status', async (request) => {
-    const result = await readStatus(request);
-    return result.ok ? result.value : { enabled: false, error: result.error };
-  });
-  handle('bots:setPreview', validated(botRequest.preview, ({ enabled }) => bots().setPreview(enabled)));
-  handle('bots:snapshot', validated(botRequest.none, () => bots().snapshot()));
-  handle('bots:catalog', validated(botRequest.none, () => bots().catalog()));
-  handle('bots:template', validated(botRequest.template, ({ id }) => bots().template(id)));
-  handle('bots:create', validated(botRequest.profile, (input) => bots().create(input)));
-  handle('bots:edit', validated(botRequest.edit, (input) => bots().edit(input)));
-  handle('bots:archive', validated(botRequest.archive, (input) => bots().archive(input)));
-  handle('bots:memoryEdit', validated(botRequest.memoryEdit, (input) => bots().memoryEdit(input)));
-  handle('bots:forget', validated(botRequest.forget, (input) => bots().forget(input)));
-  handle('bots:preflight', validated(botRequest.draft, (input) => bots().preflight(input)));
-  handle('bots:start', validated(botRequest.start, (input) => bots().start(input)));
-  handle('bots:chat', validated(botRequest.chat, (input) => bots().chat(input)));
-  handle('bots:history', validated(botRequest.session, ({ sessionId }) => bots().history(sessionId)));
-  handle('bots:stop', validated(botRequest.session, ({ sessionId }) => bots().stop(sessionId)));
-  handle('bots:clearCheck', validated(botRequest.session, ({ sessionId }) => bots().clearCheck(sessionId)));
-  handle('bots:revokeGrant', validated(botRequest.revokeGrant, (input) => bots().revokeGrant(input)));
+  on('bots:snapshot', z.undefined(), (bots) => bots.snapshot());
+  on('bots:create', profileSchema, (bots, profile) => bots.create(profile));
+  on('bots:update', z.strictObject({ id, profile: profileSchema }), (bots, input) => bots.update(input.id, input.profile));
+  on('bots:open', one, async (bots, input) => ({ sessionId: await bots.openChat(input.id) }));
+  on('bots:fresh', one, async (bots, input) => ({ sessionId: await bots.startFresh(input.id) }));
+  on('bots:archive', z.strictObject({ id, archived: z.boolean() }), (bots, input) => bots.setArchived(input.id, input.archived));
+  on('bots:remove', one, (bots, input) => bots.remove(input.id));
+  on('bots:memory', z.strictObject({ id, memoryId: id.optional(), text: z.string().max(BOT_LIMITS.memory) }), (bots, input) => bots.setMemory(input.id, input.text, input.memoryId));
+  on('bots:job', z.strictObject({ id, action: z.enum(['stop', 'drop', 'clean', 'start', 'merge', 'ask']) }), async (bots, input) => ({ message: await bots.jobAction(input.id, input.action) }));
+  on('bots:suggestion', z.strictObject({ id, answer: z.enum(['started', 'later', 'never']) }), (bots, input) => bots.answerSuggestion(input.id, input.answer));
+  on('bots:restore', one, async (bots, input) => ({ branch: await bots.restore(input.id) }));
+  on('bots:scanLeftovers', z.strictObject({ root: z.string().min(1).max(4096) }), (bots, input) => bots.scanLeftovers(input.root));
+  on('bots:removeLeftovers', z.strictObject({ scanId: z.string().max(100), ids: z.array(z.string().max(100)).max(5000) }), (bots, input) => bots.removeLeftovers(input.scanId, input.ids));
 }

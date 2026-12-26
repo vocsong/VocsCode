@@ -1,278 +1,307 @@
-/** Desktop-owner wire contracts; selections and drafts are not execution authority. */
-export const BOT_SCHEMA_VERSION = 1;
-export const BOT_AUDIT_LIMIT = 10_000;
+/**
+ * Vocs Bots: named teammates above sessions. A bot has one conversation and owns jobs; a job owns
+ * the sessions, worktree, branch and pull request behind one outcome. Shared by main and renderer.
+ */
+import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
+import type { OngoingItem } from './ongoing';
+import type { SessionMeta } from './session-types';
+
+/** Harnesses that accept the app's tools and host-authored turns. */
+export const BOT_HARNESSES = ['claude', 'pi'] as const satisfies readonly HarnessId[];
+export type BotHarness = (typeof BOT_HARNESSES)[number];
+
+/** How far a bot goes without being asked. No level lets it start new work or merge on its own. */
+export const BOT_PROACTIVITY = ['off', 'jobs', 'suggest'] as const;
+export type BotProactivity = (typeof BOT_PROACTIVITY)[number];
+export const PROACTIVITY_LABELS: Record<BotProactivity, { label: string; description: string }> = {
+  off: { label: 'Off', description: 'Only replies when you write. Job updates wait until then.' },
+  jobs: { label: 'My jobs only', description: 'Follows up on work you approved. Never suggests anything.' },
+  suggest: { label: 'Jobs and suggestions', description: 'Also checks in now and then, and may suggest one next step.' }
+};
+
+export const BOT_COLORS = ['blue', 'violet', 'green', 'amber', 'rose', 'teal'] as const;
+export type BotColor = (typeof BOT_COLORS)[number];
+
+/** Jobs that may work at once for one bot; the rest queue. */
+export const MAX_WORKING_JOBS = 3;
+/** Follow-ups a bot may send to one job before the user has to weigh in. */
+export const MAX_AUTO_TURNS = 10;
+export const MAX_CHECK_FAILURES = 3;
+export const RESTORE_DAYS = 30;
+export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000 } as const;
+
+/** What the user chooses. */
+export interface BotProfile {
+  name: string;
+  /** What this bot is for and how it should work. */
+  role: string;
+  color: BotColor;
+  harness: BotHarness;
+  /** Absent: the harness's own default model. */
+  model?: ModelRef;
+  /** Absent: the app-wide default effort. A job can still ask for another. */
+  effort?: EffortLevel;
+  /** Project folders it may work in; `all` follows the sidebar's folder list. */
+  projects: 'all' | string[];
+  /** What its jobs may do unasked. Its conversation is read-only whatever this says. */
+  permissionMode: PermissionMode;
+  merge: 'ask' | 'auto';
+  proactivity: BotProactivity;
+  /** Local hours in which it may check in. */
+  hours: { from: number; to: number };
+}
+
+export interface BotMemory {
+  id: string;
+  text: string;
+  by: 'you' | 'bot';
+  at: number;
+}
+
+export interface Bot extends BotProfile {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  archived?: boolean;
+  /** Its conversation; null until one is opened, and again after "Start fresh". */
+  chatSessionId: string | null;
+  memory: BotMemory[];
+}
+
+export interface BotJobPr {
+  /** When the app first saw it, and first saw this head. */
+  openedAt?: number;
+  headAt?: number;
+  url: string;
+  number: number;
+  state: 'open' | 'merged' | 'closed';
+  head?: string;
+  base?: string;
+  checks: 'running' | 'passed' | 'failed' | 'none' | 'unknown';
+  merge: 'ready' | 'blocked' | 'unknown';
+  /** Some comments on it could not be read. */
+  incomplete?: boolean;
+}
+
+/** The bot judged a pull request ready at one exact commit. */
+export interface BotMergeRequest {
+  head: string;
+  base: string;
+  summary: string;
+  at: number;
+  /** Where the job stood when the bot asked. A merge without a card only goes out while it still stands there. */
+  asOf?: string;
+  /** The card that asks, once it is posted. */
+  cardId?: string;
+}
+
+export interface BotRestorePoint {
+  id: string;
+  /** The job it was kept for; absent for something removed as a leftover. */
+  jobId?: string;
+  root: string;
+  /** Under `refs/vocs-code/restore/`. */
+  ref: string;
+  sha: string;
+  branch: string;
+  /** The last commit holds files that were never committed. */
+  uncommitted: boolean;
+  /** Its content is on the target branch, only its own commits are not. Kept without a word, in case the two were not the same after all. */
+  landed?: boolean;
+  label: string;
+  at: number;
+  expiresAt: number;
+}
+
+export interface BotJobWorktree {
+  path: string;
+  branch: string;
+}
+
+export type BotJobOutcome = 'landed' | 'finished' | 'dropped';
+
+export interface BotJob {
+  id: string;
+  botId: string;
+  title: string;
+  brief: string;
+  projectRoot: string;
+  effort?: EffortLevel;
+  createdAt: number;
+  updatedAt: number;
+  /** Follow-ups that wait for its turn to end, or for a free place among the jobs that work at once. */
+  outbox?: { text: string; effort?: EffortLevel }[];
+  /** Starts only after this job lands or finishes. */
+  after?: string;
+  /** Branch to start from; absent is the project's default. */
+  from?: string;
+  /** In the order they were opened; the first created the worktree. Empty while queued. */
+  sessionIds: string[];
+  /** What each of its sessions is to start on, until that has reached it. */
+  briefs?: Record<string, string>;
+  /** The project is a plain folder: its jobs work in it directly, one at a time. */
+  plain?: boolean;
+  /** Absent until it starts, and for a plain folder. */
+  worktree?: BotJobWorktree & { base: string | null };
+  /** Worktrees the job's agents made themselves, traced through its transcript. */
+  extras: BotJobWorktree[];
+  /** Where cleanup was moving its folders, so an interrupted one can find them again. */
+  moved?: string[];
+  pr?: BotJobPr;
+  mergeRequest?: BotMergeRequest;
+  /** What the user decided for this job alone: merge without asking once it is ready, or ask. Absent, it goes by the bot's own setting. */
+  mayMerge?: boolean;
+  /** Something only the user can settle. */
+  attention?: { kind: 'limit' | 'start' | 'merge' | 'cleanup'; text: string; at: number };
+  /** Follow-ups the bot sent since the user last wrote. */
+  autoTurns: number;
+  checkFailures: number;
+  /** Merge requests the user turned down. */
+  sentBack: number;
+  /** Comments and review state on the pull request the bot has already been told about. */
+  seenReview?: { comments: string[]; decision?: string };
+  /** Where its branches stood when it last reported, and every other commit its bot was told of since. */
+  reported?: string[];
+  /** The last thing in each session's transcript that the bot has been told about: the end of a turn, or where one was cut off. */
+  seenTurns: Record<string, string>;
+  ended?: { outcome: BotJobOutcome; summary: string; at: number };
+  cleanup?: { state: 'pending' | 'blocked' | 'done'; reason?: string; at: number };
+  /** Who confirmed the merge, for the bot's track record. */
+  mergedBy?: 'you' | 'bot';
+}
+
+export interface BotSuggestion {
+  id: string;
+  botId: string;
+  title: string;
+  reason: string;
+  projectRoot: string;
+  brief: string;
+  state: 'open' | 'started' | 'later' | 'never';
+  at: number;
+}
+
+export interface BotsSnapshot {
+  bots: Bot[];
+  jobs: BotJob[];
+  suggestions: BotSuggestion[];
+  restore: BotRestorePoint[];
+  /** Set when saved bots could not be read; nothing is changed until it is fixed. */
+  problem?: string;
+}
+
+export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
+
+/** Where a job stands, in the words the user sees. */
+export type BotJobStatus = 'queued' | 'working' | 'deciding' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
+
+type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
+
+/** A command that runs on in the background this long is taken for a server or a watcher, which never ends. */
+const LEFT_RUNNING_MS = 2 * 60_000;
+const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'task' && item.detail === 'local_bash' && now - item.startedAt > LEFT_RUNNING_MS;
+
+/** What a session left running that nobody has to wait for. */
+export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
+
+/** Work that goes on outside a turn, and brings on another once it is done. */
+export const inBackground = (session: SessionState, now = Date.now()): boolean => !!session.ongoing?.some((item) => !isServer(item, now));
+
+/** A turn is running or about to, or work in the background will bring one on. */
+export const isWorking = (session: SessionState, now = Date.now()): boolean =>
+  session.status === 'running' || session.status === 'starting' || !!session.queued || inBackground(session, now);
+
+export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJobStatus {
+  if (job.ended) {
+    if (job.cleanup?.state === 'blocked') return 'needs-you';
+    if (job.cleanup?.state === 'pending') return 'cleaning';
+    return job.ended.outcome === 'dropped' ? 'dropped' : 'done';
+  }
+  if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
+  if (!job.sessionIds.length) return 'queued';
+  if (sessions.some((session) => isWorking(session))) return 'working';
+  if (job.outbox?.length) return 'queued';
+  if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
+  return job.pr?.state === 'open' ? 'review' : 'deciding';
+}
+
+/** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
+export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');
+
+/** One line for a job card: what is happening, or what is wanted from the user. `merges`: see mergesItself. */
+export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false): string {
+  if (job.ended) {
+    if (job.cleanup?.state === 'blocked') return job.cleanup.reason ?? 'Cleanup needs you';
+    if (status === 'cleaning') return 'Cleaning up';
+    const end = job.ended.outcome === 'landed' ? 'Landed' : job.ended.outcome === 'dropped' ? 'Dropped' : 'Finished';
+    return `${end} · cleaned up`;
+  }
+  if (job.attention) return job.attention.text;
+  if (sessions.some((session) => session.status === 'awaiting')) return 'Waiting for your answer in its session';
+  const pr = job.pr ? `PR ${job.pr.number}` : '';
+  if (status === 'needs-you') return `Ready to merge · ${pr}`;
+  const then = merges ? 'merges when ready' : '';
+  const line = (...parts: string[]) => parts.filter(Boolean).join(' · ');
+  switch (status) {
+    case 'queued': return line(job.after ? 'Starts when the job before it is done' : 'Queued', then);
+    case 'working': return line('Working', pr, then);
+    case 'review': {
+      if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
+      // The bot called it ready, so only its checks are missing.
+      if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
+      return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
+    }
+    default: return line('Waiting for the bot', then);
+  }
+}
+
+export const isOpenJob = (job: BotJob): boolean => !job.ended || job.cleanup?.state !== 'done';
+
+/** Whether a bot may work in this folder. `folders` is the sidebar's project list. */
+export function botProjects(bot: Pick<BotProfile, 'projects'>, folders: readonly string[]): readonly string[] {
+  return bot.projects === 'all' ? folders : bot.projects;
+}
+
+/** The project a session works in. A bot's conversation has none: its folder is the bot's own. */
+export const projectOf = (session: Pick<SessionMeta, 'bot' | 'config'> | undefined): string | undefined =>
+  session?.bot?.role === 'chat' ? undefined : session?.config.projectRoot;
+
+/** Channels only the desktop's own window may use. */
 export const isBotsChannel = (channel: string): boolean => channel.startsWith('bots:');
 
-export interface BotManagedHistory {
-  session: import('./session-types').SessionMeta;
-  runner: 'scripted';
-  items: import('./transcript-types').TranscriptItem[];
-  seq: number;
-}
-
-export interface BotManagedStopResult { status: 'requested' | 'not_running' | 'cancelled' | 'interrupted' }
-export interface BotRevokeGrantRequest { sessionId: string; grantId: string; expectedVersion: number }
-export type BotStopReason = 'owner_stop' | 'profile_changed' | 'grant_revoked' | 'preview_disabled';
-
-export interface BotManagedSessionEvent {
-  runner: 'scripted';
-  envelope: import('./session-types').SessionEventEnvelope;
-}
-
-export interface BotOwner {
+/** A worktree or branch no session or job accounts for. */
+export interface Leftover {
+  /** Stable for one scan. */
   id: string;
-  defaultHostId: string;
+  root: string;
+  kind: 'worktree' | 'branch';
+  path?: string;
+  branch?: string;
+  head: string;
+  /** Nothing in it is unique: its commits already landed and it has no uncommitted files. */
+  safe: boolean;
+  /** What it holds, or why it is safe. */
+  detail: string;
+  /** Why it cannot be removed at all right now. */
+  blocked?: string;
+  /** Made or used in the last day, so somebody may still be on it even if it holds nothing yet. */
+  recent?: boolean;
+  lastCommitAt?: number;
+  /** Ignored entries that go with the folder, such as node_modules. */
+  ignored?: string[];
 }
 
-export interface BotHost {
+export interface LeftoverScan {
   id: string;
-  kind: 'local';
+  root: string;
+  items: Leftover[];
+  /** Worktrees left out because a session or job is using them. */
+  inUse: number;
+  problem?: string;
 }
 
-export interface BotSkillRef {
-  name: string;
-  revision: string;
-}
-
-export interface BotSkillOption extends BotSkillRef {
-  description: string;
-}
-
-export interface BotProfileInput {
-  name: string;
-  instructions: string;
-  skills: BotSkillRef[];
-  harness: string | null;
-  model: string | null;
-  hostOverrideId: string | null;
-}
-
-export interface BotProfileRevision extends BotProfileInput {
-  version: number;
-  createdAt: number;
-  archived: boolean;
-}
-
-export interface BotProfile {
+export interface LeftoverResult {
   id: string;
-  ownerId: string;
-  current: BotProfileRevision;
-  revisions: BotProfileRevision[];
-  preferences: BotPreferences;
-}
-
-/** Separate from immutable profile revisions so Forget removes the saved preference text. */
-export interface BotPreferences {
-  version: number;
-  text: string | null;
-  updatedAt: number;
-}
-
-export interface BotVersionRequest {
-  botId: string;
-  expectedVersion: number;
-}
-
-export interface BotEditRequest extends BotVersionRequest {
-  profile: BotProfileInput;
-}
-
-/** expectedVersion refers to the preference version on these two memory endpoints. */
-export interface BotMemoryEditRequest extends BotVersionRequest {
-  text: string;
-}
-
-export interface BotChatRequest extends BotVersionRequest {
-  text: string;
-}
-
-export type BotBillingRoute = 'unknown' | 'subscription' | 'api';
-
-export interface BotRunBinding {
-  hostId: string;
-  harness: string;
-  model: string;
-  billingRoute: BotBillingRoute;
-  policyVersion: number;
-  runner: 'scripted' | 'qualified';
-}
-
-export interface BotConversation {
-  id: string;
-  botId: string;
-  botVersion: number;
-  ownerId: string;
-  sessionId: string;
-  mode: 'chat-safe';
-  binding: BotRunBinding;
-}
-
-export interface BotGrantSelection {
-  projectId: string;
-  access: 'read' | 'write';
-}
-
-export interface BotRepoGrant extends BotGrantSelection {
-  id: string;
-  ownerId: string;
-  jobId: string;
-  issuedBy: string;
-  workspaceRef: string;
-  issuedAt: number;
-  revokedAt: number | null;
-}
-
-/** Editable owner or proposal text, never a grant, credential, path or origin marker. */
-export interface BotJobDraft extends BotVersionRequest {
-  brief: string;
-  projectId: string | null;
-  grants: BotGrantSelection[];
-  hostOverrideId: string | null;
-}
-
-export interface BotJobStartRequest {
-  draft: BotJobDraft;
-  actionId: string;
-}
-
-export type BotJobState = 'queued' | 'starting' | 'running' | 'awaiting_owner' | 'completed' | 'blocked' | 'failed' | 'cancelled' | 'interrupted';
-
-interface BotJobBase {
-  id: string;
-  botId: string;
-  botVersion: number;
-  ownerId: string;
-  brief: string;
-  grantsVersion: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface BotBoundJob extends BotJobBase {
-  projectId: string;
-  binding: BotRunBinding;
-  grants: BotRepoGrant[];
-  workspaceRef: string | null;
-  sessionId: string;
-  state: BotJobState;
-  checkRequired: boolean;
-  stopReason?: BotStopReason;
-}
-
-/** A durable refusal need not have a resolvable project, runner or session. */
-export interface BotUnlaunchedJob extends BotJobBase {
-  projectId: string | null;
-  binding: null;
-  grants: [];
-  workspaceRef: null;
-  sessionId: null;
-  state: 'blocked';
-  checkRequired: false;
-}
-
-export type BotJob = BotBoundJob | BotUnlaunchedJob;
-
-export interface BotJobReceipt {
-  ownerId: string;
-  botId: string;
-  actionId: string;
-  requestDigest: string;
-  jobId: string;
-  sessionId: string | null;
-  createdAt: number;
-}
-
-export interface BotSelection {
-  hostId: string;
-  hostSource: 'job' | 'bot' | 'owner';
-  harness: string | null;
-  model: string | null;
-  billingRoute: BotBillingRoute;
-}
-
-export type BotBlockReason = 'archived' | 'brief_required' | 'project_required' | 'selection_required' | 'host_unavailable' | 'runner_unqualified';
-export type BotPreflight =
-  | { status: 'blocked'; draft: BotJobDraft; selection: BotSelection; reasons: BotBlockReason[] }
-  | { status: 'ready'; draft: BotJobDraft; selection: BotSelection; runner: 'scripted' | 'qualified' };
-
-export type BotJobStartResult =
-  | ({ status: 'blocked'; preflight: Extract<BotPreflight, { status: 'blocked' }> } & (
-    { receipt?: never; job?: never } | { receipt: BotJobReceipt; job: BotUnlaunchedJob }
-  ))
-  | { status: 'accepted'; receipt: BotJobReceipt; job: BotBoundJob };
-
-export type BotChatResult =
-  | { status: 'blocked'; text: string; selection: BotSelection; reasons: BotBlockReason[] }
-  | { status: 'accepted'; conversation: BotConversation; state: 'running' | 'cancelled' };
-
-export interface BotRunnerCapability {
-  hostId: string;
-  harness: string;
-  platform: string;
-  runtime: string;
-  model: string;
-  policyVersion: number;
-  status: 'scripted' | 'qualified';
-  chatSafe: boolean;
-  jobs: boolean;
-  billingRoute: BotBillingRoute;
-  checkedAt: number;
-}
-
-export interface BotCapabilityStatus {
-  execution: 'blocked' | 'scripted' | 'qualified';
-  runners: readonly BotRunnerCapability[];
-}
-
-export const BOT_LIFECYCLE_STATES = ['queued', 'starting', 'running', 'awaiting_owner', 'completed', 'blocked', 'failed', 'cancelled', 'interrupted'] as const;
-export const BOT_STOP_REASONS = ['owner_stop', 'profile_changed', 'grant_revoked', 'preview_disabled'] as const satisfies readonly BotStopReason[];
-export const BOT_AUDIT_KINDS = ['profile_created', 'profile_edited', 'profile_archived', 'memory_edited', 'memory_forgotten', 'chat_blocked', 'job_blocked', 'job_transition', 'stop_outcome', 'grant_revoked', 'job_reconciled', 'check_cleared'] as const;
-export const BOT_AUDIT_REASONS = ['archived', 'brief_required', 'project_required', 'selection_required', 'host_unavailable', 'runner_unqualified', ...BOT_LIFECYCLE_STATES, ...BOT_STOP_REASONS, 'stop_confirmed', 'stop_unconfirmed', 'restart'] as const;
-export type BotAuditKind = typeof BOT_AUDIT_KINDS[number];
-
-export interface BotAuditEvent {
-  sequence: number;
-  ownerId: string;
-  botId: string;
-  jobId: string | null;
-  actor: 'owner';
-  kind: BotAuditKind;
-  at: number;
-  policyVersion: number;
-  reason: typeof BOT_AUDIT_REASONS[number] | null;
-}
-
-export type BotErrorCode = 'preview_off' | 'invalid_request' | 'not_found' | 'version_conflict' | 'archived' | 'skill_unavailable' | 'store_unavailable' | 'unsupported_schema' | 'write_failed' | 'follow_up_failed' | 'action_conflict' | 'session_unavailable' | 'check_required';
-export interface BotError {
-  code: BotErrorCode;
-  message: string;
-}
-export type BotResult<T> = { ok: true; value: T } | { ok: false; error: BotError };
-export interface BotPreviewStatus {
-  enabled: boolean;
-  error?: BotError;
-}
-
-export interface BotSnapshot {
-  schemaVersion: typeof BOT_SCHEMA_VERSION;
-  owner: BotOwner;
-  host: BotHost;
-  capabilities: BotCapabilityStatus;
-  profiles: BotProfile[];
-  conversations: BotConversation[];
-  jobs: BotJob[];
-  receipts: BotJobReceipt[];
-  audit: BotAuditEvent[];
-}
-
-export interface BotTemplate {
-  id: 'review';
-  profile: BotProfileInput;
-}
-
-export interface BotCatalog {
-  templates: BotTemplate[];
-  hosts: BotHost[];
-  skills: BotSkillOption[];
-  capabilities: BotCapabilityStatus;
+  ok: boolean;
+  detail?: string;
 }

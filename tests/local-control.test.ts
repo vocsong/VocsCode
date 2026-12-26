@@ -48,7 +48,7 @@ it('does not start a listener until an explicit project selection and returns on
   await expect(f.control.enable({ projectIds: [] })).rejects.toBeDefined();
   await expect(f.control.enable({ projectIds: ['unlisted'] })).rejects.toMatchObject({ code: 'denied' });
   expect(f.open).not.toHaveBeenCalled();
-  f.rows.push({ ...f.allowed, id: `managed_${randomUUID()}`, title: 'Managed sentinel' });
+  f.rows.push({ ...f.allowed, id: 's_bot', title: 'Bot sentinel', bot: { botId: 'dev', role: 'job', jobId: 'job_aaaaaa' } });
   const target = await f.enable();
   const { dispatch } = f.handle[0]!;
   expect(await dispatch(f.request(target, 'capabilities'))).toEqual({ ok: true, result: {

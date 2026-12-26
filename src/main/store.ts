@@ -2,7 +2,6 @@ import path from 'node:path';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
-import { assertOrdinarySession, isManagedSession, isManagedSessionId, readManagedProvenance } from './managed-session';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import {
   buildTranscriptIndex,
@@ -131,25 +130,8 @@ export class SessionStore {
     return path.join(this.root, id);
   }
 
-  /** Materialize an identity already reserved by the bot store. Publish only after commit. */
-  async admitManaged(meta: SessionMeta): Promise<void> {
-    assertValidSessionId(meta.id);
-    if (!readManagedProvenance(meta)) throw new Error('Invalid managed session provenance');
-    const run = this.writeQueue.then(async () => {
-      if (this.get(meta.id)) throw new Error('Managed session identity already exists');
-      await this.writeIndexSnapshot([meta, ...this.sessions]);
-      this.sessions.unshift(meta);
-      this.sessionsById.set(meta.id, meta);
-      this.rowJsonCache.delete(meta.id);
-    });
-    this.writeQueue = run.catch(() => undefined);
-    await run;
-  }
-
   async upsert(meta: SessionMeta): Promise<void> {
     assertValidSessionId(meta.id);
-    assertOrdinarySession(meta);
-    assertOrdinarySession(this.get(meta.id));
     if (this.sessionsById.has(meta.id)) {
       const idx = this.sessions.findIndex((s) => s.id === meta.id);
       if (idx >= 0) this.sessions[idx] = meta;
@@ -164,8 +146,7 @@ export class SessionStore {
 
   /** Publish a staged patch only after the index commits. The caller reserves the affected fields. */
   async commitSessionPatch(current: SessionMeta, patch: Partial<SessionMeta>): Promise<void> {
-    assertOrdinarySession(current);
-    if (Object.hasOwn(patch, 'managed') || (patch.id && patch.id !== current.id)) throw new Error('Cannot change session provenance or identity');
+    if (patch.id && patch.id !== current.id) throw new Error('Cannot change session identity');
     const run = this.writeQueue.then(async () => {
       if (this.get(current.id) !== current) throw new Error('Session changed before the update could be saved');
       const snapshot = this.sessions.map((meta) => (meta === current ? { ...meta, ...patch } : meta));
@@ -180,7 +161,6 @@ export class SessionStore {
   /** Publish an imported session only after its complete transcript and continuation context exist. */
   async importSession(meta: SessionMeta, items: TranscriptItem[], context: string): Promise<void> {
     assertValidSessionId(meta.id);
-    assertOrdinarySession(meta);
     if (this.imports.has(meta.id)) throw new Error('Session already exists');
     this.imports.set(meta.id, 'queued');
     try {
@@ -359,13 +339,9 @@ export class SessionStore {
     return meta?.config?.harness === 'codex-exec' || meta?.legacyExecHistory === true;
   }
 
-  private privateSession(id: string): boolean {
-    return isManagedSessionId(id) || isManagedSession(this.get(id));
-  }
-
   private captureTranscriptItem(id: string, item: TranscriptItem): PendingTranscriptItem {
     const snapshot = structuredClone(item);
-    return { item: snapshot, afterPersist: this.privateSession(id) ? undefined : this.hooks.prepareAppend?.(id, snapshot) };
+    return { item: snapshot, afterPersist: this.hooks.prepareAppend?.(id, snapshot) };
   }
 
   private pendingItems(id: string): Map<string, PendingTranscriptItem> {
@@ -387,7 +363,6 @@ export class SessionStore {
   }
 
   private observeTranscriptAppend(id: string, { item, afterPersist }: PendingTranscriptItem): void {
-    if (this.privateSession(id)) return;
     this.hooks.onAppend?.(id, item);
     afterPersist?.();
   }
@@ -568,7 +543,7 @@ export class SessionStore {
     await this.queueTranscriptWrite(id, async () => {
       await writeText(file, replacement.map((i) => JSON.stringify(i)).join('\n') + (replacement.length ? '\n' : ''));
       this.clearTranscriptWriteState(id);
-      if (!this.privateSession(id)) this.hooks.onRewrite?.(id, replacement);
+      this.hooks.onRewrite?.(id, replacement);
     });
   }
 
@@ -591,7 +566,7 @@ export class SessionStore {
       this.pendingTranscript.delete(id);
       this.transcriptIndices.delete(id);
       for (const entry of pending?.values() ?? []) this.observeTranscriptAppend(id, entry);
-      if (!this.privateSession(id)) this.hooks.onRewrite?.(id);
+      this.hooks.onRewrite?.(id);
     });
   }
 

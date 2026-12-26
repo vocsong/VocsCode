@@ -9,6 +9,7 @@ import { GitPanelCache } from '../git-panel-cache';
 import { workspaceRelativePath } from '../file-refs';
 import { clamp, relTime } from '../format';
 import { DEFAULT_PANEL_TAB, useStore, type FileReveal, type PanelBottomTab, type PanelTab } from '../store';
+import { useBots } from '../store/bots';
 import { useRoutines } from '../store/routines';
 import { useMinimalUi } from '../ui-mode';
 import { BranchesTab } from './BranchesTab';
@@ -19,6 +20,8 @@ import { Badge, Button, Field, Icon, Spinner, Toggle } from './ui';
 
 // Every tab except Changes and Git is reached by a click; the Git tab stays inline because it is the
 // panel's main content, not an occasional visit.
+const BotJobsTab = lazy(() => import('./bots/BotPanel').then(({ BotJobsTab }) => ({ default: BotJobsTab })));
+const BotMemoryTab = lazy(() => import('./bots/BotPanel').then(({ BotMemoryTab }) => ({ default: BotMemoryTab })));
 const KnowledgeTab = lazy(() => import('./KnowledgeTab').then(({ KnowledgeTab }) => ({ default: KnowledgeTab })));
 const SessionUsage = lazy(() => import('./SessionUsage').then(({ SessionUsage }) => ({ default: SessionUsage })));
 const TerminalPanel = lazy(() => import('./TerminalPanel').then(({ TerminalPanel }) => ({ default: TerminalPanel })));
@@ -41,6 +44,14 @@ const TABS: { id: PanelTab; label: string; icon: string }[] = [
   { id: 'terminal', label: 'Terminal', icon: 'terminal' }
 ];
 
+/** A bot's conversation has no checkout; its panel is about the bot. */
+const BOT_TABS: { id: PanelTab; label: string; icon: string }[] = [
+  { id: 'bot-jobs', label: 'Jobs', icon: 'layers' },
+  { id: 'bot-memory', label: 'Memory', icon: 'brain' },
+  { id: 'routines', label: 'Routines', icon: 'clock' },
+  { id: 'usage', label: 'Usage', icon: 'chart' }
+];
+
 /** The lower half holds live session services, which is why it gets its own strip. */
 const BOTTOM_TABS: { id: PanelBottomTab; label: string; icon: string }[] = [
   { id: 'mcp', label: 'MCP', icon: 'plug' },
@@ -56,7 +67,11 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
   const selectedTab = useStore((s) => s.panelTab);
   const routines = useRoutines((s) => s.bySession.get(session.id));
   const routinesBridge = routines?.length ? window.routines : undefined;
-  const tab = selectedTab === 'routines' && !routinesBridge ? DEFAULT_PANEL_TAB : selectedTab;
+  const bot = useBots((s) => session.bot?.role === 'chat' ? s.bots.find((entry) => entry.id === session.bot?.botId) : undefined);
+  const tabs = (session.bot?.role === 'chat' ? BOT_TABS : TABS).filter((t) => t.id !== 'routines' || routinesBridge);
+  const bottomTabs = session.bot?.role === 'chat' ? [] : BOTTOM_TABS;
+  // One selection for every session: a tab this one doesn't have falls back to its first.
+  const tab = tabs.some((t) => t.id === selectedTab) ? selectedTab : tabs[0]?.id ?? DEFAULT_PANEL_TAB;
   const setTab = useStore((s) => s.setPanelTab);
   const bottomTab = useStore((s) => s.panelBottomTab);
   const openBottom = useStore((s) => s.setPanelBottomTab);
@@ -72,13 +87,13 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
   const runningSubagents = runningSubagentCount(session);
   // Until one of its tabs is opened the lower half is only its tab strip, so the workspace view
   // above gets the whole height instead of sitting over an empty pane.
-  const bottomIdle = opened.length === 0;
+  const bottomIdle = opened.length === 0 || !bottomTabs.length;
   // Zen draws the tabs as icons alone; the name moves to a tooltip.
   const minimal = useMinimalUi();
   // Zen: one rail of icons on the window's right edge and a drawer that shows one view at a time —
   // the half asked for last. The drawer slides out on hover or focus, on a peek (something asked for
   // the panel), or stays out while pinned.
-  const focus = useStore((s) => (s.panelFocus === 'bottom' && s.panelBottomOpened.includes(s.panelBottomTab) ? 'bottom' : 'top'));
+  const focus = useStore((s) => (bottomTabs.length && s.panelFocus === 'bottom' && s.panelBottomOpened.includes(s.panelBottomTab) ? 'bottom' : 'top'));
   const peek = useStore((s) => s.panelPeek);
   const panelOpen = useStore((s) => s.panelOpen);
   const previewOpen = !!preview;
@@ -117,9 +132,8 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
       {runningSubagents}
     </span>
   ) : null;
-  const tabs = TABS.filter((t) => t.id !== 'routines' || routinesBridge);
   const currentTop = tabs.find((t) => t.id === tab);
-  const currentLabel = focus === 'bottom' ? BOTTOM_TABS.find((t) => t.id === bottomTab)?.label : currentTop?.label;
+  const currentLabel = focus === 'bottom' ? bottomTabs.find((t) => t.id === bottomTab)?.label : currentTop?.label;
   return (
     <aside
       ref={ref}
@@ -143,8 +157,8 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
               </button>
             );
           })}
-          <span className="panel-rail-rule" aria-hidden />
-          {BOTTOM_TABS.map((t) => {
+          {bottomTabs.length > 0 && <span className="panel-rail-rule" aria-hidden />}
+          {bottomTabs.map((t) => {
             const active = focus === 'bottom' && bottomTab === t.id;
             return (
               <button key={t.id} type="button" className={`panel-tab ${active ? 'active' : ''}`} title={t.label} aria-label={t.label} aria-current={active ? 'true' : undefined} data-testid={`panel-bottom-${t.id}`} onClick={() => openBottom(t.id)}>
@@ -176,6 +190,8 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           </div>
         )}
         <div className="panel-body">
+          {bot && tab === 'bot-jobs' && <Suspense fallback={<Spinner />}><BotJobsTab bot={bot} /></Suspense>}
+          {bot && tab === 'bot-memory' && <Suspense fallback={<Spinner />}><BotMemoryTab bot={bot} /></Suspense>}
           {tab === 'changes' && <ChangesTab session={session} />}
           {tab === 'files' && <FilesTab key={`${session.id}:${session.cwd}`} session={session} />}
           {tab === 'branches' && <BranchesTab session={session} cache={cache} />}
@@ -186,10 +202,10 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
         </div>
       </div>
       {!bottomIdle && <SplitResizer />}
-      <div className="panel-section panel-bottom">
+      {bottomTabs.length > 0 && <div className="panel-section panel-bottom">
         {!minimal && (
           <div className="panel-tabs">
-            {BOTTOM_TABS.map((t) => (
+            {bottomTabs.map((t) => (
               <button key={t.id} type="button" className={`panel-tab ${!bottomIdle && bottomTab === t.id ? 'active' : ''}`} onClick={() => openBottom(t.id)} data-testid={`panel-bottom-${t.id}`}>
                 <Icon name={t.icon} size={13} /> {t.label}
                 {t.id === 'subagents' && subagentCount}
@@ -206,7 +222,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {bottomTab === 'knowledge' && opened.includes('knowledge') && <Suspense fallback={<Spinner />}><KnowledgeTab session={session} /></Suspense>}
           {bottomTab === 'processes' && opened.includes('processes') && <Suspense fallback={<Spinner />}><ProcessesTab session={session} /></Suspense>}
         </div>
-      </div>
+      </div>}
       <Resizer target="panel" />
     </aside>
   );

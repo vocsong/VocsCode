@@ -12,8 +12,8 @@ import { AnalyticsStore } from './analytics';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
 import { watchEventLoop } from './diag';
-import { gitIdentityFacts, gitResolveCommit, setGitLog } from './git';
-import { resolveAppIdentity } from './identity';
+import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
+import { otherProfiles, resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
 import { registerRoutineHandlers } from './handlers/routines';
 import { RoutineScheduler } from './routines/scheduler';
@@ -66,10 +66,10 @@ import { LocalControl } from './control/local';
 import { ControlService } from './control/service';
 import { windowsLocalPipe } from './control/windows-pipe';
 import type { ControlResourceGuard } from './control/workspace';
-import { createSharedPush } from './managed-content';
-import { bootstrapSessions } from './bootstrap-sessions';
-import { recoverBotsAtStartup } from './handlers/bots';
-import type { ScriptedBotRunner } from './bots/scripted-seam';
+import { projectSessions } from './bootstrap-sessions';
+import { BotService } from './bots/service';
+import { BotStore } from './bots/store';
+import { mergePullRequest, previewMerge } from './git/pr-merge';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
@@ -127,16 +127,7 @@ let log: Logger = (level, message) => {
   else console.log(line);
 };
 
-export interface DesktopAppOptions {
-  /** Test-only scripted runner; production builds never pass this option. */
-  scriptedBots?: ScriptedBotRunner;
-  /** Override the directory holding preload/renderer siblings for a separate test main bundle. */
-  assetDir?: string;
-}
-
-declare const __VOCS_BOTS_TEST_ENTRY__: boolean | undefined;
-
-export function startDesktopApp(options?: DesktopAppOptions): void {
+function startDesktopApp(): void {
   // Install before the async startup chain so failures while loading settings, secrets, or the
   // window are captured by the console fallback and then automatically use the file logger.
   installProcessErrorHandlers();
@@ -149,20 +140,17 @@ export function startDesktopApp(options?: DesktopAppOptions): void {
       log('info', 'a second launch was redirected to this instance');
       windowController?.focus();
     });
-    app.whenReady().then(() => main(options)).catch((e) => {
+    app.whenReady().then(() => main()).catch((e) => {
       log('error', `startup failed: ${describeError(e)}`);
       app.quit();
     });
   }
 }
 
-if (typeof __VOCS_BOTS_TEST_ENTRY__ === 'undefined' || !__VOCS_BOTS_TEST_ENTRY__) {
-  startDesktopApp();
-}
+startDesktopApp();
 
-async function main(options?: DesktopAppOptions): Promise<void> {
-  const assetDir = options?.assetDir ?? here;
-  const activeRendererFile = path.join(assetDir, '../renderer/index.html');
+async function main(): Promise<void> {
+  const activeRendererFile = path.join(here, '../renderer/index.html');
   const activeRendererEntry = new URL(isDev ? process.env.ELECTRON_RENDERER_URL! : pathToFileURL(activeRendererFile));
   const activeRendererDocument = activeRendererEntry.href.split('#', 1)[0] ?? activeRendererEntry.href;
   const activeLocalControlDocument = !isDev || (activeRendererEntry.protocol === 'http:' && !activeRendererEntry.username && !activeRendererEntry.password &&
@@ -192,14 +180,14 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   // loopback proxy for sessions. Restoring reads the vault only; the first proxied call renews.
   const vocsHub = createVocsHub({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), log: logTo });
   void vocsHub.restore();
-  const ordinary = bootstrapSessions(store);
+  const projects = projectSessions(store);
   // The app's own instruction layer (Settings → Instructions), shared by the session manager and
   // the settings handlers so both read the same files.
   const appInstructions = new AppInstructions(userData, logTo);
   const analytics = new AnalyticsStore(userData, { log: logTo });
   const providers = settings.get().providers;
   const analyticsReady = analytics
-    .load(ordinary.list(), ordinary.transcript, providers, {
+    .load(store.list(), (id) => store.readTranscript(id), providers, {
       transcriptStamp: (id) => store.transcriptStamp(id)
     })
     .then(async () => {
@@ -289,7 +277,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   // Layer 2 project knowledge: the wiki store, its background jobs, and the digest every new
   // session may be primed with. The MCP server it feeds is a built-in, materialized per session.
   const transcriptLines = async (sessionId: string): Promise<string[]> => {
-    const items = await ordinary.transcript(sessionId);
+    const items = await store.readTranscript(sessionId);
     const lines: string[] = [];
     for (const item of items.slice(-60)) {
       if (item.kind === 'user') lines.push(`user: ${item.text.slice(0, 500)}`);
@@ -351,7 +339,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     registry: projectRegistry,
     memory: memoryStore,
     graph: graphify,
-    sessions: ordinary.knowledgeSessions,
+    sessions: projects.knowledgeSessions,
     history: (query, sessionIds, limit, opts) => search.recall({ q: query, sessionIds, limit, strict: opts?.strict }),
     transcript: transcriptLines,
     completer: knowledgeCompleter,
@@ -364,7 +352,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   const intelligenceCore = intelligence;
   passiveLearning = new PassiveLearning({
     enabled: () => memoryStore.available && settings.get().intelligence?.reflection === 'local',
-    session: ordinary.passiveSession,
+    session: projects.session,
     capture: async (ctx, observation, current) => {
       if (await intelligenceCore.captureLocalTurn(ctx, observation, current)) {
         pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: ctx.sessionId });
@@ -373,7 +361,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     failed: () => log('warn', 'intelligence: could not save a local learning note')
   });
   const graphSettings = () => resolveIntelligenceSettings(settings.get().intelligence).graphify;
-  const graphSession = ordinary.graphSession;
+  const graphSession = projects.graphSession;
   const graphScheduler = new GraphScheduler({
     enabled: () => graphSettings().enabled && graphCommand() !== null,
     refresh: async (id, signal) => {
@@ -392,7 +380,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     // Scope comes from live app state. Plans can read but not write, and widening scope only
     // queues a request. Deleting durable memory is a desktop-owner action.
     session: (sessionId) => {
-      const meta = ordinary.intelligenceSession(sessionId);
+      const meta = projects.intelligenceSession(sessionId);
       if (!meta) return null;
       return {
         sessionId,
@@ -410,12 +398,12 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   const memoryGateway = intelligenceGateway;
   // Session-end reflection, when the user chose `auto`: archiving a session or merging its PR is the
   // signal that it is finished. Remembered per session so a restart does not reflect on old ones.
-  const reflectedStates = new Map(ordinary.list().map((session) => [session.id, session.archived === true || session.status === 'merged']));
+  const reflectedStates = new Map(projects.list().map((session) => [session.id, session.archived === true || session.status === 'merged']));
 
   // Git state can change outside the app (an agent may run `gh` itself). Remember the last state so
   // the existing PR/merge poll becomes a passive indexing hook too, without re-indexing old parked
   // sessions at every app start.
-  const indexedGitStates = new Map(ordinary.list().map((session) => [session.id, session.status]));
+  const indexedGitStates = new Map(projects.list().map((session) => [session.id, session.status]));
 
   // Fan-out hooks that need to run on every sessions change (the update prompt waits for idle).
   const sessionsChangedHooks: Array<() => void> = [];
@@ -425,11 +413,12 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   let analyticsSync: AnalyticsSync | null = null;
   let processesRef: ProcessTracker | null = null;
   let quitting = false;
+  let bots: BotService | null = null;
   const processSource = createProcessSource(runtime.resource('processes', 'windows-process-snapshot.ps1'));
   const readBuilderActivity = createBuilderActivityReader({
     resolveCheckout: resolveBuilderCheckout, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: process.platform
   });
-  const builderLeads = ordinary.builderLeads;
+  const builderLeads = projects.builderLeads;
   const leadsUnchanged = (leads: ReturnType<typeof builderLeads>) => {
     const current = new Map(builderLeads().map(({ id, cwd }) => [id, cwd]));
     return current.size === leads.length && leads.every(({ id, cwd }) => current.get(id) === cwd);
@@ -444,6 +433,32 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   }, logTo);
   const modelCatalog = new ModelCatalogCache(userData, { log });
   let turnScanRevision = 0;
+  const notifySession: ConstructorParameters<typeof SessionManager>[0]['notify'] = (sessionId, title, body, soundEvent) => {
+    // Suppress notification cues and banners for off-screen test windows.
+    if (e2eQuiet) return;
+    const win = currentWindow();
+    const prefs = settings.get();
+    deliverSessionNotificationSound(prefs, soundEvent, (channel, cue) => pushToRenderer(win, channel, cue));
+    const session = store.get(sessionId);
+    const displayTitle = session ? sessionTitleText({ title, config: session.config }) : title;
+    deliverSessionNotificationBanner(prefs, { sessionId, title: displayTitle, body, event: soundEvent },
+      (channel, payload) => pushToRenderer(win, channel, payload));
+    if (!prefs.notifications) return;
+    if (win?.isFocused()) return;
+    if (!Notification.isSupported()) return;
+    const n = new Notification({
+      title: displayTitle,
+      body: body.slice(0, 200),
+      silent: true
+    });
+    n.on('click', () => {
+      const target = currentWindow();
+      target?.show();
+      target?.focus();
+      pushAll(PUSH_CHANNELS.focusSession, { sessionId });
+    });
+    n.show();
+  };
   sessions = new SessionManager({
     routines,
     store,
@@ -469,6 +484,8 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     gitnexusProxyPath: runtime.resource('mcp', 'gitnexus-scope.mjs'),
     memoryServerPath: runtime.resource('mcp', 'vocs-memory.mjs'),
     mergeServerPath: runtime.resource('mcp', 'vocs-merge.mjs'),
+    // Built right after the manager it drives.
+    get bots() { return bots ?? undefined; },
     memoryUserData: userData,
     memoryGateway: (sessionId) => memoryGateway.attach(sessionId),
     hubServers: () => vocsHub.servers(),
@@ -476,19 +493,21 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     restrictMemoryGateway: (sessionId) => memoryGateway.restrictToRead(sessionId),
     appInstructions: (harness) => appInstructions.sessionPrompt(harness),
     knowledgeDigest: (scope) => knowledge.digest(scope, { seedIfEmpty: true }),
-    pushEvent: ordinary.pushEvent((env) => {
+    pushEvent: (env) => {
       pushAll(PUSH_CHANNELS.sessionEvent, env);
       if (env.event.type === 'status') {
         if (env.event.status === 'idle' || env.event.status === 'stopped') processesRef?.soon(300);
         else if (env.event.status === 'starting' || env.event.status === 'running') processesRef?.wake();
       }
-    }),
-    pushSessions: ordinary.pushSessions((list) => {
+    },
+    pushSessions: (list) => {
       keepAwake.sync(list);
       search.syncMeta(list);
       const reflectionMode = resolveIntelligenceSettings(settings.get().intelligence).reflection;
       const liveIds = new Set<string>();
       for (const session of list) {
+        // A bot's conversation has no project to index or reflect on.
+        if (session.bot?.role === 'chat') continue;
         const sid = session.id;
         liveIds.add(sid);
         const previous = indexedGitStates.get(sid);
@@ -522,48 +541,44 @@ async function main(options?: DesktopAppOptions): Promise<void> {
       for (const hook of sessionsChangedHooks) hook();
       analyticsSync?.notify();
       pushAll(PUSH_CHANNELS.sessionsChanged, list);
-    }),
-    notify: (sessionId, title, body, soundEvent) => {
-      // Suppress notification cues and banners for off-screen test windows.
-      if (e2eQuiet) return;
-      const win = currentWindow();
-      const prefs = settings.get();
-      deliverSessionNotificationSound(prefs, soundEvent, (channel, cue) => pushToRenderer(win, channel, cue));
-      const session = store.get(sessionId);
-      const displayTitle = session ? sessionTitleText({ title, config: session.config }) : title;
-      deliverSessionNotificationBanner(prefs, { sessionId, title: displayTitle, body, event: soundEvent },
-        (channel, payload) => pushToRenderer(win, channel, payload));
-      if (!prefs.notifications) return;
-      if (win?.isFocused()) return;
-      if (!Notification.isSupported()) return;
-      const n = new Notification({
-        title: displayTitle,
-        body: body.slice(0, 200),
-        silent: true
-      });
-      n.on('click', () => {
-        const target = currentWindow();
-        target?.show();
-        target?.focus();
-        pushAll(PUSH_CHANNELS.focusSession, { sessionId });
-      });
-      n.show();
     },
+    notify: notifySession,
     log
   });
 
   const sessionsRef = sessions;
 
-  // One push fan-out to the window, with managed bot content kept out of it.
-  const pushAll = createSharedPush((id) => store.get(id), (channel, payload) => {
-    pushToRenderer(currentWindow(), channel, payload);
+  const pushAll = (channel: string, payload: unknown) => pushToRenderer(currentWindow(), channel, payload);
+
+  const botService = bots = new BotService({
+    userData,
+    store: new BotStore(userData, logTo),
+    sessions: sessionsRef,
+    settings: () => settings.get(),
+    routines,
+    github: {
+      facts: gitPrFacts, mergedHeads: gitMergedHeads, preview: previewMerge, merge: (request, wanted) => mergePullRequest(request, true, wanted),
+      pullRequests: gitPullRequests, issues: gitIssues
+    },
+    serverPath: runtime.resource('mcp', 'vocs-bots.mjs'),
+    trash: (dir) => shell.trashItem(dir),
+    endProcesses: async (sessionIds) => {
+      const running = (await processesRef?.list())?.processes.filter(({ owner }) => !!owner.sessionId && sessionIds.includes(owner.sessionId)) ?? [];
+      if (running.length) await processesRef?.end(running.map(({ pid, startedAt }) => ({ pid, startedAt })));
+    },
+    otherProfiles: otherProfiles(app.getPath('appData'), userData),
+    notify: notifySession,
+    changed: () => pushAll(PUSH_CHANNELS.botsChanged, botService.snapshot()),
+    log: logTo
   });
+  sessionsRef.subscribe((env) => botService.onEvent(env));
+  sessionsChangedHooks.push(() => botService.onSessionsChanged());
 
   // Which session the desktop window is on (unseen-turn marks, the graph's selected session). The
   // window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a target that
   // was deleted or archived since it was reported.
   const desktopFocus = new DesktopFocusTracker({
-    hasSession: ordinary.hasSession,
+    hasSession: (id) => !!store.get(id),
     push: (focus) => {
       selectGraphSession(focus.sessionId);
       pushAll(PUSH_CHANNELS.desktopFocus, focus);
@@ -672,7 +687,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   // Seeded analytics runs must not contact GitHub or overwrite their cached PRs.
   const pullRequests = process.env.VOCS_CODE_PR_ANALYTICS_DISABLE === '1' ? undefined : new PullRequestService({
     store: analytics,
-    projectFolders: () => [...settings.get().folders, ...ordinary.projectRoots()],
+    projectFolders: () => [...settings.get().folders, ...projects.projectRoots()],
     changed: () => pushAll(PUSH_CHANNELS.sessionsChanged, sessionsRef.list()),
     log
   });
@@ -700,6 +715,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     settings,
     secrets,
     sessions,
+    bots: botService,
     keepAwake,
     terminals,
     runtime,
@@ -724,7 +740,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     modelCatalog,
     getWindow: currentWindow,
     log
-  }, options?.scriptedBots);
+  });
   registryRef = registry;
   // Daily background check for npm-installed harness CLIs, with optional auto-update strictly for
   // app-runtime binaries. Skipped in offline/E2E runs where updater checks are disabled.
@@ -748,8 +764,6 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     });
     harnessUpdateScheduler.start();
   }
-  // Reconcile persisted bot jobs even if the owner never opens the preview after restart.
-  void recoverBotsAtStartup(() => registry.invoke('bots:status', undefined, 'desktop'), log);
 
   await Promise.all([
     analyticsReady,
@@ -775,7 +789,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   const winController = new MainWindowController({
     appName: APP_NAME,
     appRoot,
-    preloadPath: resolvePreloadPath(assetDir),
+    preloadPath: resolvePreloadPath(here),
     rendererFile: activeRendererFile,
     rendererEntry: activeRendererEntry,
     rendererDocument: activeRendererDocument,
@@ -784,7 +798,10 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     identity,
     settings,
     log: logTo,
-    onWindowFocus: (focused) => desktopFocus.setWindowFocused(focused),
+    onWindowFocus: (focused) => {
+      desktopFocus.setWindowFocused(focused);
+      botService.windowFocused(focused);
+    },
     watchRenderer,
     onDidStartLoading: () => terminals?.detachAll()
   });
@@ -821,6 +838,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   const disposeRoutineIpc = registerRoutineHandlers<IpcMainInvokeEvent>(ipcMain, routines,
     () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
   void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
+  void botService.start().catch((error) => log('warn', `bots: startup failed: ${describeError(error)}`));
 
   winController.open();
   // Resume the relay connection across restarts AFTER opening the window so a slow/offline relay
@@ -847,7 +865,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   // than in `analytics.load` with the other repairs: this one reads every transcript, so it runs
   // asynchronously once the window is up.
   if (analytics.forkSweepPending) void reconcileForkInheritance(analytics, {
-    list: ordinary.list, readTranscript: ordinary.transcript,
+    list: () => store.list(), readTranscript: (id) => store.readTranscript(id),
     repriceTurns: store.repriceTurns.bind(store), persist: store.persist.bind(store)
   }, logTo);
 
@@ -865,8 +883,11 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     e.preventDefault();
     harnessUpdateScheduler?.stop();
     disposeRoutineIpc();
-    const routineDrain = withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)));
-    void routineDrain.then(() => runGracefulShutdown({
+    const drained = Promise.all([
+      withTimeout(botService.close(), 3000, 'Bots shutdown').catch((error) => log('warn', describeError(error))),
+      withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)))
+    ]);
+    void drained.then(() => runGracefulShutdown({
       localControl,
       keepAwake,
       updater,

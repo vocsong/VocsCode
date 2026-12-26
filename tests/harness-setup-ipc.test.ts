@@ -11,7 +11,7 @@ const { listeners, invoke, mainFrame, contents, ownerChannels, ownerDocument } =
     'housekeep:preview', 'housekeep:assess', 'housekeep:apply', 'housekeep:inventory', 'fs:writeText', 'intelligence:view', 'intelligence:promote', 'desktop:setFocus', 'desktop:setVisible',
     'analytics:refreshPullRequests', 'pi:firstPromptCommands',
     'sharedSkills:list', 'sharedSkills:read', 'sharedSkills:create', 'sharedSkills:save', 'sharedSkills:review', 'sharedSkills:invoke',
-    'skillPack:status', 'skillPack:setEnabled', 'skillPack:dismissNotice', 'bots:status', 'bots:setPreview', 'bots:start'
+    'skillPack:status', 'skillPack:setEnabled', 'skillPack:dismissNotice', 'bots:snapshot', 'bots:create', 'bots:job'
   ];
   return { listeners: new Map<string, (event: { sender: unknown; senderFrame: unknown }, req: unknown) => unknown>(), invoke: vi.fn(), mainFrame, ownerChannels, ownerDocument,
     contents: { mainFrame, isLoadingMainFrame: vi.fn(() => false) } };
@@ -84,7 +84,7 @@ describe('local desktop setup authority', () => {
     await expect(handler(event, undefined)).resolves.toEqual({ ok: true });
     expect(invoke).toHaveBeenCalledExactlyOnceWith('sharedSkills:list', undefined, 'desktop');
   });
-  it.each(['bots:status', 'bots:setPreview', 'bots:start', 'git:mergeCard', 'git:mergePreview', 'git:mergePullRequest'])('requires the exact attached desktop document for %s', async (channel) => {
+  it.each(['bots:snapshot', 'bots:create', 'bots:job', 'git:mergeCard', 'git:mergePreview', 'git:mergePullRequest'])('requires the exact attached desktop document for %s', async (channel) => {
     const handler = listeners.get(channel)!;
     const event = { sender: contents, senderFrame: mainFrame };
     mainFrame.url = `${ownerDocument}?other`;

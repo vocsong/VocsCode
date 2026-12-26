@@ -45,6 +45,13 @@ Dialects: `src/main/mcp/effective.ts`. Native client: `src/main/harness/native/m
 Pi bridge: `resources/pi/vocs-code-mcp.ts`. Codex suppression of app-owned names:
 `src/main/harness/codex-mcp-config.ts`.
 
+### Bot tools
+
+`vocs-bots` gives a Claude or Pi bot's conversation its own tools (jobs, merging, memory, follow-ups, suggestions). Only that
+conversation gets it, and it gets no other server. The stdio process relays to a loopback endpoint bound to the running
+conversation; the app checks each call against the bot, its projects and who started the turn. It has no switch in the MCP page.
+Job sessions keep the project's ordinary servers, without `vocs-merge`.
+
 ### Merge request cards
 
 `vocs-merge` exposes only `request_pr_merge` in Pi, Claude, Codex app-server, FreeHand, Vocs Harness and

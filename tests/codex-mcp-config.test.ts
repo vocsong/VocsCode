@@ -109,6 +109,7 @@ enabled = true
     'vocs-memory': injected,
     gitnexus: { enabled: false },
     'cua-driver': { enabled: false },
+    'vocs-bots': { enabled: false, command: '' },
     'vocs-merge': { enabled: false, command: '' },
     'vocs-openrouter': { enabled: false, command: '' }
   });

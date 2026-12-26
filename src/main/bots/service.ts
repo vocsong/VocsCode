@@ -1,414 +1,448 @@
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  BOT_SCHEMA_VERSION, type BotBlockReason, type BotCatalog, type BotChatRequest, type BotChatResult,
-  type BotEditRequest, type BotJobDraft, type BotJobReceipt, type BotJobStartRequest, type BotJobStartResult, type BotUnlaunchedJob,
-  type BotConversation, type BotRunBinding, type BotBoundJob, type BotMemoryEditRequest, type BotPreferences, type BotPreflight, type BotPreviewStatus,
-  type BotProfile, type BotProfileInput, type BotRevokeGrantRequest, type BotSelection, type BotSnapshot, type BotTemplate, type BotVersionRequest
-} from '../../shared/bots';
-import { HARNESSES } from '../../shared/harness-meta';
-import type { ManagedSessionProvenance } from '../../shared/session-types';
-import { newManagedSessionId } from '../managed-session';
-import type { SessionManager } from '../session-manager';
-import type { ScriptedBotInput, ScriptedBotRunner, PublishScriptedEvent } from './scripted-seam';
-import type { SharedSkillsStore } from '../shared-skills';
-import type { Logger } from '../log';
-import { productionBotCapabilities } from './runners';
-import { appendBotAudit, BotFault, type BotState, type BotStore } from './store';
-import { BotLifecycle, committedFollowUpFailed } from './lifecycle';
+/** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, type Bot, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
+import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
+import type { ResolvedServer } from '../mcp/effective';
+import { SessionEndpoints } from '../mcp/session-endpoints';
+import { which } from '../runtime';
+import type { SessionBots } from '../session-types';
+import { errorMessage } from '../util/async';
+import { samePath } from '../util/paths';
+import { BotContext, Lanes, newId, type BotsDeps } from './context';
+import { BotJobs, type TurnEnd } from './jobs';
+import { Leftovers } from './leftovers';
+import { chatInstructions, jobInstructions, jobLine, stateText } from './prompts';
+import { newBotId, type BotState } from './store';
+import { BotTools } from './tools';
+import { BotWakes } from './wakes';
+import { dropRestorePoint, restoreBranch } from './worktrees';
 
-type StoredProfile = BotState['profiles'][number];
-type BlockedPreflight = Extract<BotPreflight, { status: 'blocked' }>;
-// A durable conversation can be visible to another registry before its session is admitted.
-const admittingChats = new Map<string, AbortController>();
-function current(profile: StoredProfile) {
-  const revision = profile.revisions.at(-1);
-  if (!revision) throw new BotFault('store_unavailable');
-  return revision;
-}
-const view = (profile: StoredProfile): BotProfile => ({ ...profile, current: current(profile) });
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long a finished job stays listed. */
+const KEEP_ENDED_MS = 90 * DAY_MS;
 
-function enabled(state: BotState | null): BotState {
-  if (!state?.previewEnabled) throw new BotFault('preview_off');
-  return state;
-}
+export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask';
 
-function find(state: BotState, botId: string): StoredProfile {
-  const profile = state.profiles.find((p) => p.id === botId && p.ownerId === state.owner.id);
-  if (!profile) throw new BotFault('not_found');
-  return profile;
-}
+export class BotService implements SessionBots {
+  private readonly ctx: BotContext;
+  private readonly wakes: BotWakes;
+  private readonly jobs: BotJobs;
+  private readonly tool: BotTools;
+  private readonly spare: Leftovers;
+  private readonly lanes = new Lanes();
+  /** How often the owner edited each bot since the app started. */
+  private readonly edits = new Map<string, number>();
+  /** Briefs can be long, and opening a session's worktree can take a while. */
+  private readonly endpoints = new SessionEndpoints({ bytes: 256 * 1024, answerMs: 110_000 });
+  /** What the user typed to each bot that has not reached it yet. */
+  private readonly unread = new Map<string, Set<string>>();
+  /** Bots whose running harness was told who they are before the user last changed that. */
+  private readonly outdated = new Set<string>();
+  /** Bots' sessions in the middle of a turn, and whether someone stopped it. */
+  private readonly turning = new Map<string, { stopped: boolean }>();
+  private pruneTimer?: NodeJS.Timeout;
+  private ready?: Promise<void>;
 
-function matchingRevision(profile: StoredProfile, expectedVersion: number) {
-  const revision = current(profile);
-  if (revision.version !== expectedVersion) throw new BotFault('version_conflict');
-  return revision;
-}
-
-function reviewTemplate(): BotTemplate {
-  return {
-    id: 'review',
-    profile: {
-      name: 'Review Bot', instructions: 'Check proposed changes for correctness and regressions. Cite evidence and flag uncertainty.',
-      skills: [], harness: null, model: null, hostOverrideId: null
-    }
-  };
-}
-
-function selections(state: BotState, request: BotVersionRequest, hostOverrideId: string | null, historical = false) {
-  const profile = find(state, request.botId);
-  const revision = historical ? profile.revisions[request.expectedVersion - 1] : matchingRevision(profile, request.expectedVersion);
-  if (!revision) throw new BotFault('store_unavailable');
-  const selection: BotSelection = {
-    hostId: hostOverrideId ?? revision.hostOverrideId ?? state.owner.defaultHostId,
-    hostSource: hostOverrideId !== null ? 'job' : revision.hostOverrideId !== null ? 'bot' : 'owner',
-    harness: revision.harness, model: revision.model, billingRoute: 'unknown'
-  };
-  const reasons: BotBlockReason[] = revision.archived ? ['archived'] : [];
-  return { selection, reasons };
-}
-
-function blockExecution(state: BotState, selection: BotSelection, reasons: BotBlockReason[]): void {
-  if (!selection.harness || !selection.model) reasons.push('selection_required');
-  if (selection.hostId !== state.host.id) reasons.push('host_unavailable');
-  reasons.push('runner_unqualified');
-}
-
-function blockedPreflight(state: BotState, draft: BotJobDraft, historical = false): BlockedPreflight {
-  const { selection, reasons } = selections(state, draft, draft.hostOverrideId, historical);
-  if (!/[^\s\p{Cf}]/u.test(draft.brief)) reasons.push('brief_required');
-  if (!draft.projectId) reasons.push('project_required');
-  blockExecution(state, selection, reasons);
-  return { status: 'blocked', draft, selection, reasons };
-}
-
-function requestDigest({ botId, expectedVersion, brief, projectId, grants, hostOverrideId }: BotJobDraft): string {
-  const scope = [...grants].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0)
-    .map(({ projectId, access }) => [projectId, access]);
-  return createHash('sha256').update(JSON.stringify([botId, expectedVersion, brief, projectId, scope, hostOverrideId])).digest('hex');
-}
-
-export class BotService {
-  private readonly lifecycle: BotLifecycle;
-  constructor(
-    private readonly store: BotStore, private readonly skills: Pick<SharedSkillsStore, 'list'> & Partial<Pick<SharedSkillsStore, 'resolve'>>,
-    private readonly sessions?: Pick<SessionManager, 'admitManagedRun' | 'managedHistory' | 'requestManagedStop'>,
-    private readonly scripted?: ScriptedBotRunner,
-    private readonly publish?: PublishScriptedEvent,
-    private readonly log?: Logger
-  ) { this.lifecycle = new BotLifecycle(store, log); }
-
-  ready() { return this.lifecycle.ready(); }
-
-  private binding(selection: BotSelection): BotRunBinding | undefined {
-    if (!this.scripted || !this.sessions || !HARNESSES.some(({ id }) => id === selection.harness) || !selection.harness || !selection.model) return undefined;
-    return { hostId: selection.hostId, harness: selection.harness, model: selection.model, billingRoute: 'unknown', policyVersion: 1, runner: 'scripted' };
-  }
-
-  private origin(run: BotBoundJob | BotConversation): ManagedSessionProvenance {
-    if (run.binding.runner !== 'scripted') throw new BotFault('not_found');
-    const base = { version: 1, botId: run.botId, runner: 'scripted' } as const;
-    return 'mode' in run ? { ...base, conversationId: run.id } : { ...base, jobId: run.id };
-  }
-
-  private async context(run: BotBoundJob | BotConversation) {
-    const profile = find(enabled(await this.store.read()), run.botId);
-    const revision = profile.revisions[run.botVersion - 1];
-    if (!revision) throw new BotFault('store_unavailable');
-    try {
-      const skills = await Promise.all(revision.skills.map(async (pin) => {
-        const resolved = await this.skills.resolve?.(pin.name);
-        if (!resolved || resolved.receipt.revision !== pin.revision) throw new BotFault('skill_unavailable');
-        return { ...pin, content: resolved.content };
-      }));
-      return { instructions: revision.instructions, preferences: profile.preferences.text, skills };
-    } catch { throw new BotFault('skill_unavailable'); }
-  }
-
-  private readProject(job: BotBoundJob, signal: AbortSignal, projectId: string) {
-    return this.store.inspect((state) => {
-      if (!state?.previewEnabled || signal.aborted) return undefined;
-      const saved = this.lifecycle.job(state, job.sessionId);
-      if (saved.state !== 'running' || saved.stopReason || saved.grantsVersion !== job.grantsVersion ||
-          (saved.projectId !== projectId && !saved.grants.some((grant) => grant.projectId === projectId && grant.revokedAt === null))) return undefined;
-      return this.scripted?.projects?.get(projectId);
+  constructor(private readonly deps: BotsDeps) {
+    this.ctx = new BotContext(deps);
+    this.wakes = new BotWakes(this.ctx);
+    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.wakes.checkInSoon(botId));
+    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.outdated.delete(botId) ? this.chatText(this.ctx.bot(botId)) : undefined);
+    this.spare = new Leftovers({
+      inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
+      keep: (point) => this.ctx.update((draft) => { draft.restore.push(point); }),
+      unkeep: async (point) => { await this.ctx.update((draft) => { draft.restore = draft.restore.filter((entry) => entry.id !== point.id); }); await dropRestorePoint(point); }, ...(deps.trash ? { trash: deps.trash } : {})
     });
   }
 
-  private async admit(run: BotBoundJob | BotConversation, text: string, controller: AbortController, settled?: (aborted: boolean) => void) {
-    const harness = HARNESSES.find(({ id }) => id === run.binding.harness)?.id;
-    const runner = this.scripted;
-    if (!harness || !runner || !this.sessions) throw new BotFault('store_unavailable');
-    const context = await this.context(run);
-    try {
-      return await this.sessions.admitManagedRun(run.sessionId, this.origin(run), harness, run.binding.model, text,
-        async (emit, signal) => {
-          const input: ScriptedBotInput = 'mode' in run ? { kind: 'conversation', text, context } : {
-            kind: 'job', text, context,
-            readProject: (projectId) => this.readProject(run, signal, projectId),
-            setAwaitingOwner: (waiting) => this.lifecycle.awaiting(run, waiting)
-          };
-          try {
-            if (!signal.aborted) await runner.run(input, emit, signal);
-          } finally { settled?.(signal.aborted); }
-        },
-        (envelope) => this.publish?.({ runner: 'scripted', envelope }), controller);
-    } catch {
-      throw new BotFault('session_unavailable');
+  private warn(what: string) {
+    return (error: unknown) => this.deps.log('warn', `bots: ${what}: ${errorMessage(error)}`);
+  }
+
+  /** Reads saved bots, then picks up what the last run left unfinished. */
+  start(): Promise<void> {
+    return this.ready ??= (async () => {
+      await this.deps.store.load();
+      if (this.deps.store.problem) return;
+      await this.wakes.reconcile();
+      await this.tellUnread();
+      await this.jobs.recover();
+      await this.prune();
+      this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
+      this.pruneTimer.unref?.();
+      this.wakes.retryAll();
+    })();
+  }
+
+  /**
+   * What the user typed last time and no bot ever got, because the app closed first. It is told as news and not
+   * sent after all: it may be long ago, so nothing starts or merges on the strength of it.
+   */
+  private async tellUnread(): Promise<void> {
+    const { unread } = this.ctx.state;
+    if (!unread.length) return;
+    await this.wakes.tell(unread.map(({ botId, item, text }) => ({
+      botId, key: `unread:${item}`, title: 'A message from the user', text: `The user wrote this to you, and Vocs Code closed before you got it:\n${text}\nAnswer it now. If it asks for something only the user can allow, check with them first.`
+    })), (draft) => { draft.unread = []; });
+    for (const botId of new Set(unread.map((entry) => entry.botId))) {
+      const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
+      if (bot?.chatSessionId && this.deps.sessions.get(bot.chatSessionId)) this.deps.sessions.note(bot.chatSessionId, `Vocs Code closed before ${bot.name} got your last message. It gets it with its next turn.`);
     }
   }
 
-  private async ownerRun(sessionId: string) {
-    const state = enabled(await this.store.read());
-    const run = [...state.conversations, ...state.jobs].find((run) => run.ownerId === state.owner.id && run.sessionId === sessionId);
-    if (!run?.binding) throw new BotFault('not_found');
-    return this.origin(run);
+  /** Starts nothing new, and resolves once what the user just typed or clicked is saved. */
+  close(): Promise<void> {
+    clearInterval(this.pruneTimer);
+    this.wakes.close();
+    this.jobs.close();
+    return this.deps.store.flush();
   }
 
-  async history(sessionId: string) {
-    const origin = await this.ownerRun(sessionId);
-    const history = await this.sessions?.managedHistory(sessionId, origin);
-    if (!history) throw new BotFault('not_found');
-    return history;
-  }
-
-  async stop(sessionId: string) {
-    const origin = await this.ownerRun(sessionId);
-    if (origin.jobId) return { status: await this.lifecycle.stop(sessionId) };
-    const admitting = admittingChats.get(sessionId);
-    if (admitting) {
-      admitting.abort();
-      return { status: 'requested' as const };
-    }
-    const status = this.sessions?.requestManagedStop(sessionId, origin);
-    if (!status) throw new BotFault('not_found');
-    return { status };
-  }
-
-  clearCheck(sessionId: string) { return this.lifecycle.clear(sessionId); }
-
-  async revokeGrant({ sessionId, grantId, expectedVersion }: BotRevokeGrantRequest) {
-    const { affected } = await this.store.transact((state) => {
-      const job = this.lifecycle.job(enabled(state), sessionId);
-      if (job.grantsVersion !== expectedVersion) throw new BotFault('version_conflict');
-      const grant = job.grants.find((grant) => grant.id === grantId);
-      if (!grant) throw new BotFault('not_found');
-      if (grant.revokedAt !== null) return { affected: [] };
-      const at = Date.now();
-      grant.revokedAt = at;
-      job.grantsVersion++;
-      job.updatedAt = at;
-      appendBotAudit(state, { botId: job.botId, jobId: job.id, kind: 'grant_revoked', at, reason: 'grant_revoked' });
-      return { affected: this.lifecycle.markStops(state, (candidate) => candidate.id === job.id, 'grant_revoked') };
+  private async prune(): Promise<void> {
+    const now = this.ctx.now();
+    const { restore, jobs } = this.ctx.state;
+    const expired = restore.filter((point) => point.expiresAt <= now);
+    for (const point of expired) await dropRestorePoint(point);
+    const old = jobs.filter((job) => !isOpenJob(job) && now - (job.ended?.at ?? now) > KEEP_ENDED_MS);
+    if (!expired.length && !old.length) return;
+    await this.ctx.update((draft) => {
+      draft.restore = draft.restore.filter((point) => !expired.some((gone) => gone.id === point.id));
+      draft.jobs = draft.jobs.filter((job) => !old.some((gone) => gone.id === job.id));
     });
-    return Promise.all(affected.map((job) => this.lifecycle.observeStop(job)))
-      .then(() => this.store.inspect((state) => {
-        if (!state) throw new BotFault('store_unavailable');
-        return this.lifecycle.job(state, sessionId);
-      })).catch(committedFollowUpFailed);
   }
 
-  async status(): Promise<BotPreviewStatus> {
-    return { enabled: (await this.store.read())?.previewEnabled ?? false };
+  snapshot(): BotsSnapshot {
+    if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
+    const { bots, jobs, suggestions, restore } = this.ctx.state;
+    return structuredClone({ bots, jobs, suggestions, restore });
   }
 
-  async setPreview(enabled: boolean): Promise<BotPreviewStatus> {
-    const affected = await this.store.setPreview(enabled, (state) =>
-      enabled ? [] : this.lifecycle.markStops(state, () => true, 'preview_disabled'));
-    await Promise.all((affected ?? []).map((job) => this.lifecycle.observeStop(job))).catch(committedFollowUpFailed);
-    return { enabled };
+  // ---- what the session manager asks ----------------------------------------------------------
+
+  private botOf(meta: SessionMeta): Bot | undefined {
+    return this.ctx.state.bots.find((bot) => bot.id === meta.bot?.botId);
   }
 
-  private capabilities(hostId: string) {
-    if (!this.scripted || !this.sessions) return productionBotCapabilities;
-    return {
-      execution: 'scripted' as const,
-      runners: [{
-        hostId, harness: 'pi', platform: process.platform, runtime: 'scripted-test', model: 'fixture',
-        policyVersion: 1, status: 'scripted' as const, chatSafe: true, jobs: true, billingRoute: 'unknown' as const, checkedAt: 0
-      }]
+  instructions(meta: SessionMeta): string | undefined {
+    const bot = this.botOf(meta);
+    if (!bot) return;
+    if (meta.bot?.role !== 'job') {
+      this.outdated.delete(bot.id);
+      return this.chatText(bot);
+    }
+    const job = this.ctx.findJob(meta.bot.jobId);
+    return job && jobInstructions(bot, job);
+  }
+
+  private chatText(bot: Bot): string { return chatInstructions(bot, botProjects(bot, this.deps.settings().folders)); }
+
+  revision(meta: SessionMeta): string {
+    const bot = this.botOf(meta);
+    return JSON.stringify([bot && this.edits.get(bot.id), bot && botProjects(bot, this.deps.settings().folders)]);
+  }
+
+  /** Every change the owner makes to a bot goes through here: it decides again about its merges at once, and its next turn knows. */
+  private async editing<T>(botId: string, change: () => Promise<T>): Promise<T> {
+    const before = this.chatText(this.ctx.bot(botId));
+    this.jobs.reconsider(botId);
+    const result = await change();
+    // Once more, for what it asked while this was being saved.
+    this.jobs.reconsider(botId);
+    if (this.chatText(this.ctx.bot(botId)) !== before) this.outdated.add(botId);
+    this.edits.set(botId, (this.edits.get(botId) ?? 0) + 1);
+    return result;
+  }
+
+  async tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]> {
+    const bot = this.deps.sessions.get(sessionId)?.bot;
+    if (bot?.role !== 'chat') return [];
+    const endpoint = await this.endpoints.open(sessionId, current, async (input) => JSON.stringify(await this.tool.call(bot.botId, input)));
+    if (!endpoint) throw new Error('This bot’s tools could not start.');
+    const node = which('node');
+    const def: McpServerDef = {
+      id: 'vocs-bots', builtin: 'vocs-bots', transport: 'stdio', command: node ?? process.execPath, args: [this.deps.serverPath], timeoutMs: 110_000,
+      env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token }
     };
+    return [{ def, missing: [], secretEnvKeys: ['VOCS_BOTS_TOKEN'], secretHeaderKeys: [] }];
   }
 
-  async snapshot(): Promise<BotSnapshot> {
-    const { owner, host, profiles, conversations, jobs, receipts, audit } = enabled(await this.store.read());
-    return { schemaVersion: BOT_SCHEMA_VERSION, owner, host, capabilities: this.capabilities(host.id), profiles: profiles.map(view), conversations, jobs, receipts, audit };
+  release(sessionId: string): void { this.endpoints.revoke(sessionId); }
+
+  typed({ bot }: SessionMeta, { item, text }: { item: string; text: string }): void {
+    if (!bot) return;
+    const { botId } = bot;
+    const failed = this.warn(`${botId} message`);
+    if (bot.role === 'job') {
+      void this.jobs.userWritesTo(bot.jobId, item, text).catch(failed);
+      return;
+    }
+    this.unread.set(botId, (this.unread.get(botId) ?? new Set<string>()).add(item));
+    void this.ctx.update((draft) => { draft.unread.push({ botId, item, text: text.trim().slice(0, BOT_LIMITS.brief) || '(something without words)' }); }).catch(failed);
+    void this.jobs.userSaid(botId, text).catch(failed);
   }
 
-  private async reviewedSkills() {
-    try {
-      return (await this.skills.list()).filter((skill) => skill.reviewed).map(({ name, revision, description }) => ({ name, revision, description }));
-    } catch {
-      throw new BotFault('skill_unavailable');
+  /** The bot has it, or never will. */
+  private read(botId: string, item: string): void {
+    if (!this.unread.get(botId)?.delete(item)) return;
+    void this.ctx.update((draft) => { draft.unread = draft.unread.filter((entry) => entry.item !== item); }).catch(this.warn(`${botId} message`));
+  }
+
+  userTurn(meta: SessionMeta, { item, withState }: { item: string; withState: boolean }): string | undefined {
+    const bot = this.botOf(meta);
+    if (!bot) return;
+    const news = this.wakes.userTurn(bot.id, item, withState);
+    void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
+    if (!withState) return;
+    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job), bot));
+    return stateText(lines, news);
+  }
+
+  delivered({ bot }: SessionMeta, item: string): void {
+    if (bot?.role === 'job') this.jobs.userWroteTo(bot.jobId, item, true);
+    if (bot?.role !== 'chat') return;
+    this.read(bot.botId, item);
+    this.wakes.delivered(bot.botId, item);
+    // Editing an earlier message takes away everything after it.
+    this.jobs.restoreCards(bot.botId);
+  }
+
+  undelivered({ bot }: SessionMeta, item: string): void {
+    if (bot?.role === 'job') this.jobs.userWroteTo(bot.jobId, item, false);
+    if (bot?.role !== 'chat') return;
+    this.read(bot.botId, item);
+    this.wakes.undelivered(bot.botId, item);
+  }
+
+  /** Stopping a bot also stops what it was asking for, and one of its jobs is not what it called ready any more. */
+  halted({ id, bot }: SessionMeta): void {
+    this.ctx.forgetBackground(id);
+    const turn = this.turning.get(id);
+    if (turn) turn.stopped = true;
+    if (bot?.role === 'job') this.jobs.touch(bot.jobId);
+    else if (bot) this.jobs.reconsider(bot.botId);
+  }
+
+  nameOf(meta: SessionMeta): string | undefined { return this.botOf(meta)?.name; }
+
+  /** A job reports through its bot, and a bot with nothing to say stays quiet. */
+  quietTurn(meta: SessionMeta): boolean {
+    return meta.bot?.role === 'job' || !!meta.bot && this.wakes.isSilent(meta.bot.botId);
+  }
+
+  onEvent({ sessionId, event }: SessionEventEnvelope): void {
+    if (event.type !== 'item.upsert' && event.type !== 'status') return;
+    const owner = this.deps.sessions.get(sessionId)?.bot;
+    if (!owner) return;
+    if (event.type === 'status') {
+      if (event.status !== 'running') return;
+      if (!this.turning.has(sessionId)) this.turning.set(sessionId, { stopped: false });
+      this.ctx.forgetBackground(sessionId);
+      return;
+    }
+    const { item } = event;
+    if (item.kind === 'turn') this.turnOver(sessionId, owner, item);
+    else if (owner.role === 'job') return;
+    else if (item.kind === 'user' && item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
+    else if (item.kind === 'info' && item.mergeRequest?.outcome) this.jobs.onMergeCard(item.id, item.mergeRequest);
+  }
+
+  private turnOver(sessionId: string, { botId, role }: BotSessionTag, turn: TurnEnd): void {
+    this.turning.delete(sessionId);
+    if (role === 'job') this.jobs.onTurn(sessionId, turn);
+    else void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id).catch(this.warn(`${botId} turn`));
+  }
+
+  /** Not every harness ends a turn it is stopped in, crashes in, or began for a message it then refused. */
+  private endCutTurns(): void {
+    for (const [sessionId, { stopped }] of this.turning) {
+      const meta = this.deps.sessions.get(sessionId);
+      if (!meta?.bot) this.turning.delete(sessionId);
+      else if (this.ctx.settled(meta)) {
+        this.turnOver(sessionId, meta.bot, { id: newId('ev'), status: stopped ? 'interrupted' : 'failed', ...(!stopped && meta.statusDetail ? { error: meta.statusDetail } : {}), cut: 'stopped' });
+      }
     }
   }
 
-  async catalog(): Promise<BotCatalog> {
-    const { host } = enabled(await this.store.read());
-    return { templates: [reviewTemplate()], hosts: [host], skills: await this.reviewedSkills(), capabilities: this.capabilities(host.id) };
+  onSessionsChanged(): void {
+    this.endCutTurns();
+    this.jobs.onSessionsChanged();
+    this.wakes.retryAll();
   }
 
-  async template(_id: BotTemplate['id']): Promise<BotTemplate> {
-    enabled(await this.store.read());
-    return reviewTemplate();
+  windowFocused(focused: boolean): void { this.wakes.windowFocused(focused); }
+
+  // ---- the owner's actions --------------------------------------------------------------------
+
+  /** The bot's own folder: its conversation has to run somewhere, and that is no project. */
+  private home(botId: string): string { return path.join(this.deps.userData, 'bots', botId); }
+
+  async create(profile: BotProfile): Promise<Bot> {
+    const at = this.ctx.now();
+    const bot = await this.ctx.update((draft) => {
+      const created: Bot = { ...profile, id: newBotId(profile.name, draft.bots), createdAt: at, updatedAt: at, chatSessionId: null, memory: [] };
+      draft.bots.push(created);
+      return created;
+    });
+    await this.openChat(bot.id);
+    return this.ctx.bot(bot.id);
   }
 
-  private async checkSkills(next: BotProfileInput, prior?: BotProfileInput): Promise<void> {
-    const newPins = next.skills.filter((pin) => !prior?.skills.some((old) => old.name === pin.name && old.revision === pin.revision));
-    if (!newPins.length) return;
-    const reviewed = await this.reviewedSkills();
-    if (newPins.some((pin) => !reviewed.some((skill) => skill.name === pin.name && skill.revision === pin.revision))) throw new BotFault('skill_unavailable');
-  }
-
-  create(input: BotProfileInput): Promise<BotProfile> {
-    return this.store.transact(async (state) => {
-      enabled(state);
-      await this.checkSkills(input);
-      const at = Date.now();
-      const profile: StoredProfile = {
-        id: randomUUID(), ownerId: state.owner.id, revisions: [{ ...input, version: 1, createdAt: at, archived: false }],
-        preferences: { version: 0, text: null, updatedAt: 0 }
-      };
-      state.profiles.push(profile);
-      appendBotAudit(state, { botId: profile.id, jobId: null, kind: 'profile_created', at, reason: null });
-      return view(profile);
+  /** The conversation, made on first use. Nothing runs until something is sent to it. */
+  openChat(botId: string): Promise<string> {
+    return this.lanes.run(botId, async () => {
+      const bot = this.ctx.bot(botId);
+      if (bot.archived) throw new Error('Restore this bot first.');
+      if (bot.chatSessionId && this.deps.sessions.get(bot.chatSessionId)) return bot.chatSessionId;
+      const home = this.home(botId);
+      await fs.mkdir(home, { recursive: true });
+      const meta = await this.deps.sessions.createForBot({
+        title: bot.name,
+        // The conversation is gated on its own; this only has to be a mode every harness offers.
+        config: { harness: bot.harness, ...(bot.model ? { model: bot.model } : {}), ...(bot.effort ? { effort: bot.effort } : {}), projectRoot: home, permissionMode: 'ask', useWorktree: false }
+      }, { botId, role: 'chat' });
+      await this.ctx.editBot(botId, (draft) => { draft.chatSessionId = meta.id; });
+      return meta.id;
     });
   }
 
-  edit(request: BotEditRequest): Promise<BotProfile> {
-    return this.revise(request, request.profile);
+  async update(botId: string, profile: BotProfile): Promise<Bot> {
+    const before = this.ctx.bot(botId);
+    const moved = before.harness !== profile.harness || JSON.stringify(before.model) !== JSON.stringify(profile.model);
+    const chat = before.chatSessionId ? this.deps.sessions.get(before.chatSessionId) : undefined;
+    if (moved && chat && !this.ctx.settled(chat)) throw new Error('This bot is in the middle of a turn. Change its harness or model once it is idle.');
+    await this.editing(botId, () => this.ctx.editBot(botId, (draft) => {
+      Object.assign(draft, profile);
+      // An unset choice has to clear the old one, which a merge alone would keep.
+      if (!profile.model) delete draft.model;
+      if (!profile.effort) delete draft.effort;
+    }));
+    if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
+    const effort = profile.effort ?? this.deps.settings().defaultEffort;
+    if (chat && effort && before.effort !== profile.effort) await this.deps.sessions.setEffort(chat.id, effort);
+    if (profile.proactivity !== 'off') this.wakes.schedule(botId);
+    return this.ctx.bot(botId);
   }
 
-  archive(request: BotVersionRequest): Promise<BotProfile> {
-    return this.revise(request, null);
+  /** A clean conversation; what the bot remembers stays. */
+  async startFresh(botId: string): Promise<string> {
+    const { chatSessionId } = this.ctx.bot(botId);
+    this.jobs.reconsider(botId);
+    if (chatSessionId && this.deps.sessions.get(chatSessionId)) await this.deps.sessions.archiveForBot(chatSessionId);
+    await this.ctx.editBot(botId, (draft) => { draft.chatSessionId = null; });
+    const chat = await this.openChat(botId);
+    this.jobs.restoreCards(botId);
+    return chat;
   }
 
-  private revise(request: BotVersionRequest, input: BotProfileInput | null): Promise<BotProfile> {
-    return this.store.transact(async (state) => {
-      const profile = find(enabled(state), request.botId);
-      const prior = matchingRevision(profile, request.expectedVersion);
-      if (prior.archived) throw new BotFault('archived');
-      if (input) await this.checkSkills(input, prior);
-      const at = Date.now();
-      profile.revisions.push({ ...(input ?? prior), version: prior.version + 1, createdAt: at, archived: !input });
-      appendBotAudit(state, { botId: profile.id, jobId: null, kind: input ? 'profile_edited' : 'profile_archived', at, reason: null });
-      return view(profile);
+  async setArchived(botId: string, archived: boolean): Promise<void> {
+    if (archived && this.ctx.state.jobs.some((job) => job.botId === botId && !job.ended)) throw new Error('Finish or drop its open jobs first.');
+    await this.ctx.editBot(botId, (draft) => { if (archived) draft.archived = true; else delete draft.archived; });
+    const { chatSessionId } = this.ctx.bot(botId);
+    if (chatSessionId && this.deps.sessions.get(chatSessionId)) await this.deps.sessions.archiveForBot(chatSessionId, archived);
+  }
+
+  /** Forgets the bot, its memory and its conversation. Job sessions stay in the archive. */
+  async remove(botId: string): Promise<void> {
+    if (this.ctx.state.jobs.some((job) => job.botId === botId && isOpenJob(job))) throw new Error('Finish or drop its open jobs first.');
+    for (const meta of this.deps.sessions.list().filter((entry) => entry.bot?.botId === botId && entry.bot.role === 'chat')) await this.deps.sessions.deleteForBot(meta.id);
+    await this.ctx.update((draft) => {
+      const other = (entry: { botId: string }) => entry.botId !== botId;
+      draft.bots = draft.bots.filter((bot) => bot.id !== botId);
+      draft.jobs = draft.jobs.filter(other);
+      draft.suggestions = draft.suggestions.filter(other);
+      draft.events = draft.events.filter(other);
+      draft.unread = draft.unread.filter(other);
+      delete draft.checkIns[botId];
     });
+    await fs.rm(this.home(botId), { recursive: true, force: true });
   }
 
-  memoryEdit(request: BotMemoryEditRequest): Promise<BotPreferences> {
-    return this.saveMemory(request, request.text);
-  }
-
-  forget(request: BotVersionRequest): Promise<BotPreferences> {
-    return this.saveMemory(request, null);
-  }
-
-  private saveMemory(request: BotVersionRequest, text: string | null): Promise<BotPreferences> {
-    return this.store.transact((state) => {
-      const profile = find(enabled(state), request.botId);
-      if (profile.preferences.version !== request.expectedVersion) throw new BotFault('version_conflict');
-      const at = Date.now();
-      profile.preferences = { text, version: profile.preferences.version + 1, updatedAt: at };
-      appendBotAudit(state, { botId: profile.id, jobId: null, kind: text === null ? 'memory_forgotten' : 'memory_edited', at, reason: null });
-      return profile.preferences;
-    });
-  }
-
-  private jobBinding(preflight: BlockedPreflight): BotRunBinding | undefined {
-    // Only fixture-owned strings can be granted. No workspace mounts or disk access.
-    if (preflight.reasons.length !== 1 || preflight.draft.grants.some(({ projectId, access }) =>
-      access !== 'read' || !this.scripted?.projects?.has(projectId))) return undefined;
-    return this.binding(preflight.selection);
-  }
-
-  async preflight(draft: BotJobDraft): Promise<BotPreflight> {
-    const blocked = blockedPreflight(enabled(await this.store.read()), draft);
-    return this.jobBinding(blocked) ? { status: 'ready', draft, selection: blocked.selection, runner: 'scripted' } : blocked;
-  }
-
-  async start(request: BotJobStartRequest): Promise<BotJobStartResult> {
-    const { draft, actionId } = request;
-    const { botId, expectedVersion, projectId, brief } = draft;
-    const digest = requestDigest(draft);
-    let reserved: string | undefined;
-    let admission: ReturnType<BotLifecycle['reserve']> | undefined;
-    const { value, fresh } = await this.store.transactOnce<{ value: BotJobStartResult; fresh: boolean }>((state) => {
-      enabled(state);
-      const prior = state.receipts.find((r) => r.ownerId === state.owner.id && r.botId === botId && r.actionId === actionId);
-      if (!prior) return undefined;
-      if (prior.requestDigest !== digest) throw new BotFault('action_conflict');
-      const job = state.jobs.find((job) => job.id === prior.jobId);
-      if (!job) throw new BotFault('store_unavailable');
-      return { fresh: false, value: job.binding === null
-        ? { status: 'blocked', preflight: blockedPreflight(state, draft, true), job, receipt: prior }
-        : { status: 'accepted', job, receipt: prior } };
-    }, (state) => {
-      const preflight = blockedPreflight(enabled(state), draft);
-      const ownerId = state.owner.id;
-      const at = Date.now();
-      const base = { id: randomUUID(), ownerId, botId, botVersion: expectedVersion, brief, grantsVersion: 1,
-        createdAt: at, updatedAt: at, grants: [] as [], workspaceRef: null, checkRequired: false as const };
-      const binding = this.jobBinding(preflight);
-      if (binding && projectId) {
-        const job: BotBoundJob = { ...base, projectId, binding, state: 'queued', sessionId: newManagedSessionId(randomUUID()) };
-        job.grants = draft.grants.map((selected) => ({ ...selected, id: randomUUID(), jobId: job.id, ownerId,
-          issuedBy: ownerId, issuedAt: at, workspaceRef: 'fixture', revokedAt: null }));
-        const receipt = { ownerId, botId, actionId, requestDigest: digest, jobId: job.id, sessionId: job.sessionId, createdAt: at };
-        admission = this.lifecycle.reserve(state, job, (queued, controller, settled) => this.admit(queued, brief, controller, settled));
-        reserved = job.id;
-        state.jobs.push(job);
-        state.receipts.push(receipt);
-        return { fresh: true, value: { status: 'accepted', job, receipt } };
+  /** `id` absent adds; empty text removes. */
+  async setMemory(botId: string, text: string, id?: string): Promise<void> {
+    await this.editing(botId, () => this.ctx.editBot(botId, (draft) => {
+      const entry = draft.memory.find((memory) => memory.id === id);
+      if (id && !entry) throw new Error('That memory is already gone.');
+      if (!text.trim()) draft.memory = draft.memory.filter((memory) => memory !== entry);
+      else if (entry) Object.assign(entry, { text: text.trim(), by: 'you', at: this.ctx.now() });
+      else {
+        if (draft.memory.length >= BOT_LIMITS.memories) throw new Error('This bot’s memory is full. Remove something first.');
+        draft.memory.push({ id: newId('mem'), text: text.trim(), by: 'you', at: this.ctx.now() });
       }
-      const job: BotUnlaunchedJob = { ...base, projectId, state: 'blocked', binding: null, sessionId: null };
-      const receipt: BotJobReceipt = { ownerId, botId, actionId, requestDigest: digest, jobId: job.id, sessionId: null, createdAt: at };
-      state.jobs.push(job);
-      state.receipts.push(receipt);
-      appendBotAudit(state, { botId, jobId: job.id, kind: 'job_blocked', at, reason: preflight.reasons[0] ?? 'runner_unqualified' });
-      return { fresh: true, value: { status: 'blocked', preflight, job, receipt } };
-    }).catch((error: unknown) => { this.lifecycle.forgetReservation(reserved); throw error; });
-    if (!fresh || value.status !== 'accepted') return value;
-    await this.lifecycle.dispatch().catch(committedFollowUpFailed);
-    const readJob = () => this.store.inspect((state) => {
-      if (!state) throw new BotFault('store_unavailable');
-      return this.lifecycle.job(state, value.job.sessionId);
-    }).catch(committedFollowUpFailed);
-    const job = await readJob();
-    // A queued reservation cannot wait on an unrelated run holding the host.
-    if (job.state === 'queued') return { ...value, job };
-    const admitted = await admission;
-    if (admitted && admitted !== 'ready') throw new BotFault(admitted);
-    return { ...value, job: await readJob() };
+    }));
   }
 
-  async chat(request: BotChatRequest): Promise<BotChatResult> {
-    const controller = new AbortController();
-    let reserved: string | undefined;
-    const result = await this.store.transact<Extract<BotChatResult, { status: 'blocked' }> | BotConversation>((state) => {
-      const { selection, reasons } = selections(enabled(state), request, null);
-      blockExecution(state, selection, reasons);
-      const binding = reasons.length === 1 ? this.binding(selection) : undefined;
-      if (binding) {
-        const conversation: BotConversation = { id: randomUUID(), botId: request.botId, botVersion: request.expectedVersion,
-          ownerId: state.owner.id, sessionId: newManagedSessionId(randomUUID()), mode: 'chat-safe', binding };
-        state.conversations.push(conversation);
-        reserved = conversation.sessionId;
-        admittingChats.set(reserved, controller);
-        return conversation;
+  async jobAction(jobId: string, action: JobAction): Promise<string> {
+    this.ctx.job(jobId);
+    switch (action) {
+      case 'stop': {
+        const late = this.jobs.isSending(jobId);
+        const held = await this.jobs.stop(jobId, true);
+        return late ? 'Stopped, but GitHub already has its merge' : held ? 'Stopped. It will ask before it merges.' : 'Stopped';
       }
-      appendBotAudit(state, { botId: request.botId, jobId: null, kind: 'chat_blocked', at: Date.now(), reason: reasons[0] ?? 'runner_unqualified' });
-      return { status: 'blocked', text: request.text, selection, reasons };
-    }).catch((error: unknown) => {
-      if (reserved) admittingChats.delete(reserved);
-      throw error;
-    });
-    if ('status' in result) return result;
-    try {
-      const run = await this.admit(result, request.text, controller);
-      if (!run) throw new BotFault('session_unavailable');
-      const state = controller.signal.aborted ? 'cancelled' : 'running';
-      void run().catch(() => this.log?.('warn', 'Vocs Bots scripted conversation failed after admission.'));
-      return { status: 'accepted', conversation: result, state };
-    } finally { admittingChats.delete(result.sessionId); }
+      case 'merge':
+        await this.jobs.letThrough(jobId);
+        return 'It merges once it’s ready and its checks pass';
+      case 'ask': {
+        const late = this.jobs.isSending(jobId);
+        await this.jobs.askFirst([this.ctx.job(jobId)], true);
+        return late ? 'Too late to hold this one back: GitHub already has its merge' : 'It will ask you first';
+      }
+      case 'drop': {
+        const said = await this.jobs.finish(jobId, 'dropped', 'The user dropped it.', true);
+        const { cleanup, ended } = this.ctx.job(jobId);
+        // It landed a moment before.
+        if (ended?.outcome !== 'dropped') return said;
+        if (cleanup?.state === 'blocked') return `Dropped, but nothing was removed: ${cleanup.reason}`;
+        return this.ctx.state.restore.some((point) => point.jobId === jobId) ? 'Dropped and cleaned up. What it had is kept for 30 days.' : 'Dropped and cleaned up.';
+      }
+      case 'clean':
+        return this.jobs.retryCleanup(jobId);
+      case 'start':
+        await this.jobs.retryStart(jobId);
+        return 'Starting';
+    }
   }
+
+  async answerSuggestion(id: string, answer: 'started' | 'later' | 'never'): Promise<void> {
+    const suggestion = this.ctx.state.suggestions.find((entry) => entry.id === id);
+    if (suggestion?.state !== 'open') throw new Error('That suggestion was already answered.');
+    const bot = this.ctx.bot(suggestion.botId);
+    const settle = (draft: BotState) => { for (const entry of draft.suggestions) if (entry.id === id) entry.state = answer; };
+    if (answer === 'started') {
+      const { projectRoot, title, brief } = suggestion;
+      if (!botProjects(bot, this.deps.settings().folders).some((root) => samePath(root, projectRoot))) throw new Error('This bot no longer covers that project.');
+      const job = await this.jobs.start(bot.id, { projectRoot, title, brief }, settle);
+      if (bot.chatSessionId) this.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
+      await this.wakes.tell({ botId: bot.id, jobId: job.id, key: `suggestion:${id}`, title: `${job.id} · ${title}`, quiet: true, text: 'The user accepted your suggestion, so this job started.' });
+      return;
+    }
+    if (answer === 'later') {
+      await this.ctx.update(settle);
+      return;
+    }
+    if (bot.memory.length >= BOT_LIMITS.memories) throw new Error('This bot’s memory is full, so it could not remember that. Remove something first.');
+    await this.editing(bot.id, () => this.ctx.update((draft) => {
+      settle(draft);
+      draft.bots.find((candidate) => candidate.id === bot.id)?.memory.push({ id: newId('mem'), text: `Don’t suggest “${suggestion.title}” or work like it.`, by: 'you', at: this.ctx.now() });
+    }));
+  }
+
+  /** Puts cleaned-up work back as a branch, and says which one. */
+  async restore(id: string): Promise<string> {
+    const point = this.ctx.state.restore.find((entry) => entry.id === id);
+    if (!point) throw new Error('That restore point is gone.');
+    const branch = await restoreBranch(point);
+    await this.ctx.update((draft) => { draft.restore = draft.restore.filter((entry) => entry.id !== id); });
+    return branch;
+  }
+
+  /** Only folders the app already knows as projects. */
+  scanLeftovers(root: string): Promise<LeftoverScan> {
+    const known = [...this.deps.settings().folders, ...this.deps.sessions.list().map((meta) => meta.config.projectRoot)];
+    if (!known.some((folder) => folder && samePath(folder, root))) throw new Error('That folder is not one of your projects.');
+    return this.spare.scan(root);
+  }
+
+  removeLeftovers(scanId: string, ids: readonly string[]): Promise<LeftoverResult[]> { return this.spare.remove(scanId, ids); }
 }

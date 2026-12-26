@@ -3,15 +3,23 @@ import { createServer } from 'node:http';
 
 interface Endpoint { url: string; token: string }
 
-/** The only operation a runtime can request is posting a suggestion in its own transcript.
- * No GitHub credentials, GitHub reads/writes or approval resolvers live on this transport. */
-export class MergeGateway {
+/** A string is sent back as the JSON reply; true acknowledges without one; false refuses. */
+type Answer = boolean | string;
+
+/**
+ * One loopback endpoint per session runtime, for an app-owned stdio tool server to call home. Each
+ * has its own port and capability, dies with its runtime, and answers only its own handler.
+ */
+export class SessionEndpoints {
   private readonly sessions = new Map<string, { endpoint: Promise<Endpoint | null>; close: () => void }>();
 
-  open(id: string, current: () => boolean, post: (input: unknown, connected: () => boolean) => boolean | Promise<boolean>): Promise<Endpoint | null> {
+  constructor(private readonly limits: { bytes: number; answerMs: number } = { bytes: 16_384, answerMs: 5000 }) {}
+
+  open(id: string, current: () => boolean, handle: (input: unknown, connected: () => boolean) => Answer | Promise<Answer>): Promise<Endpoint | null> {
     if (!current()) return Promise.resolve(null);
     const existing = this.sessions.get(id);
     if (existing) return existing.endpoint;
+    const { bytes, answerMs } = this.limits;
     const token = randomBytes(32).toString('hex');
     let revoked = false;
     const server = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (req, res) => {
@@ -25,14 +33,15 @@ export class MergeGateway {
         let size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > 16_384) { res.writeHead(413).end(); return; }
+          if (size > bytes) { res.writeHead(413).end(); return; }
           chunks.push(chunk);
         }
-        // A cold transcript lookup can outlive the bridge's five-second request.
-        const deadline = performance.now() + 5000;
+        // A slow answer can outlive the request the bridge is still waiting on.
+        const deadline = performance.now() + answerMs;
         const connected = () => !res.destroyed && performance.now() < deadline;
-        const accepted = !revoked && current() && await post(JSON.parse(Buffer.concat(chunks).toString('utf8')), connected);
-        res.writeHead(accepted ? 204 : 400).end();
+        const answer = !revoked && current() && await handle(JSON.parse(Buffer.concat(chunks).toString('utf8')), connected);
+        if (typeof answer === 'string') res.writeHead(200, { 'content-type': 'application/json' }).end(answer);
+        else res.writeHead(answer ? 204 : 400).end();
       } catch { res.writeHead(400).end(); }
     });
     const close = () => { revoked = true; server.close(); server.closeAllConnections(); };

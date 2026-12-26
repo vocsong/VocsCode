@@ -1,0 +1,106 @@
+# Vocs Bots: teammates that own jobs
+
+Status: built, waiting for the owner's test · 26 December 2026 · replaces [Vocs Bots v0.4](2026-12-04-vocs-bots.md)
+
+A bot is a named teammate above sessions. You talk to the bot; it opens the sessions and worktrees a request needs, follows them up, asks you when it must, and the app cleans up when the work ends. Today every session leaves a worktree somebody has to remember: on the owner's PC 77 of 96 extra worktrees belong to no session, so Housekeep cannot remove them.
+
+## Settled decisions
+
+From the owner:
+
+1. A bot is a persona for one area of work. Creating one includes choosing its harness and model. It keeps its own memory and covers one, several or all projects.
+2. Bots are a third sidebar list beside **Projects** and **Recent**.
+3. A bot manages its sessions and worktrees end to end. You only talk to the bot.
+4. **A bot always asks before merging.** A per-bot switch, or your go-ahead for one job, changes that.
+5. New bots start on **Jobs and suggestions**: they finish approved work unprompted and suggest new work, but never start new work or merge without you.
+6. The owner delegated the remaining choices. They are the defaults below.
+
+Defaults:
+
+- **Access.** A job has the same access as an ordinary session in the bot's permission mode. This replaces the v0.4 rule that bots stay blocked until isolation is proven. Separate bots are roles, not a security boundary.
+- **Harnesses.** Claude and Pi. The app blocks automated turns on Antigravity, and Cursor and Codex exec cannot call the bot's tools.
+- **The chat reads, jobs write.** A bot's chat can read files and call its own tools. The app refuses every other change at dispatch, whatever the bot's permission mode. It runs in a folder of its own, outside every project, so no project's instructions apply there; each job follows its project's.
+- **Ordinary sessions underneath.** The chat and every job session is an ordinary session tagged with its bot, so the transcript, approvals, restart and search work as they do elsewhere. They stay out of Projects and Recent, and external controllers cannot see them.
+- **One conversation per bot.** Starting it fresh keeps the memory.
+- **One message at a time.** In a bot's chat and in its jobs' sessions every message starts a turn of its own. The app holds one that comes during a turn until that turn is over, and ends the turn first if you steer. Handed to a harness in the middle of a turn, nobody could tell when a message is read, on whose authority, or whether the session is free: Claude Code looks idle until the next turn says its first word.
+- **Limits.** Three jobs work at once per bot; the rest queue.
+- **No preview flag.** Nothing runs until you create a bot. Profiles made in the v0.4 preview are carried over.
+- **Remote branches stay.** The app removes local worktrees and branches only.
+- **Repeating work.** You can ask a bot for a schedule, which runs with your authority. A follow-up it sets itself runs with none.
+- **Order.** A job can wait for another, and can start from a branch other than the project's default.
+- **Bounds.** Check-ins look at a bot's first five projects. A bot keeps up to 100 memories. Ended jobs stay listed for 90 days.
+
+## Behaviour
+
+| ID | Starting state | Action | Expected outcome |
+| --- | --- | --- | --- |
+| B-01 | No bots | Create one with a name, role, harness, model and projects; restart | The bot and its memory persist; no process runs until you write to it |
+| B-02 | Bots tab | Select a bot | Its chat opens in the normal session view with Jobs and Memory in the side panel; its sessions are absent from Projects and Recent |
+| B-03 | Bot chat | The bot tries to edit a file or run a command there | Refused before it runs, in every permission mode; reading and the bot's own tools work |
+| B-04 | Bot covers project A only | It starts a job in project B | Refused; no session or worktree is created |
+| B-05 | Bot chat | The bot starts a job | One worktree, branch and session; a live job card in the chat; the job session starts on the brief at the chosen effort |
+| B-06 | Three jobs working, or the job itself is at work | A fourth starts, or the bot follows up | It waits, then goes ahead when a slot frees or that turn ends, even after a restart. In a plain folder jobs take turns, because no worktree keeps them apart. A job that is stopped or crashes gives its slot back, whatever its harness says about it |
+| B-07 | Job session finishes, fails or asks something | — | The bot is woken once with every pending update; you get no notification from the job session itself. A permission prompt goes to you in the bot's name, because only you can answer it. What you write in a job's own session is passed on with its report. A server the agent left running doesn't hold the news back: after two minutes the bot hears of both. Other work in the background does, and so does the turn the agent takes by itself once that is done |
+| B-08 | You are mid-conversation with the bot | A job finishes | The update waits until the bot is idle; your turn is not interrupted |
+| B-09 | A wake finds nothing worth saying | The bot reports nothing | No notification or unread mark |
+| B-10 | The same check fails three times, or ten automatic follow-ups pass without you | The bot tries again | The app refuses further automatic work on that job and marks it **Needs you** |
+| B-11 | A job's PR is ready | The bot asks to merge | A merge card appears in the bot's chat; nothing merges without your click |
+| B-12 | You let one job through (**Merge when ready** on its card, or a message that says only that, such as "merge it"), or turned the switch on | The bot calls it ready and checks pass on that head, or none appear within 90 seconds | The app merges that exact head. Until then the card says so, and **Ask me first** takes it back. A changed head, a failed check or a job at work again goes back to the bot; a pull request GitHub blocks, or one with comments that can't be read, falls back to asking, and so does one GitHub can't make up its mind about for ten minutes. While GitHub can't be asked, nothing merges |
+| B-13 | A merge is waiting, or being prepared, that needs no click from you | You stop the job, press **Ask me first**, write "don't merge" (to the bot or in the job's session), dismiss its card, stop the bot, change its role, memory or settings, or write anything else, to it or to the job; or a review (in the conversation, as a summary or on a line), commits the job didn't report or more work on the job come in | The first four make the job ask from then on, even with the switch on. Everything else puts the merge on hold: it goes ahead only if the bot, having read it, asks again. So does a restart, after which the bot also hears what you wrote that hadn't reached it. All of this counts until the moment GitHub gets the merge, and the app says so if you come too late. The bot has no way to claim that you allowed a merge |
+| B-14 | PR merged, nothing extra locally | — | Sessions archived, worktree and local branch removed, without anyone asking. Commits that landed as a squash stay restorable under Leftovers for 30 days, since the squash is a different commit |
+| B-15 | Job dropped, or its PR closed | — | Every branch and uncommitted file it had, staged versions included, is kept for 30 days, then the worktree and branches go; **Restore** brings each back. In a plain folder its changes stay |
+| B-16 | Uncommitted files, commits that never landed, or another session in the job's folder | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |
+| B-17 | Cleanup is interrupted at any step | Restart | It resumes from the recorded step and never repeats or guesses at a finished one |
+| B-18 | An agent made its own worktree during a job | The job ends | It is cleaned with the job if that job's transcript shows that it made it. One it only listed or mentioned is left for review |
+| B-19 | You return after 30 minutes away, or a job lands | Facts changed since the last check-in | One read-only check-in, at most every 4 hours and inside the bot's hours; it may suggest one thing |
+| B-20 | Same, but nothing changed | — | No model runs |
+| B-21 | A suggestion is shown | Start / Not now / Don't suggest this | Starts it as your request / hides it / hides it and adds an editable memory |
+| B-22 | A check-in is running | The bot tries to start, continue or merge work | Refused, also when you are typing in a job's session meanwhile |
+| B-23 | Old worktrees exist | Review leftovers | Each shows what it holds; only ones proven to hold nothing unique and not used in the last day are preselected; sessions of another copy of the app count as in use. Removal is your click, and whatever isn't in the project as commits can be brought back for 30 days |
+| B-24 | An update is waiting | The bot's turn fails, its harness can't start or crashes, or the app closes midway | It stays unread and is told again after 1, 5 and 15 minutes, then with your next message; a finished turn is never repeated |
+| B-25 | A bot with a running conversation | You change its role, memory or projects | Its next turn knows, in the same conversation. A turn under way finishes first, and is told of the change before it does anything more |
+
+Owner of every row: the lead. Live provider behaviour is the owner's acceptance test.
+
+## Test seams
+
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
+- **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
+- **Store** with injected write failures, a corrupt file, and v0.4 data.
+- **Leftovers** against a repository holding each kind of worktree (B-23).
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+
+## Prior art
+
+Routine delivery for guarded host-authored turns; the merge gateway for per-session tools; merge cards; Housekeep's checked worktree removal; the v0.4 profile store and its private-file guard.
+
+## Slices
+
+Built in order on one branch, because the owner wants to test the whole. Each is its own commit.
+
+| ID | Slice | Depends on | Owns |
+| --- | --- | --- | --- |
+| S1 | Retire the v0.4 managed runtime; keep the profile file guard | — | `src/main/bots/`, managed-session code and its tests |
+| S2 | Bot records, tagged sessions, chat gate and tools | S1 | `src/shared/bots.ts`, `src/main/bots/`, `resources/mcp/vocs-bots.mjs`, session and harness seams |
+| S3 | Jobs, wakes, follow-ups, merging | S2 | `src/main/bots/` |
+| S4 | Cleanup, restore points, leftovers | S3 | `src/main/bots/` |
+| S5 | Bots tab, chat, jobs, memory, suggestions, leftovers | S2–S4 | `src/renderer/src/components/bots/`, sidebar, panel, transcript |
+| S6 | Integrated Electron acceptance and docs | S5 | `tests/e2e.bots.test.ts`, docs |
+
+- [x] S1
+- [x] S2
+- [x] S3
+- [x] S4
+- [x] S5
+- [x] S6
+
+Live provider behaviour is not covered: how well a real model writes briefs, judges results and stays quiet is the owner's acceptance test.
+
+## Out of scope
+
+Other harnesses, bots talking to each other, webhooks and app connectors, running while Vocs Code is closed, phone or relay access, deleting remote branches, and moving bot jobs onto the Vocs Engine.
+
+## Open
+
+None.

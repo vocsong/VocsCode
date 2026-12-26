@@ -61,7 +61,7 @@ export interface FolderSessionDefaults {
 }
 
 /** Sidebar session list layout: `folders` groups rows under project folders; `recent` is one flat list, most recent first. */
-export type SidebarView = 'folders' | 'recent';
+export type SidebarView = 'folders' | 'recent' | 'bots';
 
 export interface AppSettings {
   version: 1;

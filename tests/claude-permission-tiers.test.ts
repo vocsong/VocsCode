@@ -14,7 +14,7 @@ import type { ApprovalDraft } from '../src/main/harness/types';
 import type { AppSettings, ApprovalDecision, PermissionMode, SessionEvent, SessionMeta } from '../src/shared/types';
 import { makeTestHarnessContext } from './support/harness-context';
 import { AsyncQueue } from '../src/main/util/async';
-import { PLAN_MODE_DENIAL } from '../src/main/harness/permissions';
+import { CONVERSATION_DENIAL, PLAN_MODE_DENIAL } from '../src/main/harness/permissions';
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
@@ -45,7 +45,7 @@ afterEach(async () => {
 const builtin = (id: string): ResolvedServer => ({ def: { id, transport: 'stdio', command: 'node', builtin: id } as ResolvedServer['def'], missing: [], secretEnvKeys: [], secretHeaderKeys: [] });
 const thirdParty: ResolvedServer = { def: { id: 'github', transport: 'stdio', command: 'gh-mcp' } as ResolvedServer['def'], missing: [], secretEnvKeys: [], secretHeaderKeys: [] };
 
-async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision = { optionId: 'allow' }) {
+async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision = { optionId: 'allow' }, conversationOnly = false, reportsToBot = false) {
   let mode = initial;
   const events: SessionEvent[] = [];
   const requestApproval = vi.fn(async (_draft: ApprovalDraft) => decision);
@@ -56,12 +56,14 @@ async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision =
     sessionId: 'claude-tiers',
     sessionDir: ROOT,
     session: () => ({ cwd: ROOT, config: { harness: 'claude', projectRoot: ROOT, permissionMode: mode }, harnessRef: {}, usage: {} }) as SessionMeta,
-    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, providers: [] }) as unknown as AppSettings,
+    settings: () => ({ claude: { settingSources: ['user', 'project', 'local'], useProviderKey: false }, providers: [] }) as unknown as AppSettings,
     runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     permissionMode: () => mode,
+    ...(conversationOnly ? { conversationOnly } : {}),
+    ...(reportsToBot ? { reportsToBot } : {}),
     effort: () => undefined,
     getApiKey: async () => undefined,
-    mcpServers: async () => [builtin('vocs-memory'), thirdParty],
+    mcpServers: async () => conversationOnly ? [builtin('vocs-bots')] : [builtin('vocs-memory'), thirdParty],
     emit: (event: SessionEvent) => events.push(event),
     requestApproval,
     updateRef: vi.fn(),
@@ -90,6 +92,35 @@ async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision =
 const MEMORY = { name: 'vocs-memory', source: 'dynamic' };
 const GITHUB = { name: 'github', source: 'dynamic' };
 const inside = () => ({ file_path: path.join(ROOT, 'src', 'a.ts'), old_string: 'a', new_string: 'b' });
+
+describe('a bot conversation', () => {
+  it('reads and uses its own tools, and never changes anything, on both paths Claude can take', async () => {
+    const { options, decide, use, requestApproval } = await makeAdapter('plan', undefined, true);
+    const BOTS = { name: 'vocs-bots', source: 'dynamic' };
+    // Not Claude's own plan mode, whose prompt would have the bot write plans instead of talk.
+    expect(options.permissionMode).toBe('default');
+    // Claude otherwise keeps the prompt a conversation began with, and an edited role or memory never arrives.
+    expect(options.systemPrompt).toMatchObject({ snapshot: false });
+    expect(options.settingSources, 'its folder is no project, so what lies above it is not its business').toEqual(['user']);
+    expect(options.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'EnterPlanMode']));
+    for (const [tool, input] of [['Bash', { command: 'git status' }], ['PowerShell', { command: 'ls' }], ['Edit', inside()], ['Write', { file_path: path.join(ROOT, 'x'), content: '' }], ['SomeToolFromNextYear', {}], ['mcp__github__create_issue', {}]] as const) {
+      expect(await decide(tool, input, tool.startsWith('mcp__') ? GITHUB : undefined), tool).toBe('deny');
+      expect(await use(tool, input, tool.startsWith('mcp__') ? GITHUB : undefined), tool).toEqual({ behavior: 'deny', message: CONVERSATION_DENIAL });
+    }
+    expect(await decide('Read', { file_path: path.join(OUTSIDE, 'a.ts') })).toBe('allow');
+    expect(await decide('mcp__vocs-bots__start_job', { project: 'x' }, BOTS)).toBe('allow');
+    // A server that only borrowed the name gets nothing.
+    expect(await decide('mcp__vocs-bots__start_job', { project: 'x' }, { name: 'vocs-bots', source: 'project' })).toBe('deny');
+    expect(requestApproval).not.toHaveBeenCalled();
+  });
+});
+
+it('leaves a bot’s job no tool to ask the user with, so its questions reach the bot in its reply', async () => {
+  const { options } = await makeAdapter('full-auto', undefined, false, true);
+  expect(options.settingSources).toEqual(['user', 'project', 'local']);
+  expect(options.disallowedTools).toEqual(['AskUserQuestion']);
+  expect(options.systemPrompt).not.toHaveProperty('snapshot');
+});
 
 describe('Claude tier contract: PreToolUse re-gates every call in ordinary sessions', () => {
   it.each<[PermissionMode, string, Record<string, unknown>, string]>([
@@ -137,6 +168,7 @@ it('keeps Agent and Task available in the ordinary Claude tool set', async () =>
   const { options } = await makeAdapter('ask');
   // Leave the SDK's default tool set intact rather than filtering out delegation tools.
   expect(options.tools).toBeUndefined();
+  expect(options.systemPrompt).not.toHaveProperty('snapshot');
   expect(options.disallowedTools ?? []).toEqual([]);
 });
 

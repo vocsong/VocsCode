@@ -3,7 +3,13 @@
  * because the store needs the same order to pick the row below a session that just left the list —
  * and the store cannot import a component that imports the store.
  */
-import type { SessionMeta } from '../../shared/types';
+import type { AppSettings, SessionMeta, SidebarView } from '../../shared/types';
+
+/** The sidebar's list; anything it does not know is the folder-grouped default. */
+export const sidebarViewOf = (settings: AppSettings | null): SidebarView => (settings?.sidebarView === 'recent' || settings?.sidebarView === 'bots' ? settings.sidebarView : 'folders');
+
+/** Bots have a list of their own, one row per conversation; what they work on stays behind them. */
+export const inSidebarView = (session: SessionMeta, view: SidebarView): boolean => (view === 'bots' ? session.bot?.role === 'chat' : !session.bot);
 
 /** Pinned rows sort to the top by pin stamp (first pin on top); the rest stay in recency order. */
 function pinRank(s: SessionMeta): number {
