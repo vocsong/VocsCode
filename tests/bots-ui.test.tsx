@@ -23,10 +23,11 @@ import { Sidebar } from '../src/renderer/src/components/Sidebar';
 import { BotDialogs } from '../src/renderer/src/components/bots/BotDialogs';
 import { JobCard, JobCardById, SuggestionCard } from '../src/renderer/src/components/bots/BotCards';
 import { Item } from '../src/renderer/src/components/transcript/Groups';
+import { MergeRequestCard } from '../src/renderer/src/components/transcript/MergeRequestCard';
 import { ConfirmHost } from '../src/renderer/src/components/ui';
 import { GitPanelCache } from '../src/renderer/src/git-panel-cache';
 import { useStore } from '../src/renderer/src/store';
-import { connectBots, editBot, reviewLeftovers, summarize, useBots } from '../src/renderer/src/store/bots';
+import { connectBots, editBot, openJobPullRequest, reviewLeftovers, summarize, useBots } from '../src/renderer/src/store/bots';
 
 const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 const session = (id: string, over: Partial<SessionMeta> = {}): SessionMeta => ({
@@ -170,6 +171,21 @@ describe('cards', () => {
     act(() => useBots.setState({ suggestions: [{ ...open, state: 'never' }] }));
     expect(screen.getByRole('article').textContent).toContain('Won’t be suggested again');
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('opens a pull request in the session of its job, from a job card, a merge card and a link', async () => {
+    const pr = { url: 'https://github.com/o/r/pull/7', number: 7, state: 'open' as const, head: 'a'.repeat(40), base: 'main', checks: 'passed' as const, merge: 'ready' as const };
+    world({ jobs: [job({ pr })] });
+    answers['git:mergePreview'] = () => ({ head: pr.head, base: 'main', branch: 'x', drafts: { SQUASH: { title: 'T', body: '' } } });
+    answers['git:pullRequest'] = () => ({ error: 'offline' });
+    const request = { sessionId: 's_chat', source: 'tool' as const, url: pr.url, head: pr.head, base: 'main', summary: 'x', reason: 'y' };
+    render(<><JobCard job={job({ pr })} /><MergeRequestCard sessionId="s_chat" itemId="i" request={request} /></>);
+    for (const name of ['PR 7', 'Review PR']) {
+      useStore.setState({ activeId: 's_chat', gitPullRequestPreview: null });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+      expect(useStore.getState(), name).toMatchObject({ activeId: 's_job', panelTab: 'branches', gitPullRequestPreview: { sessionId: 's_job', url: pr.url } });
+    }
+    expect(await openJobPullRequest('https://github.com/o/r/pull/8'), 'not one of its jobs').toBe(false);
   });
 
   it('draws a card where the conversation names it, and keeps the words once the job is gone', () => {

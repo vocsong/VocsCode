@@ -3,7 +3,8 @@ import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared
 import type { GitMergeMethod, GitMergePreview, MergeCard } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { useCanInvoke } from '../../capabilities';
-import { useStore } from '../../store';
+import { toastError, useStore } from '../../store';
+import { openJobPullRequest } from '../../store/bots';
 import { Button, Spinner } from '../ui';
 
 /** A nonblocking handoff. Only GitHub supplies the commit text; agent prose is plain text. */
@@ -12,7 +13,8 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
   const link = parseGitHubPullRequestUrl(url);
   const desktop = useCanInvoke('git:mergeCard');
   const session = useStore(s => s.sessions.find(row => row.id === sessionId));
-  const review = useStore(s => s.openPullRequestLink);
+  const openHere = useStore(s => s.openPullRequestLink);
+  const review = () => { if (session?.bot?.role === 'chat') void openJobPullRequest(url).catch(toastError); else openHere(sessionId, url); };
   const active = desktop && session && !session.archived && session.config.permissionMode !== 'plan' &&
     request.sessionId === sessionId && !outcome && link?.url === url;
   const [preview, setPreview] = useState<GitMergePreview>();
@@ -64,7 +66,7 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
   return <section className={`approval ${active ? '' : 'decided'}`} aria-label="Pull request handoff" style={{ overflowWrap: 'anywhere' }}>
     <div className="approval-actions">
       <strong>{title}</strong><span className="spacer" />
-      {active ? <Button variant="ghost" disabled={busy} onClick={() => review(sessionId, url)}>{githubRepoFromUrl(url)}#{link?.number}</Button> :
+      {active ? <Button variant="ghost" disabled={busy} onClick={review}>{githubRepoFromUrl(url)}#{link?.number}</Button> :
         <span className="mono">{githubRepoFromUrl(url)}#{link?.number}</span>}
     </div>
     <div className="approval-heading">
@@ -88,7 +90,7 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
       {error && <div className="callout warn" role="alert">{error}</div>}
       <div className="approval-actions">
         {draft && <Button variant="primary" disabled={busy} onClick={() => void respond(method === 'SQUASH' ? 'squash' : 'merge')}>{busy ? 'Working…' : method === 'SQUASH' ? 'Confirm squash and merge' : 'Confirm merge'}</Button>}
-        <Button disabled={busy} onClick={() => review(sessionId, url)}>Review PR</Button>
+        <Button disabled={busy} onClick={review}>Review PR</Button>
         <Button variant="ghost" disabled={busy} onClick={() => void respond('dismiss')}>Dismiss</Button>
       </div>
     </>}

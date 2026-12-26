@@ -4,7 +4,7 @@ import { jobDetail, jobStatus, type BotJob, type BotJobStatus } from '../../../.
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { sessionsOf, useBots } from '../../store/bots';
+import { openJobPullRequest, sessionsOf, useBots } from '../../store/bots';
 import { askConfirm, Button } from '../ui';
 import './bots.css';
 
@@ -48,7 +48,7 @@ export function JobCard({ job }: { job: BotJob }) {
       <div className="bot-card-detail">{basename(job.projectRoot)} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}` : jobDetail(job, status, own)}</div>
       <div className="bot-card-actions">
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
-        {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => useStore.getState().openPullRequestLink(first.id, pr.url)}>PR {pr.number}</Button>}
+        {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
         {status === 'working' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
         {!job.ended && job.attention?.kind === 'start' && <Button size="sm" disabled={busy} onClick={() => void run('start')}>Try again</Button>}
         {job.cleanup?.state === 'blocked' && <Button size="sm" disabled={busy} onClick={() => void run('clean')}>Clean up again</Button>}

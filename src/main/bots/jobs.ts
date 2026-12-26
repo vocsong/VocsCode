@@ -153,6 +153,14 @@ export class BotJobs {
     }
   }
 
+  /** Another go at a job that could not start: with a new session, or with the one it has. */
+  async retryStart(id: string): Promise<void> {
+    const job = await this.ctx.editJob(id, (draft) => { delete draft.attention; delete draft.after; return draft; });
+    const meta = job && this.ctx.sessionsOf(job)[0];
+    if (job && meta) this.brief(job, meta, job.brief);
+    else if (job) this.launchReady(job.botId);
+  }
+
   private config(bot: Bot, job: BotJob) {
     const settings = this.ctx.deps.settings();
     const effort = job.effort ?? bot.effort;
@@ -364,6 +372,7 @@ export class BotJobs {
       draft.seenReview = { comments: facts.comments.length, ...(facts.decision ? { decision: facts.decision } : {}) };
       if (outdated || failed || !open) delete draft.mergeRequest;
     });
+    if (outdated || failed || !open) await this.settleCard(job, next.state === 'merged' ? 'merged' : 'dismissed');
     const say = (key: string, text: string) => this.tell({ botId: job.botId, jobId: id, key: `${key}:${id}`, title: `${id} · ${job.title}`, text });
     if (failed) {
       await say('checks', `Checks failed on ${next.url} at ${next.head?.slice(0, 8)}.${failures >= MAX_CHECK_FAILURES ? ` That is ${failures} times in a row: stop and tell the user.` : ''}`);
@@ -399,17 +408,19 @@ export class BotJobs {
       if (job.pr.checks === 'failed') throw new Error('Its checks failed. Fix them first.');
       if (job.mergeRequest?.head === job.pr.head && job.mergeRequest.cardId && !allowedBy) return 'The user was already asked about this commit.';
       const { head, base } = job.pr;
-      await this.ctx.editJob(id, (draft) => { draft.mergeRequest = { head, base, summary, at: this.ctx.now(), ...(allowedBy ? { allowedBy } : {}) }; });
-      return this.tryMerge(id);
+      const cardId = job.mergeRequest?.head === head ? job.mergeRequest.cardId : undefined;
+      await this.ctx.editJob(id, (draft) => { draft.mergeRequest = { head, base, summary, at: this.ctx.now(), ...(allowedBy ? { allowedBy } : {}), ...(cardId ? { cardId } : {}) }; });
+      return this.tryMerge(id, true);
     });
   }
 
-  private async tryMerge(id: string): Promise<string> {
+  /** `again`: the bot just asked for it, so a card that is already up doesn't stop the user's own words from counting. */
+  private async tryMerge(id: string, again = false): Promise<string> {
     const job = this.ctx.job(id);
     const { pr, mergeRequest: request } = job;
     if (!pr || !request || pr.head !== request.head) return 'The pull request changed. Look at it and ask again.';
     if (pr.checks === 'running' || pr.checks === 'unknown') return 'Its checks are still running. The app carries on when they pass, and tells you if they don’t.';
-    if (request.cardId) return 'The user was already asked about this commit.';
+    if (request.cardId && !again) return 'The user was already asked about this commit.';
     const bot = this.ctx.bot(job.botId);
     let reason = 'This bot is set to always ask.';
     if (bot.merge === 'auto' || request.allowedBy) {
@@ -421,6 +432,7 @@ export class BotJobs {
       }
       reason = `It could not be merged for you: ${failure}`;
     }
+    if (request.cardId) return `${reason} The user still has the card for it.`;
     const chat = bot.chatSessionId;
     if (!chat) throw new Error('The bot’s conversation is gone.');
     const card: MergeCard = { url: pr.url, head: request.head, base: request.base, summary: request.summary, reason, sessionId: chat, source: 'tool' };
@@ -428,6 +440,14 @@ export class BotJobs {
     await this.ctx.editJob(id, (draft) => { if (draft.mergeRequest) draft.mergeRequest.cardId = cardId; });
     this.ctx.deps.notify(chat, bot.name, `Ready to merge: ${job.title}`, 'approval');
     return 'The user was asked, with a card in this chat. Don’t ask again; you’ll be told what they decide.';
+  }
+
+  /** `job` as it was when it asked. A card nobody can act on any more says so, instead of failing when it is clicked. */
+  private async settleCard({ botId, mergeRequest }: BotJob, outcome: 'merged' | 'dismissed'): Promise<void> {
+    const chat = this.ctx.bot(botId).chatSessionId;
+    if (!chat || !mergeRequest?.cardId || !this.ctx.deps.sessions.get(chat)) return;
+    const card = (await this.ctx.deps.sessions.transcript(chat)).find((item) => item.id === mergeRequest.cardId);
+    if (card?.kind === 'info' && card.mergeRequest && !card.mergeRequest.outcome) this.ctx.deps.sessions.resolveMergeCard(chat, card, outcome);
   }
 
   /** Merges the exact commit that was judged, or says why not. */
@@ -447,17 +467,19 @@ export class BotJobs {
 
   /** GitHub confirmed the merge itself; its lists can still say "open" for a moment. */
   private async confirmMerged(id: string, by: 'you' | 'bot'): Promise<void> {
+    const asked = this.ctx.job(id);
     await this.ctx.editJob(id, (draft) => {
       draft.mergedBy = by;
       delete draft.mergeRequest;
       if (draft.pr) draft.pr.state = 'merged';
     });
+    await this.settleCard(asked, 'merged');
     await this.followGitHub(id, 'merged');
   }
 
-  /** The user answered a merge card in the bot's conversation. */
-  onMergeCard(card: MergeCard): void {
-    const job = this.ctx.state.jobs.find((entry) => !entry.ended && entry.pr?.url === card.url);
+  /** The user answered a merge card in the bot's conversation. A card settled for them has no open request behind it. */
+  onMergeCard(cardId: string, card: MergeCard): void {
+    const job = this.ctx.state.jobs.find((entry) => !entry.ended && entry.mergeRequest?.cardId === cardId);
     if (!job || !card.outcome) return;
     if (card.outcome === 'merged') {
       this.lane(job.id, 'merge', () => this.confirmMerged(job.id, 'you'));
@@ -503,12 +525,14 @@ export class BotJobs {
 
   private async end(id: string, outcome: BotJobOutcome, summary: string): Promise<string> {
     const at = this.ctx.now();
+    const asked = this.ctx.job(id);
     await this.ctx.editJob(id, (draft) => {
       draft.ended = { outcome, summary, at };
       draft.cleanup = { state: 'pending', at };
       delete draft.attention;
       delete draft.mergeRequest;
     });
+    await this.settleCard(asked, 'dismissed');
     return this.cleanUp(id);
   }
 

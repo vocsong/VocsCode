@@ -61,6 +61,7 @@ export interface World {
   chatStarts: string[];
   /** Set to make every start of a bot's conversation fail with this, as a signed-out harness does. */
   chatRefuses?: string;
+  jobRefuses?: string;
   clock: { now: number };
   /** What is saved right now, including what the window is never shown. Reading the file instead would hold up its next save on Windows. */
   state(): Readonly<BotState>;
@@ -126,7 +127,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
         if (ctx.session().bot?.role === 'chat') {
           world.chatStarts.push(instructions ?? '');
           if (world.chatRefuses) throw new Error(world.chatRefuses);
-        }
+        } else if (world.jobRefuses) throw new Error(world.jobRefuses);
         ctx.emit({ type: 'status', status: 'idle' });
       },
       send: async (input) => {

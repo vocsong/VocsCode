@@ -46,6 +46,15 @@ export async function openBot(id: string): Promise<void> {
   await useStore.getState().setActive(sessionId);
 }
 
+/** A bot's chat has no Git panel, so a pull request opens in the session of the job it belongs to. False when it is no job's. */
+export async function openJobPullRequest(url: string): Promise<boolean> {
+  const job = useBots.getState().jobs.findLast((entry) => entry.pr?.url === url);
+  const [session] = job ? sessionsOf(job, useStore.getState().sessions) : [];
+  if (!session) return false;
+  await useStore.getState().setActive(session.id);
+  return useStore.getState().openPullRequestLink(session.id, url);
+}
+
 export const sessionsOf = (job: BotJob, sessions: readonly SessionMeta[]): SessionMeta[] =>
   job.sessionIds.flatMap((id) => sessions.find((session) => session.id === id) ?? []);
 

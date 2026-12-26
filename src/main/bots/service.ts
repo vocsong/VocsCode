@@ -158,7 +158,7 @@ export class BotService implements SessionBots {
         void this.jobs.userWrote(owner.botId).catch(this.warn(`${owner.botId} limits`));
       }
     } else if (item.kind === 'turn') void this.wakes.turnEnded(owner.botId, item.status === 'failed').catch(this.warn(`${owner.botId} turn`));
-    else if (item.mergeRequest?.outcome) this.jobs.onMergeCard(item.mergeRequest);
+    else if (item.mergeRequest?.outcome) this.jobs.onMergeCard(item.id, item.mergeRequest);
   }
 
   onSessionsChanged(): void {
@@ -267,7 +267,7 @@ export class BotService implements SessionBots {
   }
 
   async jobAction(jobId: string, action: JobAction): Promise<string> {
-    const job = this.ctx.job(jobId);
+    this.ctx.job(jobId);
     switch (action) {
       case 'stop':
         await this.jobs.stop(jobId);
@@ -281,8 +281,7 @@ export class BotService implements SessionBots {
       case 'clean':
         return this.jobs.retryCleanup(jobId);
       case 'start':
-        await this.ctx.editJob(jobId, (draft) => { delete draft.attention; delete draft.after; });
-        this.jobs.launchReady(job.botId);
+        await this.jobs.retryStart(jobId);
         return 'Starting';
     }
   }

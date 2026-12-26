@@ -131,7 +131,7 @@ export class BotTools {
       const job = this.own(bot, id);
       const allowed = !!quote && !!bot.chatSessionId && userAllowedMerge(quote, await this.ctx.deps.sessions.transcript(bot.chatSessionId), job.createdAt);
       const result = await this.jobs.requestMerge(job.id, summary, allowed ? quote : undefined);
-      return quote && !allowed && bot.merge !== 'auto' ? `Those aren’t words the user typed about merging this, so they decide. ${result}` : result;
+      return quote && !allowed && bot.merge !== 'auto' ? `Those aren’t words the user typed about merging this, so they decide: with the card, or by writing “merge it”. ${result}` : result;
     },
     finish_job: async (bot, { job, outcome, summary }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.wakes.origin(bot.id) === 'user'),
     project_status: async (bot, { project }) => {
