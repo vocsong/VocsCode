@@ -73,6 +73,8 @@ export interface World {
   interrupting?: Promise<void>;
   /** A turn that is stopped or crashes stays without an end, as in Pi. */
   leavesOpen?: boolean;
+  /** A turn that is stopped ends as an error, as in Pi in the middle of a command. */
+  stopsFail?: boolean;
   /** What the last look at a pull request waits for, right before GitHub gets the merge. */
   lastLook?: Promise<void>;
   /** What going back to an earlier message waits for. */
@@ -127,6 +129,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       ctx.emit({ type: 'item.upsert', item: { id: `t_${++item}`, kind: 'turn', ts: Date.now(), status, ...(error ? { error } : {}) } });
       ctx.emit({ type: 'status', status: 'idle' });
     };
+    const cut = () => world.stopsFail ? finish('failed', 'This operation was aborted') : finish('interrupted');
     const call: Turn['call'] = async (tool, args = {}) => {
       const [server] = await ctx.mcpServers();
       const { VOCS_BOTS_URL: url, VOCS_BOTS_TOKEN: token } = server!.def.env!;
@@ -169,7 +172,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
         void Promise.resolve().then(() => (chat ? world.chat : world.job)({ text: input.text, meta, ctx, say, ran, call }))
           .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
-      interrupt: async () => { await world.interrupting; finish('interrupted'); }, dispose: async () => { await world.interrupting; if (world.leavesOpen) busy = false; else finish('interrupted'); },
+      interrupt: async () => { await world.interrupting; cut(); }, dispose: async () => { await world.interrupting; if (world.leavesOpen) busy = false; else cut(); },
       compact: async () => { await world.compacting; }, setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined, rewindToUserMessage: async () => { await world.rewinding; return true; }
     };
     return adapter;

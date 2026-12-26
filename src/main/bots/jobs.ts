@@ -157,6 +157,8 @@ export class BotJobs {
   private readonly typing = new Map<string, { job: string; sent?: boolean }>();
   /** What the user wrote to a job before the app closed that never got there. Its bot hears of that on its own. */
   private readonly lost = new Set<string>();
+  /** Jobs whose harness refused what it was sent since they last worked, which the user is asked about. */
+  private readonly refused = new Set<string>();
   /** Jobs that were stopped since they last worked. What is saved of that comes a moment later. */
   private readonly halts = new Set<string>();
   /** How often each job was stopped, for a session that is being opened for it meanwhile. */
@@ -351,6 +353,11 @@ export class BotJobs {
     return this.ctx.editJob(id, (draft) => { draft.attention ??= { kind: 'start', text: NEVER_TOLD, at: this.ctx.now() }; });
   }
 
+  private refuse(id: string, text: string): Promise<void> {
+    this.refused.add(id);
+    return this.needsUser(id, 'start', text);
+  }
+
   private pause(id: string): void {
     this.paused.add(id);
     setTimeout(() => {
@@ -366,7 +373,7 @@ export class BotJobs {
   /** The session is already open and shown; only its first turn is still on its way. */
   private brief(job: BotJob, meta: SessionMeta): void {
     void this.holding(job.id, () => this.send(job, meta, job.briefs?.[meta.id] ?? job.brief, 'brief'))
-      .then(() => this.briefed(job.id, meta.id), (error: unknown) => error instanceof AtWork ? this.pause(job.id) : this.needsUser(job.id, 'start', `Its session could not start working: ${errorMessage(error)}`))
+      .then(() => this.briefed(job.id, meta.id), (error: unknown) => error instanceof AtWork ? this.pause(job.id) : this.refuse(job.id, `Its session could not start working: ${errorMessage(error)}`))
       .then(() => this.passOn(job.id)).catch(this.warn(`${job.id} brief`));
   }
 
@@ -491,7 +498,7 @@ export class BotJobs {
       });
     } catch (error) {
       if (error instanceof AtWork) this.pause(id);
-      else await this.needsUser(id, 'start', `It could not be told to carry on: ${errorMessage(error)}`);
+      else await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
     }
   }
 
@@ -520,13 +527,14 @@ export class BotJobs {
   /** Someone stopped one of its sessions. Saved too, so that nobody carries it on after a restart. */
   halt(id: string): void {
     this.touch(id);
-    if (this.halts.has(id) || this.ctx.findJob(id)?.ended) return;
+    if (this.ctx.findJob(id)?.ended) return;
     this.halts.add(id);
     void this.ctx.editJob(id, (draft) => { draft.halted = true; }).catch(this.warn(`${id} stop`));
   }
 
   /** One of its sessions is at work again. */
   began(id: string): void {
+    this.refused.delete(id);
     // A message that cut in stops one turn for the next, which can be sooner than the stop is saved.
     if (this.halts.delete(id) || this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
   }
@@ -674,8 +682,8 @@ export class BotJobs {
       // It works after all.
       if (!turn.cut && draft.attention?.kind === 'start') delete draft.attention;
     });
-    // The harness refused what it was sent, and the user has been asked about that already.
-    if (turn.cut === 'stopped' && turn.status === 'failed' && job.attention?.kind === 'start') {
+    // The harness refused what it was sent, and the user is asked about that already.
+    if (turn.cut === 'stopped' && turn.status === 'failed' && this.refused.has(id)) {
       await this.ctx.update(heard);
       this.launchNext();
       return;
@@ -1329,7 +1337,7 @@ export class BotJobs {
       // Its harness had refused the brief before that, and the user is still being asked about it.
       if (open && job.attention?.kind === 'start' && brief !== undefined) continue;
       // Some harnesses still close the turn when the app does.
-      const cut = open || turn?.kind === 'turn' && end > seen && turn.status === 'interrupted';
+      const cut = open || turn?.kind === 'turn' && end > seen && (turn.status === 'interrupted' || !!job.halted && turn.status === 'failed');
       const told = items.findLastIndex((item) => item.kind === 'user' && item.bot?.kind === 'brief');
       const last = items[told];
       if (cut && !job.halted && last?.kind === 'user' && !items.slice(told + 1).some(({ kind }) => kind === 'assistant' || kind === 'tool')) {

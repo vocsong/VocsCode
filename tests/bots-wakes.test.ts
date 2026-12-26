@@ -202,6 +202,18 @@ describe('when the bot cannot answer', () => {
     expect(world.chatStarts).toHaveLength(starts + 4);
   });
 
+  it('does not tell an update again that the user stopped, though the harness calls that an error', async () => {
+    const world = await makeWorld();
+    world.stopsFail = true;
+    world.chat = ({ text }) => text.startsWith('Updates from') ? new Promise<void>(() => undefined) : undefined;
+    const { chat } = await withJob(world);
+    await vi.waitFor(() => expect(updates(world)).toHaveLength(1), soon);
+    await world.manager.interrupt(chat);
+    await vi.waitFor(() => expect(world.state().events).toEqual([]), soon);
+    await pause(150);
+    expect(updates(world)).toHaveLength(1);
+  });
+
   it('tells an update again when the harness refused it, though its turn had begun', async () => {
     const world = await makeWorld();
     let refusals = 0;

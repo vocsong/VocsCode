@@ -258,11 +258,11 @@ export class BotService implements SessionBots {
     const { item } = event;
     if (item.kind === 'turn') {
       const turn = this.turning.get(sessionId);
-      const broken = item.status === 'interrupted' && !turn?.stopped;
       // A harness that is cleared away after a crash can still close a turn that was counted as over already.
-      if (broken && !turn) return;
-      // Nobody stopped it, so its harness gave up.
-      this.turnOver(sessionId, owner, broken ? { id: item.id, status: 'failed', ...(item.error ? { error: item.error } : {}) } : item);
+      if (item.status === 'interrupted' && !turn) return;
+      // Whether someone stopped it is known better here: to a harness its own crash can be an interruption, and a stop an error.
+      const status = item.status === 'completed' ? 'completed' : turn?.stopped ? 'interrupted' : 'failed';
+      this.turnOver(sessionId, owner, { id: item.id, status, ...(status === 'failed' && item.error ? { error: item.error } : {}) });
     }
     else if (owner.role === 'job') return;
     else if (item.kind === 'user' && item.routine) this.wakes.routineFired(owner.botId, item.routine.id);

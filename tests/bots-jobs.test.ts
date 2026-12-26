@@ -682,6 +682,23 @@ describe('hearing back', () => {
     expect(world.chatTurns.join('\n')).not.toContain('was stopped');
   });
 
+  it.each(['the job', 'its session', 'its turn'])('B-07: stopping %s is no error, whatever its harness calls it', async (what) => {
+    const world = await makeWorld();
+    world.stopsFail = true;
+    world.job = ({ say }) => { say('Half done.'); return new Promise<void>(() => undefined); };
+    const { chat, job } = await withJob(world);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    const [session] = job.sessionIds as [string];
+    if (what === 'the job') await world.service.jobAction(job.id, 'stop');
+    else if (what === 'its session') await world.manager.stop(session);
+    else await world.manager.interrupt(session);
+    await vi.waitFor(() => expect(world.state().events).toHaveLength(1), soon);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(world.chatTurns, 'no reason to wake it').toHaveLength(1);
+    await world.manager.send(chat, { text: 'What happened?' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/Its session was stopped\.[^]*Half done\./), soon);
+  });
+
   it('B-07: tells the bot what the user wrote to a job themselves', async () => {
     const world = await makeWorld();
     const { chat, job } = await withJob(world);
@@ -2640,12 +2657,22 @@ describe('after a restart', () => {
     expect(third.chatTurns, 'and only once').toEqual([]);
   });
 
-  it.each(['the job', 'its session'])('does not have a job carried on after a restart when you had just stopped %s', async (what) => {
+  it.each([['the job', 'nothing'], ['its session', 'nothing'], ['its session', 'an error'], ['both its sessions', 'nothing']])('does not have a job carried on after a restart when you had just stopped %s (its harness says %s about it)', async (what, says) => {
     const world = await makeWorld();
-    world.leavesOpen = true;
+    world.leavesOpen = says === 'nothing';
+    world.stopsFail = says === 'an error';
     world.job = ({ say }) => { say('Half done.'); return new Promise<void>(() => undefined); };
     const { chat, job } = await withJob(world);
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    if (what === 'both its sessions') {
+      world.chat = async ({ text, call }) => { if (text.endsWith('Get it reviewed')) await call('add_session', { job: job.id, brief: 'Review it' }); };
+      await world.manager.send(chat, { text: 'Get it reviewed' });
+      await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Review it'), soon);
+      // The first stop has been told by the time of the second.
+      await world.manager.stop(world.jobOf('Fix the flicker').sessionIds[1]!);
+      await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
+      await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    }
     // Closed before the app has got round to telling the bot.
     vi.spyOn(Reflect.get(world.service, 'jobs') as { onTurn(): void }, 'onTurn').mockImplementation(() => undefined);
     if (what === 'the job') await world.service.jobAction(job.id, 'stop');
@@ -2656,6 +2683,7 @@ describe('after a restart', () => {
     expect(again.jobTurns).toEqual([]);
     await again.manager.send(chat, { text: 'What happened?' });
     await vi.waitFor(() => expect(again.chatTurns[0]).toMatch(/Its session was stopped\.[^]*Half done\./), soon);
+    expect(again.chatTurns[0]).not.toContain('Vocs Code closed');
   });
 
   it.each([false, true])('has a job carried on after a restart when you had cut in with a message, which is no stop (its harness says nothing: %s)', async (silent) => {
