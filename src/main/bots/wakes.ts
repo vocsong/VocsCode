@@ -119,8 +119,12 @@ export class BotWakes {
 
   private hand(botId: string, batch: Handed): void {
     this.handed.set(botId, [...this.handed.get(botId) ?? [], batch]);
+    this.saveGiven(botId, batch);
+  }
+
+  /** Saved too, so after a crash the transcript can say whether the turn that got these ever finished. */
+  private saveGiven(botId: string, batch: Handed): void {
     if (!batch.events.size) return;
-    // Saved too, so after a crash the transcript can say whether that turn ever finished.
     const after = this.lastTurn.get(botId);
     const given = { item: batch.item, ...(after ? { after } : {}) };
     void this.ctx.update((draft) => { for (const event of draft.events) if (batch.events.has(event.id)) event.given = given; })
@@ -141,6 +145,7 @@ export class BotWakes {
     // Steering ends one turn to start another, and what came with the message belongs to that one.
     const next = status === 'interrupted' ? batches.filter((batch) => batch.joined) : [];
     this.handed.set(botId, next.map(({ joined: _joined, ...batch }) => batch));
+    for (const batch of next) this.saveGiven(botId, batch);
     const over = batches.filter((batch) => !next.includes(batch));
     if (status === 'failed') {
       if (over.some((batch) => batch.events.size || batch.done)) this.retryLater(botId);

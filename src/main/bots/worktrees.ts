@@ -251,14 +251,29 @@ async function dropEmpty(dir: string): Promise<void> {
 /** A process that was just told to stop can hold its folder a moment longer. */
 const LET_GO_MS = [200, 600, 1500];
 
-/** A folder an earlier, interrupted removal had already moved aside. */
-export const isHalfRemoved = (location: string): boolean => path.basename(path.dirname(location)).startsWith(REMOVING);
+/** Left beside a folder once it was checked in its holding place. Only then does its deletion start. */
+const CHECKED = 'checked';
+const isHeld = (location: string): boolean => path.basename(path.dirname(location)).startsWith(REMOVING);
+const isChecked = (location: string): Promise<boolean> => exists(path.join(path.dirname(location), CHECKED));
+
+/** An earlier removal was cut short while deleting this folder: all it held had been looked at, and saved if it mattered. */
+export const isHalfRemoved = async (location: string): Promise<boolean> => isHeld(location) && await isChecked(location);
+
+/** The deletion had started, so the folder is no longer whole. */
+export class RemovalCutShort extends Error {}
 
 /**
  * Deletes one registered worktree folder and its registration; the branch stays. The folder is moved
  * aside first, which Windows refuses while anything still has it open, so a folder in use is left whole.
  */
-export async function removeCheckout(root: string, target: string, expect: { head: string; tree?: string; dispose?: (dir: string) => Promise<void> }): Promise<void> {
+export async function removeCheckout(root: string, target: string, expect: {
+  head: string;
+  /** The uncommitted files that were saved, as a Git tree. Without it there must be none. */
+  tree?: string;
+  dispose?: (dir: string) => Promise<void>;
+  /** Told where the folder is about to be moved, before it is. */
+  moving?: (dir: string) => Promise<unknown>;
+}): Promise<void> {
   const main = await gitRoot(root);
   const entries = await listWorktrees(root) ?? [];
   const entry = entries.find((candidate) => samePath(candidate.path, target));
@@ -271,40 +286,54 @@ export async function removeCheckout(root: string, target: string, expect: { hea
   if (await exists(entry.path)) {
     const stat = await fs.lstat(entry.path);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('The worktree path is a link, not a folder.');
-    if (!isHalfRemoved(entry.path)) {
+    if (!await isHalfRemoved(entry.path)) {
       if (entry.head !== expect.head) throw new Error('The worktree has newer commits than the ones that were checked.');
-      const state = await checkoutState(entry.path);
-      if (!state.changed) throw new Error('Git could not check the worktree for uncommitted files.');
-      if (state.changed.length && (!expect.tree || await workingTree(entry.path, expect.head) !== expect.tree)) throw new Error('The worktree has uncommitted files.');
-      const parent = await fs.mkdtemp(path.join(path.dirname(entry.path), REMOVING));
-      staged = path.join(parent, path.basename(entry.path));
-      for (const wait of [...LET_GO_MS, undefined]) {
-        const moved = await git(root, ['worktree', 'move', '--', entry.path, staged], 60_000);
-        if (moved.code === 0) break;
-        const submodules = /submodule/i.test(moved.stderr);
-        if (wait === undefined || submodules) {
-          await dropEmpty(parent);
-          throw new Error(submodules ? 'It contains submodules, which Git will not move or remove.' : 'A program still has a file open in this worktree. Close it and try again.');
+      const unchanged = async (place: string): Promise<boolean> => {
+        const [state, tip] = await Promise.all([checkoutState(place), git(place, ['rev-parse', 'HEAD'])]);
+        if (!state.changed) throw new Error('Git could not check the worktree for uncommitted files.');
+        return tip.stdout.trim() === expect.head && (expect.tree ? await workingTree(place, expect.head) === expect.tree : !state.changed.length);
+      };
+      if (isHeld(entry.path)) {
+        if (!await unchanged(entry.path)) throw new Error(`It changed while it was being removed. It is in ${entry.path} now.`);
+      } else {
+        if (!await unchanged(entry.path)) throw new Error('The worktree has uncommitted files.');
+        const parent = await fs.mkdtemp(path.join(path.dirname(entry.path), REMOVING));
+        staged = path.join(parent, path.basename(entry.path));
+        await expect.moving?.(staged);
+        for (const wait of [...LET_GO_MS, undefined]) {
+          const moved = await git(root, ['worktree', 'move', '--', entry.path, staged], 60_000);
+          if (moved.code === 0) break;
+          const submodules = /submodule/i.test(moved.stderr);
+          if (wait === undefined || submodules) {
+            await dropEmpty(parent);
+            throw new Error(submodules ? 'It contains submodules, which Git will not move or remove.' : 'A program still has a file open in this worktree. Close it and try again.');
+          }
+          await new Promise((resolve) => setTimeout(resolve, wait));
         }
-        await new Promise((resolve) => setTimeout(resolve, wait));
+        // Somebody may have written to it since the check. From here on nothing has it open under its old name.
+        if (!await unchanged(staged)) {
+          const back = await git(root, ['worktree', 'move', '--', staged, entry.path], 60_000);
+          if (back.code === 0) await dropEmpty(parent);
+          throw new Error(`It changed while it was being removed, so nothing was deleted.${back.code === 0 ? '' : ` It is in ${staged} now.`}`);
+        }
       }
-      // Somebody may have written to it since the check. From here on nothing has it open under its old name.
-      const [after, tip] = await Promise.all([checkoutState(staged), git(staged, ['rev-parse', 'HEAD'])]);
-      const same = tip.stdout.trim() === expect.head && !!after.changed && (expect.tree ? await workingTree(staged, expect.head) === expect.tree : !after.changed.length);
-      if (!same) {
-        const back = await git(root, ['worktree', 'move', '--', staged, entry.path], 60_000);
-        if (back.code === 0) await dropEmpty(parent);
-        throw new Error(`It changed while it was being removed, so nothing was deleted.${back.code === 0 ? '' : ` It is in ${staged} now.`}`);
-      }
+      await fs.writeFile(path.join(path.dirname(staged), CHECKED), '');
     }
-    await unlinkLinks(staged);
-    if (expect.dispose) await expect.dispose(staged);
-    else await fs.rm(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    if (await exists(staged)) throw new Error('Some files in the worktree could not be deleted.');
-    if (isHalfRemoved(staged)) await dropEmpty(path.dirname(staged));
+    try {
+      await unlinkLinks(staged);
+      if (expect.dispose) await expect.dispose(staged);
+      else await fs.rm(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      if (await exists(staged)) throw new Error('Some files in the worktree could not be deleted.');
+    } catch (error) {
+      throw new RemovalCutShort(`It was only partly removed: ${errorMessage(error)}`);
+    }
   }
   const unregistered = await git(root, ['worktree', 'remove', '--force', '--', staged], 60_000);
-  if (unregistered.code !== 0 && (await listWorktrees(root))?.some((candidate) => samePath(candidate.path, staged))) throw new Error('Git kept the worktree registration.');
+  if (unregistered.code !== 0 && (await listWorktrees(root))?.some((candidate) => samePath(candidate.path, staged))) throw new RemovalCutShort('Git kept the worktree registration.');
+  if (isHeld(staged)) {
+    await fs.rm(path.join(path.dirname(staged), CHECKED), { force: true });
+    await dropEmpty(path.dirname(staged));
+  }
 }
 
 /** Deletes a local branch only while it still points at the commit that was checked. */

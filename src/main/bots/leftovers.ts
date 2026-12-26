@@ -4,7 +4,7 @@ import type { BotRestorePoint, Leftover, LeftoverResult, LeftoverScan } from '..
 import { git, gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { exists } from '../util/fs';
-import { branchMovedAt, checkoutState, deleteBranch, isAncestor, LandedChanges, lastUsedAt, listWorktrees, projectBase, removeCheckout, saveRestorePoint, worktreeKey } from './worktrees';
+import { branchMovedAt, checkoutState, deleteBranch, isAncestor, isHalfRemoved, LandedChanges, lastUsedAt, listWorktrees, projectBase, RemovalCutShort, removeCheckout, saveRestorePoint, worktreeKey } from './worktrees';
 
 const SCAN_TTL_MS = 30 * 60_000;
 const RECENT_MS = 24 * 60 * 60_000;
@@ -70,6 +70,7 @@ export class Leftovers {
       const commitAt = branch ? tips.get(branch)?.at : Number((await git(root, ['show', '-s', '--format=%ct', head])).stdout.trim()) * 1000;
       if (commitAt) item.lastCommitAt = commitAt;
       if (entry.locked) return { ...item, detail: 'Locked in Git', blocked: 'Someone locked this worktree.' };
+      if (await isHalfRemoved(entry.path)) return { ...item, safe: true, detail: 'Its removal was cut short. What it held is kept.' };
       if (!(await exists(entry.path))) {
         const why = await proof(head, branch);
         return { ...item, safe: !!why, detail: why ? `The folder is gone. ${why}` : 'The folder is gone, but its branch has work that never landed' };
@@ -131,6 +132,11 @@ export class Leftovers {
 
   private async removeOne(item: Leftover): Promise<void> {
     const { root, head, branch } = item;
+    if (item.path && await isHalfRemoved(item.path)) {
+      await removeCheckout(root, item.path, { head });
+      if (branch) await deleteBranch(root, branch, head);
+      return;
+    }
     const checkout = item.path && await exists(item.path) ? item.path : undefined;
     const state = checkout ? await checkoutState(checkout) : undefined;
     if (state && !state.changed) throw new Error('Git could not check this folder.');
@@ -147,7 +153,7 @@ export class Leftovers {
       if (item.path) await removeCheckout(root, item.path, { head, ...(saved?.tree ? { tree: saved.tree } : {}), ...(!item.safe && this.deps.trash ? { dispose: this.deps.trash } : {}) });
       else if (branch) await deleteBranch(root, branch, head);
     } catch (error) {
-      if (saved) await this.deps.unkeep(saved.point);
+      if (saved && !(error instanceof RemovalCutShort)) await this.deps.unkeep(saved.point);
       throw error;
     }
     if (item.path && branch) await deleteBranch(root, branch, head);

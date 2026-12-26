@@ -147,6 +147,31 @@ describe('removing a checkout', () => {
     expect((await listWorktrees(root))?.map((entry) => entry.path)).toEqual([dir]);
   });
 
+  it('never takes a folder it could not put back for one that was already checked', async () => {
+    const dir = await worktree('occupied');
+    const parent = path.dirname(dir);
+    let watching = true;
+    let staged = '';
+    const writer = (async () => {
+      while (watching) {
+        const holding = (await fs.readdir(parent)).find((name) => name.startsWith('.vocs-removing-'));
+        const target = holding && path.join(parent, holding, 'occupied');
+        if (target && await fs.writeFile(path.join(target, 'late.txt'), 'late\n').then(() => true, () => false)) {
+          staged = target;
+          await fs.writeFile(dir, 'something else is here now');
+          return;
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    })();
+    const checked = head(dir);
+    try {
+      await expect(removeCheckout(root, dir, { head: checked })).rejects.toThrow('It is in');
+    } finally { watching = false; await writer; }
+    await expect(removeCheckout(root, staged, { head: checked })).rejects.toThrow('changed');
+    expect(await fs.readFile(path.join(staged, 'late.txt'), 'utf8')).toBe('late\n');
+  });
+
   it('refuses a locked worktree and one with another checkout inside', async () => {
     const locked = await worktree('locked');
     git(root, 'worktree', 'lock', locked);
@@ -323,7 +348,7 @@ describe('leftovers', () => {
     expect(git(root, 'show', 'job/work:loose.txt')).toBe('loose');
   });
 
-  it('keeps a way back to commits that only landed as a squash, and none for a removal that failed', async () => {
+  it('keeps a way back to commits that only landed as a squash, and none for a removal that never started', async () => {
     const squashed = await worktree('squashed');
     const sha = await commit(squashed, 's.txt', 's\n');
     git(root, 'merge', '--squash', '-q', 'job/squashed');
@@ -331,14 +356,37 @@ describe('leftovers', () => {
     await worktree('merged');
     const stuck = await worktree('stuck');
     await commit(stuck, 'x.txt', 'x\n');
-    const service = leftovers({ trash: async () => { throw new Error('No Recycle Bin here.'); } });
+    const service = leftovers();
     const scan = await service.scan(root);
     const pick = (name: string) => scan.items.find((item) => item.branch === name)!;
     expect([pick('job/squashed').safe, pick('job/merged').safe, pick('job/stuck').safe]).toEqual([true, true, false]);
+    git(root, 'worktree', 'lock', stuck);
     const results = await service.remove(scan.id, [pick('job/squashed').id, pick('job/merged').id, pick('job/stuck').id]);
     expect(results.map((result) => result.ok)).toEqual([true, true, false]);
     expect(kept.map((point) => [point.branch, point.sha])).toEqual([['job/squashed', sha]]);
     expect(git(root, 'for-each-ref', '--format=%(objectname)', 'refs/vocs-code/')).toBe(sha);
+  });
+
+  it('keeps the way back when a removal stopped halfway, and finishes it the next time', async () => {
+    const dir = await worktree('partly');
+    await commit(dir, 'p.txt', 'p\n');
+    await write(dir, 'draft.txt', 'draft\n');
+    let tries = 0;
+    const service = leftovers({ trash: async (folder) => {
+      if (++tries > 1) return fs.rm(folder, { recursive: true });
+      await fs.rm(path.join(folder, 'draft.txt'));
+      throw new Error('The Recycle Bin is full.');
+    } });
+    const scan = await service.scan(root);
+    expect(await service.remove(scan.id, scan.items.map((item) => item.id))).toMatchObject([{ ok: false }]);
+    expect(kept).toHaveLength(1);
+    const next = await service.scan(root);
+    expect(next.items).toMatchObject([{ branch: 'job/partly', safe: true, detail: expect.stringContaining('cut short') }]);
+    expect(await service.remove(next.id, [next.items[0]!.id])).toMatchObject([{ ok: true }]);
+    expect(await listWorktrees(root)).toEqual([]);
+    expect((await fs.readdir(path.dirname(dir))).filter((name) => name.startsWith('.vocs-removing-'))).toEqual([]);
+    expect(kept).toHaveLength(1);
+    expect(git(root, 'show', `${await restoreBranch(kept[0]!)}:draft.txt`)).toBe('draft');
   });
 
   it('checks again at removal: a session that started, or a file that appeared, keeps the folder', async () => {

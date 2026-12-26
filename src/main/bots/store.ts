@@ -65,7 +65,7 @@ const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
   createdAt: time, updatedAt: time, askedIn: z.string().optional(), after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()),
   outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
-  worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place),
+  worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place), moved: z.array(z.string()).optional(),
   pr: z.object({
     url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
     checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), openedAt: time.optional(), headAt: time.optional()

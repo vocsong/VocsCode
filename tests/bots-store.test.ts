@@ -186,6 +186,7 @@ describe('what the owner can change', () => {
     await fs.mkdir(other);
     await fs.writeFile(path.join(other, 'sessions.json'), JSON.stringify([{ id: 'a', cwd: live }, { id: 'b', cwd: filed, archived: true }, { id: 'c', cwd: world.repo, worktreeBranch: 'held' }]));
     const scan = await world.service.scanLeftovers(world.repo);
+    expect(scan.items).toHaveLength(2);
     expect(new Set(scan.items.map((item) => item.path ?? item.branch))).toEqual(new Set([filed, free]));
     expect(scan.inUse).toBe(1);
 

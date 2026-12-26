@@ -1489,7 +1489,11 @@ export class SessionManager {
     } finally {
       const count = (this.configDispatches.get(id) ?? 1) - 1;
       if (count) this.configDispatches.set(id, count);
-      else this.configDispatches.delete(id);
+      else {
+        this.configDispatches.delete(id);
+        // Its turn may have come and gone, or never started.
+        this.releaseHeld(id);
+      }
     }
   }
 
@@ -1836,8 +1840,13 @@ export class SessionManager {
     this.pushSessions();
   }
 
-  /** The conversation is free: the first message that waited goes out, and the rest wait for its turn. */
+  /**
+   * Sends the first message that waited, if the conversation is really free: a runtime also goes idle
+   * while it is starting for a message that is still on its way.
+   */
   private releaseHeld(id: string): boolean {
+    const active = this.active.get(id);
+    if (this.configDispatches.get(id) || active && (active.starting || active.adapter.busy || active.turnPending || active.approvals.size || active.tearingDown)) return false;
     const [next, ...rest] = this.held.get(id) ?? [];
     if (!next) return false;
     if (rest.length) this.held.set(id, rest);
@@ -2568,8 +2577,7 @@ export class SessionManager {
           // persist above, but every transition must be published immediately.
           this.pushSessions();
           if (event.status === 'idle') {
-            const free = active && !active.adapter.busy && !active.turnPending && !active.tearingDown;
-            if (free && this.releaseHeld(sessionId)) break;
+            if (this.releaseHeld(sessionId)) break;
             // Several adapters emit intermediate idle while draining their follow-up queue.
             if (active?.routineQueuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = undefined;
             else if (!meta.queued && !active?.adapter.busy && !active?.turnPending && !active?.tearingDown) this.reportRoutineIdle(sessionId);

@@ -62,6 +62,8 @@ export interface World {
   /** Set to make every start of a bot's conversation fail with this, as a signed-out harness does. */
   chatRefuses?: string;
   jobRefuses?: string;
+  /** What a start of the bot's conversation waits for. */
+  chatOpening?: Promise<void>;
   clock: { now: number };
   /** What is saved right now, including what the window is never shown. Reading the file instead would hold up its next save on Windows. */
   state(): Readonly<BotState>;
@@ -104,6 +106,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
 
   vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
     let busy = false;
+    let turns = 0;
     const say = (text: string) => ctx.emit({ type: 'item.upsert', item: { id: `a_${++item}`, kind: 'assistant', ts: Date.now(), text } });
     const finish = (status: 'completed' | 'interrupted' | 'failed', error?: string) => {
       if (!busy) return;
@@ -126,11 +129,14 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
         const instructions = await ctx.appInstructions?.();
         if (ctx.session().bot?.role === 'chat') {
           world.chatStarts.push(instructions ?? '');
+          await world.chatOpening;
           if (world.chatRefuses) throw new Error(world.chatRefuses);
         } else if (world.jobRefuses) throw new Error(world.jobRefuses);
         ctx.emit({ type: 'status', status: 'idle' });
       },
       send: async (input) => {
+        if (busy && input.mode === 'steer') finish('interrupted');
+        const turn = ++turns;
         busy = true;
         ctx.emit({ type: 'status', status: 'running' });
         const meta = ctx.session();
@@ -138,7 +144,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
         (chat ? world.chatTurns : world.jobTurns).push(input.text);
         const ran = (command: string) => ctx.emit({ type: 'item.upsert', item: { id: `c_${++item}`, kind: 'tool', ts: Date.now(), name: 'Bash', input: { command }, status: 'done' } });
         void Promise.resolve().then(() => (chat ? world.chat : world.job)({ text: input.text, meta, ctx, say, ran, call }))
-          .then(() => finish('completed'), (error: Error) => finish('failed', error.message));
+          .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
       interrupt: async () => finish('interrupted'), dispose: async () => finish('interrupted'),
       setModel: async () => undefined, setEffort: async () => undefined, setPermissionMode: async () => undefined

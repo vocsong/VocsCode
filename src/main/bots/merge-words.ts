@@ -1,20 +1,28 @@
 /**
  * What the user has said about merging one job, read only from what they typed in the bot's chat.
- * When it isn't clear which job a sentence is about, or whether it is an instruction at all, it
- * counts for nothing and the user is asked with a card.
+ * Only a sentence that plainly tells the bot to merge this very job counts. Anything less clear
+ * counts for nothing, which costs one click on a card; reading too much into it would merge
+ * something nobody asked for.
  */
 import type { BotJob } from '../../shared/bots';
 import type { TranscriptItem } from '../../shared/types';
 
 type Typed = Extract<TranscriptItem, { kind: 'user' }>;
 
-const TELLS = /\bmerge\b|\bship it\b|\bland it\b/;
-const MENTIONS = /\bmerg(?:e|es|ed|ing)\b|\bship it\b|\bland it\b/;
-const REFUSES = /\b(?:don't|dont|do not|never|not|hold off|hold on|wait|stop)\b/;
-/** Conditions this code cannot check, and words that hand the decision back. */
-const HEDGES = /\b(?:without|before|unless|until|ask|if|should|could|maybe|explain|how|why|what)\b/;
-const SOMETHING_ELSE = /\b(?:anything else|others?|another|the rest)\b/;
-const EVERYTHING = /\b(?:all|both|everything|each|every|them)\b/;
+const MENTIONS = /\bmerg(?:e|es|ed|ing)\b|\b(?:ship|land) it\b/;
+/** "Merge it", "yes, ship it", "fix it and then merge it": never "the merge diff", "I'll merge it" or "merge main into it". */
+const INSTRUCTS = new RegExp([
+  String.raw`(?:^|[,;:–—(]\s*|\b(?:please|just|and|then|now|also|yes|yep|yeah|sure|ok|okay|fine|great|good|lgtm|you can|you may|go ahead and|(?:free|ok|okay|good|fine|safe) to|let's)\s+)`,
+  String.raw`(?:merge\b(?!\s+(?:diff|conflicts?|commits?|requests?|queue|button|card|method|strategy|base|status|history|summary|message|order|main|master|develop|upstream|origin|the base)\b)|(?:ship|land) it\b)`
+].join(''));
+const REFUSES = /\b(?:don't|dont|do not|never|not|no|hold off|hold on|wait|stop|cancel)\b/;
+/** "Don't merge anything else" leaves this one alone; "don't merge it or anything else" does not. */
+const REFUSES_OTHERS = /\bmerg(?:e|ing) (?:anything else|(?:any |the )?others?\b)/;
+/** The app waits for checks anyway, so these conditions are met by the time it merges. */
+const CHECKED = /\b(?:once|when|after|as soon as|if) (?:(?:the |all |all the |its )?(?:checks?|tests?|ci|builds?|everything|it|they|them|that|this)(?:'s|'re)?(?: \w+)?? (?:pass(?:es|ed)?|green|succeeds?|ready|done|finish(?:es|ed)?|completes?|works?)|(?:it's|they're|you're|you are) (?:green|ready|done|finished))\b/g;
+/** Conditions this code can't check, decisions handed back, someone else doing it, and talk about merging. */
+const HEDGES = /\b(?:once|when|after|as soon as|if|until|till|unless|before|without|ask|later|tomorrow|tonight|maybe|perhaps|could|should|would|explain|how|why|what|which|who|review\w*|approv\w*|agree\w*|confirm\w*|i|i'll|i'd|i've|i'm|we|we'll|we'd|we're|let me|myself|ourselves|he|she|someone|somebody)\b/;
+const EVERYTHING = /\b(?:all|both|everything|each|every|them|these)\b/;
 
 export const normal = (text: string): string => text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -39,32 +47,36 @@ export interface MergeWords {
 
 export function mergeWords(items: readonly TranscriptItem[], job: BotJob, all: readonly BotJob[]): MergeWords {
   const siblings = all.filter((other) => other.botId === job.botId && other.id !== job.id);
+  const title = new RegExp(escaped(normal(job.title)), 'g');
   let told: string[] = [];
   let refused = false;
   for (const message of items.filter(typed)) {
     const request = message.id === job.askedIn;
     if (!request && message.ts < job.createdAt) continue;
-    const text = normal(message.text);
-    if (!MENTIONS.test(text)) continue;
-    const named = names(text, job);
     const others = siblings.filter((other) => other.createdAt <= message.ts && (!other.ended || other.ended.at > message.ts));
-    const elsewhere = !named && siblings.some((other) => names(text, other, true));
-    if (elsewhere) continue;
-    // Which job "merge it" means: the only one there was, or the only one with something to merge.
     const ready = (candidate: BotJob) => !!candidate.pr && (candidate.pr.openedAt ?? Infinity) <= message.ts;
-    const clear = named || !others.length || ready(job) && !others.some(ready);
-    for (const sentence of text.split(/(?<=[.!?;])\s|\n/)) {
+    // Which job "it" means when nothing is named: the one this message asked for, the only one there
+    // was, or the only one with something to merge.
+    const obvious = request ? !siblings.some((other) => other.askedIn === job.askedIn) : !others.length || ready(job) && !others.some(ready);
+    let subject: 'this' | 'other' | undefined;
+    for (const sentence of message.text.split(/\n/).flatMap((line) => normal(line).split(/(?<=[.!?;])\s/))) {
+      const here = names(sentence, job);
+      const elsewhere = siblings.some((other) => names(sentence, other, true));
+      if (here !== elsewhere) subject = here ? 'this' : 'other';
       // A title can hold any word: "merge Stop the flicker" doesn't say to stop.
-      const said = sentence.replaceAll(normal(job.title), 'it');
+      const said = sentence.replace(title, 'it');
       if (!MENTIONS.test(said)) continue;
       if (REFUSES.test(said)) {
-        if (SOMETHING_ELSE.test(said)) continue;
+        if (elsewhere && !here || REFUSES_OTHERS.test(said)) continue;
         told = [];
         refused = true;
-      } else if (TELLS.test(said) && !HEDGES.test(said) && !said.endsWith('?') && (request || clear || EVERYTHING.test(said))) {
-        told.push(sentence);
-        refused = false;
+        continue;
       }
+      const mine = here ? !elsewhere : !elsewhere && (subject ? subject === 'this' : obvious);
+      if (!mine && !(EVERYTHING.test(said) && !elsewhere && !subject)) continue;
+      if (said.endsWith('?') || !INSTRUCTS.test(said) || HEDGES.test(said.replace(CHECKED, ''))) continue;
+      told.push(sentence);
+      refused = false;
     }
   }
   return { told, refused };
@@ -73,5 +85,5 @@ export function mergeWords(items: readonly TranscriptItem[], job: BotJob, all: r
 /** Whether these are the user's own words telling the bot to merge this job, and still stand. */
 export const allows = (words: MergeWords, quote: string): boolean => {
   const wanted = normal(quote);
-  return TELLS.test(wanted) && words.told.some((sentence) => sentence.includes(wanted));
+  return INSTRUCTS.test(wanted) && words.told.some((sentence) => sentence.includes(wanted));
 };

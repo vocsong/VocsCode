@@ -140,6 +140,8 @@ export interface BotJob {
   worktree?: BotJobWorktree & { base: string | null };
   /** Worktrees the job's agents made themselves, traced through its transcript. */
   extras: BotJobWorktree[];
+  /** Where cleanup was moving its folders, so an interrupted one can find them again. */
+  moved?: string[];
   pr?: BotJobPr;
   mergeRequest?: BotMergeRequest;
   /** Something only the user can settle. */

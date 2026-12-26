@@ -300,6 +300,58 @@ describe('a message while the bot is busy', () => {
     await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('All done.'), soon);
   });
 
+  it('B-22: does not slip in while the conversation is still starting', async () => {
+    const world = await makeWorld();
+    const bot = await world.service.create(world.profile());
+    const chat = bot.chatSessionId!;
+    let open: () => void = () => undefined;
+    let finish: () => void = () => undefined;
+    world.chatOpening = new Promise<void>((resolve) => { open = resolve; });
+    world.chat = ({ text }) => text.endsWith('First') ? new Promise<void>((resolve) => { finish = resolve; }) : undefined;
+    const first = world.manager.send(chat, { text: 'First' });
+    await vi.waitFor(() => expect(world.chatStarts).toHaveLength(1), soon);
+    await world.manager.send(chat, { text: 'Second', mode: 'queue' });
+    await world.manager.send(chat, { text: 'Third', mode: 'queue' });
+    open();
+    await first;
+    await pause();
+    expect(world.chatTurns).toEqual(['First']);
+    // An edit makes the next one start a new runtime, which goes idle before it is asked anything.
+    await world.service.setMemory(bot.id, 'New.');
+    finish();
+    await vi.waitFor(() => expect(world.chatTurns).toEqual(['First', 'Second', 'Third']), soon);
+    expect(world.chatStarts).toHaveLength(2);
+    expect((await world.items(chat)).filter((item) => item.kind === 'turn')).toHaveLength(3);
+  });
+
+  it('B-24: knows after a restart that a steered message was answered, though steering ended another turn first', async () => {
+    const world = await makeWorld();
+    let release: () => void = () => undefined;
+    world.job = async ({ say }) => { await new Promise<void>((resolve) => { release = resolve; }); say('All done.'); };
+    const { botId, chat } = await withJob(world);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    let finish: () => void = () => undefined;
+    world.chat = ({ text }) => new Promise<void>((resolve) => { if (text.endsWith('This first')) finish = resolve; });
+    await world.manager.send(chat, { text: 'Long one' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Long one'), soon);
+    release();
+    await vi.waitFor(() => expect(world.state().events).toHaveLength(1), soon);
+    await world.manager.send(chat, { text: 'This first', mode: 'steer' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/All done\.[^]*This first$/), soon);
+    await vi.waitFor(async () => expect(world.state().events[0]?.given?.after).toBe((await world.items(chat)).findLast((item) => item.kind === 'turn')?.id), soon);
+    const [event] = world.state().events;
+    finish();
+    await vi.waitFor(() => expect(world.state().events).toEqual([]), soon);
+    await world.close();
+    const file = path.join(world.dir, 'data', 'bots.json');
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { events: object[] };
+    saved.events = [event!, { id: 'ev_x', botId, key: 'x', title: 'News', text: 'Never sent.', at: 1 }];
+    await fs.writeFile(file, JSON.stringify(saved));
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('Never sent.'), soon);
+    expect(again.chatTurns.join('\n')).not.toContain('All done.');
+  });
+
   it('says so when a waiting message is dropped with the session', async () => {
     const world = await makeWorld();
     const bot = await world.service.create(world.profile());
