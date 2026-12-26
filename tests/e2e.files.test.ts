@@ -877,7 +877,16 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await files.getByRole('button', { name: /^setup\.exe\b/ }).click();
     await preview.getByText('Binary file, no text preview.', { exact: true }).waitFor();
     await reveal.click();
-    await expect.poll(received).toEqual([['select', path.join(project, 'start.cmd')], ['select', path.join(project, 'setup.exe')]]);
+    const selections = [['select', path.join(project, 'start.cmd')], ['select', path.join(project, 'setup.exe')]];
+    await expect.poll(received).toEqual(selections);
+    await preview.getByRole('button', { name: 'Close preview', exact: true }).click();
+    if (uiMode === 'zen') {
+      await win.getByRole('button', { name: 'Menu', exact: true }).click();
+      await win.getByText('Reveal project folder', { exact: true }).click();
+    } else {
+      await win.getByRole('button', { name: 'Open session folder', exact: true }).click();
+    }
+    await expect.poll(received).toEqual([...selections, ['open', project]]);
     await actions.dispose();
   }, 120_000);
 });

@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tryVocsExplorer } from '../src/main/file-manager';
@@ -31,6 +32,7 @@ beforeEach(() => {
 afterEach(() => {
   Object.defineProperty(process, 'platform', { value: platform });
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -51,12 +53,28 @@ it('selects a runnable file as one literal argument, never as the program to run
   }));
 });
 
+function failedLaunch() {
+  const child = new EventEmitter();
+  queueMicrotask(() => child.emit('error', new Error('ENOENT')));
+  return child;
+}
+
+it.each(['installed', 'missing'])('reveals through app:showInFolder with Vocs Explorer %s', async (installation) => {
+  // The synthetic Windows path must pass the handler's existence check on every host.
+  const file = 'G:\\Builds & Releases\\run (1).exe';
+  const existing = await fs.stat('README.md');
+  vi.spyOn(fs, 'stat').mockResolvedValueOnce(existing);
+  if (installation === 'missing') spawn.mockImplementationOnce(failedLaunch);
+  const result = await registry().invoke('app:showInFolder', { sessionId: 's_test', path: file });
+  expect(result).toEqual({ ok: true });
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(explorer, ['--select', path.resolve(file)], expect.objectContaining({ shell: false }));
+  if (installation === 'missing') expect(shell.showItemInFolder).toHaveBeenCalledExactlyOnceWith(path.resolve(file));
+  else expect(shell.showItemInFolder).not.toHaveBeenCalled();
+  expect(shell.openPath).not.toHaveBeenCalled();
+});
+
 it('falls back exactly once when the Windows installation is missing or cannot start', async () => {
-  spawn.mockImplementationOnce(() => {
-    const child = new EventEmitter();
-    queueMicrotask(() => child.emit('error', new Error('ENOENT')));
-    return child;
-  });
+  spawn.mockImplementationOnce(failedLaunch);
   await registry().invoke('app:openPath', { sessionId: 's_test', path: cwd });
   expect(spawn).toHaveBeenCalledTimes(1);
   expect(shell.openPath).toHaveBeenCalledExactlyOnceWith(cwd);
