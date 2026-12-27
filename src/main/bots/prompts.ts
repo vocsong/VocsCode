@@ -54,9 +54,9 @@ export function jobInstructions(bot: Bot, job: BotJob): string {
 export const lookFirst = (cutOff: readonly string[]): string =>
   `Vocs Code closed while this was still running in the background: ${cutOff.join(', ')}. It may have finished, stopped halfway or still be running on its own. Before you start any of it again, check what is already done and whether it is still running.`;
 
-export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot): string {
+export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot, note?: string): string {
   const status = jobStatus(job, sessions);
-  return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${jobDetail(job, status, sessions, mergesItself(job, bot))}${job.pr ? ` (${job.pr.url})` : ''}`;
+  return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${jobDetail(job, status, sessions, mergesItself(job, bot))}${job.pr ? ` (${job.pr.url})` : ''}${note ? `. ${note}` : ''}`;
 }
 
 const section = (event: BotEvent): string => `## ${event.title}\n${event.text}`;

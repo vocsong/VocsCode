@@ -13,7 +13,7 @@ import { removeTree } from '../util/remove-tree';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
-import { chatInstructions, jobInstructions, jobLine, stateText } from './prompts';
+import { chatInstructions, jobInstructions, stateText } from './prompts';
 import { newBotId, type BotState } from './store';
 import { BotTools } from './tools';
 import { BotWakes } from './wakes';
@@ -226,7 +226,7 @@ export class BotService implements SessionBots {
     const news = this.wakes.userTurn(bot.id, item, withState);
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
-    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job), bot));
+    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => this.jobs.line(job, bot));
     return stateText(lines, news);
   }
 

@@ -18,7 +18,7 @@ import { onDisk } from '../util/disk-fs';
 import { isWithin, samePath } from '../util/paths';
 import { Lanes, newId, type BotContext, type NewEvent } from './context';
 import { mergeCommand, refusedJobs } from './merge-words';
-import { lookFirst } from './prompts';
+import { jobLine, lookFirst } from './prompts';
 import { Steps, Stuck } from './steps';
 import type { BotEvent, BotState } from './store';
 import {
@@ -558,6 +558,12 @@ export class BotJobs {
       if (error instanceof AtWork) this.pause(id);
       else await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
     }
+  }
+
+  /** Where it stands, for its bot. A stop is on file only once Git and GitHub were asked too, and until then the job looks as if it waits for the bot. */
+  line(job: BotJob, bot: Bot): string {
+    const stopped = (job.halted || this.halts.has(job.id)) && !job.ended && (this.recovering || this.reports(job));
+    return jobLine(job, this.ctx.sessionsOf(job), bot, stopped ? `${this.isBusy(job) ? 'One of its sessions' : 'It'} was stopped. What it said until then follows later.` : undefined);
   }
 
   /** What a job has to look at before it goes on from where the app closed on it, whichever of its sessions goes first. */

@@ -9,7 +9,6 @@ import { samePath } from '../util/paths';
 import { newId, type BotContext } from './context';
 import { commentText, shorten, type BotJobs, type Said } from './jobs';
 import { mentionsMerge, normal, refusesMerge } from './merge-words';
-import { jobLine } from './prompts';
 import type { BotWakes, TurnOrigin } from './wakes';
 import { checkoutState } from './worktrees';
 
@@ -110,7 +109,7 @@ export class BotTools {
     list_jobs: async (bot) => {
       const jobs = this.ctx.state.jobs.filter((job) => job.botId === bot.id);
       const shown = [...jobs.filter(isOpenJob), ...jobs.filter((job) => !isOpenJob(job)).slice(-5)];
-      return shown.map((job) => `- ${jobLine(job, this.ctx.sessionsOf(job), bot)}`).join('\n') || 'No jobs yet.';
+      return shown.map((job) => `- ${this.jobs.line(job, bot)}`).join('\n') || 'No jobs yet.';
     },
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
     message_job: async (bot, { job, text, effort: level }) => {
@@ -198,7 +197,7 @@ export class BotTools {
   }
 
   private async readJob(job: BotJob, bot: Bot): Promise<string> {
-    const parts = [jobLine(job, this.ctx.sessionsOf(job), bot), `Brief: ${shorten(job.brief, 1500)}`];
+    const parts = [this.jobs.line(job, bot), `Brief: ${shorten(job.brief, 1500)}`];
     for (const sessionId of job.sessionIds) {
       const items = await this.ctx.deps.sessions.transcript(sessionId);
       const replies = items.flatMap((item) => item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim() ? [item.text] : []).slice(-3);

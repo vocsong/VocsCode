@@ -8,7 +8,7 @@ import { UNCONFIRMED } from '../src/main/git/pr-merge';
 import { jobStatus } from '../src/shared/bots';
 import type { PrFacts } from '../src/main/git';
 import type { TranscriptItem } from '../src/shared/types';
-import { closeWorlds, git, makeWorld, there, withJob, type World } from './support/bots';
+import { closeWorlds, eventually, git, makeWorld, there, withJob, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 /** What storing an attachment, or taking a harness back to an earlier message, waits for. */
@@ -2657,33 +2657,80 @@ describe('after a restart', () => {
     expect(third.chatTurns, 'and only once').toEqual([]);
   });
 
-  it.each([['the job', 'nothing'], ['its session', 'nothing'], ['its session', 'an error'], ['both its sessions', 'nothing']])('does not have a job carried on after a restart when you had just stopped %s (its harness says %s about it)', async (what, says) => {
+  const STOPS = [['the job', 'nothing'], ['its session', 'nothing'], ['its session', 'an error'], ['both its sessions', 'nothing']] as const;
+  /** A job that was stopped in the middle of a turn, and the app closed before its bot was told. */
+  async function justStopped(what: typeof STOPS[number][0], says: typeof STOPS[number][1]): Promise<{ world: World; chat: string }> {
     const world = await makeWorld();
     world.leavesOpen = says === 'nothing';
     world.stopsFail = says === 'an error';
     world.job = ({ say }) => { say('Half done.'); return new Promise<void>(() => undefined); };
     const { chat, job } = await withJob(world);
-    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
     if (what === 'both its sessions') {
       world.chat = async ({ text, call }) => { if (text.endsWith('Get it reviewed')) await call('add_session', { job: job.id, brief: 'Review it' }); };
       await world.manager.send(chat, { text: 'Get it reviewed' });
-      await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Review it'), soon);
+      await eventually(() => expect(world.jobTurns.at(-1)).toBe('Review it'));
       // The first stop has been told by the time of the second.
       await world.manager.stop(world.jobOf('Fix the flicker').sessionIds[1]!);
-      await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
-      await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+      await eventually(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1));
+      await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
     }
     // Closed before the app has got round to telling the bot.
     vi.spyOn(Reflect.get(world.service, 'jobs') as { onTurn(): void }, 'onTurn').mockImplementation(() => undefined);
     if (what === 'the job') await world.service.jobAction(job.id, 'stop');
     else await world.manager.stop(job.sessionIds[0]!);
+    return { world, chat };
+  }
+  /** What the bot is told of it. */
+  const STOPPED = /^Its session was stopped\.[^]*Half done\./;
+  const isFiled = (world: World) => eventually(() => expect(world.state().events.map(({ text, quiet }) => ({ text, quiet }))).toContainEqual({ text: expect.stringMatching(STOPPED), quiet: true }));
+
+  it.each(STOPS)('does not have a job carried on after a restart when you had just stopped %s (its harness says %s about it)', async (what, says) => {
+    const { world, chat } = await justStopped(what, says);
     const again = await world.restart();
+    await isFiled(again);
+    // News that wakes a bot does so a few milliseconds after it is on file.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(again.chatTurns, 'no reason to wake it').toEqual([]);
     expect(again.jobTurns).toEqual([]);
     await again.manager.send(chat, { text: 'What happened?' });
-    await vi.waitFor(() => expect(again.chatTurns[0]).toMatch(/Its session was stopped\.[^]*Half done\./), soon);
+    await eventually(() => expect(again.chatTurns).toHaveLength(1));
+    expect(again.chatTurns[0]).toMatch(/Its session was stopped\.[^]*Half done\.[^]*What happened\?$/);
     expect(again.chatTurns[0]).not.toContain('Vocs Code closed');
+  });
+
+  it.each(STOPS)('says that you had just stopped %s when you write before the app has caught up after a restart (its harness says %s about it)', async (what, says) => {
+    const { world, chat } = await justStopped(what, says);
+    let found = () => {};
+    const again = await world.restart({ looking: new Promise((resolve) => { found = resolve; }) });
+    again.chat = async ({ text, call }) => { if (text.endsWith('What happened?')) again.chatTurns.push((await call('list_jobs')).text); };
+    await again.manager.send(chat, { text: 'What happened?' });
+    await eventually(() => expect(again.chatTurns).toHaveLength(2));
+    expect(again.state().events.some(({ text }) => STOPPED.test(text)), 'that takes longer').toBe(false);
+    for (const seen of again.chatTurns) expect(seen).toMatch(/"Fix the flicker" in repo: .*It was stopped\./);
+    found();
+    await isFiled(again);
+    await eventually(() => expect(again.manager.get(chat)?.status).toBe('idle'));
+    // What it said until then is no reason to wake the bot, and comes with the next message.
+    await again.manager.send(chat, { text: 'And now?' });
+    await eventually(() => expect(again.chatTurns).toHaveLength(3));
+    expect(again.chatTurns[2]).toMatch(/Its session was stopped\.[^]*Half done\.[^]*And now\?$/);
+    expect(again.chatTurns[2]).not.toContain('It was stopped.');
+    expect(again.jobTurns).toEqual([]);
+  });
+
+  it('says that you just stopped a job when you write before that is on file, without a restart too', async () => {
+    const world = await makeWorld();
+    world.job = ({ say }) => { say('Half done.'); return new Promise<void>(() => undefined); };
+    const { chat, job } = await withJob(world);
+    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+    let found = () => {};
+    world.looking = new Promise((resolve) => { found = resolve; });
+    await world.manager.stop(job.sessionIds[0]!);
+    await world.manager.send(chat, { text: 'What happened?' });
+    await eventually(() => expect(world.chatTurns.at(-1)).toMatch(/It was stopped\.[^]*What happened\?$/));
+    found();
+    await isFiled(world);
   });
 
   it.each([false, true])('has a job carried on after a restart when you had cut in with a message, which is no stop (its harness says nothing: %s)', async (silent) => {
