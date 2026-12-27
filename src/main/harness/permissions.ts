@@ -1,6 +1,6 @@
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { ApprovalOption, FileChange, PermissionMode } from '../../shared/types';
-import { diskFs as fs } from '../util/disk-fs';
 import type { ApprovalDraft } from './types';
 import { isDangerousCommand } from './types';
 
