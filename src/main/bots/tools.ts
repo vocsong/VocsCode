@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { BOT_LIMITS, botProjects, isOpenJob, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import { ROUTINE_ID } from '../../shared/routines';
 import type { EffortLevel } from '../../shared/types';
 import { git, gitFolderBranch } from '../git/exec';
 import { errorMessage } from '../util/async';
@@ -31,6 +32,8 @@ const schemas = {
   remember: z.strictObject({ text: line(BOT_LIMITS.memory) }),
   forget: z.strictObject({ memory: z.string() }),
   follow_up: z.strictObject({ in: z.string().regex(/^[1-9]\d{0,3}(m|h)$/), note: line(1000) }),
+  list_routines: z.strictObject({}),
+  delete_routine: z.strictObject({ id: z.string().length(18).regex(ROUTINE_ID) }),
   schedule: z.strictObject({ name: line(60), every: z.string().optional(), at: z.string().optional(), task: line(4000) })
     .refine((input) => !!input.every !== !!input.at, 'Give exactly one of every and at.'),
   suggest: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title), reason: line(1000), brief: line(BOT_LIMITS.brief) }),
@@ -39,13 +42,14 @@ const schemas = {
 type ToolName = keyof typeof schemas;
 type Args<K extends ToolName> = z.output<(typeof schemas)[K]>;
 
-const READS: readonly ToolName[] = ['list_jobs', 'read_job', 'project_status'];
+const READS: readonly ToolName[] = ['list_jobs', 'read_job', 'project_status', 'list_routines'];
 
 /** Why this turn may not make this call, or nothing. The model's own account of its authority is never used. */
 export function refusal(tool: ToolName, origin: TurnOrigin): string | undefined {
   if (READS.includes(tool) || tool === 'nothing_to_report') return;
   if (origin === 'checkin') return tool === 'suggest' ? undefined : 'A check-in can only read, suggest one thing, or report nothing.';
   if (tool === 'start_job' && origin === 'update') return 'Only the user starts work. Offer it with suggest, or ask.';
+  if (tool === 'delete_routine' && origin !== 'user') return 'Only the user can ask to delete repeating work.';
   if (tool === 'schedule' && origin !== 'user') return 'Only the user sets up repeating work. Ask them first.';
   return undefined;
 }
@@ -161,7 +165,20 @@ export class BotTools {
     schedule: async (bot, { name, every, at, task }) => {
       const routine = await this.ctx.deps.routines.add(this.chat(bot), { name, kind: every ? 'every' : 'at', spec: every ?? at ?? '', prompt: task });
       await this.ctx.update((draft) => { draft.schedules.push(routine.id); });
-      return `Set up. The user can pause or remove it under Routines.`;
+      return `Set up ${routine.id}. The user can pause or remove it under Routines.`;
+    },
+    list_routines: async (bot) => {
+      const rows = await this.repeating(this.chat(bot));
+      return rows.map(({ id, name, kind, spec, paused }) =>
+        `${id} ${JSON.stringify(name)} ${kind} ${spec} (${paused ? 'paused' : 'active'})`).join('\n') || 'No repeating routines.';
+    },
+    delete_routine: async (bot, { id }) => {
+      const chat = this.chat(bot);
+      if (!(await this.repeating(chat)).some((row) => row.id === id)) throw new Error('Routine not found.');
+      if (!this.byUser(bot)) throw new Error('Only the user can ask to delete repeating work.');
+      await this.ctx.deps.routines.remove(chat, id);
+      await this.ctx.update((draft) => { draft.schedules = draft.schedules.filter((entry) => entry !== id); });
+      return `Deleted ${id}.`;
     },
     suggest: async (bot, { project, title, reason, brief }) => {
       if (bot.proactivity !== 'suggest' && this.wakes.origin(bot.id) !== 'user') throw new Error('The user turned suggestions off for you.');
@@ -190,6 +207,11 @@ export class BotTools {
     const id = this.wakes.answering(bot.id);
     const item = id ? (await this.ctx.deps.sessions.transcript(this.chat(bot))).find((entry) => entry.id === id) : undefined;
     return item?.kind === 'user' ? { item: item.id, text: item.text } : undefined;
+  }
+
+  private async repeating(chat: string) {
+    const rows = await this.ctx.deps.routines.list(chat);
+    return rows.filter((row) => row.sessionId === chat && row.kind !== 'in' && this.ctx.state.schedules.includes(row.id));
   }
 
   private chat(bot: Bot): string {

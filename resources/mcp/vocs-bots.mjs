@@ -43,6 +43,10 @@ export const TOOLS = [
     at: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', description: 'Daily local time, such as 09:00. Give this or every.' },
     task: text('What to do each time.', 4000)
   }, ['name', 'task']),
+  tool('list_routines', 'List your repeating routines, including paused ones, with exact ids, names and schedules.'),
+  tool('delete_routine', 'Delete one of your repeating routines only on the user’s explicit request. List first and ask if the match is ambiguous.', {
+    id: { type: 'string', pattern: '^r_[a-f0-9]{16}$', description: 'Exact id from list_routines, never a name.' }
+  }, ['id']),
   tool('suggest', 'Offer the user one new piece of work, with Start, Not now and Don\'t suggest this. Only something concrete you saw.', {
     project: text('Project name or path from your list.'), title: text('Short name.', 120), reason: text('What you saw and why it matters.', 1000), brief: text('The brief the job would start with.', 16000)
   }, ['project', 'title', 'reason', 'brief']),

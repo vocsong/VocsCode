@@ -191,6 +191,23 @@ it('removes delivered one-shots and isolates a failed deliver', async () => {
   expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('delivery failed'));
 });
 
+it('publishes removal and never ticks a deleted interval, including after restart', async () => {
+  const row = await scheduler.add('chat', { ...input, spec: '15m' });
+  const changed = vi.fn();
+  scheduler.subscribe(changed);
+  expect(timer?.at).toBe(900_000);
+  await scheduler.remove('chat', row.id);
+  expect(changed).toHaveBeenCalledWith([]);
+  expect(timer).toBeUndefined();
+  await advance(900_000);
+  await scheduler.stop();
+  scheduler = make();
+  await scheduler.start();
+  await advance(3_600_000);
+  expect(timer).toBeUndefined();
+  expect(deliver).not.toHaveBeenCalled();
+});
+
 it('re-arms a clamped timer without firing early', async () => {
   await scheduler.add('s', { ...input, kind: 'in', spec: '1000h' });
   expect(timer?.at).toBe(2_147_483_647);
