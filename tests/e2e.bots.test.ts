@@ -1,7 +1,7 @@
 /**
  * Bots in the real app. Real Claude Code processes answer from a scripted model, their work goes to
  * a real worktree and a bare remote, and a stand-in for the GitHub CLI serves the pull requests.
- * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run the first journey on an installed Pi instead.
+ * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run routine deletion and the first job journey on an installed Pi instead.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
 import { promises as fs } from 'node:fs';
@@ -70,6 +70,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
   it('updates the bot’s Routines panel after exact-id deletion', async () => {
     const { win } = await open({
       files: { 'notes.txt': 'Review' },
+      ...(pi ? { harness: 'pi' as const } : {}),
       answer: (turn) => {
         if (!isBot(turn)) return { text: 'Review' };
         if (turn.prompt.includes('Delete Review')) {
