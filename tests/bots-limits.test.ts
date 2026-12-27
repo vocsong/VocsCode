@@ -473,6 +473,21 @@ describe('what never goes on by itself', () => {
     await eventually(() => expect(world.jobTurns.length).toBeGreaterThan(1));
   });
 
+  it('a job that needs something else from the user first', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    const { ctx } = world.service as unknown as { ctx: { editJob(id: string, edit: (job: BotJob) => void): Promise<void> } };
+    const { id } = shown(world, 'Fix it');
+    await ctx.editJob(id, (job) => { job.attention = { kind: 'limit', text: 'Its checks failed 3 times in a row.', at: world.clock.now }; });
+    past(world, HOUR);
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+    await expect(world.service.jobAction(id, 'continue')).rejects.toThrow('something else from you');
+    expect(status(world, 'Fix it')).toBe('needs-you');
+  });
+
   it('a merge: nothing of a paused job is merged, and going on approves none', async () => {
     const world = await makeWorld();
     const { chat } = await withJob(world, 'Fix it', { merge: 'auto' });
