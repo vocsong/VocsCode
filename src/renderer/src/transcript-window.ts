@@ -19,12 +19,18 @@ export type RenderChunk =
       entries: TranscriptItem[];
       /** The turn this work stands for, attached when its turn row arrives and it is the turn's only stretch of work. */
       turn?: { status: 'completed' | 'interrupted' | 'failed'; durationMs?: number };
-    };
+    }
+  /** Only in a bot's chat: what it said in one go, however many steps lay between the parts. */
+  | { kind: 'reply'; id: string; parts: Extract<TranscriptItem, { kind: 'assistant' }>[] }
+  /** Only in a bot's chat: one short line about how something went. */
+  | { kind: 'note'; id: string; tone: 'stopped' | 'problem' | 'decided'; text: string };
 
 /** Stable row key: group and work chunks keep the id of their first entry. */
 export function chunkKey(chunk: RenderChunk): string {
   if (chunk.kind === 'group') return `group:${chunk.id}`;
   if (chunk.kind === 'work') return `work:${chunk.id}`;
+  if (chunk.kind === 'note') return `note:${chunk.id}`;
+  if (chunk.kind === 'reply') return chunk.id;
   return chunk.item.id;
 }
 
@@ -32,6 +38,8 @@ export function chunkKey(chunk: RenderChunk): string {
 export function estimateChunkHeight(chunk: RenderChunk): number {
   if (chunk.kind === 'work') return 32;
   if (chunk.kind === 'group') return 60;
+  if (chunk.kind === 'reply') return 100;
+  if (chunk.kind === 'note') return 28;
   switch (chunk.item.kind) {
     case 'assistant':
       return 100;

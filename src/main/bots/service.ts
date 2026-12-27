@@ -1,7 +1,7 @@
 /** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, type Bot, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
+import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, lateNote, type Bot, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import type { ResolvedServer } from '../mcp/effective';
 import { SessionEndpoints } from '../mcp/session-endpoints';
@@ -90,7 +90,7 @@ export class BotService implements SessionBots {
     }), (draft) => { draft.unread = []; });
     for (const botId of new Set(unread.flatMap((entry) => entry.jobId ? [] : [entry.botId]))) {
       const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
-      if (bot?.chatSessionId && this.deps.sessions.get(bot.chatSessionId)) this.deps.sessions.note(bot.chatSessionId, `Vocs Code closed before ${bot.name} got your last message. It gets it with its next turn.`);
+      if (bot?.chatSessionId && this.deps.sessions.get(bot.chatSessionId)) this.deps.sessions.note(bot.chatSessionId, lateNote(bot.name));
     }
   }
 

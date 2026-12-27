@@ -49,9 +49,10 @@ function itemMeta(item: OngoingItem, now: number): string {
   return parts.join(' · ');
 }
 
-export function OngoingActivityStrip({ session, pullRequest }: { session: SessionMeta; pullRequest?: SessionMeta['pullRequest'] }) {
-  const autonomous = session.ongoing ?? EMPTY_ONGOING;
-  const sessionProcesses = useStore((s) => s.processSummary?.bySession?.[session.id] ?? EMPTY_PROCS);
+/** `plain` leaves out background work and processes: a bot's chat says so in its own status line. */
+export function OngoingActivityStrip({ session, pullRequest, plain = false }: { session: SessionMeta; pullRequest?: SessionMeta['pullRequest']; plain?: boolean }) {
+  const autonomous = plain ? EMPTY_ONGOING : session.ongoing ?? EMPTY_ONGOING;
+  const sessionProcesses = useStore((s) => (plain ? undefined : s.processSummary?.bySession?.[session.id]) ?? EMPTY_PROCS);
   const parentRunning = session.status === 'running' || session.status === 'starting';
   // During an active parent turn, live tool cards already represent foreground shell commands
   // under the harness root; still surface detached jobs and terminal-tab commands right away,
