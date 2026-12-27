@@ -2,7 +2,8 @@
  * A bots world for tests: the real service, session manager, session store and Git, with the model
  * and GitHub scripted. Import after mocking `../src/main/harness/registry`.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { subscribe } from 'node:diagnostics_channel';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -81,7 +82,7 @@ export interface World {
   /** What the last look at a pull request waits for, right before GitHub gets the merge. */
   lastLook?: Promise<void>;
   /** What every look at a pull request waits for, as it does on GitHub. */
-  looking?: Promise<void> | undefined;
+  looking?: (() => Promise<void>) | undefined;
   /** What going back to an earlier message waits for. */
   rewinding?: Promise<void>;
   clock: { now: number };
@@ -94,7 +95,7 @@ export interface World {
   /** Commits a file in a job's worktree. */
   commit(cwd: string, name: string, text: string): Promise<string>;
   openPr(job: BotJob, over?: Partial<PrFacts>): PrFacts;
-  restart(over?: { looking?: Promise<void> }): Promise<World>;
+  restart(over?: Pick<World, 'looking'>): Promise<World>;
   close(): Promise<void>;
 }
 
@@ -201,7 +202,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const looks = { looking: over.looking };
   const github: World['github'] = {
     facts: vi.fn(async (target) => {
-      await looks.looking;
+      await looks.looking?.();
       return 'url' in target ? prs.get(target.url) ?? null : [...prs.values()].find((pr) => pr.branch === target.branch) ?? null;
     }),
     mergedHeads: vi.fn(async () => null),
@@ -285,16 +286,22 @@ export async function closeWorlds(): Promise<void> {
   }
 }
 
+/** When the app last started a command, or one of them ended. */
+let moved = 0;
+subscribe('child_process', (message) => {
+  moved = Date.now();
+  (message as { process: ChildProcess }).process.once('exit', () => { moved = Date.now(); });
+});
+
 /**
- * Waits for something that takes the app several Git commands, one after the other. How long those take is up to
- * the PC, and each has its own limit in the app, so this gives up only once none has been running for a while.
+ * Waits for something that takes the app several Git commands, one after the other. How long they take together is
+ * up to the PC, so this gives up once nothing has moved for a while: no command started, and none ended.
  */
 export async function eventually(check: () => void): Promise<void> {
-  let working = Date.now();
+  const from = Date.now();
   for (;;) {
     try { check(); return; } catch (error) {
-      if (process.getActiveResourcesInfo().includes('ProcessWrap')) working = Date.now();
-      else if (Date.now() - working > 8000) throw error;
+      if (Date.now() - Math.max(from, moved) > 8000) throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, 15));
   }

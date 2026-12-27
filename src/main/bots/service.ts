@@ -41,7 +41,7 @@ export class BotService implements SessionBots {
   /** Bots whose running harness was told who they are before the user last changed that, and when one of their tools passed the change on. */
   private readonly outdated = new Map<string, { told?: number }>();
   /** Bots' sessions in the middle of a turn, and whether someone stopped it. */
-  private readonly turning = new Map<string, { stopped: boolean }>();
+  private readonly turning = new Map<string, { stopped: boolean; asks?: boolean }>();
   private pruneTimer?: NodeJS.Timeout;
   private ready?: Promise<void>;
 
@@ -263,12 +263,22 @@ export class BotService implements SessionBots {
   }
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
-    if (event.type !== 'item.upsert' && event.type !== 'status') return;
+    if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
     const owner = this.deps.sessions.get(sessionId)?.bot;
     if (!owner) return;
+    if (event.type === 'approval.request') {
+      const turn = this.turning.get(sessionId);
+      if (turn) turn.asks = true;
+      return;
+    }
     if (event.type === 'status') {
       if (event.status !== 'running') return;
-      if (!this.turning.has(sessionId)) this.turning.set(sessionId, { stopped: false });
+      const turn = this.turning.get(sessionId) ?? { stopped: false };
+      this.turning.set(sessionId, turn);
+      const answered = turn.asks;
+      turn.asks = false;
+      // Stopping takes the question back, and the turn that asked it runs for another moment. That is no new one.
+      if (answered && turn.stopped) return;
       this.ctx.wentOn(sessionId);
       if (owner.role === 'job') this.jobs.began(owner.jobId, sessionId);
       return;
