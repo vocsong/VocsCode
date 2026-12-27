@@ -2771,6 +2771,27 @@ describe('after a restart', () => {
     found();
   });
 
+  it('says so for a job you stopped again, when only the first stop is on file by then', async () => {
+    const { world, chat } = await justStopped('its session', 'nothing');
+    const waits: (() => void)[] = [];
+    const again = await world.restart({ looking: () => new Promise((resolve) => { waits.push(resolve); }) });
+    await eventually(() => expect(waits).toHaveLength(1));
+    const session = again.jobOf('Fix the flicker').sessionIds[0]!;
+    again.job = ({ say }) => { say('Further on.'); return new Promise<void>(() => undefined); };
+    await again.manager.send(session, { text: 'Go on' });
+    await eventually(() => expect(again.jobTurns).toHaveLength(1));
+    await again.manager.stop(session);
+    // GitHub answers what was asked for the first stop, and nothing after that.
+    waits[0]!();
+    await isFiled(again);
+    await again.manager.send(chat, { text: 'What happened?' });
+    await eventually(() => expect(again.chatTurns).toHaveLength(1));
+    expect(again.chatTurns[0]).toMatch(/in repo: It was stopped\.[^]*Half done\./);
+    again.looking = undefined;
+    for (const go of waits) go();
+    await eventually(() => expect(again.state().events.some(({ text }) => text.includes('Further on.'))).toBe(true));
+  });
+
   it('says that you just stopped a job when you write before that is on file, without a restart too', async () => {
     const world = await makeWorld();
     world.job = ({ say }) => { say('Half done.'); return new Promise<void>(() => undefined); };

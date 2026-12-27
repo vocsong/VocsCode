@@ -295,13 +295,14 @@ subscribe('child_process', (message) => {
 
 /**
  * Waits for something that takes the app several Git commands, one after the other. How long they take together is
- * up to the PC, so this gives up once nothing has moved for a while: no command started, and none ended.
+ * up to the PC, so this gives up once nothing has moved for a while: no command started, and none ended. Or after a
+ * minute, since something that fails can be tried again and again.
  */
 export async function eventually(check: () => void): Promise<void> {
   const from = Date.now();
   for (;;) {
     try { check(); return; } catch (error) {
-      if (Date.now() - Math.max(from, moved) > 8000) throw error;
+      if (Date.now() - Math.max(from, moved) > 8000 || Date.now() - from > 60_000) throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
