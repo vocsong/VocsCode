@@ -347,6 +347,37 @@ describe('an account at its limit', () => {
     expect(world.state().pauses).toMatchObject([{ account: expect.stringMatching(/^claude:/) as string }]);
   });
 
+  it('lets jobs go one after the other also when they could only go long after the reset', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'One');
+    await paused(world, 'One');
+    const { jobs } = world.service as unknown as { jobs: { start(botId: string, input: object): Promise<BotJob> } };
+    const { id } = await jobs.start(shown(world, 'One').botId, { projectRoot: world.repo, title: 'Two', brief: 'b' });
+    await world.service.jobAction(id, 'continue');
+    await paused(world, 'Two');
+    const sessions = ['One', 'Two'].map((title) => world.sessionOf(shown(world, title)));
+    for (const session of sessions) session.status = 'awaiting';
+    past(world, 3 * HOUR);
+    await eventually(() => expect(world.state().pauses).toEqual([]));
+    world.job = ({ say }) => say('Done.');
+    for (const session of sessions) session.status = 'idle';
+    await eventually(() => expect(world.jobTurns).toHaveLength(3));
+    await aWhile();
+    expect(world.jobTurns).toHaveLength(3);
+    await later(world, () => expect(world.jobTurns).toHaveLength(4));
+  });
+
+  it('knows whose limit it is when a session runs on the default model', async () => {
+    const world = await makeWorld();
+    const { ctx, limits } = world.service as unknown as {
+      ctx: { deps: { settings(): { defaultModelByHarness: Record<string, object> } } }; limits: { hit(meta: object, limit: object, also: () => void): Promise<void> };
+    };
+    ctx.deps.settings().defaultModelByHarness = { pi: { provider: 'openai', model: 'some-model' } };
+    await limits.hit({ id: 's_default', config: { harness: 'pi' } }, { resetsAt: world.clock.now + HOUR }, () => undefined);
+    expect(world.state().pauses).toMatchObject([{ account: 'pi:openai' }]);
+  });
+
   it('stops only one model when the limit is for that model', async () => {
     const world = await makeWorld();
     world.job = ({ meta, say }) => { if (meta.config.model?.model.includes('opus')) throw limit(world, 3 * HOUR, 'Opus limit'); say('Done.'); };
