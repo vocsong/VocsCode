@@ -1,7 +1,7 @@
 /**
  * Bots in the real app. Real Claude Code processes answer from a scripted model, their work goes to
  * a real worktree and a bare remote, and a stand-in for the GitHub CLI serves the pull requests.
- * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run the first journey on an installed Pi instead.
+ * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run routine deletion and the first job journey on an installed Pi instead.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
 import { promises as fs } from 'node:fs';
@@ -42,9 +42,9 @@ const fix = (turn: ModelTurn, file: string, text: string, title: string): ModelA
   : { text: `Done: ${title}. ${/https:\/\/github\.com\/\S+/.exec(turn.results.join(' '))?.[0] ?? 'No pull request.'}` };
 
 /** Writing a file and running a command, which a conversation may not do, and reading one, which it may. By both harnesses' names. */
-const trespass = (project: string) => {
+const trespass = (project: string, harness: 'claude' | 'pi') => {
   const [file, source] = [path.join(project, 'trespass.txt'), path.join(project, 'sidebar.ts')];
-  return pi ? [{ tool: 'write', args: { path: file, content: 'x' } }, { tool: 'bash', args: { command: `echo x > '${file}'` } }, { tool: 'read', args: { path: source } }]
+  return harness === 'pi' ? [{ tool: 'write', args: { path: file, content: 'x' } }, { tool: 'bash', args: { command: `echo x > '${file}'` } }, { tool: 'read', args: { path: source } }]
     : [{ tool: 'Write', args: { file_path: file, content: 'x' } }, { tool: 'Bash', args: { command: `echo x > '${file}'`, description: 'Write a file' } }, { tool: 'Read', args: { file_path: source } }];
 };
 
@@ -67,6 +67,37 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
+  it('updates the bot’s Routines panel after exact-id deletion', async () => {
+    const { win } = await open({
+      files: { 'notes.txt': 'Review' },
+      ...(pi ? { harness: 'pi' as const } : {}),
+      answer: (turn) => {
+        if (!isBot(turn)) return { text: 'Review' };
+        if (turn.prompt.includes('Delete Review')) {
+          if (!turn.step) return { calls: [{ tool: 'list_routines', args: {} }] };
+          if (turn.step === 1) {
+            const id = /r_[a-f0-9]{16}/.exec(turn.results.join(' '))?.[0];
+            return { calls: [{ tool: 'delete_routine', args: { id } }] };
+          }
+          return { text: 'Finished deletion.' };
+        }
+        return turn.step ? { text: 'Review scheduled.' } : { calls: [{ tool: 'schedule', args: { name: 'Review', every: '15m', task: 'Check notes.' } }] };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Reviewer');
+    await say(win, 'Schedule Review every 15 minutes');
+    await win.getByText('Review scheduled.', { exact: true }).waitFor(soon);
+    const tabButton = win.getByRole('button', { name: 'Routines', exact: true });
+    await tabButton.click();
+    const list = win.getByRole('list', { name: 'Session Routines' });
+    await list.getByText('Review', { exact: true }).waitFor();
+    await say(win, 'Delete Review');
+    await win.getByText('Finished deletion.', { exact: true }).waitFor(soon);
+    await tabButton.waitFor({ state: 'detached' });
+    await list.waitFor({ state: 'detached' });
+  }, 120_000);
+
   it('B-01 to B-03, B-05, B-07, B-11, B-14: takes a request from the chat to a merged pull request and cleans up after itself', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -88,7 +119,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
         }
         if (turn.prompt.includes('The sidebar flickers')) {
           // First it tries to do the work itself, which its conversation must not let it.
-          if (turn.step === 0) return { calls: trespass(world!.project) };
+          if (turn.step === 0) return { calls: trespass(world!.project, pi ? 'pi' : 'claude') };
           return turn.step === 1 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the sidebar flicker', brief: 'Find out why the sidebar flickers when the window gets focus, fix it and open a pull request.', effort: 'high' } }] }
             : { text: 'On it. I’ll come back when there’s something to look at.' };
         }
@@ -359,7 +390,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       answer: async (turn) => {
         if (!isBot(turn)) return { text: 'Title' };
         if (turn.prompt.endsWith('Does it redraw on focus?')) {
-          if (turn.step === 0) return { text: 'I’ll check the sidebar.', calls: trespass(world!.project).slice(2) };
+          if (turn.step === 0) return { text: 'I’ll check the sidebar.', calls: trespass(world!.project, 'claude').slice(2) };
           await held;
           return { text: 'Yes, every time the window gets focus.' };
         }

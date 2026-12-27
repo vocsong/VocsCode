@@ -10,6 +10,8 @@ import path from 'node:path';
 import { afterAll, expect, vi } from 'vitest';
 import type { BotGitHub, BotWaits } from '../../src/main/bots/context';
 import { BotService } from '../../src/main/bots/service';
+import { RoutineScheduler } from '../../src/main/routines/scheduler';
+import { RoutineStore } from '../../src/main/routines/store';
 import { BotStore, type BotState } from '../../src/main/bots/store';
 import type { PrFacts } from '../../src/main/git';
 import type { Logger } from '../../src/main/log';
@@ -46,6 +48,7 @@ export interface World {
   dir: string;
   repo: string;
   service: BotService;
+  routines: RoutineScheduler;
   manager: SessionManager;
   store: SessionStore;
   settings: AppSettings;
@@ -223,16 +226,17 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   };
   const botStore = new BotStore(userData);
   const log = vi.fn<Logger>();
+  const routines = new RoutineScheduler(new RoutineStore(userData, log), { state: () => 'idle', deliver: vi.fn() }, log);
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
-    routines: { add: vi.fn(async (sessionId: string, input: unknown) => ({ id: 'r_0123456789abcdef', sessionId, ...input as object }) as never) },
+    routines,
     github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();
 
   const world: World = {
-    dir, repo, service, manager, store, settings, notify, endProcesses, log, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
+    dir, repo, service, routines, manager, store, settings, notify, endProcesses, log, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
     get looking() { return looks.looking; }, set looking(wait) { looks.looking = wait; },
     chat: () => undefined,
     job: ({ say }) => say('Done.'),
@@ -268,6 +272,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       return makeWorld({ dir, files: prs, clock, ...over });
     },
     close: async () => {
+      await routines.stop();
       await service.close();
       await manager.stopAll();
       await manager.flushPendingPersists();
