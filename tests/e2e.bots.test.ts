@@ -480,7 +480,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       answer: (turn) => {
         if (!isBot(turn)) {
           if (!turn.prompt.includes('Draw all of them')) return { text: 'Title' };
-          return turn.step ? { text: 'The drawing is under way.' } : { calls: [{ tool: 'Bash', args: { description: 'Draw 80 picture sheets', command: `node -e "setInterval(() => { const end = Date.now() + 300; while (Date.now() < end); }, 3000)"`, run_in_background: true } }] };
+          return turn.step ? { text: 'The drawing is under way.' } : { calls: [{ tool: 'Bash', args: { description: 'Draw 80 picture sheets', command: `node -e "setTimeout(process.exit, 300000); setInterval(() => { const end = Date.now() + 300; while (Date.now() < end); }, 3000)"`, run_in_background: true } }] };
         }
         if (!turn.prompt.endsWith('Draw them')) return { text: 'OK.' };
         return turn.step ? { text: 'It is drawing.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title, brief: 'Draw all of them.' } }] };
