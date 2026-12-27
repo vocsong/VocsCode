@@ -1,16 +1,24 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { jobDetail, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
+import { jobDetail, jobPhase, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { openJobPullRequest, sessionsOf, useBots } from '../../store/bots';
-import { askConfirm, Button } from '../ui';
+import { openJobPullRequest, sessionsOf, useBots, type OpenJob } from '../../store/bots';
+import { askConfirm, Button, Icon, Spinner } from '../ui';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {
   queued: 'Queued', working: 'Working', deciding: 'With the bot', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', done: 'Done', dropped: 'Dropped'
 };
+
+/** The one short state of a job in a list, the same in the sidebar and above the composer. */
+export const jobWord = ({ job, status, sessions }: OpenJob): string => jobPhase(job, status, sessions) ?? JOB_LABELS[status];
+
+const MARKS = { 'needs-you': 'alert', queued: 'clock', review: 'pr', done: 'check', dropped: 'x', deciding: 'activity', cleaning: 'activity' } as const;
+
+/** Its mark there. */
+export const JobMark = ({ status }: { status: BotJobStatus }) => (status === 'working' ? <Spinner size={12} /> : <Icon name={MARKS[status]} size={12} />);
 
 export function JobCard({ job }: { job: BotJob }) {
   const status = jobStatus(job, sessionsOf(job, useStore((s) => s.sessions)));

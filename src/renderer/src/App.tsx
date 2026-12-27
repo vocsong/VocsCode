@@ -6,7 +6,8 @@ import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { RightPanel } from './components/RightPanel';
 import { projectOf } from '../../shared/bots';
 import { BotDialogs } from './components/bots/BotDialogs';
-import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
+import { useBots } from './store/bots';
+import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarNavStart, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
 import { Button, ConfirmHost, Icon, Spinner } from './components/ui';
@@ -143,8 +144,10 @@ export function App() {
         // folder below/above — both work no matter where focus is (terminal, composer, sidebar).
         e.preventDefault();
         const down = e.key === 'ArrowDown';
-        const model = sidebarNavModel(st.sessions, st.settings);
-        const target = e.shiftKey ? nextFolderTarget(model, st.activeId, down) : nextSessionTarget(model, st.activeId, down);
+        const bots = useBots.getState();
+        const model = sidebarNavModel(st.sessions, st.settings, bots);
+        const from = sidebarNavStart(model, st.sessions, bots.jobs, st.activeId);
+        const target = e.shiftKey ? nextFolderTarget(model, from, down) : nextSessionTarget(model, from, down);
         if (target) {
           // A collapsed folder hides the row only in the folder view; the Recent view lists it anyway.
           const collapsed = sidebarViewOf(st.settings) === 'folders' ? st.settings?.collapsedFolders ?? [] : [];

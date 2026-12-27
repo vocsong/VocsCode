@@ -159,6 +159,8 @@ export interface AppSettings {
   folderOrder?: string[];
   /** Project roots whose sidebar folder block is collapsed. */
   collapsedFolders?: string[];
+  /** Bots whose jobs the user showed (true) or hid (false) in the sidebar. Absent: shown while the bot has open jobs. */
+  expandedBots?: Record<string, boolean>;
   /** How the sidebar lists sessions: grouped under their folders, or one list across folders by recency. */
   sidebarView?: SidebarView;
   /** Extra keyboard shortcuts keyed by canonical accelerator (e.g. 'Ctrl+Alt+A'); see shared/shortcuts.ts. */

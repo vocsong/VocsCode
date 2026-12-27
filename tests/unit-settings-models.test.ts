@@ -452,7 +452,10 @@ describe('model capability overrides', () => {
     } as never);
     expect(s.folderOrder).toEqual(['G:/proj/b', 'G:/proj/a']);
     expect(s.collapsedFolders).toEqual(['G:/proj/a']);
+    expect(normalizeSettings({ expandedBots: { dev: false, web: true, odd: 'yes' } } as never).expandedBots).toEqual({ dev: false, web: true });
+    expect(normalizeSettings({ expandedBots: [true] } as never).expandedBots).toEqual({});
     // Settings written before this feature existed have no such keys.
+    expect(normalizeSettings({ theme: 'dark' }).expandedBots).toEqual({});
     expect(normalizeSettings({ theme: 'dark' }).folderOrder).toEqual([]);
     expect(normalizeSettings({ theme: 'dark' }).collapsedFolders).toEqual([]);
   });
