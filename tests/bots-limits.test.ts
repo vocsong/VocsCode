@@ -637,6 +637,31 @@ describe('what never goes on by itself', () => {
       expect(world.jobTurns).toHaveLength(4);
     });
 
+    it('goes on when the first was stopped by hand and the second then hit the limit', async () => {
+      const world = await makeWorld();
+      const { jobs } = world.service as unknown as Inner;
+      await withJob(world, 'Fix it');
+      await eventually(() => expect(world.chatTurns).toHaveLength(2));
+      const { id } = shown(world, 'Fix it');
+      const second = Promise.withResolvers<void>();
+      world.job = async ({ text }) => { if (text === 'Review it.') { await second.promise; throw limit(world, HOUR); } await new Promise(() => undefined); };
+      await jobs.addSession(id, 'Review it.', { byUser: true });
+      await eventually(() => expect(world.jobTurns).toHaveLength(2));
+      const [first] = shown(world, 'Fix it').sessionIds;
+      await world.manager.send(first!, { text: 'Go on.' });
+      await eventually(() => expect(world.jobTurns).toHaveLength(3));
+      await world.manager.stop(first!);
+      // The stop is saved, and then on file. What happens after that is news of its own.
+      await eventually(() => expect(world.state().jobs[0]?.halted).toBe(true));
+      await eventually(() => expect(world.state().jobs[0]?.halted).toBeUndefined());
+      second.resolve();
+      await paused(world, 'Fix it');
+      world.job = ({ say }) => say('Done.');
+      past(world, HOUR);
+      await eventually(() => expect(world.jobTurns).toHaveLength(4));
+      await eventually(() => expect(shown(world, 'Fix it').paused).toBeUndefined());
+    });
+
     it('carries on only the one whose own limit is over', async () => {
       const world = await makeWorld();
       const { refuseSecond } = await halfRefused(world);
@@ -673,6 +698,10 @@ describe('what never goes on by itself', () => {
     expect(status(world, 'Fix it')).toBe('paused');
     await expect(jobs.message(id, 'Carry on.', { byUser: false })).rejects.toThrow('the user said it should not continue');
     expect(world.jobTurns).toHaveLength(2);
+    // It is still up to the user.
+    world.job = ({ say }) => say('Done.');
+    expect(await world.service.jobAction(id, 'continue')).toBe('Continuing');
+    await eventually(() => expect(world.jobTurns).toHaveLength(3));
   });
 
   it('a job stopped while what its bot wrote is on its way there', async () => {

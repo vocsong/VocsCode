@@ -231,6 +231,8 @@ export class BotJobs {
   private readonly hurried = new Set<string>();
   /** Sessions that were just refused at a usage limit, until that is saved. */
   private readonly refusing = new Set<string>();
+  /** How often each job or one of its sessions was stopped, to see whether that happened during a step. */
+  private readonly halted = new Map<string, number>();
   /** Sessions where saving that failed. */
   private readonly unsaved = new Set<string>();
   /** Until the jobs of the last run are looked at, what was saved with them stands. */
@@ -381,13 +383,14 @@ export class BotJobs {
   private async carryOn(id: string, hurried: boolean): Promise<void> {
     const job = this.ctx.findJob(id);
     if (!job || !this.continues(job) || this.isStuck(job)) return;
+    const halted = this.halted.get(id);
     try {
       const refused = this.ctx.sessionsOf(job).filter((meta) => job.paused?.sessions.includes(meta.id));
       if (!refused.length) throw new Error(GONE);
       for (const meta of refused) {
         // Telling the one before takes a moment, and the user can stop or hold it in that time.
         const now = this.ctx.findJob(id);
-        if (!now || !this.continues(now) || this.isStuck(now) || this.halts.has(id) || !now.paused?.sessions.includes(meta.id)) continue;
+        if (!now || !this.continues(now) || this.isStuck(now) || this.halted.get(id) !== halted || !now.paused?.sessions.includes(meta.id)) continue;
         if (!this.ctx.settled(meta) || !hurried && this.limits.blocksSession(meta)) continue;
         // What its bot wrote meanwhile goes with it.
         if (job.outbox?.length && meta.id === this.ctx.sessionsOf(job)[0]?.id) await this.sendOutbox(id);
@@ -396,14 +399,15 @@ export class BotJobs {
       // Its session took it off the list as it began, and until that is saved it looks as if it still waits.
       await this.ctx.deps.store.flush();
     } catch (error) {
-      await this.notTold(id, error);
+      await this.notTold(id, error, halted);
     }
   }
 
-  private async notTold(id: string, error: unknown): Promise<void> {
+  /** `halted`: how often it had been stopped before that was tried. */
+  private async notTold(id: string, error: unknown, halted: number | undefined): Promise<void> {
     if (error instanceof AtWork) this.pause(id);
     // Not when it was stopped just then: that needs nothing from the user.
-    else if (!this.halts.has(id) && !this.ctx.findJob(id)?.halted) await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
+    else if (this.halted.get(id) === halted) await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
   }
 
   /** One of its sessions was refused. Saved at once, so that a restart knows what was interrupted. */
@@ -682,6 +686,7 @@ export class BotJobs {
     const waiting = job?.outbox ?? [];
     if (!job || !waiting.length || job.ended) return;
     const effort = waiting.findLast((entry) => entry.effort)?.effort;
+    const halted = this.halted.get(id);
     try {
       await this.follow(job, { text: waiting.map((entry) => entry.text).join('\n\n'), ...(effort ? { effort } : {}) });
       // Another may have come in meanwhile.
@@ -691,7 +696,7 @@ export class BotJobs {
         else delete draft.outbox;
       });
     } catch (error) {
-      await this.notTold(id, error);
+      await this.notTold(id, error, halted);
     }
   }
 
@@ -715,6 +720,7 @@ export class BotJobs {
   /** Stops its sessions, and takes back what the bot asked to merge and what was still to be sent. Says whether it was going to merge by itself. */
   async stop(id: string, byUser = false): Promise<boolean> {
     this.stops.set(id, (this.stops.get(id) ?? 0) + 1);
+    this.countHalt(id);
     for (const sessionId of this.ctx.job(id).sessionIds) this.release(sessionId);
     const held = await this.askFirst([this.ctx.job(id)], byUser, (job) => {
       withdraw(job);
@@ -738,11 +744,14 @@ export class BotJobs {
   /** Called the moment something happens, so a merge that is being prepared right then doesn't go out either. */
   touch(id: string): void { this.changes.set(id, (this.changes.get(id) ?? 0) + 1); }
 
+  private countHalt(id: string): void { this.halted.set(id, (this.halted.get(id) ?? 0) + 1); }
+
   /** Someone stopped one of its sessions. Saved too, so that nobody carries it on after a restart. `midTurn`: that ended a turn, which is still to be told. */
   halt(id: string, sessionId: string, midTurn: boolean): void {
     this.touch(id);
     if (this.ctx.findJob(id)?.ended) return;
     this.halts.add(id);
+    this.countHalt(id);
     if (midTurn) this.unfiled.set(sessionId, Symbol(sessionId));
     this.release(sessionId);
     void this.ctx.editJob(id, (draft) => {
