@@ -62,6 +62,8 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     usage: emptyUsage(),
     forkedFrom: src.id,
     controlCreation: undefined,
+    // A fork is the user's own session, whoever the source works for.
+    bot: undefined,
     importedFrom: undefined,
     harnessRef: {},
     goal: undefined,

@@ -115,4 +115,5 @@ export function toolApproval(toolName: string, input: unknown, summary?: string,
   };
 }
 
+export const CONVERSATION_DENIAL = 'This conversation is read-only. Start a job, or message one, to change files or run commands.';
 export const PLAN_MODE_DENIAL = 'Plan mode is active: this action would modify state. Describe what you would do instead, or ask the user to switch modes.';

@@ -62,14 +62,13 @@ export interface SessionPullRequest {
   merge: 'ready' | 'blocked' | 'unknown';
 }
 
-export type ManagedSessionProvenance = { version: 1; botId: string; runner: 'scripted' } & (
-  { conversationId: string; jobId?: never } | { jobId: string; conversationId?: never }
-);
+/** The bot that owns a session: its conversation, or one of the sessions doing a job. */
+export type BotSessionTag = { botId: string; role: 'chat' } | { botId: string; role: 'job'; jobId: string };
 
 export interface SessionMeta {
   id: string;
-  /** Main-owned origin. Presence is restrictive even when the stored value is invalid. */
-  readonly managed?: ManagedSessionProvenance;
+  /** Set by the host when a bot owns the session; never accepted from a create or patch request. */
+  readonly bot?: BotSessionTag;
   /** Stable provenance for local chat imports; also prevents importing the same conversation twice. */
   importedFrom?: { source: 'claude' | 'codex'; sessionId: string };
   title: string;

@@ -1,0 +1,394 @@
+/** The bots interface against a scripted bridge: lists, cards, memory, settings, leftovers and what a bot's chat hides. */
+/** @vitest-environment jsdom */
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Bot, BotJob, BotsSnapshot } from '../src/shared/bots';
+import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
+
+const { answers, invoke, pushes } = vi.hoisted(() => {
+  const answers: Record<string, (request: any) => unknown> = {};
+  const pushes = new Map<string, (payload: any) => void>();
+  const invoke = vi.fn(async (channel: string, request?: unknown) => answers[channel]?.(request));
+  (globalThis as unknown as { window: { harness: unknown } }).window.harness = {
+    platform: 'win32', invoke, on: (channel: string, listener: (payload: any) => void) => { pushes.set(channel, listener); return () => pushes.delete(channel); }
+  };
+  return { answers, invoke, pushes };
+});
+
+import { Composer } from '../src/renderer/src/components/Composer';
+import { Header } from '../src/renderer/src/components/Header';
+import { RightPanel } from '../src/renderer/src/components/RightPanel';
+import { SessionControls } from '../src/renderer/src/components/SessionControls';
+import { Sidebar } from '../src/renderer/src/components/Sidebar';
+import { BotDialogs } from '../src/renderer/src/components/bots/BotDialogs';
+import { JobCard, JobCardById, SuggestionCard } from '../src/renderer/src/components/bots/BotCards';
+import { Item } from '../src/renderer/src/components/transcript/Groups';
+import { MergeRequestCard } from '../src/renderer/src/components/transcript/MergeRequestCard';
+import { ConfirmHost } from '../src/renderer/src/components/ui';
+import { GitPanelCache } from '../src/renderer/src/git-panel-cache';
+import { useStore } from '../src/renderer/src/store';
+import { connectBots, editBot, openJobPullRequest, reviewLeftovers, summarize, useBots } from '../src/renderer/src/store/bots';
+
+const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
+const session = (id: string, over: Partial<SessionMeta> = {}): SessionMeta => ({
+  id, title: id, createdAt: 1, updatedAt: 1, cwd: 'C:/work/app', status: 'idle', harnessRef: {}, usage,
+  config: { harness: 'claude', projectRoot: 'C:/work/app', permissionMode: 'ask' }, ...over
+});
+const bot = (over: Partial<Bot> = {}): Bot => ({
+  id: 'dev', name: 'Desktop Dev', role: 'Looks after the app.', color: 'blue', harness: 'claude', projects: 'all', permissionMode: 'full-auto', merge: 'ask', proactivity: 'suggest',
+  hours: { from: 8, to: 20 }, createdAt: 1, updatedAt: 1, chatSessionId: 's_chat', memory: [], ...over
+});
+const job = (over: Partial<BotJob> = {}): BotJob => ({
+  id: 'job_aaaaaa', botId: 'dev', title: 'Stop the flicker', brief: 'x', projectRoot: 'C:/work/app', createdAt: Date.now() - 180_000, updatedAt: 1, sessionIds: ['s_job'], extras: [],
+  autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {}, ...over
+});
+const chat = session('s_chat', { title: 'Desktop Dev', cwd: 'C:/data/bots/dev', bot: { botId: 'dev', role: 'chat' } });
+const work = session('s_job', { title: 'Stop the flicker', status: 'running', bot: { botId: 'dev', role: 'job', jobId: 'job_aaaaaa' } });
+const settings = { folders: ['C:/work/app', 'C:/work/site'], folderStyles: {}, folderOrder: [], collapsedFolders: [], sidebarView: 'bots', defaultHarness: 'claude', defaultModelByHarness: {}, defaultPermissionMode: 'full-auto', providers: [] } as unknown as AppSettings;
+
+function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
+  useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [] } as never);
+  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, ...over });
+}
+const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
+const layout = (name: string) => within(screen.getByRole('group', { name: 'Session list layout' })).getByRole('button', { name });
+const confirm = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+beforeEach(() => {
+  invoke.mockClear();
+  for (const key of Object.keys(answers)) delete answers[key];
+  answers['settings:update'] = (patch) => { useStore.setState({ settings: { ...useStore.getState().settings!, ...patch } }); };
+  answers['bots:open'] = () => ({ sessionId: 's_chat' });
+  answers['sessions:transcript'] = () => [];
+  answers['git:folderBranch'] = answers['git:summary'] = () => ({});
+  world();
+});
+afterEach(async () => { await act(async () => { cleanup(); }); });
+
+describe('the sidebar', () => {
+  it('B-02: lists bots under their own tab and keeps their sessions out of the other two', async () => {
+    const { container } = render(<Sidebar />);
+    expect(screen.getByTestId('bot-row').textContent).toMatch(/Desktop Dev.*1 job working/);
+    expect(container.querySelectorAll('[data-testid="session-row"]')).toHaveLength(0);
+    for (const name of ['Recent', 'Projects']) {
+      await act(async () => { fireEvent.click(layout(name)); });
+      expect([...container.querySelectorAll('[data-testid="session-row"]')].map((row) => row.getAttribute('data-session-id'))).toEqual(['s_plain']);
+      expect(screen.queryByTestId('bot-row')).toBeNull();
+    }
+  });
+
+  it('says on every tab that a bot is waiting for you, and what for', async () => {
+    const asked = job({ pr: { url: 'https://github.com/o/r/pull/1', number: 1, state: 'open', head: 'a', base: 'main', checks: 'passed', merge: 'ready' }, mergeRequest: { head: 'a', base: 'main', summary: 'x', at: 1, cardId: 'c' } });
+    world({ jobs: [asked] }, [chat, { ...work, status: 'idle' }]);
+    render(<Sidebar />);
+    expect(screen.getByTestId('bot-row').textContent).toContain('Needs you: Stop the flicker');
+    expect(screen.getByTestId('bot-row').getAttribute('data-status')).toBe('awaiting');
+    await act(async () => { fireEvent.click(layout('Recent')); });
+    expect(screen.getByTitle('1 waiting for you')).toBeTruthy();
+  });
+
+  it('opens a bot, keeps archived ones apart, and offers a first one when there are none', async () => {
+    world({ bots: [bot(), bot({ id: 'old', name: 'Old one', archived: true, chatSessionId: null })] });
+    const view = render(<Sidebar />);
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-row')); });
+    expect(calls('bots:open')).toEqual([{ id: 'dev' }]);
+    expect(useStore.getState().activeId).toBe('s_chat');
+    fireEvent.click(screen.getByTestId('sidebar-archived'));
+    expect(screen.getByTestId('bot-row').textContent).toContain('Old one');
+    view.unmount();
+    world({ bots: [], jobs: [] });
+    render(<Sidebar />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New bot' })[0]!);
+    expect(useBots.getState().editor).toEqual({});
+  });
+
+  it('shows no bots where the host refuses them, such as a paired browser', () => {
+    (window.harness as { can?: (channel: string) => boolean }).can = (channel) => !channel.startsWith('bots:');
+    try {
+      render(<Sidebar />);
+      expect(screen.queryByRole('button', { name: /^Bots/ })).toBeNull();
+      expect(screen.queryByTestId('bot-row')).toBeNull();
+      expect(connectBots()).toBeTypeOf('function');
+      expect(calls('bots:snapshot')).toEqual([]);
+    } finally { delete (window.harness as { can?: unknown }).can; }
+  });
+
+  it('says so when a bot could not answer', () => {
+    expect(summarize(bot(), [], [{ ...chat, status: 'error' }])).toMatchObject({ failed: true, line: expect.stringContaining('Couldn’t answer') });
+  });
+});
+
+it('keeps up with the host, and a slow first answer never undoes a newer push', async () => {
+  useBots.setState({ loaded: false, bots: [] });
+  let answer: (value: unknown) => void = () => undefined;
+  answers['bots:snapshot'] = () => new Promise((resolve) => { answer = resolve; });
+  const off = connectBots();
+  act(() => pushes.get('push:botsChanged')!({ bots: [bot({ name: 'Pushed' })], jobs: [], suggestions: [], restore: [] }));
+  await act(async () => { answer({ bots: [], jobs: [], suggestions: [], restore: [] }); });
+  expect(useBots.getState()).toMatchObject({ loaded: true, bots: [{ name: 'Pushed' }] });
+  off();
+});
+
+describe('cards', () => {
+  const buttons = () => within(screen.getByRole('article')).getAllByRole('button').map((button) => button.textContent);
+
+  it('B-05: a working job says since when, opens its session, and can be stopped', async () => {
+    render(<JobCard job={job()} />);
+    expect(screen.getByRole('article').textContent).toMatch(/Working.*app · Started 3m ago/);
+    expect(buttons()).toEqual(['Open session', 'Stop', 'Merge when ready', 'Drop']);
+    answers['bots:job'] = () => ({ message: 'Stopped' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop' })); });
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
+  });
+
+  it('B-12: says whether a job merges by itself or asks you, and switches between the two', async () => {
+    const pr = { url: 'https://github.com/o/r/pull/12', number: 12, state: 'open' as const, head: 'a', base: 'main', checks: 'running' as const, merge: 'ready' as const };
+    const mergeRequest = { head: 'a', base: 'main', summary: 'x', at: 1 };
+    const text = () => screen.getByTestId('bot-job').textContent;
+    const quiet = [chat, { ...work, status: 'idle' as const }];
+    world({}, quiet);
+    answers['bots:job'] = ({ action }) => ({ message: action });
+    const { rerender } = render(<JobCard job={job({ pr })} />);
+    expect(text()).toContain('PR 12 · checks running');
+    expect(text()).not.toContain('merges');
+    await act(async () => confirm('Merge when ready'));
+    rerender(<JobCard job={job({ pr, mayMerge: true })} />);
+    expect(text()).toContain('PR 12 · checks running · merges when ready');
+    rerender(<JobCard job={job({ pr, mergeRequest, mayMerge: true })} />);
+    expect(text()).toContain('PR 12 · merges when its checks pass');
+    await act(async () => confirm('Ask me first'));
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'merge' }, { id: 'job_aaaaaa', action: 'ask' }]);
+    rerender(<JobCard job={job({ pr, mergeRequest })} />);
+    expect(text()).toContain('PR 12 · asks you when its checks pass');
+    // Once it asks you, its card has the answer.
+    rerender(<JobCard job={job({ pr: { ...pr, checks: 'passed' }, mergeRequest: { ...mergeRequest, cardId: 'merge_1' } })} />);
+    expect(buttons()).toEqual(['Open session', 'PR 12', 'Drop']);
+
+    // A bot that merges by itself, unless this job was told to ask. A plain folder has nothing to merge.
+    act(() => world({ bots: [bot({ merge: 'auto' })] }, quiet));
+    rerender(<JobCard job={job({ pr })} />);
+    expect(buttons()).toContain('Ask me first');
+    rerender(<JobCard job={job({ pr, mayMerge: false })} />);
+    expect(buttons()).toContain('Merge when ready');
+    rerender(<JobCard job={job({ plain: true })} />);
+    expect(buttons()).toEqual(['Open session', 'Drop']);
+    expect(text()).not.toContain('merges');
+  });
+
+  it('B-15 and B-16: shows why nothing was removed, drops only after asking, and restores what was dropped', async () => {
+    const stuck = job({ ended: { outcome: 'landed', summary: 'x', at: 1 }, cleanup: { state: 'blocked', reason: '2 uncommitted files in app: a, b.', at: 1 } });
+    world({}, [{ ...work, status: 'idle' }]);
+    const view = render(<><JobCard job={stuck} /><ConfirmHost /></>);
+    expect(screen.getByRole('article').textContent).toContain('2 uncommitted files in app');
+    expect(buttons()).toEqual(['Open session', 'Clean up again', 'Drop']);
+    fireEvent.click(screen.getByRole('button', { name: 'Drop' }));
+    expect(calls('bots:job')).toEqual([]);
+    answers['bots:job'] = () => ({ message: 'Dropped and cleaned up.' });
+    await act(async () => { confirm('Drop job'); });
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'drop' }]);
+    view.unmount();
+
+    useBots.setState({ restore: [{ id: 'restore_1', jobId: 'job_aaaaaa', root: 'C:/work/app', ref: 'refs/x', sha: 'a', branch: 'vocscode/x', uncommitted: false, label: 'x', at: 1, expiresAt: Date.now() + 1e9 }] });
+    // Nothing to bring back while it is still being taken down.
+    const early = render(<JobCard job={job({ ended: { outcome: 'dropped', summary: 'x', at: 1 }, cleanup: { state: 'pending', at: 1 } })} />);
+    expect(buttons()).toEqual(['Open session']);
+    early.unmount();
+    render(<JobCard job={job({ ended: { outcome: 'dropped', summary: 'x', at: 1 }, cleanup: { state: 'done', at: 1 } })} />);
+    answers['bots:restore'] = () => ({ branch: 'vocscode/x' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Restore branch' })); });
+    expect(useStore.getState().toasts.at(-1)?.text).toBe('Back as vocscode/x');
+    const [first] = useBots.getState().restore;
+    act(() => useBots.setState({ restore: [first!, { ...first!, id: 'restore_2', branch: 'second-try' }, { ...first!, id: 'restore_3', jobId: 'job_other0' }, { ...first!, id: 'restore_4', branch: 'on-main-already', landed: true }] }));
+    expect(within(screen.getByRole('article')).getAllByRole('button').map((button) => button.textContent), 'each branch it had, and only its own').toEqual(['Open session', 'Restore vocscode/x', 'Restore second-try']);
+  });
+
+  it('says what dropping really does in a plain folder', async () => {
+    render(<><JobCard job={job({ plain: true })} /><ConfirmHost /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Drop' }));
+    expect(await screen.findByText(/already changed in the folder stays as it is/)).toBeTruthy();
+    expect(screen.queryByText(/restore point/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
+
+  it('B-21: a suggestion takes one of three answers, then shows which', async () => {
+    const open = { id: 'sug_1', botId: 'dev', projectRoot: 'C:/work/app', title: 'Tidy tests', reason: 'They are slow.', brief: 'x', state: 'open' as const, at: 1 };
+    useBots.setState({ suggestions: [open] });
+    render(<SuggestionCard id="sug_1" text="Suggested: Tidy tests" />);
+    expect(buttons()).toEqual(['Start', 'Not now', 'Don’t suggest this']);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Don’t suggest this' })); });
+    expect(calls('bots:suggestion')).toEqual([{ id: 'sug_1', answer: 'never' }]);
+    act(() => useBots.setState({ suggestions: [{ ...open, state: 'never' }] }));
+    expect(screen.getByRole('article').textContent).toContain('Won’t be suggested again');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('opens a pull request in the session of its job, from a job card, a merge card and a link', async () => {
+    const pr = { url: 'https://github.com/o/r/pull/7', number: 7, state: 'open' as const, head: 'a'.repeat(40), base: 'main', checks: 'passed' as const, merge: 'ready' as const };
+    world({ jobs: [job({ pr })] });
+    answers['git:mergePreview'] = () => ({ head: pr.head, base: 'main', branch: 'x', drafts: { SQUASH: { title: 'T', body: '' } } });
+    answers['git:pullRequest'] = () => ({ error: 'offline' });
+    const request = { sessionId: 's_chat', source: 'tool' as const, url: pr.url, head: pr.head, base: 'main', summary: 'x', reason: 'y' };
+    render(<><JobCard job={job({ pr })} /><MergeRequestCard sessionId="s_chat" itemId="i" request={request} /></>);
+    for (const name of ['PR 7', 'Review PR']) {
+      useStore.setState({ activeId: 's_chat', gitPullRequestPreview: null });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+      expect(useStore.getState(), name).toMatchObject({ activeId: 's_job', panelTab: 'branches', gitPullRequestPreview: { sessionId: 's_job', url: pr.url } });
+    }
+    expect(await openJobPullRequest('https://github.com/o/r/pull/8'), 'not one of its jobs').toBe(false);
+  });
+
+  it('draws a card where the conversation names it, and keeps the words once the job is gone', () => {
+    const { rerender } = render(<JobCardById id="job_aaaaaa" text="Job: Stop the flicker" />);
+    expect(screen.getByTestId('bot-job')).toBeTruthy();
+    rerender(<JobCardById id="job_gone00" text="Job: Something old" />);
+    expect(screen.queryByTestId('bot-job')).toBeNull();
+    expect(screen.getByText('Job: Something old')).toBeTruthy();
+  });
+});
+
+it('folds what the app told a bot into one line, and marks what a bot told its job', () => {
+  const said = (over: object): TranscriptItem => ({ id: 'u1', kind: 'user', ts: 1, text: 'Updates from Vocs Code. Long text.', ...over } as TranscriptItem);
+  const { rerender } = render(<Item item={said({ bot: { name: 'Desktop Dev', kind: 'update', title: 'Stop the flicker' } })} sessionId="s_chat" canEdit showThinking onImageExpand={() => undefined} />);
+  expect(screen.getByTestId('bot-update').querySelector('summary')!.textContent).toContain('Update · Stop the flicker');
+  expect((screen.getByTestId('bot-update') as HTMLDetailsElement).open).toBe(false);
+  rerender(<Item item={said({ text: 'Fix it.', bot: { name: 'Desktop Dev', kind: 'brief' } })} sessionId="s_job" canEdit showThinking onImageExpand={() => undefined} />);
+  expect(screen.getByText('From Desktop Dev')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Edit and rerun message' })).toBeNull();
+});
+
+describe('a bot’s own pages', () => {
+  it('leaves out what does not apply to a conversation, and a job’s session leads back to its bot', async () => {
+    const view = render(<Header session={chat} />);
+    for (const name of ['Switch harness', 'Fork session', 'Archive session', 'Open session folder']) expect(screen.queryByRole('button', { name })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Bot settings' }));
+    expect(useBots.getState().editor).toEqual({ botId: 'dev' });
+    view.unmount();
+    render(<Header session={work} />);
+    for (const name of ['Switch harness', 'Archive session', 'Bot settings']) expect(screen.queryByRole('button', { name })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTitle('Back to Desktop Dev')); });
+    expect(calls('bots:open')).toEqual([{ id: 'dev' }]);
+  });
+
+  it('offers effort and nothing else that its settings decide', () => {
+    render(<SessionControls session={{ ...chat, activeModel: { provider: 'anthropic', model: 'claude-opus-5-6' } }} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Effort/ }));
+    expect(screen.queryByText(/Full access|Ask/)).toBeNull();
+    expect(screen.getByText('Effort')).toBeTruthy();
+  });
+
+  it('names the bot in the composer, and keeps shell lines and project commands out of its chat', async () => {
+    render(<Composer session={chat} />);
+    const box = screen.getByPlaceholderText('Message Desktop Dev…');
+    for (const line of ['!rm -rf x', '/merge main', '/goal ship it']) {
+      fireEvent.change(box, { target: { value: line } });
+      await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+      expect(useStore.getState().toasts.at(-1)?.text).toContain('not in a bot’s chat');
+    }
+    expect(calls('sessions:send').concat(calls('git:merge'), calls('sessions:goal'))).toEqual([]);
+    fireEvent.change(box, { target: { value: 'Fix the flicker' } });
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+    expect(calls('sessions:send')).toMatchObject([{ id: 's_chat', input: { text: 'Fix the flicker' } }]);
+  });
+
+  it('shows jobs by what they need, and a memory you can add, change and remove', async () => {
+    world({
+      bots: [bot({ memory: [{ id: 'mem_1', text: 'Be brief.', by: 'bot', at: 1 }] })],
+      jobs: [job(), job({ id: 'job_bbbbbb', title: 'Pick a colour', sessionIds: [], attention: { kind: 'start', text: 'It could not start.', at: 1 } }), job({ id: 'job_cccccc', title: 'Old', sessionIds: [], ended: { outcome: 'landed', summary: 'x', at: 1 }, cleanup: { state: 'done', at: 1 }, mergedBy: 'bot' })]
+    });
+    render(<RightPanel session={chat} gitPanelCache={new GitPanelCache()} />);
+    const panel = await screen.findByTestId('bot-jobs');
+    const titles = (name: string) => within(within(panel).getByRole('region', { name })).getAllByRole('article').map((card) => card.getAttribute('aria-label'));
+    expect([titles('Needs you'), titles('Open'), titles('Ended')]).toEqual([['Job: Pick a colour'], ['Job: Stop the flicker'], ['Job: Old']]);
+    expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(panel.textContent).toContain('Merged 1 · by itself 1');
+    expect(screen.queryByRole('button', { name: /Terminal|Changes/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Memory/ }));
+    const memory = await screen.findByLabelText('Memory from the bot');
+    fireEvent.change(memory, { target: { value: 'Be very brief.' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
+    fireEvent.change(memory, { target: { value: ' ' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove' })); });
+    fireEvent.change(screen.getByLabelText('Add a memory'), { target: { value: 'No Friday merges.' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Add' })); });
+    expect(calls('bots:memory')).toEqual([{ id: 'dev', text: 'Be very brief.', memoryId: 'mem_1' }, { id: 'dev', text: ' ', memoryId: 'mem_1' }, { id: 'dev', text: 'No Friday merges.' }]);
+  });
+});
+
+describe('making and changing a bot', () => {
+  const field = (dialog: HTMLElement, name: string | RegExp) => within(dialog).getByLabelText(name);
+
+  it('B-01: needs a name and a project, then opens the new bot', async () => {
+    render(<BotDialogs />);
+    act(() => editBot());
+    const dialog = await screen.findByRole('dialog', { name: 'New bot' });
+    const create = within(dialog).getByRole('button', { name: 'Create bot' }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    fireEvent.change(field(dialog, 'Name'), { target: { value: '  Site Keeper ' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Only these' }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'app' }));
+    expect(create.disabled, 'no project ticked').toBe(true);
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'site' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pi' }));
+    answers['bots:create'] = (profile) => bot(profile);
+    await act(async () => { fireEvent.click(create); });
+    expect(calls('bots:create')).toMatchObject([{ name: 'Site Keeper', projects: ['C:/work/site'], harness: 'pi', merge: 'ask', proactivity: 'suggest', permissionMode: 'full-auto', effort: 'medium', hours: { from: 8, to: 20 } }]);
+    await waitFor(() => expect(calls('bots:open')).toEqual([{ id: 'dev' }]));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('leaves out an effort the chosen model does not have', async () => {
+    const plain = { provider: 'anthropic', id: 'claude-haiku', displayName: 'Haiku', supportedEfforts: [] };
+    world({ bots: [bot({ effort: 'medium', model: { provider: 'anthropic', model: 'claude-haiku' } })] });
+    useStore.setState({ modelCatalog: { claude: { models: [plain], loading: false } } } as never);
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog', { name: 'Desktop Dev settings' });
+    answers['bots:update'] = ({ profile }) => profile;
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })); });
+    expect((calls('bots:update') as [{ profile: Bot }])[0].profile).not.toHaveProperty('effort');
+  });
+
+  it('keeps the form open with the reason when a change is refused', async () => {
+    world({ bots: [bot({ model: { provider: 'anthropic', model: 'one' } })] });
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog', { name: 'Desktop Dev settings' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pi' }));
+    fireEvent.change(field(dialog, /^Merging/), { target: { value: 'auto' } });
+    answers['bots:update'] = () => { throw new Error('Error invoking remote method \'bots:update\': Error: This bot is in the middle of a turn.'); };
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })); });
+    expect(within(dialog).getByRole('alert').textContent).toBe('This bot is in the middle of a turn.');
+    const [{ profile }] = calls('bots:update') as [{ profile: Bot }];
+    expect(profile).toMatchObject({ harness: 'pi', merge: 'auto' });
+    expect(profile, 'another harness cannot keep the old one’s model').not.toHaveProperty('model');
+  });
+});
+
+it('B-23: starts with only the safe leftovers ticked, warns about the rest, and says what stayed', async () => {
+  const item = (id: string, over: object) => ({ id, kind: 'worktree', path: `C:/work/app/.vocs-code/worktrees/${id}`, head: 'a'.repeat(40), safe: false, detail: '3 commits that never landed', ...over });
+  answers['bots:scanLeftovers'] = () => ({ id: 'scan', root: 'C:/work/app', inUse: 2, items: [item('done', { safe: true, detail: 'Everything in it is already in main', ignored: ['node_modules'] }), item('today', { safe: true, recent: true }), item('idea', {}), item('locked', { safe: true, blocked: 'Locked by Git' })] });
+  answers['bots:removeLeftovers'] = () => [{ id: 'done', ok: true }, { id: 'idea', ok: false, detail: 'Something is still using this folder.' }];
+  render(<><BotDialogs /><ConfirmHost /></>);
+  act(() => reviewLeftovers('C:/work/app'));
+  const dialog = await screen.findByRole('dialog', { name: 'Leftovers in app' });
+  const box = async (name: string) => await within(dialog).findByRole('checkbox', { name }) as HTMLInputElement;
+  expect((await box('today')).checked, 'somebody may be using it').toBe(false);
+  expect([(await box('done')).checked, (await box('idea')).checked, (await box('locked')).checked, (await box('locked')).disabled]).toEqual([true, false, false, true]);
+  expect(dialog.textContent).toContain('also deletes node_modules');
+  fireEvent.click(await box('idea'));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 2' }));
+  expect(await screen.findByText(/1 of them holds work that never landed/)).toBeTruthy();
+  await act(async () => { confirm('Remove'); });
+  expect(calls('bots:removeLeftovers')).toEqual([{ scanId: 'scan', ids: ['done', 'idea'] }]);
+  await waitFor(() => expect(within(dialog).getByRole('status').textContent).toContain('Removed 1. 1 stayed'));
+  expect(dialog.textContent).toContain('Something is still using this folder.');
+  expect(within(dialog).queryByRole('checkbox', { name: 'done' })).toBeNull();
+  // What went can come back, from here: no job card shows it.
+  const point = { id: 'rp_1', root: 'C:/work/app', ref: 'r', sha: 'a', branch: 'job/squashed', uncommitted: false, label: 'x', at: Date.now(), expiresAt: Date.now() + 1e9 };
+  act(() => useBots.setState({ restore: [point, { ...point, id: 'rp_2', jobId: 'job_aaaaaa', branch: 'job/of-a-job' }, { ...point, id: 'rp_3', root: 'C:/work/site', branch: 'job/elsewhere' }] }));
+  expect(within(dialog).getByText(/^Removed in the last 30 days/).textContent).toContain('1');
+  answers['bots:restore'] = () => ({ branch: 'job/squashed' });
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Restore branch' })); });
+  expect(calls('bots:restore')).toEqual([{ id: 'rp_1' }]);
+});

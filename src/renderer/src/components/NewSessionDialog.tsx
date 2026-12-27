@@ -1,6 +1,7 @@
 /** New session dialog: project directory, harness, model, permission mode and worktree isolation (with its branch prefix). */
 import React, { useEffect, useId, useRef, useState } from 'react';
 import type { AppSettings, EffortLevel, FileAttachment, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, PiRuntime, SessionConfig } from '../../../shared/types';
+import { projectOf } from '../../../shared/bots';
 import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../shared/branch-prefix';
 import { PERMISSION_MODE_LABELS, SLASH_COMMANDS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
 import { FAST_MODE_COST_WARNING, fastModeSupport } from '../../../shared/fast-mode';
@@ -60,7 +61,7 @@ export function NewSessionDialog() {
   // The folder is chosen before the dialog opens (sidebar button or per-folder +) and can be switched
   // from the header. What the dialog shows is the folder's own remembered choices, falling back field
   // by field to the app-wide defaults (see session-defaults).
-  const projectRoot = useStore((s) => s.newSessionRoot) ?? activeSession?.config.projectRoot ?? '';
+  const projectRoot = useStore((s) => s.newSessionRoot) ?? projectOf(activeSession) ?? '';
   const sessions = useStore((s) => s.sessions);
   const initial = resolveNewSessionDefaults(settings, projectRoot);
   const [needsChoice, setNeedsChoice] = useState(initial.harness === 'native');

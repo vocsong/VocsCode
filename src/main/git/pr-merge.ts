@@ -4,6 +4,9 @@ import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../shared/githu
 import type { GitMergePreview, GitMergeRequest } from '../../shared/types';
 import { gh, ghBin, GH_REQUIRED, type PrResult } from './exec';
 
+/** GitHub works this out some moments after a pull request or its base changed. */
+export const UNCONFIRMED = 'GitHub has not confirmed mergeability yet. Retry in a moment.';
+
 const previewQuery = `query MergePreview($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     viewerPermission squashMergeAllowed mergeCommitAllowed
@@ -56,7 +59,7 @@ async function loadMerge(url: string, inline = false): Promise<{ id: string; pre
   if (pr.mergeStateStatus === 'BEHIND') throw new Error('Update the PR branch before merging.');
   if (pr.mergeStateStatus === 'BLOCKED') throw new Error('GitHub is blocking this merge. Check required reviews and status checks.');
   if (pr.mergeable !== 'MERGEABLE' || !['CLEAN', 'UNSTABLE', 'HAS_HOOKS'].includes(pr.mergeStateStatus)) {
-    throw new Error('GitHub has not confirmed mergeability yet. Retry in a moment.');
+    throw new Error(UNCONFIRMED);
   }
   if (inline && pr.mergeStateStatus !== 'CLEAN') throw new Error('Review the latest checks in the PR before merging.');
   const drafts: GitMergePreview['drafts'] = {};
@@ -77,7 +80,8 @@ export async function previewMerge(url: string): Promise<GitMergePreview | { err
   }
 }
 
-export async function mergePullRequest(request: GitMergeRequest, inline = false): Promise<PrResult> {
+/** `wanted` is asked last of all, once everything GitHub has to be asked first is known: whether to send it after all. */
+export async function mergePullRequest(request: GitMergeRequest, inline = false, wanted: () => boolean = () => true): Promise<PrResult> {
   try {
     // Recheck the target and policy after editing. GitHub enforces the head atomically at mutation time.
     const { id, preview } = await loadMerge(request.url, inline);
@@ -86,6 +90,7 @@ export async function mergePullRequest(request: GitMergeRequest, inline = false)
       (inline && (draft.title !== request.title || draft.body !== request.body))) {
       return { ok: false, output: 'The PR or its merge options changed. Cancel and review the latest version.' };
     }
+    if (!wanted()) return { ok: false, output: 'It was taken back before it was sent.' };
     const input = { pullRequestId: id, expectedHeadOid: request.head, mergeMethod: request.method, commitHeadline: request.title, commitBody: request.body };
     await graphql(mergeMutation, { input }, z.object({
       mergePullRequest: z.object({ pullRequest: z.object({ id: z.literal(id), merged: z.literal(true) }) })

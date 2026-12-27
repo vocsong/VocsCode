@@ -230,7 +230,8 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   private assertExtensionsReady(): void {
-    const required = ['approvals', 'tools', 'subagents'];
+    // A bot's conversation is launched without subagents: it delegates through its own jobs.
+    const required = ['approvals', 'tools', ...(this.ctx.conversationOnly ? [] : ['subagents'])];
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {

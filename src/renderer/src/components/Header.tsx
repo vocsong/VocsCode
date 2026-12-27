@@ -6,7 +6,9 @@ import { basename } from '../format';
 import { archiveSession } from '../sessionActions';
 import { useGitSummary } from '../gitReads';
 import { useSessionBuilders } from '../live-builders';
-import { useStore } from '../store';
+import { toastError, useStore } from '../store';
+import { editBot, openBot, useBots } from '../store/bots';
+import { BotAvatar } from './bots/BotAvatar';
 import { Button, Icon, StatusDot } from './ui';
 import { ForkIntoDropdown } from './ForkInto';
 import { SwitchHarnessDropdown } from './SwitchHarness';
@@ -44,13 +46,18 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
   const dotStatus = isParkedStatus(session.status) && ongoing ? 'ongoing' : session.status;
   const ref = useRef<HTMLElement>(null);
   const width = useHeaderWidth(ref);
+  const { bot: owner } = session;
+  const bot = useBots((s) => s.bots.find((entry) => entry.id === owner?.botId));
+  const chat = owner?.role === 'chat';
 
   return (
     <header className="header" ref={ref} data-width={width}>
       <div className="header-title">
+        {owner?.role === 'job' && bot && <button type="button" className="header-path" title={`Back to ${bot.name}`} onClick={() => void openBot(bot.id).catch(toastError)}><Icon name="arrowLeft" size={12} /> <BotAvatar bot={bot} small /> <span>{bot.name}</span></button>}
+        {chat && bot && <BotAvatar bot={bot} small />}
         <StatusDot status={dotStatus} />
         <SessionTitle session={session} className="header-name" nameTestId="session-title" />
-        <span className="header-crumbs">
+        {!chat && <span className="header-crumbs">
           <button type="button" className="header-path" title={session.cwd} aria-label="Open session folder" onClick={() => void invoke('app:openPath', { path: session.cwd, sessionId: session.id })}>
             <Icon name="folder" size={12} />
             {distinctFolder && <span>{folder}</span>}
@@ -60,22 +67,23 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
               <Icon name="branch" size={12} /> <span>{branch}</span>
             </button>
           )}
-        </span>
+        </span>}
         {session.statusDetail && busy && <span className="header-status muted">{session.statusDetail}</span>}
         <span className="spacer" />
-        {summary && <ChangesButton summary={summary} onOpen={() => setPanelTab('changes')} />}
+        {summary && !chat && <ChangesButton summary={summary} onOpen={() => setPanelTab('changes')} />}
         <div className="header-actions">
           <Button variant="ghost" size="sm" icon={showThinking ? 'eye' : 'eyeOff'} onClick={toggleThinking} title={showThinking ? 'Hide thinking' : 'Show thinking'} aria-label={showThinking ? 'Hide thinking' : 'Show thinking'} />
-          <SwitchHarnessDropdown
+          {chat && bot && <Button variant="ghost" size="sm" icon="settings" title="Bot settings" aria-label="Bot settings" onClick={() => editBot(bot.id)} />}
+          {!owner && <SwitchHarnessDropdown
             session={session}
             trigger={() => <Button variant="ghost" size="sm" icon="swap" title="Switch harness (same workspace)" aria-label="Switch harness" />}
-          />
-          <ForkIntoDropdown
+          />}
+          {!chat && <ForkIntoDropdown
             session={session}
             onForked={(f) => useStore.getState().setActive(f.id)}
             trigger={() => <Button variant="ghost" size="sm" icon="fork" title="Fork into another harness" aria-label="Fork session" />}
-          />
-          <Button
+          />}
+          {!owner && <Button
             variant="ghost"
             size="sm"
             icon="archive"
@@ -83,7 +91,7 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
             aria-label="Archive session"
             disabled={!!session.archived}
             onClick={(e) => void archiveSession(session, toast, e.currentTarget)}
-          />
+          />}
         </div>
         <span className="header-divider" aria-hidden />
         {paneId && splittable && (

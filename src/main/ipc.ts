@@ -1,9 +1,8 @@
 /** Binds the transport-agnostic handler registry (handlers.ts) to Electron's ipcMain and pushes events to the renderer window. */
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
-import { z } from 'zod';
 import { isBotsChannel } from '../shared/bots';
+import { z } from 'zod';
 import { isPrMergeChannel, PUSH_CHANNELS } from '../shared/ipc';
-import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
 import type { KeepAwake } from './keep-awake';
@@ -61,6 +60,7 @@ export interface IpcDeps {
   settings: SettingsStore;
   secrets: SecretStore;
   sessions: SessionManager;
+  bots?: HandlerDeps['bots'];
   keepAwake?: KeepAwake;
   terminals: TerminalManager;
   runtime: RuntimeResolver;
@@ -170,7 +170,7 @@ function desktopBridge(deps: IpcDeps): DesktopBridge {
   };
 }
 
-export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): HandlerRegistry {
+export function registerIpc(deps: IpcDeps): HandlerRegistry {
   const trustedDocument = (contents: BrowserWindow['webContents']) => {
     const frame = contents.mainFrame;
     return frame && !frame.detached && !!deps.localControlDocument && frame.url.split('#', 1)[0] === deps.localControlDocument;
@@ -180,6 +180,7 @@ export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): Handle
     settings: deps.settings,
     secrets: deps.secrets,
     sessions: deps.sessions,
+    bots: deps.bots,
     terminals: deps.terminals,
     runtime: deps.runtime,
     analytics: deps.analytics,
@@ -203,9 +204,6 @@ export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): Handle
     log: deps.log,
     push: (channel, payload) => pushToRenderer(deps.getWindow(), channel, payload),
     desktop: desktopBridge(deps)
-  }, scripted, (event) => {
-    const window = deps.getWindow();
-    if (window && !window.isDestroyed() && trustedDocument(window.webContents)) pushToRenderer(window, PUSH_CHANNELS.botsSessionEvent, event);
   });
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
     const ownerRefusal = frameOwnerRefusal(channel, req);

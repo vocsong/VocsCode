@@ -24,6 +24,8 @@ export interface SessionStreamHost {
   getSession(id: string): SessionMeta | undefined;
   isControlled(id: string): boolean;
   isViewing(id: string): boolean;
+  /** A finished turn here is not announced or marked unread. */
+  isQuiet(meta: SessionMeta): boolean;
   appendTranscript(sessionId: string, item: TranscriptItem): void;
   writeTranscriptItem(sessionId: string, item: TranscriptItem): Promise<void>;
   publish(sessionId: string, event: SessionEvent): void;
@@ -222,7 +224,7 @@ export class SessionStreamController {
     if (!meta || hasOngoingWork(meta) || !['idle', 'pr', 'merged'].includes(meta.status) || active.adapter.busy) return;
     const notice = active.deferredTurnNotice;
     active.deferredTurnNotice = null;
-    if (notice) {
+    if (notice && !this.host.isQuiet(meta)) {
       if (!meta.archived && !this.host.isViewing(meta.id)) {
         meta.unseenAt = Date.now();
         if (notice.status === 'failed') meta.unseenFailed = true;

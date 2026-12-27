@@ -8,14 +8,16 @@ import { activitySections } from '../activity';
 import { useLiveBuilders } from '../live-builders';
 import { sortSessionRows } from '../sessionOrder';
 import { useStore, toastError } from '../store';
-import { useBotsEnabled } from '../bots-preview';
 import { useMinimalUi } from '../ui-mode';
 import { Resizer } from './Resizer';
 import { showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { FolderBranch } from './FolderBranch';
 import { ActivityMenu } from './ActivityTray';
 import { Badge, Button, Icon } from './ui';
-import { groupSidebarFolders, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';
+import { projectOf } from '../../../shared/bots';
+import { canUseBots, editBot, summarize, useBots } from '../store/bots';
+import { BotRows } from './bots/BotRows';
+import { groupSidebarFolders, inSidebarView, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';
 import { SessionRow } from './sidebar/SessionRow';
 import { FolderStyleButton, UpdatePill } from './sidebar/SidebarPickers';
 import { useSidebarDnd } from './sidebar/useSidebarDnd';
@@ -30,7 +32,9 @@ const unseenIn = (list: SessionMeta[]): number => list.filter((s) => s.unseenAt 
 
 export function Sidebar() {
   const sessions = useStore((s) => s.sessions);
-  const sidebarView: SidebarView = useStore((s) => (s.settings?.sidebarView === 'recent' ? 'recent' : 'folders'));
+  const bots = canUseBots();
+  const storedView = useStore((s) => sidebarViewOf(s.settings));
+  const sidebarView: SidebarView = storedView === 'bots' && !bots ? 'recent' : storedView;
   const folders = useStore((s) => s.settings?.folders) ?? EMPTY_STRINGS;
   const folderOrder = useStore((s) => s.settings?.folderOrder) ?? EMPTY_STRINGS;
   const folderStyles = useStore((s) => s.settings?.folderStyles) ?? EMPTY_FOLDER_STYLES;
@@ -43,15 +47,15 @@ export function Sidebar() {
   const startNewSession = useStore((s) => s.startNewSession);
   const setView = useStore((s) => s.setView);
   const view = useStore((s) => s.view);
-  const botsEnabled = useBotsEnabled();
   const toast = useStore((s) => s.toast);
   const archiving = useStore((s) => s.archiving);
   const builders = useLiveBuilders();
   const [showArchived, setShowArchived] = useState(false);
+  const botJobs = useBots((s) => s.jobs);
 
   const visible = useMemo(
-    () => sessions.filter((s) => (showArchived ? s.archived : !s.archived)),
-    [sessions, showArchived]
+    () => sessions.filter((s) => inSidebarView(s, sidebarView) && (showArchived ? s.archived : !s.archived)),
+    [sessions, showArchived, sidebarView]
   );
   // Recent view: one list across every folder, by the same comparator a folder's rows use.
   const recentRows = useMemo(() => (sidebarView === 'recent' ? sortSessionRows(visible) : []), [visible, sidebarView]);
@@ -100,6 +104,7 @@ export function Sidebar() {
     { label: 'Remove folder from Vocs Code', icon: 'trash', danger: true, onSelect: () => void removeFolder(root, sessions, toast) }
   ];
 
+  const botsNeedYou = useBots((s) => s.bots).reduce((n, bot) => n + (bot.archived ? 0 : summarize(bot, botJobs, sessions).needs), 0);
   const awaiting = sessions.filter((s) => s.status === 'awaiting').length;
   // Same sections the tray lists, so the badge count and the tray never disagree.
   const sections = activitySections(sessions, null, builders);
@@ -156,18 +161,15 @@ export function Sidebar() {
           <button type="button" className={`sidebar-link ${view === 'mcp' ? 'active' : ''}`} title={tip('MCP')} onClick={() => setView('mcp')}>
             <Icon name="server" size={14} /> MCP
           </button>
-          {botsEnabled && <button type="button" className={`sidebar-link ${view === 'bots' ? 'active' : ''}`} title={tip('Vocs Bots')} aria-current={view === 'bots' ? 'page' : undefined} onClick={() => setView('bots')}>
-            <Icon name="robot" size={14} /> Vocs Bots
-          </button>}
         </div>
       </div>
       {/* What the list shows, picked at the top of the sidebar: its layout (folder groups or one
           recency order) and, beside it, which sessions (live or archived). The two are independent:
           archived sessions list by project or by recent too. New session closes the row. */}
       <div className="sidebar-viewswitch" role="group" aria-label="Session list view">
-        <Icon name={showArchived ? 'archive' : sidebarView === 'recent' ? 'list' : 'folder'} size={15} className="sidebar-viewswitch-icon" />
+        <Icon name={showArchived ? 'archive' : sidebarView === 'bots' ? 'robot' : sidebarView === 'recent' ? 'list' : 'folder'} size={15} className="sidebar-viewswitch-icon" />
         <div className="segmented" role="group" aria-label="Session list layout">
-          {([['folders', 'folder', 'Projects', 'Group sessions by project folder'], ['recent', 'list', 'Recent', 'Sort sessions by recent, across folders']] as const).map(([v, icon, label, title]) => (
+          {([['folders', 'folder', 'Projects', 'Group sessions by project folder'], ['recent', 'list', 'Recent', 'Sort sessions by recent, across folders'], ...(bots ? [['bots', 'robot', 'Bots', 'Teammates that run sessions for you'] as const] : [])] as const).map(([v, icon, label, title]) => (
             <button
               key={v}
               type="button"
@@ -180,6 +182,7 @@ export function Sidebar() {
               }}
             >
               <Icon name={icon} size={12} /> <span className="segment-label">{label}</span>
+              {v === 'bots' && botsNeedYou > 0 && <span className="segment-dot" title={`${botsNeedYou} waiting for you`} />}
             </button>
           ))}
         </div>
@@ -189,7 +192,7 @@ export function Sidebar() {
           data-testid="sidebar-archived"
           aria-pressed={showArchived}
           aria-label="Archived"
-          title={showArchived ? 'Back to active sessions' : 'Show archived sessions'}
+          title={showArchived ? (sidebarView === 'bots' ? 'Back to your bots' : 'Back to active sessions') : sidebarView === 'bots' ? 'Show archived bots' : 'Show archived sessions'}
           onClick={() => setShowArchived((v) => !v)}
         >
           {/* Icon only, like New session beside it, so Projects | Recent keeps room for its labels;
@@ -199,7 +202,7 @@ export function Sidebar() {
         {/* Same as Ctrl+Shift+N: the full new-session dialog, seeded with the open session's folder
             (the folder picker first when no session is open). An icon at the row's end keeps the
             top of the sidebar to one line; the name and shortcut live in the tooltip. */}
-        <button
+        {sidebarView === 'bots' ? <button type="button" className="segmented-toggle sidebar-new" data-testid="new-bot" aria-label="New bot" title="New bot" onClick={() => editBot()}><Icon name="plus" size={14} /></button> : <button
           type="button"
           className="segmented-toggle sidebar-new"
           data-testid="sidebar-new"
@@ -208,17 +211,18 @@ export function Sidebar() {
           title={`New session in this folder (${modKey}+Shift+N)`}
           onClick={() => {
             const st = useStore.getState();
-            void st.startNewSession(st.sessions.find((x) => x.id === st.activeId)?.config.projectRoot);
+            void st.startNewSession(projectOf(st.sessions.find((x) => x.id === st.activeId)));
           }}
         >
           <Icon name="sessionPlus" size={14} />
-        </button>
+        </button>}
       </div>
       <div className="sidebar-section">
-        <span className="sidebar-section-label">{showArchived ? 'Archived sessions' : 'Sessions'}</span>
+        <span className="sidebar-section-label">{sidebarView === 'bots' ? (showArchived ? 'Archived bots' : 'Bots') : showArchived ? 'Archived sessions' : 'Sessions'}</span>
       </div>
       <div className="sidebar-list" onDragOver={onDragOverList} onDrop={onDropList}>
-        {(sidebarView === 'recent' ? recentRows.length === 0 : groups.length === 0) && (
+        {sidebarView === 'bots' && <BotRows sessions={sessions} archived={showArchived} />}
+        {sidebarView !== 'bots' && (sidebarView === 'recent' ? recentRows.length === 0 : groups.length === 0) && (
           <div className="sidebar-empty">{showArchived ? 'No archived sessions.' : 'No sessions yet. Create one to start.'}</div>
         )}
         {sidebarView === 'recent' && recentRows.map((s) => (

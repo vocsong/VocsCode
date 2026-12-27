@@ -29,11 +29,11 @@ export function SessionTitle({ session, className, nameTestId, showProject = tru
   showProject?: boolean;
   projectLabel?: React.ReactNode;
 }) {
-  const { title, config } = session;
+  const { title, config, bot } = session;
   return (
     <span className={className ? 'session-label ' + className : 'session-label'} title={sessionTitleText(session)}>
       <HarnessPill harness={config.harness} acpAgent={config.acpAgent} piRuntime={config.piRuntime} />{' '}
-      {showProject && (
+      {showProject && bot?.role !== 'chat' && (
         <>
           {projectLabel ?? (
             <>

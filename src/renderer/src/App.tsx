@@ -1,10 +1,11 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { invoke } from './api';
-import { updateBotsPreview, useBotsEnabled } from './bots-preview';
 import { useActiveSession, useStore, toastError } from './store';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { RightPanel } from './components/RightPanel';
+import { projectOf } from '../../shared/bots';
+import { BotDialogs } from './components/bots/BotDialogs';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
@@ -22,7 +23,6 @@ import { clearRequestedSettingsSection } from './settings-nav';
 import { takeRequestedHarnessRow } from './components/setup/harness-row-request';
 
 const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then(({ AnalyticsDashboard }) => ({ default: AnalyticsDashboard })));
-const BotsView = lazy(() => import('./components/bots/BotsView').then(({ BotsView }) => ({ default: BotsView })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
 const McpView = lazy(() => import('./components/McpView').then(({ McpView }) => ({ default: McpView })));
 const OnboardingWizard = lazy(() => import('./components/OnboardingWizard').then(({ OnboardingWizard }) => ({ default: OnboardingWizard })));
@@ -46,7 +46,6 @@ export function App() {
     return () => window.removeEventListener(HOUSEKEEP_OPEN, open);
   }, []);
   const booted = useStore((s) => s.booted);
-  const botsEnabled = useBotsEnabled();
   const bootError = useStore((s) => s.bootError);
   const boot = useStore((s) => s.boot);
   const settings = useStore((s) => s.settings);
@@ -88,14 +87,6 @@ export function App() {
   }, [boot]);
 
   useEffect(() => {
-    if (booted) void updateBotsPreview();
-  }, [booted]);
-
-  useEffect(() => {
-    if (!botsEnabled) useStore.getState().removeViewFromHistory('bots');
-  }, [view, botsEnabled]);
-
-  useEffect(() => {
     applyTheme(settings?.theme ?? 'system', settings?.palette);
   }, [settings?.theme, settings?.palette]);
 
@@ -120,7 +111,7 @@ export function App() {
         // is already decided and no native picker opens. With no session there is no folder to seed,
         // and it falls back to the folder picker.
         e.preventDefault();
-        void st.startNewSession(st.sessions.find((x) => x.id === st.activeId)?.config.projectRoot);
+        void st.startNewSession(projectOf(st.sessions.find((x) => x.id === st.activeId)));
       } else if (mod && e.key.toLowerCase() === 'n') {
         // Ctrl+N uses the same folder-picker flow as Ctrl+Alt+N.
         e.preventDefault();
@@ -246,15 +237,15 @@ export function App() {
             <Suspense key={view} fallback={<div className="pad row gap8" role="status"><Spinner /> Loading view…</div>}>
               {view === 'settings' ? <SettingsView /> : view === 'analytics' ? <AnalyticsDashboard /> : view === 'skills' ? <SkillsView /> : <McpView />}
             </Suspense>
-          ) : view !== 'bots' || !botsEnabled ? (
+          ) : (
             <SessionPanes empty={<Welcome />} />
-          ) : null}
-          {botsEnabled && <Suspense fallback={null}><BotsView visible={view === 'bots'} /></Suspense>}
+          )}
         </main>
         {showPanel && <RightPanel session={panelSession} gitPanelCache={gitPanelCache} />}
         <Suspense fallback={null}><FilePreviewPane visible={showPanel} /></Suspense>
       </div>
       {newSessionOpen && <Suspense fallback={null}><NewSessionDialog /></Suspense>}
+      <BotDialogs />
       {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && (
         <Suspense fallback={null}>
           <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />

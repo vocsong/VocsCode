@@ -149,15 +149,16 @@ describe('Shared turn admission and dispatch', () => {
     expect(sent[0].mock.calls[1][0].text).toBe('/verify-change native route');
   });
 
-  it.each(['busy', 'queued', 'archived', 'goal', 'controlled', 'unsupported'] as const)('refuses %s before catalog access or starting', async (state) => {
+  it.each(['busy', 'queued', 'archived', 'goal', 'controlled', 'unsupported', 'bot'] as const)('refuses %s before catalog access or starting', async (state) => {
     const { invoke, meta, store } = await fixture(state === 'unsupported' ? 'native' : 'codex');
     if (state === 'busy') meta.status = 'running';
     if (state === 'queued') meta.queued = 1;
     if (state === 'archived') meta.archived = true;
+    if (state === 'bot') Object.assign(meta, { bot: { botId: 'dev', role: 'chat' } });
     if (state === 'goal') meta.goal = { objective: 'Do something else', status: 'active', createdAt: 1, updatedAt: 1, iterations: 0, autoContinue: true, maxIterations: 2 };
     if (state === 'controlled') meta.controlCreation = { operationId: 'controlled', requestHash: 'a'.repeat(64) };
     const resolve = vi.fn(async () => approved);
-    await expect(invoke(resolve)).rejects.toThrow(/idle|does not support/);
+    await expect(invoke(resolve)).rejects.toThrow(/idle|does not support|not available/);
     expect(resolve).not.toHaveBeenCalled();
     expect(createAdapter).not.toHaveBeenCalled();
     expect(await store.readTranscript(meta.id)).toEqual([]);

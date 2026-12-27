@@ -2,11 +2,11 @@
  * Pure sidebar grouping, ordering, and keyboard-navigation helpers.
  * Keeps rendered folder groups and Ctrl+Arrow / Ctrl+Shift+Arrow navigation on one shared model.
  */
-import type { AppSettings, SessionMeta, SidebarView } from '../../../../shared/types';
+import type { AppSettings, SessionMeta } from '../../../../shared/types';
 import { basename } from '../../format';
-import { sortSessionRows } from '../../sessionOrder';
+import { inSidebarView, sidebarViewOf, sortSessionRows } from '../../sessionOrder';
 
-export { sortSessionRows };
+export { inSidebarView, sidebarViewOf, sortSessionRows };
 
 /** One folder in sidebar display order, with its non-archived session ids in row order. */
 export interface SidebarNavFolder {
@@ -18,9 +18,6 @@ export interface SidebarFolderGroup {
   root: string;
   list: SessionMeta[];
 }
-
-/** The sidebar's list layout; anything but an explicit `recent` is the folder-grouped default. */
-export const sidebarViewOf = (settings: AppSettings | null): SidebarView => (settings?.sidebarView === 'recent' ? 'recent' : 'folders');
 
 /**
  * Group sessions by `projectRoot`, optionally include empty remembered folders, and sort folders
@@ -81,8 +78,9 @@ function recentNavModel(visible: SessionMeta[]): SidebarNavFolder[] {
  * view — one recency order across folders. Always reflects non-archived sessions, no search filter.
  */
 export function sidebarNavModel(sessions: SessionMeta[], settings: AppSettings | null): SidebarNavFolder[] {
-  const visible = sessions.filter((s) => !s.archived);
-  if (sidebarViewOf(settings) === 'recent') return recentNavModel(visible);
+  const view = sidebarViewOf(settings);
+  const visible = sessions.filter((s) => !s.archived && inSidebarView(s, view));
+  if (view !== 'folders') return recentNavModel(visible);
   return groupSidebarFolders(visible, {
     folders: settings?.folders,
     folderOrder: settings?.folderOrder,

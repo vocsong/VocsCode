@@ -53,6 +53,9 @@ const IDLE_PLACEHOLDER = {
   zen: 'Ask anything…'
 } as const;
 
+/** The app commands that mean something in a bot's conversation, which has no project, branch or terminal of its own. */
+const BOT_CHAT_COMMANDS = SLASH_COMMANDS.filter(({ name }) => ['help', 'doctor', 'effort', 'usage', 'cost', 'compact', 'export', 'stop'].includes(name));
+
 const ONGOING_PLACEHOLDER = {
   standard: 'Background work running… send a message anytime',
   zen: 'Background work running…'
@@ -99,6 +102,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   /** `!cmd` runs locally in the terminal; the Run button replaces send/steer/queue while it is typed. */
   const shellDraft = text.trimStart().startsWith('!');
   const harness = HARNESS_BY_ID[session.config.harness];
+  const botChat = session.bot?.role === 'chat';
   const acpPresetName = session.config.harness === 'acp' && session.config.acpAgent ? acpAgents.find((a) => a.id === session.config.acpAgent)?.name : undefined;
   const receivingHarness = acpPresetName ? `ACP (${acpPresetName})` : harness.name;
   const discardHandoff = async () => {
@@ -174,7 +178,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const canListShared = canUseSharedSkills('sharedSkills:list');
   const harnessNote = harnessCommandNote(harness, reportedCommands);
   const completion = usePromptCompletion(ref, {
-    text, setText, app: SLASH_COMMANDS, harness: harnessCommands, delegated: ['compact'], nativeGoal,
+    text, setText, app: botChat ? BOT_CHAT_COMMANDS : SLASH_COMMANDS, harness: harnessCommands, delegated: ['compact'], nativeGoal,
     harnessName: harness.name, harnessNote, searchScope: { sessionId: session.id },
     listShared: canListShared,
     offerShared: canListShared && canUseSharedSkills('sharedSkills:invoke') && !sharedSkillSessionBlocker(session, archiving),
@@ -273,6 +277,10 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     // The popover matches /usage case-insensitively; make sure alternate casing stays local too.
     const typedCommand = command.toLowerCase() === 'usage' ? 'usage' : command;
     const appCommand = SLASH_COMMANDS.some((c) => c.name === typedCommand);
+    if (botChat && (t.startsWith('!') || appCommand && !BOT_CHAT_COMMANDS.some((c) => c.name === typedCommand))) {
+      toast(`${t.startsWith('!') ? 'Shell commands run' : `/${typedCommand} works`} in a session, not in a bot’s chat. Tell ${session.title} what you want instead.`, 'info');
+      return;
+    }
     if (typedCommand === 'housekeep') {
       if (images.length || files.length) { toast('Housekeep cannot include attachments.', 'error'); return; }
       const arg = t.slice('/housekeep'.length).trim().toLowerCase();
@@ -511,8 +519,8 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           placeholder={busy
-            ? (caps.steer ? 'Steer the agent… (Enter sends now; send menu to queue)' : 'Queue a follow-up… (sent after this turn)')
-            : hasLiveWork(session, builders) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
+            ? (caps.steer ? `Steer ${botChat ? session.title : 'the agent'}… (Enter sends now; send menu to queue)` : 'Queue a follow-up… (sent after this turn)')
+            : botChat ? `Message ${session.title}…` : hasLiveWork(session, builders) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
           rows={1}
           spellCheck
         />

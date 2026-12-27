@@ -88,13 +88,13 @@ async function duringDiscovery(f: Awaited<ReturnType<typeof fixture>>, method: D
   return result;
 }
 
-it('hides a managed session in the same enrolled workspace before reads or controls', async () => {
+it('hides a bot\'s job session in the same enrolled workspace before reads or controls', async () => {
   const f = await fixture();
-  const id = `managed_${randomUUID()}`;
-  await writeJson(path.join(f.root, 'sessions.json'), [f.meta, { ...f.meta, id, title: 'Managed sentinel' }]);
+  const id = 's_bot_job';
+  await writeJson(path.join(f.root, 'sessions.json'), [f.meta, { ...f.meta, id, title: 'Bot sentinel', bot: { botId: 'dev', role: 'job', jobId: 'job_1' } }]);
   const store = new SessionStore(f.root);
   await store.load();
-  await store.appendTranscript(id, { kind: 'assistant', id: 'answer', ts: 1, text: 'Managed sentinel' });
+  await store.appendTranscript(id, { kind: 'assistant', id: 'answer', ts: 1, text: 'Bot sentinel' });
   await store.appendTranscript(f.meta.id, { kind: 'assistant', id: 'answer', ts: 1, text: 'hello' });
   const sessions = new SessionManager({ store } as ConstructorParameters<typeof SessionManager>[0]);
   // If discovery accidentally admits the row, the real manager's own generic gates are not

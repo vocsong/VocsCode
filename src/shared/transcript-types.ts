@@ -86,6 +86,8 @@ export type TranscriptItem =
       sharedSkill?: import('./shared-skills').SharedSkillReceipt;
       /** Host provenance for a routine fire, including queued fires. */
       routine?: { id: string; name: string };
+      /** Host provenance for a turn a bot authored: work for a job, or an update for its conversation. */
+      bot?: { name: string; kind: 'brief' | 'message' | 'update' | 'checkin'; title?: string };
       /** Historical host-authored text. Readable, but not a user prompt or editable input. */
       origin?: string;
     }
@@ -140,6 +142,9 @@ export type TranscriptItem =
       text: string;
       /** Host-created suggestion, never an approval or an agent permission. */
       mergeRequest?: MergeCard;
+      /** Draws this bot job or suggestion as a live card; `text` is what it said when posted. */
+      botJob?: string;
+      botSuggestion?: string;
       /** Set while a renderer-local operation (e.g. /pr) is still running; shows a spinner. */
       pending?: boolean;
     }

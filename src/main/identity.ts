@@ -11,6 +11,7 @@
  * build uses the product name and id that the installer registers.
  */
 import path from 'node:path';
+import { samePath } from './util/paths';
 
 /** Product name and AppUserModelID. The id must match `appId` in electron-builder.yml. */
 export const PRODUCT_NAME = 'Vocs Code';
@@ -36,6 +37,11 @@ export interface IdentityInput {
   appDataDir: string;
   /** Explicit `VOCS_CODE_USER_DATA`, which wins over the derived directory. */
   userDataOverride?: string | undefined;
+}
+
+/** Where another copy of the app on this computer keeps its state: the installed one, and an unpackaged run. */
+export function otherProfiles(appDataDir: string, userDataDir: string): string[] {
+  return [PRODUCT_NAME, `${PRODUCT_NAME}${DEV_SUFFIX}`].map((name) => path.join(appDataDir, name)).filter((dir) => !samePath(dir, userDataDir));
 }
 
 export function resolveAppIdentity(input: IdentityInput): AppIdentity {

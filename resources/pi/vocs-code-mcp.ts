@@ -157,6 +157,7 @@ const MEMORY_GATEWAY_TOKEN_ENV = 'VOCS_MEMORY_GATEWAY_TOKEN';
 /** The token-bearing servers the host hands over only through VOCS_CODE_MCP_EPHEMERAL, with their keys. */
 // Standalone mirror of src/main/mcp/gateway-servers.ts; Pi cannot import the main process registry.
 export const GATEWAY_SERVERS: Readonly<Record<string, { url: string; token: string }>> = {
+  'vocs-bots': { url: 'VOCS_BOTS_URL', token: 'VOCS_BOTS_TOKEN' },
   'vocs-merge': { url: 'VOCS_MERGE_URL', token: 'VOCS_MERGE_TOKEN' },
   [MEMORY_SERVER]: { url: MEMORY_GATEWAY_URL_ENV, token: MEMORY_GATEWAY_TOKEN_ENV },
 };
@@ -165,7 +166,7 @@ export const GATEWAY_SERVERS: Readonly<Record<string, { url: string; token: stri
  * The app's built-in server ids, mirroring `MCP_BUILTIN_IDS` in src/shared/types.ts. Their names are
  * reserved in every spelling that folds to the same tool names (see `reservedKey`).
  */
-export const BUILTIN_SERVERS: readonly string[] = [CODE_GRAPH_SERVER, MEMORY_SERVER, 'cua-driver', 'vocs-openrouter', 'vocs-merge'];
+export const BUILTIN_SERVERS: readonly string[] = [CODE_GRAPH_SERVER, MEMORY_SERVER, 'cua-driver', 'vocs-openrouter', 'vocs-merge', 'vocs-bots'];
 
 /**
  * Tools the app's own built-in servers expose read-only, mirroring `BUILTIN_READ_ONLY_TOOLS` in
@@ -184,6 +185,11 @@ export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>
     'get_browser_state', 'get_config', 'get_cursor_position', 'get_desktop_state', 'get_recording_state', 'get_screen_size',
     'get_session', 'get_session_state', 'get_window_state', 'health_report', 'list_apps', 'list_sessions', 'list_windows',
     'verify_state', 'zoom'
+  ],
+  // A bot's own controls, given only to its conversation; the app authorizes each call itself.
+  'vocs-bots': [
+    'start_job', 'add_session', 'list_jobs', 'read_job', 'message_job', 'stop_job', 'request_merge', 'finish_job',
+    'project_status', 'remember', 'forget', 'follow_up', 'schedule', 'suggest', 'nothing_to_report'
   ]
 };
 

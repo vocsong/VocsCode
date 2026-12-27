@@ -47,6 +47,26 @@ export function SessionControls({ session }: { session: SessionMeta }) {
     }
   };
 
+  if (session.bot) {
+    const name = current ? modelName(current.provider, currentInfo?.displayName ?? current.model) : 'Default model';
+    return (
+      <div className="run-controls">
+        <Dropdown align="left" trigger={(open) => (
+          <button type="button" className={`pill pill-model${open ? ' open' : ''}`} title="Its bot’s settings choose the model; this changes how hard it thinks here" aria-label={`Effort: ${effortLabel ?? 'default'}`}>
+            <Icon name="sparkles" size={13} /> <span className="pill-text">{name}</span>
+            {effortLabel && <span className="pill-effort">{effortLabel}</span>} <Icon name="chevron" size={12} />
+          </button>
+        )}>
+          {(close) => <>
+            <div className="run-more-label">Effort</div>
+            {effortLevels.map(({ value, label }) => <MenuItem key={value} active={value === effort} onClick={() => { close(); void setSessionEffort(session.id, value, toast); }}>{label}</MenuItem>)}
+            {!effortLevels.length && <div className="muted small pad">This model doesn’t take an effort level.</div>}
+          </>}
+        </Dropdown>
+      </div>
+    );
+  }
+
   return (
     <div className="run-controls">
       <Dropdown

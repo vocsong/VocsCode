@@ -38,6 +38,11 @@ export const READ_ONLY_TOOLS = new Set([
  */
 export const SESSION_CONTROL_TOOLS = new Set(['AskUserQuestion', 'Agent', 'Task', 'TaskOutput', 'TaskStop', 'KillShell', 'BashOutput', 'EnterPlanMode']);
 
+/** Kept out of a bot's conversation altogether; the gate would refuse them anyway. */
+export const CONVERSATION_DISALLOWED_TOOLS = [
+  'Bash', 'PowerShell', ...EDIT_TOOLS, 'Agent', 'Task', 'TaskOutput', 'TaskStop', 'Workflow', 'Monitor', 'EnterPlanMode', 'ExitPlanMode',
+  'EnterWorktree', 'ExitWorktree', 'CronCreate', 'CronList', 'CronDelete', 'ScheduleWakeup', 'RemoteTrigger'
+];
 
 export function toSdkMode(mode: PermissionMode): SdkPermissionMode {
   switch (mode) {

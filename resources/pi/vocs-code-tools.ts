@@ -68,7 +68,9 @@ export default async function vocsCodeTools(pi: Pi): Promise<void> {
     pi.registerTool(definition);
   }
   const question = createQuestionTool();
-  pi.registerTool(question);
+  // A bot's job puts its questions in its reply, for the bot to answer.
+  const asks = process.env.VOCS_CODE_REPORTS_TO_BOT !== '1';
+  if (asks) pi.registerTool(question);
   let definitions = new Map<string, Definition>();
   let ready = false;
   const notify = (ctx: Context, marker: string, payload: Record<string, unknown>) => {
@@ -132,7 +134,7 @@ export default async function vocsCodeTools(pi: Pi): Promise<void> {
       pi.setActiveTools(active);
       ready = true;
       verify();
-      notify(ctx, READY, { capability: 'tools', tools: [...definitions.keys(), ...search.keys(), question.name] });
+      notify(ctx, READY, { capability: 'tools', tools: [...definitions.keys(), ...search.keys(), ...(asks ? [question.name] : [])] });
     } catch (error) {
       fail(ctx, error);
       throw error;

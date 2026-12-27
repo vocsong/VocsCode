@@ -30,6 +30,7 @@ Prefer to run from source? See [Run from source](docs/INSTALL.md#run-from-source
 - **Threads grouped by project**, each in its own git worktree if you want. Sessions resume after a restart, whichever agent they ran on.
 - **Review before you keep it.** The Changes panel diffs every file with per-file revert and commit. Brand-new folders get a guided git setup, all the way to publishing on GitHub.
 - **Side-by-side sessions.** Split the workspace into panes, preview files and images next to the conversation, and edit text in a drawer beside the Files panel.
+- **Bots that own the follow-through.** Give a bot an area of work and talk to it. It opens the sessions and worktrees a request needs, tells you when something is ready, asks before it merges, and cleans up when the work lands. Claude Code and Pi.
 - **`/goal` loops** with an iteration guard, and **`/housekeep`** to archive finished sessions in one reviewed batch.
 - **Nothing left running.** The Processes panel lists every agent CLI, dev server and shell the app started, grouped by session, with CPU and memory, and ends leftovers in one click.
 

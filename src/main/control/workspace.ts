@@ -1,4 +1,3 @@
-import { isManagedSession } from '../managed-session';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { ControlError } from '../../shared/control';
@@ -19,7 +18,7 @@ export const controlSessionIdentity = (session: SessionMeta): string => JSON.str
 
 export function freshControlSession(get: (id: string) => SessionMeta | undefined, checked: { session: SessionMeta; identity: string }): SessionMeta {
   const current = get(checked.session.id);
-  if (!current || isManagedSession(current) || controlSessionIdentity(current) !== checked.identity) throw new ControlError('denied');
+  if (!current || current.bot || controlSessionIdentity(current) !== checked.identity) throw new ControlError('denied');
   return current;
 }
 

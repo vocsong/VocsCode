@@ -5,6 +5,7 @@ import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
 import type { HarnessAvailability, HarnessId, ImageAttachment, SessionMeta } from '../../shared/types';
 import type { AnalyticsStore } from '../analytics';
 import type { AppInstructions } from '../app-instructions';
+import type { BotService } from '../bots/service';
 import type { DesktopFocusTracker } from '../desktop-focus';
 import type { DictationService } from '../dictation/service';
 import type { IntelligenceService } from '../intelligence/service';
@@ -65,6 +66,8 @@ export interface HandlerDeps {
   settings: SettingsStore;
   secrets: SecretStore;
   sessions: SessionManager;
+  /** Vocs Bots; absent in hosts that do not run them. */
+  bots?: BotService;
   terminals: TerminalManager;
   runtime: RuntimeResolver;
   analytics: AnalyticsStore;
@@ -137,7 +140,7 @@ export interface HandlerContext {
   deps: HandlerDeps;
   handle: RegisterHandler;
   invokeChannel(channel: string, req: unknown, actor?: 'user' | 'agent' | 'desktop'): Promise<unknown>;
-  ordinaryMeta(id: string): SessionMeta | undefined;
+  sessionMeta(id: string): SessionMeta | undefined;
   workspaceMeta(id: string): SessionMeta | undefined;
   workspaceFor(id: string): SessionMeta;
   sessionFor(id: unknown): SessionMeta;

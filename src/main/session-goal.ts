@@ -257,10 +257,11 @@ export class SessionGoalController {
    * `/goal` belongs to the harness when it has a goal command of its own. The list the adapter reports
    * is authoritative; before a harness has started (it starts on the first send, so a brand-new session
    * has no list yet) a `goal` skill on disk stands in for it — Claude only, and only when the CLI is
-   * configured to load `~/.claude` at all.
+   * configured to load `~/.claude` at all. A bot's session never hands it over: its bot has to know
+   * whether the session is free, and a harness doesn't say if its own goal is running.
    */
-  resolveNativeGoal(meta: SessionMeta): Promise<string | null> {
-    return this.harnessGoal(meta.config.harness, meta.harnessCommands);
+  async resolveNativeGoal(meta: Pick<SessionMeta, 'config' | 'harnessCommands' | 'bot'>): Promise<string | null> {
+    return meta.bot ? null : this.harnessGoal(meta.config.harness, meta.harnessCommands);
   }
 
   /** The same rule keyed by harness alone, for a session that does not exist yet (`create()`). */

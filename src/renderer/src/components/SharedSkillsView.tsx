@@ -14,6 +14,7 @@ export const canUseSharedSkills = (channel: Extract<IpcChannel, `sharedSkills:${
 /** Renderer affordances only; main rechecks eligibility when the user sends. */
 export function sharedSkillSessionBlocker(session: SessionMeta | undefined, archiving?: boolean): string | undefined {
   if (!session) return 'Open a session to use a shared skill.';
+  if (session.bot) return 'Shared skills are used in ordinary sessions. Tell the bot what you want instead.';
   if (session.archived || archiving) return 'Shared skills cannot be used in an archived session.';
   if (session.goal?.status === 'active') return 'Pause or finish the active goal before using a shared skill.';
   if (session.nativeGoal) return 'This session’s Goal is owned by its harness. Use an ordinary session for Shared skills.';

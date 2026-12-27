@@ -76,11 +76,39 @@ export interface SessionManagerDeps {
     removeForSession(sessionId: string): Promise<void>;
     pauseForRetirement(sessionId: string): Promise<void>;
   };
+  /** The bots feature; absent in hosts without it. */
+  bots?: SessionBots;
   /** Test seam: how long an ordinary Stop waits for its adapter's disposal before releasing the session. */
   disposeWaitMs?: number;
 }
 
-export type SessionSendSource = 'user' | 'goal' | 'routine';
+export type SessionSendSource = 'user' | 'goal' | 'routine' | 'bot';
+
+/** What the bots feature adds to its own sessions. */
+export interface SessionBots {
+  /** Role, memory and working rules, read at each runtime start. */
+  instructions(meta: SessionMeta): string | undefined;
+  /** Changes when the owner edits what those say, so the conversation's next turn starts a runtime that knows. */
+  revision(meta: SessionMeta): string;
+  /** The conversation's own tools, bound to the runtime that is starting. */
+  tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]>;
+  /** That runtime is going away: its tools stop answering. */
+  release(sessionId: string): void;
+  /** The user sends this now, or an earlier message anew. It is unread until it is delivered, or turns out not to be. */
+  typed(meta: SessionMeta, message: { item: string; text: string }): void;
+  /** The user's message is about to go out. Returns where its jobs stand, to put in front of what they typed. */
+  userTurn(meta: SessionMeta, turn: { item: string; withState: boolean }): string | undefined;
+  /** That message starts a turn now. */
+  delivered(meta: SessionMeta, item: string): void;
+  /** That message could not be sent, so nobody saw it or what was put in front of it. */
+  undelivered(meta: SessionMeta, item: string): void;
+  /** Someone stops what this session is doing. */
+  halted(meta: SessionMeta): void;
+  /** Its bot's name, which a job's session is announced under. */
+  nameOf(meta: SessionMeta): string | undefined;
+  /** True keeps a finished turn from being marked unread or announced. */
+  quietTurn(meta: SessionMeta): boolean;
+}
 
 export interface ControlledTurnResult {
   outcome: 'succeeded' | 'failed' | 'interrupted' | 'unknown';
@@ -134,6 +162,8 @@ export interface StreamCheckpoint {
 
 export interface ActiveSession {
   adapter: HarnessAdapter;
+  /** The version of its bot that a conversation's runtime was told about. */
+  botRevision?: string;
   /** Input acceptance is not a terminal turn observation (including ordinary source writers). */
   turnPending?: symbol;
   /** Only a settled assistant message can end a fallback turn with a merge handoff. */

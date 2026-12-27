@@ -6,6 +6,7 @@ import { EMPTY_AGENT_STATE } from '../../../shared/agent';
 import type { AppSettings, HarnessId } from '../../../shared/types';
 import { canInvoke, invoke, on } from '../api';
 import * as panes from '../panes';
+import { inSidebarView, sidebarViewOf } from '../sessionOrder';
 import { applyLayout, bootErrorMessage } from './helpers';
 import { getStoreOptions, resetStoreRuntime } from './runtime';
 import { receiveSessionList } from './session-list';
@@ -133,7 +134,8 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
           if (canInvoke('update:state')) void invoke('update:state', undefined).then((s) => set({ updateState: s })).catch(() => undefined);
           if (canInvoke('agent:state')) void invoke('agent:state', undefined).then((s) => get().setAgentState(s)).catch(() => undefined);
           if (canInvoke('desktop:focus')) void invoke('desktop:focus', undefined).then((focus) => set({ desktopFocus: focus })).catch(() => undefined);
-          const first = sessions.find((s) => !s.archived);
+          const inList = sessions.filter((s) => !s.archived && inSidebarView(s, sidebarViewOf(settings)));
+          const first = inList[0] ?? sessions.find((s) => !s.archived);
           if (storeOptions.openFirstSessionOnBoot !== false) {
             // A split from the last run comes back when its sessions still exist; otherwise the first
             // session opens exactly as it did before split view existed.

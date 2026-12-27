@@ -23,6 +23,12 @@ export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>
     'get_browser_state', 'get_config', 'get_cursor_position', 'get_desktop_state', 'get_recording_state', 'get_screen_size',
     'get_session', 'get_session_state', 'get_window_state', 'health_report', 'list_apps', 'list_sessions', 'list_windows',
     'verify_state', 'zoom'
+  ],
+  // The exception to "read-only": a bot's own controls, given only to its conversation. They touch no
+  // project themselves, and the app authorizes each call against the bot and the turn it runs in.
+  'vocs-bots': [
+    'start_job', 'add_session', 'list_jobs', 'read_job', 'message_job', 'stop_job', 'request_merge', 'finish_job',
+    'project_status', 'remember', 'forget', 'follow_up', 'schedule', 'suggest', 'nothing_to_report'
   ]
 };
 

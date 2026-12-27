@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { prepareToolArguments, TOOL_GUIDELINES, type CompatibleTool } from '../resources/pi/tool-arguments';
 import { createSearchToolDefinitions, type PiToolDefinition } from '../resources/pi/search-tools';
 import { PiAdapter } from '../src/main/harness/pi';
+import type { HarnessContext } from '../src/main/harness/types';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { makeTestHarnessContext } from './support/harness-context';
 
@@ -92,10 +93,10 @@ describe('Pi search tool aliases', () => {
   });
 });
 
-function host() {
+function host(over: Partial<HarnessContext> = {}) {
   const events: SessionEvent[] = [];
   const ctx = makeTestHarnessContext({
-    session: () => ({ usage: {} }) as SessionMeta, emit: (event: SessionEvent) => events.push(event), log: () => {},
+    session: () => ({ usage: {} }) as SessionMeta, emit: (event: SessionEvent) => events.push(event), log: () => {}, ...over,
   });
   const adapter = new PiAdapter(ctx);
   const access = adapter as unknown as { handleLine(line: string): void; assertExtensionsReady(): void; extensionNonce: string };
@@ -215,6 +216,13 @@ describe('Pi host compatibility protocol', () => {
     expect(() => access.assertExtensionsReady()).not.toThrow();
     notify('VCODE_PI_READY::', { capability: 'subagents', ready: false });
     expect(() => access.assertExtensionsReady()).toThrow();
+  });
+  it('starts a bot conversation without the delegation it does not load, and never without its gate', () => {
+    const { access, notify } = host({ conversationOnly: true });
+    notify('VCODE_PI_READY::', { capability: 'tools' });
+    expect(() => access.assertExtensionsReady()).toThrow('Missing readiness: approvals.');
+    notify('VCODE_PI_READY::', { capability: 'approvals' });
+    expect(() => access.assertExtensionsReady()).not.toThrow();
   });
   it('fails closed after a required extension error even if later readiness arrives', () => {
     const { access, notify, feed } = host();

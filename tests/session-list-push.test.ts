@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { pushToRenderer } from '../src/main/ipc';
-import { createSharedPush, ordinarySessions } from '../src/main/managed-content';
 import type { SessionMeta } from '../src/shared/types';
 import { sessionFixture } from './support/performance-fixture';
 
@@ -13,7 +12,7 @@ const channel = 'push:sessionsChanged';
 async function windowFixture(rows: SessionMeta[]) {
   const messages: unknown[] = [];
   const listeners = new Map<string, (data: unknown) => void>();
-  const invoke = vi.fn(async (name: string) => name === 'sessions:list' ? structuredClone(ordinarySessions(rows)) : {});
+  const invoke = vi.fn(async (name: string) => name === 'sessions:list' ? structuredClone(rows) : {});
   vi.stubGlobal('window', { harness: {
     invoke, can: () => false, on: (name: string, listener: (data: unknown) => void) => listeners.set(name, listener)
   } });
@@ -31,8 +30,7 @@ async function windowFixture(rows: SessionMeta[]) {
     }
   });
   const win = { isDestroyed: () => false, webContents: contents } as unknown as BrowserWindow;
-  const push = createSharedPush((id) => rows.find((s) => s.id === id), (name, data) => pushToRenderer(win, name, data));
-  return { contents, messages, invoke, useStore, publish: () => push(channel, rows) };
+  return { contents, messages, invoke, useStore, publish: () => pushToRenderer(win, channel, rows) };
 }
 
 afterEach(() => {
@@ -63,22 +61,21 @@ it('sends only the changed session across Electron after warming a large archive
   expect(sent.match(/"outputTokens"/g)).toHaveLength(12);
 });
 
-it('reconciles order, deletion, command replacements and live fields without publishing managed rows', async () => {
+it('reconciles order, deletion, command replacements and live fields', async () => {
   const rows = sessionFixture(50).slice(0, 3);
   const [a, b, c] = rows as [SessionMeta, SessionMeta, SessionMeta];
   a.harnessCommandList = [{ name: 'check', argumentHint: 'old' }];
-  const { messages, publish, useStore } = await windowFixture(rows);
+  const { publish, useStore } = await windowFixture(rows);
   publish();
   useStore.getState().setDraft(b.id, 'draft to remove');
   a.harnessCommandList = [{ name: 'check', argumentHint: 'new' }];
   publish();
   expect(useStore.getState().sessions[0]).toEqual(a);
   a.pullRequest = { url: 'https://github.com/example/project/pull/1', number: 1, checks: 'passed', merge: 'ready' };
-  rows.splice(0, 3, c, a, { ...b, id: 'managed_hidden' }, { ...b, id: 'added' });
+  rows.splice(0, 3, c, a, { ...b, id: 'added' });
   publish();
-  expect(useStore.getState().sessions).toEqual([c, a, rows[3]]);
+  expect(useStore.getState().sessions).toEqual([c, a, rows[2]]);
   expect(useStore.getState().drafts[b.id]).toBeUndefined();
-  expect(JSON.stringify(messages)).not.toContain('managed_hidden');
   rows.reverse();
   delete a.pullRequest;
   publish();

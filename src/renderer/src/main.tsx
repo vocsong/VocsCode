@@ -9,6 +9,7 @@ import { startDiagnostics } from './diag';
 import { on } from './api';
 import { playNotificationSound } from './notification-sounds';
 import { installThemeStyles } from './theme';
+import { connectBots } from './store/bots';
 import { connectRoutines } from './store/routines';
 // The minimalist Zen interface, keyed on <html data-ui> in @layer modes.
 import './ui-zen.css';
@@ -23,6 +24,9 @@ if (window.routines) {
   const disconnect = connectRoutines(window.routines);
   import.meta.hot?.dispose(disconnect);
 }
+
+const disconnectBots = connectBots();
+import.meta.hot?.dispose(disconnectBots);
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
