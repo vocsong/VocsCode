@@ -317,7 +317,7 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
       if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
       return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
     }
-    default: return line('The bot decides what comes next', lastActivity(job, now), then);
+    default: return line('The bot decides what comes next', leftLine(job.live), lastActivity(job, now), then);
   }
 }
 

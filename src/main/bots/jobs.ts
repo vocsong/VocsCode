@@ -348,7 +348,7 @@ export class BotJobs {
     for (const job of this.ctx.state.jobs) {
       if (job.ended) { this.shownLive.delete(job.id); continue; }
       const [now, before] = [this.live(job, unread.has(job.id)), this.shownLive.get(job.id)];
-      if (before && now.next === before.next && now.stuck === before.stuck && now.left?.join() === before.left?.join() && (now.activeAt ?? 0) - (before.activeAt ?? 0) < 60_000) continue;
+      if (before && now.next === before.next && now.stuck === before.stuck && now.left?.join() === before.left?.join() && (now.activeAt === undefined) === (before.activeAt === undefined) && (now.activeAt ?? 0) - (before.activeAt ?? 0) < 60_000) continue;
       this.shownLive.set(job.id, now);
       news = true;
     }
@@ -691,8 +691,8 @@ export class BotJobs {
     if (this.unfiled.get(sessionId) === stop) this.unfiled.delete(sessionId);
   }
 
-  /** One of its sessions is at work again. */
-  began(id: string, sessionId: string): void {
+  /** One of its sessions is at work again. `fresh`: in a new turn, and not only since a question in this one was answered. */
+  began(id: string, sessionId: string, fresh: boolean): void {
     this.refused.delete(id);
     this.unfiled.delete(sessionId);
     this.letGo.delete(sessionId);
@@ -701,7 +701,10 @@ export class BotJobs {
     const { stalls, stopped } = this.ctx.findJob(id) ?? {};
     // Also when a stop is still being saved: this comes after it.
     if (stalls || stopped || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
-      this.ctx.jobChange(id, (job) => { goesOn(job, sessionId); delete job.stopped; })(draft);
+      this.ctx.jobChange(id, (job) => {
+        if (fresh) goesOn(job, sessionId);
+        delete job.stopped;
+      })(draft);
       this.forgetStall(draft, id, sessionId);
     }).catch(this.warn(`${id} start`));
     if (this.ctx.findJob(id)?.attention?.kind === 'closed') void this.ctx.editJob(id, (draft) => { if (draft.attention?.kind === 'closed') delete draft.attention; }).catch(this.warn(`${id} start`));

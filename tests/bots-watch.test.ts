@@ -139,6 +139,12 @@ describe('B-33: what a job shows', () => {
     expect(jobDetail(job, 'queued', sessions)).toMatch(/^Queued · Working in the background · \d+m · npm run dev/);
   });
 
+  it('names what was left running while the bot has the report, too', async () => {
+    const { world } = await left([command('npm run dev')]);
+    const job: BotJob = { ...world.jobOf(TITLE), live: { left: ['vite dev'] } };
+    expect(jobDetail(job, 'deciding', [])).toBe('The bot decides what comes next · Still running: vite dev');
+  });
+
   it('names times in words', () => {
     expect([59_000, MINUTE, 65 * MINUTE, 120 * MINUTE, 49 * 60 * MINUTE].map(span)).toEqual(['', '1m', '1h 5m', '2h', '2d']);
     expect(background([{ status: 'idle', ongoing: [helper(), { ...helper(), kind: 'hook' }] }])).toHaveLength(1);
@@ -190,6 +196,13 @@ describe('B-34: a job that stands still', () => {
     expect(shown(world).word).toBeUndefined();
     await pass(world, 2 * STALL.turnMs);
     expect(noticed(world), 'once for one turn').toHaveLength(1);
+    expect(shown(world).word, 'but it is shown again').toBe('May be stuck');
+    // Answering a question in it makes it no new turn.
+    turn.ctx.emit({ type: 'approval.request', request: { id: 'a1', tool: 'Bash', title: 'Run it', ts: Date.now() } as never });
+    turn.ctx.emit({ type: 'status', status: 'awaiting' });
+    turn.ctx.emit({ type: 'status', status: 'running' });
+    await pass(world, 2 * STALL.turnMs);
+    expect(noticed(world)).toHaveLength(1);
   });
 
   it('tells of each session, whatever becomes of the other', async () => {
@@ -260,7 +273,8 @@ describe('B-34: a job that stands still', () => {
   });
 
   it('counts on when someone sets the clock back', async () => {
-    const { world } = await hanging();
+    const { world, session } = await hanging();
+    world.signs.set(session, world.clock.now);
     look(world);
     world.clock.now -= 60 * MINUTE;
     await pass(world, STALL.turnMs + 5 * MINUTE);
@@ -401,11 +415,48 @@ describe('B-35: what is no standstill', () => {
     expect(noticed(world)).toEqual([]);
   });
 
+  it.each(['you stop the job', 'its bot is at something else'])('says nothing when %s while it looks whether the bot is at it', async (what) => {
+    const world = await open();
+    let end = () => {};
+    world.chat = ({ text }) => text.endsWith('Wait') ? new Promise<void>((resolve) => { end = resolve; }) : undefined;
+    const { chat, job } = await withJob(world);
+    await heard(world, chat);
+    await pass(world, STALL.idleMs - MINUTE);
+    const read = world.manager.transcript.bind(world.manager);
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    let asked = false;
+    vi.spyOn(world.manager, 'transcript').mockImplementation(async (id) => {
+      const items = await read(id);
+      if (id === chat) { asked = true; await held; }
+      return items;
+    });
+    world.clock.now += 2 * MINUTE;
+    look(world);
+    await eventually(() => expect(asked).toBe(true));
+    const store = (Reflect.get(world.service, 'deps') as { store: { update(change: unknown): Promise<unknown> } }).store;
+    const update = store.update.bind(store);
+    const keys: string[] = [];
+    vi.spyOn(store, 'update').mockImplementation(async (change) => { const result = await update(change); keys.push(...world.state().events.map((event) => event.key)); return result; });
+    if (what === 'you stop the job') void world.service.jobAction(job.id, 'stop');
+    else { void world.manager.send(chat, { text: 'Wait' }); await eventually(() => expect(world.manager.get(chat)?.status).toBe('running')); }
+    go();
+    await quiet();
+    end();
+    await quiet();
+    expect(keys.filter((key) => key.startsWith('stall:'))).toEqual([]);
+    expect(noticed(world)).toEqual([]);
+  });
+
   it('says nothing of a command it can’t see into, not even that it was quiet for long', async () => {
     const { world, session } = await left([command('npm run build')]);
     expect(shown(world).detail).toContain('last activity just now');
     world.unseen.add(session);
+    look(world);
+    const changed = (Reflect.get(world.service, 'deps') as { changed: ReturnType<typeof vi.fn> }).changed;
+    changed.mockClear();
     await pass(world, 3 * STALL.backgroundMs);
+    expect(changed, 'the window hears that it is no longer known').toHaveBeenCalled();
     expect(noticed(world)).toEqual([]);
     expect(shown(world)).toMatchObject({ status: 'background', detail: expect.not.stringContaining('last activity') });
     world.signs.set(session, world.clock.now);

@@ -274,14 +274,15 @@ export class BotService implements SessionBots {
     }
     if (event.type === 'status') {
       if (event.status !== 'running') return;
-      const turn = this.turning.get(sessionId) ?? { stopped: false };
+      const known = this.turning.get(sessionId);
+      const turn = known ?? { stopped: false };
       this.turning.set(sessionId, turn);
       const answered = turn.asks;
       turn.asks = false;
       // Stopping takes the question back, and the turn that asked it runs for another moment. That is no new one.
       if (answered && turn.stopped) return;
       this.ctx.wentOn(sessionId);
-      if (owner.role === 'job') this.jobs.began(owner.jobId, sessionId);
+      if (owner.role === 'job') this.jobs.began(owner.jobId, sessionId, !known);
       return;
     }
     const { item } = event;

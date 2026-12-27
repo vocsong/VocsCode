@@ -56,6 +56,8 @@ interface Seen {
   since: number;
   /** What it had in the background when the app last looked. */
   running: ReadonlyMap<string, string>;
+  /** The last thing its commands did that was counted. */
+  sign?: number;
   /** What its commands do can't be seen right now. */
   blind?: boolean;
   /** Since when its harness tells of nothing that runs. */
@@ -146,11 +148,12 @@ export class JobWatch {
   /** Something it is told of right now is not on file yet. */
   isTelling(jobId: string): boolean { return this.telling.has(jobId); }
 
-  /** Its bot was told that it is quiet, and it still is. */
+  /** Its bot was told that it is quiet, and it still is, or is again. */
   isStuck(job: BotJob): boolean {
-    return !!job.stalls?.some(({ key, at }) => {
+    return !!job.stalls?.some(({ key }) => {
       const [kind, sessionId = ''] = key.split(':');
-      return (kind === 'turn' || kind === 'background') && (this.seen.get(sessionId)?.at ?? 0) <= at;
+      const limit = kind === 'turn' ? STALL.turnMs : kind === 'background' ? STALL.backgroundMs : Infinity;
+      return this.ctx.now() - (this.seen.get(sessionId)?.since ?? Infinity) >= limit;
     });
   }
 
@@ -196,7 +199,7 @@ export class JobWatch {
         if (quiet >= STALL.backgroundMs) this.stall(job, 'background', meta.id, `${which} still has this running in the background: ${named(awaited.map((item) => `${item.label} (${span(now - item.startedAt) || 'just started'})`))}. For ${span(quiet)} the app has seen no sign of it: no output, no processor use, no new process. It may wait for input, hang, or just be slow.`);
       } else if (seen.ended && !running.length && now - Math.max(seen.ended.since, seen.since) >= STALL.followMs && this.isFree(job)) {
         const { labels, since } = seen.ended;
-        this.unlessAtIt(job, () => this.stall(job, 'ended', meta.id, `This was running in the background and has been over, or gone, for ${span(now - since)}: ${named(labels)}. The job did not go on after that. It may have finished or stopped halfway.`));
+        this.unlessAtIt(job, (current) => this.isFree(current), () => this.stall(job, 'ended', meta.id, `This was running in the background and has been over, or gone, for ${span(now - since)}: ${named(labels)}. The job did not go on after that. It may have finished or stopped halfway.`));
       }
     }
     if (!this.isIdle(job, sessions)) return nothing();
@@ -205,7 +208,7 @@ export class JobWatch {
     this.idle.set(job.id, since);
     if (now - since < STALL.idleMs) return;
     const left = this.left(job);
-    this.unlessAtIt(job, () => this.stall(job, 'idle', '', `Nothing has happened in it for ${span(now - since)}, and ${left.length ? `all that still runs is what it left behind: ${named(left)}` : 'nothing of it runs'}. It has no open pull request, and you have done nothing with its last report.`));
+    this.unlessAtIt(job, (current) => this.isIdle(current, this.ctx.sessionsOf(current)), () => this.stall(job, 'idle', '', `Nothing has happened in it for ${span(now - since)}, and ${left.length ? `all that still runs is what it left behind: ${named(left)}` : 'nothing of it runs'}. It has no open pull request, and you have done nothing with its last report.`));
   }
 
   /** Processes say more than events: a build that prints nothing still works. */
@@ -215,7 +218,10 @@ export class JobWatch {
     // What can't be seen is not called quiet, and neither is a command whose process the app never found.
     seen.blind = !sign?.clear || !sign.at && background([meta]).some((item) => item.detail === 'local_bash');
     if (seen.blind) seen.since = now;
-    if (sign && sign.at > (seen.at ?? 0)) this.alive(seen, sign.at);
+    if (!sign || sign.at === seen.sign) return;
+    seen.sign = sign.at;
+    // After the clock was set back, one from before that lies ahead.
+    this.alive(seen, Math.min(sign.at, now));
   }
 
   /** Nothing is about to happen in it, and no pull request waits. */
@@ -234,12 +240,12 @@ export class JobWatch {
   }
 
   /** Reading whether its bot is at it takes a moment, in which the job can go on or be stopped. */
-  private unlessAtIt(job: BotJob, tell: () => void): void {
+  private unlessAtIt(job: BotJob, stands: (current: BotJob) => boolean, tell: () => void): void {
     const life = () => JSON.stringify(job.sessionIds.map((id) => [this.of(id).since, this.ctx.deps.sessions.get(id)?.status]));
     const before = life();
     void this.nobodyAtIt(job).then((nobody) => {
       const current = this.ctx.findJob(job.id);
-      if (nobody && current && !current.ended && !current.stopped && !current.attention && this.isFree(current) && life() === before) tell();
+      if (nobody && current && !current.ended && !current.stopped && !current.attention && !current.sessionIds.some((id) => this.jobs.isStopped(id)) && stands(current) && life() === before) tell();
     }).catch(this.warn(job.id));
   }
 
