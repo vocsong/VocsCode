@@ -59,6 +59,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 | **Bot** | One persona for an area of work: its name, role, harness, model, projects, memory and one conversation. | A running process, or a security boundary: every bot has your account's access. |
 | **Bot job** | One outcome a bot is responsible for, in one project. It owns one worktree and branch and one or more sessions, and ends when the app has cleaned them up. | A turn, or a session you started yourself. |
 | **Check-in** | A read-only turn the app gives a bot when you come back and something changed. It can suggest one thing. | An **update**, which tells a bot about a job it already owns. |
+| **Paused job** | A bot job a model's usage limit stopped. It continues by itself after the reset, unless you choose **Don't continue**. In code, ask `isPaused`. | A job you stopped, a queued job, or a paused routine. |
 | **Restore point** | A dropped job's commits and uncommitted files, kept in the repository for 30 days. | A backup of ignored files such as `node_modules`, which are not kept. |
 | **Leftovers** | Worktrees and landed branches no session or job accounts for, listed with what each still holds. | **Housekeep**, which archives old sessions. |
 | **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |

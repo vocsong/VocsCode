@@ -1,13 +1,14 @@
 /**
  * Bots in the real app. Real Claude Code processes answer from a scripted model, their work goes to
  * a real worktree and a bare remote, and a stand-in for the GitHub CLI serves the pull requests.
- * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run routine deletion and the first job journey on an installed Pi instead.
+ * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run routine deletion, the first job journey and the usage limit on an installed Pi instead.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { BOT_STORE_FILENAME } from '../src/main/bots/private-files';
 import type { BotJob } from '../src/shared/bots';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
 import type { ModelAnswer, ModelTurn } from './support/scripted-model';
@@ -472,6 +473,73 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await shot('chat-job-idle');
     gates.job();
   }, 120_000);
+
+  it('B-33: waits out a usage limit across a restart, then the job goes on where it was and the bot hears once', async () => {
+    let limited = false;
+    const reset = new Date(Date.now() + 2 * 3_600_000).toLocaleTimeString('en-US', { timeZone: 'Asia/Singapore', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
+    const refuse = () => { throw new Error(pi ? 'You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.' : `You've hit your 5-hour limit · resets ${reset} (Asia/Singapore) · out of usage credits`); };
+    const shell = pi ? 'bash' : 'Bash';
+    const { win, shot } = await open({
+      files: { 'sidebar.ts': 'export const redrawOnFocus = true;\n' },
+      ...(pi ? { harness: 'pi' as const } : {}),
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 820 } },
+      answer: async (turn) => {
+        if (!isBot(turn)) {
+          if (!turn.tools.includes(shell)) return { text: 'Title' };
+          // Claude Code puts what it is told after a refusal into the same message as the last result.
+          const carriesOn = 'usage limit was reached';
+          if (JSON.stringify(turn.body.messages).includes(carriesOn)) return ![turn.step ? '' : turn.prompt, ...turn.results].join(' ').includes(carriesOn) ? { text: 'It was committed already, so I only checked it. All done.' } : { calls: [{ tool: shell, args: { description: 'See what is done', command: 'git log --oneline -1' } }] };
+          if (!turn.step) return { text: 'Found it.', calls: [{ tool: shell, args: { description: 'Fix it', command: "printf 'export const redrawOnFocus = false;\\n' > sidebar.ts && git commit -qam 'Stop the redraw'" } }] };
+          limited = true;
+          return refuse();
+        }
+        if (limited) return refuse();
+        if (turn.prompt.endsWith('Fix the flicker')) return turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the sidebar flicker', brief: 'Find out why it flickers.' } }] };
+        return { text: 'The flicker is fixed. Sorry for the wait.' };
+      }
+    });
+    await makeBot(win, 'Ada');
+    await say(win, 'Fix the flicker');
+    await win.getByTestId('ongoing-job').and(win.locator('[data-status="paused"]')).waitFor(soon);
+    await say(win, 'How is it going?');
+    await win.getByTestId('bot-paused').waitFor(soon);
+    await win.getByTestId('bot-limit').waitFor(soon);
+    const text = /Paused: usage limit · continues at \d/;
+    for (const place of ['bot-limit', 'ongoing-job', 'bot-job']) expect(await win.getByTestId(place).first().textContent(), place).toMatch(text);
+    expect(await win.getByTestId('bot-row').textContent()).toMatch(/Paused until \d/);
+    expect(await win.getByTestId('bot-paused').count(), 'said once, and not as a problem').toBe(1);
+    expect(await win.getByTestId('bot-problem').count()).toBe(0);
+    expect(await win.getByTestId('bot-row').getAttribute('data-status')).toBe('idle');
+    await shot('limit-light');
+    await world!.invoke('settings:update', { theme: 'dark' });
+    await win.locator('html[data-theme="dark"]').waitFor();
+    await shot('limit-dark');
+    const [before] = await jobs();
+    const asked = world!.model.turns.length;
+
+    // The reset passes while the app is closed.
+    await world!.app.close();
+    limited = false;
+    const file = path.join(world!.dir, 'data', BOT_STORE_FILENAME);
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { pauses: { resetsAt: number; nextAt: number }[] };
+    expect(saved.pauses).toHaveLength(1);
+    expect(world!.model.turns.length, 'nothing was tried in between').toBe(asked);
+    for (const pause of saved.pauses) { pause.resetsAt = Date.now() - 120_000; pause.nextAt = Date.now() - 60_000; }
+    await fs.writeFile(file, JSON.stringify(saved));
+    await world!.relaunch({ closed: true });
+    // Its turn comes some seconds after the job's.
+    await expect.poll(async () => (await jobs())[0]?.paused, soon).toBeUndefined();
+    await world!.win.getByText('The flicker is fixed. Sorry for the wait.').waitFor({ timeout: 90_000 });
+    const [after] = await jobs();
+    expect(after).toMatchObject({ sessionIds: before!.sessionIds, worktree: before!.worktree, autoTurns: 0, checkFailures: 0 });
+    expect(git(after!.worktree!.path, 'log', '--oneline', 'main..HEAD').split('\n'), 'nothing was done twice').toHaveLength(1);
+    const told = world!.model.turns.slice(asked).filter(isBot);
+    expect(new Set(told.map((turn) => turn.prompt)).size).toBe(1);
+    const update = told[0]!.prompt.slice(told[0]!.prompt.indexOf('Updates from Vocs Code'));
+    for (const news of ['How is it going?', 'I only checked it. All done.']) expect(update.split(news), news).toHaveLength(2);
+    await world!.win.getByTestId('bot-limit').waitFor({ state: 'detached' });
+    await world!.win.screenshot({ path: path.join(shots, 'bots-limit-over.png') });
+  }, 240_000);
 
   it('B-29: shows every bot’s jobs under it, opens them, and remembers what is folded', async () => {
     let release: () => void = () => undefined;

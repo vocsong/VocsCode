@@ -81,6 +81,17 @@ describe('a job at a usage limit', () => {
     expect(world.manager.get(chat)?.unseenFailed).toBeUndefined();
   });
 
+  it('goes on within moments when the PC slept through the reset', async () => {
+    const world = await makeWorld();
+    world.job = ({ say }) => { if (world.jobTurns.length === 1) throw limit(world, 3 * HOUR); say('Done.'); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    // Nothing ran meanwhile, and the clock is hours further all at once.
+    world.clock.now += 11 * HOUR;
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+    await later(world, () => expect(world.chatTurns).toHaveLength(2));
+  });
+
   it('knows a weekly limit, days ahead', async () => {
     const world = await makeWorld();
     world.job = ({ say }) => { if (world.jobTurns.length === 1) throw limit(world, 3 * 24 * HOUR, 'weekly limit'); say('Done.'); };
@@ -340,6 +351,23 @@ describe('the user during a pause', () => {
     expect(world.chatTurns).toHaveLength(5);
     expect(world.state().events).toEqual([]);
     expect(world.service.snapshot().bots[0]?.limit).toBeUndefined();
+  });
+
+  it('hears of its job together with what the user asked: the job goes first', async () => {
+    let world = await makeWorld();
+    world.job = () => { throw limit(world, HOUR); };
+    const { chat } = await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    world.chat = () => { throw limit(world, HOUR); };
+    await world.manager.send(chat, { text: 'How is it going?' });
+    await eventually(() => expect(world.state().events.some(({ owed }) => owed)).toBe(true));
+    past(world, HOUR);
+    world = await world.restart();
+    await later(world, () => expect(world.chatTurns).toHaveLength(1));
+    expect(world.jobTurns).toHaveLength(1);
+    for (const part of ['How is it going?', 'Done.']) expect(world.chatTurns[0]!.split(part)).toHaveLength(2);
+    await takeTurns(world);
+    expect(world.chatTurns).toHaveLength(1);
   });
 
   it('may start nothing through what is told again after the reset', async () => {

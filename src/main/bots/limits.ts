@@ -3,7 +3,7 @@
  * account, so it is kept per account and not per bot or job. No model is asked about any of this.
  */
 import { LIMIT_GAP, LIMIT_GIVE_UP, LIMIT_MARGIN, LIMIT_RETRIES, type BotLimit, type BotPause } from '../../shared/bot-limits';
-import type { Bot, BotJob } from '../../shared/bots';
+import { isPaused, type Bot, type BotJob } from '../../shared/bots';
 import type { HarnessId, ModelRef, SessionMeta } from '../../shared/types';
 import type { UsageLimit } from '../../shared/usage-limit';
 import { claudeProviderFor } from '../harness/claude-provider';
@@ -19,6 +19,8 @@ const keyOf = ({ account, model = '' }: Pick<BotPause, 'account' | 'model'>): st
 /** A pause that has been over this long without anything running into it again is really over. One without a known reset may just not have been tried yet. */
 const FORGOTTEN_MS = 60 * 60_000;
 const UNTRIED_MS = 24 * FORGOTTEN_MS;
+/** How long a bot lets its own interrupted jobs go first, so that it hears of them together with the rest. */
+const JOBS_FIRST_MS = 60_000;
 
 export class BotLimits {
   /** Counts turns and refusals in the order they come, so a turn that began before a refusal proves nothing about it. */
@@ -33,12 +35,16 @@ export class BotLimits {
   private readonly over = new Set<string>();
   private timer?: NodeJS.Timeout;
   private closed = false;
+  /** When this could first act on what the last run left. */
+  private readonly started: number;
 
   constructor(
     private readonly ctx: BotContext,
     /** Something that waited may be able to go on. */
     private readonly ready: () => void
-  ) {}
+  ) {
+    this.started = ctx.now();
+  }
 
   close(): void {
     this.closed = true;
@@ -98,7 +104,13 @@ export class BotLimits {
   }
 
   takeJob(job: BotJob): boolean { return this.take(this.ofJob(job)); }
-  takeChat(bot: Bot): boolean { return this.take(this.ofChat(bot)); }
+  takeChat(bot: Bot): boolean {
+    const runner = this.ofChat(bot);
+    const now = this.ctx.now();
+    const justOver = this.pausesOf(runner).some(({ nextAt = now }) => now - Math.max(nextAt, this.started) < JOBS_FIRST_MS);
+    if (justOver && this.ctx.state.jobs.some((job) => job.botId === bot.id && this.goesOn(job) && this.ofJob(job).account === runner.account)) return false;
+    return this.take(runner);
+  }
 
   // ---- what happens on it ---------------------------------------------------------------------
 
@@ -169,8 +181,11 @@ export class BotLimits {
     return (error: unknown) => this.ctx.deps.log('warn', `bots: ${what}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  /** A usage limit stopped it, and it needs nobody to go on. */
+  private goesOn(job: BotJob): boolean { return isPaused(job) && !job.paused?.off && !job.attention; }
+
   private isWaiting(): boolean {
-    return !!this.ctx.state.pauses.length || !!this.slots.size || this.ctx.state.jobs.some((job) => !!job.paused && !job.paused.off && !job.ended && !job.attention);
+    return !!this.ctx.state.pauses.length || !!this.slots.size || this.ctx.state.jobs.some((job) => this.goesOn(job));
   }
 
   /**

@@ -724,7 +724,9 @@ describe('a usage limit', () => {
     render(<><Sidebar /><OngoingActivityStrip session={chat} /><JobCard job={stopped()} /></>);
     for (const place of ['bot-job', 'ongoing-job', 'bot-job-row']) expect(screen.getByTestId(place).dataset.status).toBe('paused');
     expect(screen.getByTestId('bot-job').textContent).toContain(`Paused`);
-    for (const place of ['bot-job', 'ongoing-job', 'bot-row']) expect(screen.getByTestId(place).textContent).toContain(line);
+    for (const place of ['bot-job', 'ongoing-job']) expect(screen.getByTestId(place).textContent).toContain(line);
+    // The sidebar cuts a line short, so there the time comes first.
+    expect(screen.getByTestId('bot-row').textContent).toContain(`Paused until ${at} · usage limit`);
     expect(screen.getByTestId('bot-job-row').title).toContain(line);
     // Neither an error nor something that wants the user.
     expect(screen.getByTestId('bot-row').dataset.status).toBe('idle');
@@ -756,9 +758,11 @@ describe('a usage limit', () => {
   it('shows in the bot’s own chat, with the same two choices', async () => {
     world({ bots: [bot({ limit: { resetsAt } })], jobs: [] }, quiet);
     answers['bots:limit'] = ({ action }) => ({ message: action });
-    render(<><Sidebar /><OngoingActivityStrip session={chat} /></>);
+    const { rerender } = render(<><Sidebar /><OngoingActivityStrip session={{ ...chat, status: 'running' }} /></>);
+    expect(screen.queryByTestId('bot-limit')).toBeNull();
+    rerender(<><Sidebar /><OngoingActivityStrip session={chat} /></>);
     expect(screen.getByTestId('bot-limit').textContent).toContain(line);
-    expect(screen.getByTestId('bot-row').textContent).toContain(line);
+    expect(screen.getByTestId('bot-row').textContent).toContain(`Paused until ${at}`);
     await act(async () => confirm('Continue now'));
     await act(async () => confirm('Don’t continue'));
     expect(calls('bots:limit')).toEqual([{ id: 'dev', action: 'continue' }, { id: 'dev', action: 'hold' }]);

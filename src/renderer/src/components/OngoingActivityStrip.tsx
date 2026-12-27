@@ -68,7 +68,8 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
   const hasAutonomous = autonomous.length > 0;
   const hasProcesses = processes.length > 0;
   const jobs = useOpenJobs(session);
-  const limited = useBots((s) => session.bot?.role === 'chat' && s.bots.some((bot) => bot.id === session.bot?.botId && !!bot.limit));
+  // While it is at work it isn't paused, whatever the account is.
+  const limited = useBots((s) => session.bot?.role === 'chat' && session.status !== 'running' && session.status !== 'starting' && s.bots.some((bot) => bot.id === session.bot?.botId && !!bot.limit));
 
   const [expanded, setExpanded] = useState(true);
   const [procsExpanded, setProcsExpanded] = useState(false);

@@ -102,8 +102,9 @@ Coverage these areas must retain:
 - **Vocs Bots:** a bot's chat changes nothing in any mode; who started a turn decides what it may do; a merge needs your
   click, your go-ahead for that job or the bot's switch, only at the reviewed commit, and never over something you wrote since; an update survives a failed turn or a closed app
   and is told once; a queued message never changes whose turn is running; cleanup never removes work that didn't land without a
-  restore point, or a folder another session works in; its chat shows only the conversation, and never hides an answer, a card, a question or an error. `tests/e2e.bots.test.ts` runs real
-  Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey on an installed Pi.
+  restore point, or a folder another session works in; its chat shows only the conversation, and never hides an answer, a card, a question or an error; a usage
+  limit makes everything on that account wait and go on by itself, and a job you stopped never does. `tests/e2e.bots.test.ts` runs real
+  Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey and the usage limit on an installed Pi.
 - **Closing with work running:** closing asks first while anything is at work, and never holds up Windows, an update or
   an automated run. E2E runs (`VOCS_CODE_E2E_UI`, `HARNESS_E2E`) skip the question unless `VOCS_CODE_CLOSE_WARNING=1`,
   so a suite that sets it has to answer the dialog or end the process itself: Playwright's `app.close()` waits for ever.
