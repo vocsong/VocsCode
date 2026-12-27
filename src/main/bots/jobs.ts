@@ -372,20 +372,23 @@ export class BotJobs {
       if (!hurried && this.limits.blocksJob(job)) continue;
       if (this.paused.has(job.id) || this.mustWait(job) || !hurried && !this.limits.takeJob(job)) { waiting = true; continue; }
       this.hurried.delete(job.id);
-      this.begin(job.id, 'continue', () => this.carryOn(job.id));
+      this.begin(job.id, 'continue', () => this.carryOn(job.id, hurried));
     }
     return waiting;
   }
 
   /** In the sessions that were refused, so each goes on from its own context in its own worktree. */
-  private async carryOn(id: string): Promise<void> {
+  private async carryOn(id: string, hurried: boolean): Promise<void> {
     const job = this.ctx.findJob(id);
     if (!job || !this.continues(job) || this.isStuck(job)) return;
     try {
       const refused = this.ctx.sessionsOf(job).filter((meta) => job.paused?.sessions.includes(meta.id));
       if (!refused.length) throw new Error(GONE);
       for (const meta of refused) {
-        if (!this.ctx.settled(meta)) continue;
+        // Telling the one before takes a moment, and the user can stop or hold it in that time.
+        const now = this.ctx.findJob(id);
+        if (!now || !this.continues(now) || this.isStuck(now) || this.halts.has(id) || !now.paused?.sessions.includes(meta.id)) continue;
+        if (!this.ctx.settled(meta) || !hurried && this.limits.blocksSession(meta)) continue;
         // What its bot wrote meanwhile goes with it.
         if (job.outbox?.length && meta.id === this.ctx.sessionsOf(job)[0]?.id) await this.sendOutbox(id);
         else await this.send(job, meta, [this.lookFirst(id), LIMIT_OVER].filter((part) => part !== undefined).join('\n\n'), 'message');
@@ -393,11 +396,14 @@ export class BotJobs {
       // Its session took it off the list as it began, and until that is saved it looks as if it still waits.
       await this.ctx.deps.store.flush();
     } catch (error) {
-      if (error instanceof AtWork) this.pause(id);
-      // Stopped by the user just then, which needs nothing from them.
-      else if (this.halts.has(id) || this.ctx.findJob(id)?.halted) return;
-      else await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
+      await this.notTold(id, error);
     }
+  }
+
+  private async notTold(id: string, error: unknown): Promise<void> {
+    if (error instanceof AtWork) this.pause(id);
+    // Not when it was stopped just then: that needs nothing from the user.
+    else if (!this.halts.has(id) && !this.ctx.findJob(id)?.halted) await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
   }
 
   /** One of its sessions was refused. Saved at once, so that a restart knows what was interrupted. */
@@ -408,7 +414,8 @@ export class BotJobs {
       await this.limits.hit(meta, limit, (draft) => {
         const job = draft.jobs.find((entry) => entry.id === id);
         if (!job || job.ended || job.halted) return;
-        job.paused = { at: this.ctx.now(), sessions: [...new Set([...(job.paused?.sessions ?? []), meta.id])] };
+        // Another of its sessions may have been refused before, and the user may have put it on hold since.
+        job.paused = { ...job.paused, at: this.ctx.now(), sessions: [...new Set([...(job.paused?.sessions ?? []), meta.id])] };
       }, at);
       this.unsaved.delete(meta.id);
     } catch (error) {
@@ -684,8 +691,7 @@ export class BotJobs {
         else delete draft.outbox;
       });
     } catch (error) {
-      if (error instanceof AtWork) this.pause(id);
-      else await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
+      await this.notTold(id, error);
     }
   }
 
@@ -713,7 +719,8 @@ export class BotJobs {
     const held = await this.askFirst([this.ctx.job(id)], byUser, (job) => {
       withdraw(job);
       delete job.outbox;
-      delete job.paused;
+      // Its bot can't take away what the user said about it.
+      if (byUser || !job.paused?.off) delete job.paused;
       delete job.background;
       job.halted = true;
       if (Object.keys(job.briefs ?? {}).length) job.attention ??= { kind: 'start', text: NEVER_TOLD, at: this.ctx.now() };
@@ -740,7 +747,7 @@ export class BotJobs {
     this.release(sessionId);
     void this.ctx.editJob(id, (draft) => {
       draft.halted = true;
-      delete draft.paused;
+      if (!draft.paused?.off) delete draft.paused;
       forgetBackground(draft, sessionId);
     }).catch(this.warn(`${id} stop`));
   }

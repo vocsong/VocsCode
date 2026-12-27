@@ -656,6 +656,15 @@ describe('Claude subscription observation', () => {
         .toEqual({ window: 'weekly', model: 'fable', resetsAt: T0 + 50 * HOUR * 1000 });
     });
 
+    it('knows that only Fable needs paid credits, whatever window was reported with that', async () => {
+      const text = 'You\'re out of usage credits. Run /usage-credits to keep using Fable 5.1 or /model to switch models.';
+      for (const rateLimitType of [undefined, 'five_hour', 'seven_day']) {
+        expect(await ends(rejected({ rateLimitType, errorCode: 'credits_required' }), refusal, failed(text))).toEqual({ model: 'fable', credits: true });
+      }
+      // That is about the size of a request, and waiting changes nothing.
+      expect(await ends(rejected({ errorCode: 'credits_required' }), refusal, failed('API Error: Usage credits required for 1M context · turn on usage credits'))).toBeUndefined();
+    });
+
     it('goes by what it reported when the text rounds the time, and by the text when they are about different limits', async () => {
       const text = 'You\'ve hit your weekly limit · resets Jan 1, 3pm (UTC)';
       expect(await ends(rejected(), refusal, failed('You\'ve hit your session limit · resets 12am (UTC)'))).toMatchObject({ resetsAt: T0 + 2 * HOUR * 1000 });
@@ -679,7 +688,7 @@ describe('Claude subscription observation', () => {
       expect(await ends(rejected({ resetsAt: undefined }), refusal, failed('x'))).toEqual({ window: 'session' });
       expect(await ends(rejected({ resetsAt: at - HOUR }), refusal, failed('x'))).toEqual({ window: 'session' });
       expect(await ends(rejected({ resetsAt: at + 5_000 * HOUR }), refusal, failed('x'))).toEqual({ window: 'session' });
-      expect(await ends(rejected({ rateLimitType: 'overage', errorCode: 'credits_required' }), refusal, failed('You\'re out of usage credits.'))).toEqual({ credits: true });
+      expect(await ends(rejected({ rateLimitType: 'overage', errorCode: 'credits_required' }), refusal, failed('You\'re out of usage credits.'))).toEqual({ model: 'fable', credits: true });
     });
 
     it('is not every failed turn', async () => {

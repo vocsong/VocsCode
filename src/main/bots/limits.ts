@@ -59,7 +59,9 @@ export class BotLimits {
     return { account: `${harness}:${provider ?? ''}`, models: models.map((model) => model?.model ?? '').join(' ').toLowerCase() };
   }
 
-  private ofSession({ config, activeModel }: SessionMeta): Runner { return this.runner(config.harness, config.model ?? activeModel, activeModel); }
+  private ofSession({ config, activeModel }: SessionMeta): Runner {
+    return this.runner(config.harness, config.model ?? activeModel ?? this.ctx.deps.settings().defaultModelByHarness[config.harness], activeModel);
+  }
 
   /** Its conversation, or whatever it starts next. */
   private ofBot(bot: Bot): Runner {
@@ -74,7 +76,9 @@ export class BotLimits {
 
   private ofJob(job: BotJob): Runner {
     const sessions = this.ctx.sessionsOf(job);
-    const meta = sessions.find(({ id }) => job.paused?.sessions.includes(id)) ?? sessions[0];
+    const refused = sessions.filter(({ id }) => job.paused?.sessions.includes(id));
+    // Each can be on a model with a limit of its own, and it goes on as soon as one of them can.
+    const meta = refused.find((session) => !this.blocksSession(session)) ?? refused[0] ?? sessions[0];
     return meta ? this.ofSession(meta) : this.ofBot(this.ctx.bot(job.botId));
   }
 
@@ -88,22 +92,23 @@ export class BotLimits {
   }
 
   /** Nothing on that account is sent anywhere by itself right now. */
+  blocksSession(meta: SessionMeta): boolean { return this.isBlocked(this.ofSession(meta)); }
   blocksJob(job: BotJob): boolean { return this.isBlocked(this.ofJob(job)); }
   blocksChat(bot: Bot): boolean { return this.isBlocked(this.ofChat(bot)); }
 
   /** Whether this may go now. What waited on one account goes one after the other, so the first can still find it is too early for the rest. */
-  private take(runner: Runner): boolean {
+  private take(runner: Runner, waited = false): boolean {
     if (this.isBlocked(runner)) return false;
     const now = this.ctx.now();
     const slot = this.slots.get(runner.account);
-    if (slot === undefined && !this.pausesOf(runner).length) return true;
+    if (slot === undefined && !waited && !this.pausesOf(runner).length) return true;
     if (slot !== undefined && slot > now) return false;
     this.slots.set(runner.account, now + between(LIMIT_GAP));
     this.arm();
     return true;
   }
 
-  takeJob(job: BotJob): boolean { return this.take(this.ofJob(job)); }
+  takeJob(job: BotJob): boolean { return this.take(this.ofJob(job), isPaused(job)); }
   takeChat(bot: Bot): boolean {
     const runner = this.ofChat(bot);
     const now = this.ctx.now();
@@ -153,7 +158,8 @@ export class BotLimits {
 
   /** `fresh`: tried since the last refusal, so what this one says counts more. */
   private paused(before: BotPause | undefined, { resetsAt, credits }: UsageLimit, at: number, fresh: boolean): Omit<BotPause, 'account' | 'model'> {
-    const since = before?.since ?? at;
+    // Refused after its reset had passed, so this is another one.
+    const since = before && (before.resetsAt === undefined || before.resetsAt > at) ? before.since : at;
     const known = before?.resetsAt !== undefined && before.resetsAt > at ? before.resetsAt : undefined;
     // A reset that was over before the refusal says nothing about when this one ends.
     const stated = resetsAt !== undefined && resetsAt > at ? resetsAt : undefined;

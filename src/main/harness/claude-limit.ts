@@ -33,6 +33,8 @@ export class ClaudeLimitTracker {
   ended(detail: string, now: number): UsageLimit | undefined {
     const { refusal, refused } = this;
     this.refused = false;
+    // A long context can need paid credits too. That is about one request, and waiting changes nothing.
+    if (/\b1M context\b/.test(detail)) return undefined;
     const said = readUsageLimit(detail, now);
     // Too many requests at once look the same, unless a window was reported as used up.
     const covered = refusal?.overageStatus === 'allowed' || refusal?.overageStatus === 'allowed_warning';
@@ -46,6 +48,8 @@ export class ClaudeLimitTracker {
   }
 
   private reported({ rateLimitType, resetsAt, overageResetsAt, errorCode }: SDKRateLimitInfo, now: number): UsageLimit {
+    // Only Fable is ever refused with this, whatever window the report names. The plan's own reset says nothing about it.
+    if (errorCode === 'credits_required' && rateLimitType !== 'seven_day_overage_included') return { model: 'fable', credits: true };
     const seconds = rateLimitType === 'overage' ? overageResetsAt : resetsAt;
     const at = typeof seconds === 'number' ? Math.trunc(seconds * 1000) : undefined;
     const known = at !== undefined && at > now && isResetTime(at, now);

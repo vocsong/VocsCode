@@ -144,6 +144,18 @@ describe('a job at a usage limit', () => {
     await eventually(() => expect(world.jobTurns).toHaveLength(turns + 1));
   });
 
+  it('counts the week from the new limit when the last one had a reset', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw world.jobTurns.length === 1 ? limit(world, 9 * 24 * HOUR, 'weekly limit') : UNKNOWN(); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    past(world, 9 * 24 * HOUR);
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+    await paused(world, 'Fix it');
+    await eventually(() => expect(world.state().pauses[0]).toMatchObject({ tries: 0, nextAt: expect.any(Number) as number }));
+    expect(world.state().pauses[0]!.nextAt! - world.clock.now).toBeLessThanOrEqual(LIMIT_RETRIES[0]! + LIMIT_GAP[1]);
+  });
+
   it('may need the user when paid credits ran out and nothing says when they come back', async () => {
     const world = await makeWorld();
     world.job = () => { throw new Error('success: You\'re out of usage credits. /model to switch models.'); };
@@ -577,6 +589,109 @@ describe('what never goes on by itself', () => {
     await takeTurns(world);
     expect(shown(world, 'Fix it').attention).toBeUndefined();
     expect(world.jobTurns).toHaveLength(2);
+  });
+
+  describe('a job with two sessions', () => {
+    type Inner = { jobs: { addSession(id: string, brief: string, by: { byUser: boolean }): Promise<void>; send(...args: unknown[]): Promise<void> } };
+    /** Its second session is in the middle of a turn, and its first was just refused. */
+    async function halfRefused(world: World) {
+      const { jobs } = world.service as unknown as Inner;
+      await withJob(world, 'Fix it');
+      await eventually(() => expect(world.chatTurns).toHaveLength(2));
+      const { id } = shown(world, 'Fix it');
+      const second = Promise.withResolvers<void>();
+      world.job = async ({ text }) => { if (text === 'Review it.') await second.promise; throw limit(world, HOUR); };
+      await jobs.addSession(id, 'Review it.', { byUser: true });
+      await eventually(() => expect(world.jobTurns).toHaveLength(2));
+      await world.manager.send(shown(world, 'Fix it').sessionIds[0]!, { text: 'Go on.' });
+      await eventually(() => expect(world.state().jobs[0]?.paused?.sessions).toHaveLength(1));
+      const refuseSecond = async () => {
+        second.resolve();
+        await eventually(() => expect(world.state().jobs[0]?.paused?.sessions).toHaveLength(2));
+        await paused(world, 'Fix it');
+      };
+      return { id, jobs, refuseSecond };
+    }
+
+    it('stays on hold when the other one is refused after that', async () => {
+      const world = await makeWorld();
+      const { id, refuseSecond } = await halfRefused(world);
+      await world.service.jobAction(id, 'hold');
+      await refuseSecond();
+      past(world, HOUR);
+      await takeTurns(world);
+      expect(world.jobTurns).toHaveLength(3);
+      expect(shown(world, 'Fix it').limit?.off).toBe(true);
+    });
+
+    it('does not carry on the second when the user holds it while the first is told', async () => {
+      const world = await makeWorld();
+      const { id, jobs, refuseSecond } = await halfRefused(world);
+      await refuseSecond();
+      const send = jobs.send.bind(jobs);
+      vi.spyOn(jobs, 'send').mockImplementationOnce(async (...args) => { await world.service.jobAction(id, 'hold'); await send(...args); });
+      world.job = ({ say }) => say('Done.');
+      past(world, HOUR);
+      await eventually(() => expect(world.jobTurns).toHaveLength(4));
+      await takeTurns(world);
+      expect(world.jobTurns).toHaveLength(4);
+    });
+
+    it('carries on only the one whose own limit is over', async () => {
+      const world = await makeWorld();
+      const { refuseSecond } = await halfRefused(world);
+      await refuseSecond();
+      const [first, second] = [0, 1].map((index) => world.sessionOf(shown(world, 'Fix it'), index));
+      second!.config.model = { provider: '', model: 'claude-opus' };
+      const { limits } = world.service as unknown as { limits: { hit(meta: unknown, limit: object, also: () => void): Promise<void> } };
+      await limits.hit(second, { model: 'opus', resetsAt: world.clock.now + 5 * HOUR }, () => undefined);
+      world.job = ({ say }) => say('Done.');
+      past(world, HOUR);
+      await eventually(() => expect(world.jobTurns).toHaveLength(4));
+      await takeTurns(world);
+      expect(world.jobTurns).toHaveLength(4);
+      expect(world.state().jobs[0]?.paused?.sessions).toEqual([second!.id]);
+      expect(first!.id).not.toBe(second!.id);
+      past(world, 5 * HOUR);
+      await eventually(() => expect(world.jobTurns).toHaveLength(5));
+    });
+  });
+
+  it('a job on hold that its bot stops first, to get around that', async () => {
+    const world = await makeWorld();
+    await withJob(world, 'Fix it');
+    await eventually(() => expect(world.chatTurns).toHaveLength(2));
+    world.job = () => { throw limit(world, HOUR); };
+    const { id, sessionIds } = shown(world, 'Fix it');
+    await world.manager.send(sessionIds[0]!, { text: 'Go on.' });
+    await paused(world, 'Fix it');
+    await world.service.jobAction(id, 'hold');
+    past(world, HOUR);
+    await takeTurns(world);
+    const { jobs } = world.service as unknown as { jobs: { stop(id: string): Promise<boolean>; message(id: string, text: string, by: { byUser: boolean }): Promise<string> } };
+    await jobs.stop(id);
+    expect(status(world, 'Fix it')).toBe('paused');
+    await expect(jobs.message(id, 'Carry on.', { byUser: false })).rejects.toThrow('the user said it should not continue');
+    expect(world.jobTurns).toHaveLength(2);
+  });
+
+  it('a job stopped while what its bot wrote is on its way there', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    const { id } = shown(world, 'Fix it');
+    const { jobs } = world.service as unknown as { jobs: { send(): Promise<void>; message(id: string, text: string, by: { byUser: boolean }): Promise<string> } };
+    await jobs.message(id, 'Also fix the header.', { byUser: true });
+    vi.spyOn(jobs, 'send').mockImplementation(async () => {
+      await world.service.jobAction(id, 'stop');
+      throw new Error('Session stopped before the message could be sent.');
+    });
+    past(world, HOUR);
+    await eventually(() => expect(jobs.send).toHaveBeenCalled());
+    await takeTurns(world);
+    expect(shown(world, 'Fix it').attention).toBeUndefined();
+    expect(world.jobTurns).toHaveLength(1);
   });
 
   it('a job that waits for an answer', async () => {
