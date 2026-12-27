@@ -11,9 +11,11 @@ interface BotsState extends BotsSnapshot {
   editor: { botId?: string } | null;
   /** The project whose leftovers are under review. */
   leftovers: string | null;
+  /** Bots' chats show every step, as a session does. Off at every start. */
+  details: boolean;
 }
 
-export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null }));
+export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null, details: false }));
 
 /** Only the desktop's own window has bots; a paired browser is refused these channels. */
 export const canUseBots = (): boolean => canInvoke('bots:snapshot');
@@ -35,6 +37,7 @@ export function connectBots(): () => void {
 }
 
 export const editBot = (botId?: string): void => useBots.setState({ editor: botId ? { botId } : {} });
+export const showBotDetails = (details: boolean): void => useBots.setState({ details });
 export const reviewLeftovers = (root: string): void => useBots.setState({ leftovers: root });
 
 export async function openBot(id: string): Promise<void> {

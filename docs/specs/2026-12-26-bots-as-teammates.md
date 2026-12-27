@@ -22,6 +22,7 @@ Defaults:
 - **The chat reads, jobs write.** A bot's chat can read files and call its own tools. The app refuses every other change at dispatch, whatever the bot's permission mode. It runs in a folder of its own, outside every project, so no project's instructions apply there; each job follows its project's.
 - **Ordinary sessions underneath.** The chat and every job session is an ordinary session tagged with its bot, so the transcript, approvals, restart and search work as they do elsewhere. They stay out of Projects and Recent, and external controllers cannot see them.
 - **One conversation per bot.** Starting it fresh keeps the memory.
+- **The chat reads like a chat.** It shows messages, cards, questions and approvals, and one quiet line while the bot works. Tool steps, reasoning, turn footers and the updates the app sends the bot stay in the transcript but out of sight; **Show details** (the eye in the header, or the View menu) brings them back until the app closes. This is a view only: what is saved, searched, exported and sent to the model is the same. Job sessions and ordinary sessions keep the full view. Claude and Pi don't mark which text is commentary, so text is left out only when it is plainly an announcement ("I'll check…") that the bot went on to answer. In doubt it is shown.
 - **One message at a time.** In a bot's chat and in its jobs' sessions every message starts a turn of its own. The app holds one that comes during a turn until that turn is over, and ends the turn first if you steer. Handed to a harness in the middle of a turn, nobody could tell when a message is read, on whose authority, or whether the session is free: Claude Code looks idle until the next turn says its first word.
 - **Limits.** Three jobs work at once per bot; the rest queue.
 - **No preview flag.** Nothing runs until you create a bot. Profiles made in the v0.4 preview are carried over.
@@ -59,6 +60,9 @@ Defaults:
 | B-23 | Old worktrees exist | Review leftovers | Each shows what it holds; only ones proven to hold nothing unique and not used in the last day are preselected; sessions of another copy of the app count as in use. Removal is your click, and whatever isn't in the project as commits can be brought back for 30 days |
 | B-24 | An update is waiting | The bot's turn fails, its harness can't start or crashes, or the app closes midway | It stays unread and is told again after 1, 5 and 15 minutes, then with your next message; a finished turn is never repeated |
 | B-25 | A bot with a running conversation | You change its role, memory or projects | Its next turn knows, in the same conversation. A turn under way finishes first. It is told of the change before it does anything more, and can't merge without asking you |
+| B-26 | You wrote to the bot | It thinks, reads, searches or starts a job | One line in plain words says what it is doing and changes in place, with no path, address, count or tool name. It goes when the reply is there, and nothing jumps. How its jobs are doing stands above the composer, and the line doesn't repeat it |
+| B-27 | A turn ended | It finished; you stopped it; it failed; it had nothing to report | Only the messages and cards; the reply so far, or a small "Stopped" if there was none; one plain sentence saying what went wrong; nothing at all |
+| B-28 | A bot's chat, old or new | **Show details**, then **Hide details** | Every step, thought, turn footer and app update appears, then goes again |
 
 Owner of every row: the lead. Live provider behaviour is the owner's acceptance test.
 
@@ -69,7 +73,7 @@ Owner of every row: the lead. Live provider behaviour is the owner's acceptance 
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, a corrupt file, and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-28). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 

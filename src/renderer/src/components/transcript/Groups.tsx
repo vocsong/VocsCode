@@ -5,6 +5,7 @@ import { fmtCost, fmtDuration, fmtRate, fmtTokens } from '../../format';
 import { useStore } from '../../store';
 import { chunkKey, type RenderChunk } from '../../transcript-window';
 import { Badge, Icon, Spinner } from '../ui';
+import { BotNote, BotReply } from '../bots/BotChat';
 import { JobCardById, SuggestionCard } from '../bots/BotCards';
 import { MergeRequestCard } from './MergeRequestCard';
 import { ApprovalCard } from './ApprovalCard';
@@ -70,6 +71,10 @@ export const TranscriptRow = memo(function TranscriptRow({
         <WorkGroup chunk={chunk} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} live={live} />
       ) : chunk.kind === 'group' ? (
         <ToolGroup entries={chunk.entries} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} />
+      ) : chunk.kind === 'reply' ? (
+        <BotReply parts={chunk.parts} sessionId={sessionId} onImageExpand={onImageExpand} />
+      ) : chunk.kind === 'note' ? (
+        <BotNote chunk={chunk} />
       ) : (
         <Item item={chunk.item} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} dataItemId={chunk.item.id} />
       )}

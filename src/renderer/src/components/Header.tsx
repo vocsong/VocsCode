@@ -7,7 +7,7 @@ import { archiveSession } from '../sessionActions';
 import { useGitSummary } from '../gitReads';
 import { useSessionBuilders } from '../live-builders';
 import { toastError, useStore } from '../store';
-import { editBot, openBot, useBots } from '../store/bots';
+import { editBot, openBot, showBotDetails, useBots } from '../store/bots';
 import { BotAvatar } from './bots/BotAvatar';
 import { Button, Icon, StatusDot } from './ui';
 import { ForkIntoDropdown } from './ForkInto';
@@ -49,6 +49,7 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
   const { bot: owner } = session;
   const bot = useBots((s) => s.bots.find((entry) => entry.id === owner?.botId));
   const chat = owner?.role === 'chat';
+  const details = useBots((s) => s.details);
 
   return (
     <header className="header" ref={ref} data-width={width}>
@@ -68,11 +69,12 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
             </button>
           )}
         </span>}
-        {session.statusDetail && busy && <span className="header-status muted">{session.statusDetail}</span>}
+        {session.statusDetail && busy && !(chat && !details) && <span className="header-status muted">{session.statusDetail}</span>}
         <span className="spacer" />
         {summary && !chat && <ChangesButton summary={summary} onOpen={() => setPanelTab('changes')} />}
         <div className="header-actions">
-          <Button variant="ghost" size="sm" icon={showThinking ? 'eye' : 'eyeOff'} onClick={toggleThinking} title={showThinking ? 'Hide thinking' : 'Show thinking'} aria-label={showThinking ? 'Hide thinking' : 'Show thinking'} />
+          {chat ? <Button variant="ghost" size="sm" icon={details ? 'eye' : 'eyeOff'} onClick={() => showBotDetails(!details)} title={details ? 'Hide details' : 'Show details'} aria-label={details ? 'Hide details' : 'Show details'} />
+            : <Button variant="ghost" size="sm" icon={showThinking ? 'eye' : 'eyeOff'} onClick={toggleThinking} title={showThinking ? 'Hide thinking' : 'Show thinking'} aria-label={showThinking ? 'Hide thinking' : 'Show thinking'} />}
           {chat && bot && <Button variant="ghost" size="sm" icon="settings" title="Bot settings" aria-label="Bot settings" onClick={() => editBot(bot.id)} />}
           {!owner && <SwitchHarnessDropdown
             session={session}
