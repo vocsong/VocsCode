@@ -90,15 +90,24 @@ describe('B-30: work in the background when Vocs Code closed', () => {
     expect(again.chatTurns[0]).toMatch(/finished a turn\.[^]*Check the tests, Review the diff[^]*may not have finished[^]*Two helpers are on it\./);
   });
 
-  it('says it with a turn that was cut off, too', async () => {
+  it.each(ways)('says it with a turn that was cut off, too, and has the job look first, when the app %s', async (way) => {
     const world = await makeWorld();
     world.job = (turn) => { runs(turn, command()); turn.say('Half done.'); return new Promise<void>(() => undefined); };
-    const { chat } = await withJob(world);
+    const { chat, job } = await withJob(world);
     await vi.waitFor(() => { expect(world.manager.get(chat)?.status).toBe('idle'); expect(Object.values(world.jobOf(TITLE).background ?? {})).toHaveLength(1); }, soon);
-    const again = await crash(world);
-    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toMatch(/closed while its session was working[^]*npm run test:all[^]*Half done\./), soon);
+    const again = await leave[way](world);
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toMatch(/closed while its session was working[^]*npm run test:all[^]*may not have finished[^]*Half done\./), soon);
     await quiet();
-    expect(again.chatTurns).toHaveLength(1);
+    expect(again.chatTurns, 'both in one').toHaveLength(1);
+    expect(again.jobTurns, 'nothing starts by itself').toEqual([]);
+    await vi.waitFor(() => { expect(again.manager.get(chat)?.status).toBe('idle'); expect(again.state().events).toEqual([]); }, soon);
+
+    const third = await leave[way](again);
+    await quiet();
+    expect(third.chatTurns, 'and never again').toEqual([]);
+    await third.manager.send(job.sessionIds[0]!, { text: 'Go on' });
+    await vi.waitFor(() => expect(third.jobTurns).toHaveLength(1), soon);
+    expect(third.jobTurns[0]).toMatch(/npm run test:all[^]*check what is already done and whether it is still running[^]*Go on$/);
   });
 
   it('has the agent look before it starts anything again, once, whoever writes to it', async () => {

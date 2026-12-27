@@ -31,6 +31,11 @@ const kill = async () => {
 };
 /** The command in the background runs until this file is gone, wherever it ended up. */
 const hold = () => path.join(world!.dir, 'hold');
+/** The same for a command its turn waits for, if it is to have one, and what that leaves once it runs. */
+const busy = () => path.join(world!.dir, 'busy');
+const begun = () => path.join(world!.dir, 'begun');
+let midTurn = false;
+const there = (file: string) => fs.access(file).then(() => true, () => false);
 afterEach(async ({ task }) => {
   if (world && task.result?.state === 'fail') {
     await world.win.screenshot({ path: path.join(shots, 'closing-failed.png'), timeout: 5000 }).catch(() => undefined);
@@ -39,12 +44,14 @@ afterEach(async ({ task }) => {
   }
   if (world) {
     await fs.rm(hold(), { force: true });
+    await fs.rm(busy(), { force: true });
     await kill();
     // An orphaned command looks once a second.
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   await world?.close();
   world = undefined;
+  midTurn = false;
 });
 
 const isBot = (turn: ModelTurn): boolean => turn.tools.includes('start_job');
@@ -53,6 +60,7 @@ function answer(turn: ModelTurn): ModelAnswer {
   if (!isBot(turn)) {
     if (turn.prompt.includes('Go on with the suite')) return { text: 'It had finished: all green.' };
     if (!turn.prompt.includes('Run every test')) return { text: 'Title' };
+    if (turn.step === 1 && midTurn) return { calls: [{ tool: 'Bash', args: { command: `touch '${begun().replaceAll('\\', '/')}'; while [ -e '${busy().replaceAll('\\', '/')}' ]; do sleep 1; done`, description: 'The build' } }] };
     return turn.step === 0 ? { calls: [{ tool: 'Bash', args: { command: `while [ -e '${hold().replaceAll('\\', '/')}' ]; do sleep 1; done`, description: 'The whole suite', run_in_background: true } }] } : { text: 'The suite is running.' };
   }
   if (turn.step > 0) return { text: 'On it.' };
@@ -81,6 +89,7 @@ async function leaveRunning(reported: boolean): Promise<void> {
   world = await launchBotsApp({ answer, env: { VOCS_CODE_CLOSE_WARNING: '1' } });
   pid = await world.app.evaluate(() => process.pid);
   await fs.writeFile(hold(), '');
+  await fs.writeFile(busy(), '');
   await fs.mkdir(shots, { recursive: true });
   const { win } = world;
   await win.getByRole('group', { name: 'Session list layout' }).getByRole('button', { name: 'Bots' }).click();
@@ -167,6 +176,30 @@ describe.runIf(enabled)('electron e2e: closing with work running', () => {
     await kill();
     await expectTold();
   }, 180_000);
+
+  it.each(['is closed anyway', 'crashes'])('B-30, B-31: a bot hears once of a turn and of a loop in the background when the app %s on both', async (how) => {
+    midTurn = true;
+    await leaveRunning(false);
+    await expect.poll(() => there(begun()), soon).toBe(true);
+    const status = async () => (await world!.invoke('sessions:list', undefined)).find((meta) => meta.bot?.role === 'job')?.status;
+    expect(await status()).toBe('running');
+    if (how === 'crashes') await kill();
+    else {
+      await pressClose();
+      await question().waitFor();
+      expect(await question().getByRole('listitem').allInnerTexts()).toContain(TITLE);
+      await question().getByRole('button', { name: 'Close anyway' }).click();
+    }
+    await expectTold();
+    const told = world!.model.turns.find((turn) => isBot(turn) && turn.prompt.includes(CUT_OFF))!.prompt;
+    expect(told).toContain('Vocs Code closed while its session was working');
+    expect(told).toContain('The whole suite');
+    await quiet();
+    await kill();
+    await relaunch();
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    expect(heard(CUT_OFF), 'never twice').toBe(1);
+  }, 240_000);
 
   it.runIf(process.platform === 'win32')('B-30, B-31: Windows shutting down is never asked about, and its bot hears of it after the restart', async () => {
     await leaveRunning(true);
