@@ -4,7 +4,7 @@ import { redactSecrets } from '../../shared/analytics/text';
 import type { EvidenceSource } from '../../shared/intelligence';
 import { KNOWLEDGE_KINDS, type KnowledgeKind, type KnowledgeProposalInput } from '../../shared/knowledge';
 import type { KnowledgeProtectedChange } from '../knowledge/service';
-import { exists } from '../util/fs';
+import { onDisk } from '../util/disk-fs';
 import type { IntelligenceContext } from './context';
 import { checkDraftEvidence } from './draft-evidence';
 import {
@@ -37,7 +37,7 @@ async function checkSources(
     } else if (git && (source.type === 'file' || source.type === 'doc')) {
       const rel = next.ref.replace(/\\/g, '/').replace(/^\.\//, '');
       // A working-tree file can be changed or untracked; don't stamp it as a source from HEAD.
-      if (!rel || path.isAbsolute(rel) || rel.split('/').includes('..') || !(await exists(path.join(ctx.cwd, rel)))) unresolved.push(next.ref);
+      if (!rel || path.isAbsolute(rel) || rel.split('/').includes('..') || !(await onDisk(path.join(ctx.cwd, rel)))) unresolved.push(next.ref);
     }
     out.push(next);
   }

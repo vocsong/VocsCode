@@ -48,7 +48,8 @@ async function sweep(target: string, { progress, signal }: RemoveTreeOptions): P
   return failure;
 }
 
-async function removeAll(target: string, options: RemoveTreeOptions): Promise<void> {
+/** `removeTree` for whoever has the folder to itself already, by `alone`. */
+export async function removeAll(target: string, options: RemoveTreeOptions): Promise<void> {
   for (const wait of [...TRY_AGAIN_MS, undefined]) {
     const failure = await sweep(target, options);
     if (!failure) return;
@@ -57,15 +58,23 @@ async function removeAll(target: string, options: RemoveTreeOptions): Promise<vo
   }
 }
 
-/** Nothing there is no failure. Links go as links, and what they point at stays. */
-export async function removeTree(target: string, options: RemoveTreeOptions = {}): Promise<void> {
+/** Runs a deletion of `target` once no other one is at work on it. */
+export async function alone(target: string, { signal }: RemoveTreeOptions, work: () => Promise<void>): Promise<void> {
   const key = pathKey(target);
   for (let before = active.get(key); before; before = active.get(key)) {
     if (before.signal?.aborted) throw new Error('An earlier try to delete this folder has not let go of it yet. Restart Vocs Code, then try again.');
-    await before.done;
+    signal?.throwIfAborted();
+    const givenUp = AbortSignal.any([signal, before.signal].filter((one) => one !== undefined));
+    await Promise.race([before.done, new Promise<void>((resolve) => { givenUp.addEventListener('abort', () => resolve(), { once: true }); })]);
   }
-  const run = removeAll(target, options);
+  signal?.throwIfAborted();
+  const run = work();
   const done = run.then(() => undefined, () => undefined).finally(() => { active.delete(key); });
-  active.set(key, { done, ...(options.signal ? { signal: options.signal } : {}) });
+  active.set(key, { done, ...(signal ? { signal } : {}) });
   return run;
+}
+
+/** Nothing there is no failure. Links go as links, and what they point at stays. */
+export function removeTree(target: string, options: RemoveTreeOptions = {}): Promise<void> {
+  return alone(target, options, () => removeAll(target, options));
 }

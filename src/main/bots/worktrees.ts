@@ -13,7 +13,7 @@ import { errorMessage } from '../util/async';
 import { diskFs as fs, onDisk } from '../util/disk-fs';
 import { writeText } from '../util/fs';
 import { isWithin, pathKey, samePath } from '../util/paths';
-import { removeTree, type RemoveTreeOptions } from '../util/remove-tree';
+import { alone, removeAll, type RemoveTreeOptions } from '../util/remove-tree';
 
 /** Something already gone reads as nothing; any other failure is still a failure. */
 function absent(error: NodeJS.ErrnoException): undefined {
@@ -328,6 +328,7 @@ async function unlinkLinks(dir: string, { progress, signal }: RemoveTreeOptions)
       const entries = await fs.readdir(folder, { withFileTypes: true });
       progress?.();
       for (const entry of entries) {
+        signal?.throwIfAborted();
         const target = path.join(folder, entry.name);
         if (entry.isSymbolicLink()) await fs.unlink(target);
         else if (entry.isDirectory()) pending.push(target);
@@ -370,10 +371,12 @@ function whyKept(error: unknown): string {
 /** Only a folder that was checked in its holding place gets here. */
 async function deleteChecked(staged: string, options: RemoveTreeOptions, dispose?: (dir: string) => Promise<void>): Promise<void> {
   try {
-    await unlinkLinks(staged, options);
-    if (dispose) await dispose(staged);
-    else await removeTree(staged, options);
-    if (await onDisk(staged)) throw new Error('Some files in the worktree could not be deleted.');
+    await alone(staged, options, async () => {
+      await unlinkLinks(staged, options);
+      if (dispose) await dispose(staged);
+      else await removeAll(staged, options);
+      if (await onDisk(staged)) throw new Error('Some files in the worktree could not be deleted.');
+    });
   } catch (error) {
     throw new RemovalCutShort(`It was only partly removed: ${whyKept(error)}`);
   }
@@ -432,8 +435,9 @@ export async function removeCheckout(root: string, target: string, expect: Remov
         const parent = await fs.mkdtemp(path.join(path.dirname(entry.path), REMOVING));
         staged = path.join(parent, path.basename(entry.path));
         await expect.moving?.(staged);
-        expect.signal?.throwIfAborted();
         for (const wait of [...LET_GO_MS, undefined]) {
+          if (expect.signal?.aborted) await dropEmpty(parent);
+          expect.signal?.throwIfAborted();
           const moved = await git(root, ['worktree', 'move', '--', entry.path, staged], 60_000);
           if (moved.code === 0) break;
           const submodules = /submodule/i.test(moved.stderr);
@@ -443,6 +447,7 @@ export async function removeCheckout(root: string, target: string, expect: Remov
           }
           await new Promise((resolve) => setTimeout(resolve, wait));
         }
+        expect.signal?.throwIfAborted();
         // Somebody may have written to it since the check. From here on nothing has it open under its old name.
         if (!await unchanged(staged)) {
           const back = await git(root, ['worktree', 'move', '--', staged, entry.path], 60_000);
@@ -455,7 +460,8 @@ export async function removeCheckout(root: string, target: string, expect: Remov
     }
     await deleteChecked(staged, expect, expect.dispose);
   }
-  expect.signal?.throwIfAborted();
+  // The folder is gone, so what was saved of it has to stay.
+  if (expect.signal?.aborted) throw new RemovalCutShort('Git still lists the worktree.');
   const unregistered = await git(root, ['worktree', 'remove', '--force', '--', staged], 60_000);
   if (unregistered.code !== 0 && (await listWorktrees(root))?.some((candidate) => samePath(candidate.path, staged))) throw new RemovalCutShort('Git kept the worktree registration.');
   if (isHeld(staged)) await dropHolding(path.dirname(staged));

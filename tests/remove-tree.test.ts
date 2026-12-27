@@ -81,7 +81,7 @@ describe('removeTree', () => {
     let now = 0;
     let most = 0;
     vi.spyOn(fs, 'unlink').mockImplementation(async (target) => { most = Math.max(most, ++now); try { await until; return await unlink(target); } finally { now--; } });
-    const both = [removeTree(path.join(base, 'tree')), removeTree(path.join(base, 'TREE'.toLowerCase()))];
+    const both = [removeTree(path.join(base, 'tree')), removeTree(path.join(base, process.platform === 'win32' ? 'TREE' : 'tree'))];
     await vi.waitFor(() => expect(now).toBe(1));
     free();
     await Promise.all(both);

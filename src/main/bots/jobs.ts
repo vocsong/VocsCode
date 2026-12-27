@@ -458,6 +458,7 @@ export class BotJobs {
   async message(id: string, text: string, { effort, byUser }: { effort?: EffortLevel; byUser: boolean }): Promise<string> {
     const job = this.ctx.job(id);
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
+    if (this.stuck.has(id)) throw new Error('Its last clean-up has not let go of its folder yet. Restart Vocs Code first.');
     if (!this.ctx.sessionsOf(job).length) throw new Error('It has not started yet.');
     this.touch(id);
     await this.spend(job, byUser);

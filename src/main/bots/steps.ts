@@ -1,4 +1,5 @@
 /** Watches work that can hang on something outside the app, such as a disk that never answers. */
+import { commandEnded } from '../runtime';
 
 /** Nothing moved for so long that the work was given up. Part of it may still be holding on. */
 export class Stuck extends Error {}
@@ -8,7 +9,8 @@ const LOOKS = 10;
 
 /**
  * Slow work may take as long as it needs, as long as it says each time it got somewhere. Once it has
- * not for `ms`, whoever waits for it is let go, and the work must start nothing more.
+ * not for `ms`, whoever waits for it is let go, and the work must start nothing more. Each Git command
+ * that ends counts: they have time limits of their own.
  */
 export class Steps {
   private readonly over = new AbortController();
@@ -48,7 +50,7 @@ export class Steps {
       const minutes = Math.round(this.ms / 60_000);
       this.over.abort(new Stuck(`It got stuck while ${this.what}: nothing moved for ${minutes > 1 ? `${minutes} minutes` : 'too long'}.`));
     }, this.ms / LOOKS);
-    try { return await this.guard(work()); } finally { clearInterval(timer); }
+    try { return await this.guard(commandEnded.run(this.moved, work)); } finally { clearInterval(timer); }
   }
 
   /** Once nothing of it is holding on any more. */

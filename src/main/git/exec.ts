@@ -1,10 +1,10 @@
 /** Shared git/gh subprocess runners, path helpers, and logging for `src/main/git/*`. */
-import fsCallback, { constants } from 'node:fs';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import type { BotPrivateFiles } from '../bots/private-files';
 import type { Logger } from '../log';
 import { runCapture, which, type CaptureResult } from '../runtime';
-import { diskFs as fs } from '../util/disk-fs';
+import { disk, diskFs as fs } from '../util/disk-fs';
 import { SingleFlight } from './singleflight';
 
 const gitRootFlight = new SingleFlight<string | null>();
@@ -114,6 +114,6 @@ export async function gitFolderBranch(cwd: string): Promise<{ branch?: string; d
 /** A directory's real long path for comparison: links resolved, 8.3 short names expanded, case folded on Windows. */
 export async function canonicalDir(dir: string): Promise<string> {
   const resolved = path.resolve(dir);
-  const real = await new Promise<string>((resolve) => fsCallback.realpath.native(resolved, (error, out) => resolve(error ? resolved : out)));
+  const real = await new Promise<string>((resolve) => disk.realpath.native(resolved, (error, out) => resolve(error ? resolved : out)));
   return process.platform === 'win32' ? real.toLowerCase() : real;
 }

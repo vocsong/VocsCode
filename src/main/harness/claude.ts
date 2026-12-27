@@ -1,5 +1,4 @@
 /** Claude Agent SDK adapter: streaming query() turns, canUseTool approvals and file-change hooks, normalized to SessionEvents. */
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type {
   CanUseTool,
@@ -23,6 +22,7 @@ import { claudeSdkCatalog } from '../models/claude-catalog';
 import { modelsForProvider } from '../models/static-models';
 import { subagentDir } from '../subagents';
 import { AsyncQueue, deferred, errorMessage, shortId, truncate, withTimeout, type Deferred } from '../util/async';
+import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
 import { ClaudeGatewayBridges, GATEWAY_BRIDGES, GATEWAY_ENV_NAMES, gatewayBridgeFor } from './claude-gateway-mcp';
 import { ClaudeOngoingTracker } from './claude-ongoing';
