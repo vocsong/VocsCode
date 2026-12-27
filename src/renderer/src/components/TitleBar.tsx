@@ -9,6 +9,7 @@ import { sessionTitleText } from '../../../shared/session-title';
 import { invoke, isMac, modKey } from '../api';
 import { useActiveSession, useStore } from '../store';
 import type { PanelTab } from '../store';
+import { showBotDetails, useBots } from '../store/bots';
 import { useRoutines } from '../store/routines';
 import { Icon, MenuItem } from './ui';
 import { ForkIntoItems } from './ForkInto';
@@ -269,6 +270,8 @@ function ViewMenu({ close }: { close: () => void }) {
   const activeId = useStore((s) => s.activeId);
   const hasRoutines = useRoutines((s) => !!activeId && !!s.bySession.get(activeId)?.length);
   const showThinking = useStore((s) => s.showThinking);
+  const botChat = useStore((s) => s.sessions.find((session) => session.id === s.activeId)?.bot?.role === 'chat');
+  const details = useBots((s) => s.details);
   const uiMode = useUiMode();
   const st = useStore.getState();
   const run = (fn: () => void) => () => {
@@ -297,9 +300,8 @@ function ViewMenu({ close }: { close: () => void }) {
         </MenuItem>
       ))}
       <Sep />
-      <MenuItem active={showThinking} onClick={run(st.toggleThinking)}>
-        Thinking
-      </MenuItem>
+      {botChat ? <MenuItem active={details} onClick={run(() => showBotDetails(!details))}>Show details</MenuItem>
+        : <MenuItem active={showThinking} onClick={run(st.toggleThinking)}>Thinking</MenuItem>}
       <Sep />
       {UI_MODES.map((m) => (
         <MenuItem key={m.id} active={uiMode === m.id} onClick={run(() => setUiMode(m.id))}>

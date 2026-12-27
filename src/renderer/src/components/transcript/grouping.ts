@@ -118,6 +118,11 @@ const groupCacheTrue = new WeakMap<readonly TranscriptItem[], GroupedCacheEntry>
 const groupCacheFalse = new WeakMap<readonly TranscriptItem[], GroupedCacheEntry>();
 const chunkDeltaEdges = new WeakMap<readonly RenderChunk[], { prev: readonly RenderChunk[]; minChangedChunk: number }>();
 
+/** Records that `chunks` has the same rows as `prev` below `minChangedChunk`. */
+export function linkChunks(chunks: readonly RenderChunk[], prev: readonly RenderChunk[], minChangedChunk: number): void {
+  if (chunks !== prev) chunkDeltaEdges.set(chunks, { prev, minChangedChunk });
+}
+
 /** Returns the smallest chunk index that changed since `prev`, or -1 when `chunks` is not derived from `prev`. */
 export function chunkDeltaStart(chunks: readonly RenderChunk[], prev: readonly RenderChunk[]): number {
   if (chunks === prev) return chunks.length;
@@ -234,7 +239,7 @@ export function groupTranscript(items: TranscriptItem[], showThinking = true): R
   }
   flush();
   cache.set(items, { chunks, boundaries });
-  if (prevChunks) chunkDeltaEdges.set(chunks, { prev: prevChunks, minChangedChunk: resumeChunk });
+  if (prevChunks) linkChunks(chunks, prevChunks, resumeChunk);
   return chunks;
 }
 
@@ -270,6 +275,8 @@ export function groupCommands(entries: TranscriptItem[]): CommandChunk[] {
 /** Grouping recreates wrappers; unchanged constituent items still have stable store identities. */
 export function sameChunk(a: RenderChunk, b: RenderChunk): boolean {
   if (a.kind === 'single' && b.kind === 'single') return a.item === b.item;
+  if (a.kind === 'reply' && b.kind === 'reply') return a.id === b.id && sameEntries(a.parts, b.parts);
+  if (a.kind === 'note' && b.kind === 'note') return a.id === b.id && a.tone === b.tone && a.text === b.text;
   if (a.kind === 'group' && b.kind === 'group') return a.id === b.id && sameEntries(a.entries, b.entries);
   return a.kind === 'work' && b.kind === 'work' && a.id === b.id && sameEntries(a.entries, b.entries) &&
     a.turn?.status === b.turn?.status && a.turn?.durationMs === b.turn?.durationMs;

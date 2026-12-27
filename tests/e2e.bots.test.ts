@@ -173,7 +173,15 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await shot('done');
     // One wake for the finished work and one for the merge, however many events stood behind them.
     expect(world!.model.turns.filter((turn) => isBot(turn) && turn.step === 0 && turn.prompt.includes('Updates from Vocs Code'))).toHaveLength(2);
+    // The chat holds what was said and its cards. How the bot got there is one press away.
+    const steps = win.locator('.transcript').locator('.tool-card, .work-head, .turn-footer, .thinking-toggle');
+    expect(await win.getByTestId('bot-update').count()).toBe(0);
+    expect(await steps.count()).toBe(0);
+    await win.getByRole('button', { name: 'Show details' }).click();
     expect(await win.getByTestId('bot-update').count()).toBe(2);
+    expect(await steps.count()).toBeGreaterThan(0);
+    await win.getByRole('button', { name: 'Hide details' }).click();
+    expect(await steps.count()).toBe(0);
 
     await win.getByRole('button', { name: 'Memory', exact: true }).click();
     await win.getByLabel('Add a memory').fill('Ask before touching the updater.');
@@ -342,6 +350,97 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const heard = world!.model.turns.filter((turn) => isBot(turn) && told(turn, 'wrote to it themselves'));
     expect(heard.at(-1)?.prompt).toMatch(/Leave the migration in after all[^]*Done: Leave the migration in after all\./);
   });
+
+  it('B-26 to B-28: chats in messages, with one line while the bot works, a word when you stop it and a sentence when it fails', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const { win, shot } = await open({
+      files: { 'sidebar.ts': 'export const redrawOnFocus = true;\n' },
+      answer: async (turn) => {
+        if (!isBot(turn)) return { text: 'Title' };
+        if (turn.prompt.endsWith('Does it redraw on focus?')) {
+          if (turn.step === 0) return { text: 'I’ll check the sidebar.', calls: trespass(world!.project).slice(2) };
+          await held;
+          return { text: 'Yes, every time the window gets focus.' };
+        }
+        if (turn.prompt.endsWith('Read all of it')) { await new Promise((resolve) => setTimeout(resolve, 60_000)); return { text: 'Never said.' }; }
+        if (turn.prompt.endsWith('Fall over')) throw new Error('scripted failure');
+        return { text: 'OK.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    const chat = win.locator('.transcript');
+    const said = () => chat.locator('.msg-text, .md, .bot-note, .tool-card, .work-head, .turn-footer, .bot-update').allInnerTexts();
+    await say(win, 'Does it redraw on focus?');
+    await win.getByTestId('bot-status').getByText('Reading files…').or(win.getByTestId('bot-status').getByText('Thinking…')).waitFor(soon);
+    await expect.poll(() => world!.model.turns.some((turn) => isBot(turn) && turn.step === 1), soon).toBe(true);
+    expect(await said(), 'the remark is in the line, not in the chat').toEqual(['Does it redraw on focus?']);
+    expect(await win.getByTestId('bot-status').count()).toBe(1);
+    await shot('chat-working');
+    const height = await chat.evaluate((el) => el.querySelector('.bot-status')!.getBoundingClientRect().height);
+    release();
+    await chat.getByText('Yes, every time the window gets focus.').waitFor(soon);
+    await win.getByTestId('bot-status').waitFor({ state: 'detached' });
+    expect(await said()).toEqual(['Does it redraw on focus?', 'Yes, every time the window gets focus.']);
+    expect(await chat.evaluate((el) => el.querySelector('.bot-status')!.getBoundingClientRect().height), 'its place is kept').toBe(height);
+
+    await say(win, 'Read all of it');
+    await expect.poll(() => world!.model.turns.some((turn) => turn.prompt.endsWith('Read all of it')), soon).toBe(true);
+    await win.getByTestId('bot-status').waitFor(soon);
+    await win.locator('.composer-box textarea').press('Escape');
+    await win.getByTestId('bot-stopped').getByText('Stopped', { exact: true }).waitFor(soon);
+    await say(win, 'Fall over');
+    await win.getByTestId('bot-problem').waitFor(soon);
+    await win.getByTestId('bot-status').waitFor({ state: 'detached' });
+    expect(await win.getByTestId('bot-problem').count()).toBe(1);
+    expect(await win.getByTestId('bot-problem').innerText()).toMatch(/^[A-Z][^{}:]{10,120}\.$/);
+    await shot('chat-ended');
+    const before = await said();
+    await world!.relaunch();
+    await world!.win.getByTestId('bot-row').getByText('Ada').click();
+    await world!.win.getByTestId('bot-stopped').waitFor(soon);
+    expect(await world!.win.locator('.transcript').locator('.msg-text, .md, .bot-note, .tool-card, .work-head, .turn-footer, .bot-update').allInnerTexts(), 'the same after a restart').toEqual(before);
+  }, 180_000);
+
+  it('B-05, B-26: says what the bot is doing above the jobs it has running, without saying it twice', async () => {
+    const gates = { reply: () => undefined as void, job: () => undefined as void };
+    const reply = new Promise<void>((resolve) => { gates.reply = resolve; });
+    const work = new Promise<void>((resolve) => { gates.job = resolve; });
+    const { win, shot } = await open({
+      files: { 'sidebar.ts': 'export const redrawOnFocus = true;\n' },
+      answer: async (turn) => {
+        if (!isBot(turn)) {
+          if (!turn.prompt.includes('Find out why it flickers')) return { text: 'Title' };
+          await work;
+          return { text: 'Nothing to change.' };
+        }
+        if (!turn.prompt.endsWith('Fix the flicker')) return { text: 'OK.' };
+        if (turn.step === 0) return { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the sidebar flicker', brief: 'Find out why it flickers.' } }] };
+        await reply;
+        return { text: 'On it. I’ll be back with the result.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    await say(win, 'Fix the flicker');
+    const [line, strip] = [win.getByTestId('bot-status'), win.getByTestId('ongoing-job')];
+    await strip.and(win.locator('[data-status="working"]')).waitFor(soon);
+    await line.getByText('Thinking…').waitFor(soon);
+    expect(await win.getByText(/Starting a job|Background|running/i).and(win.locator('.transcript *')).count(), 'the job is told of in one place').toBe(0);
+    const box = async (name: string) => (await win.locator(name).boundingBox())!;
+    const [status, jobsBox, composer] = [await box('.bot-status'), await box('.ongoing-jobs'), await box('.composer')];
+    expect(status.y + status.height).toBeLessThanOrEqual(jobsBox.y);
+    expect(jobsBox.y + jobsBox.height).toBeLessThanOrEqual(composer.y);
+    await shot('chat-job-working');
+    gates.reply();
+    await win.getByText('On it. I’ll be back with the result.').waitFor(soon);
+    await line.waitFor({ state: 'detached' });
+    expect(await strip.getAttribute('data-status'), 'the bot is done, its job is not').toBe('working');
+    expect((await box('.ongoing-jobs')).y + (await box('.ongoing-jobs')).height, 'still followed to the end').toBeLessThanOrEqual((await box('.composer')).y);
+    await shot('chat-job-idle');
+    gates.job();
+  }, 120_000);
 
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });
