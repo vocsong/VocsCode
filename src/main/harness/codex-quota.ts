@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { SubscriptionLimitGroup, SubscriptionLimits } from '../../shared/subscription-usage';
 import type { RuntimeResolver } from '../runtime';
 import { deferred, LineSplitter, type Deferred } from '../util/async';
+import { removeTree } from '../util/remove-tree';
 import { shutdownChild, spawnTool } from './spawn';
 
 const TIMEOUT_MS = 15_000;
@@ -226,6 +227,6 @@ export async function readCodexSubscriptionQuota(runtime: RuntimeResolver): Prom
       }
       child.stdout?.destroy();
     }
-    if (cwd) await fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    if (cwd) await removeTree(cwd).catch(() => undefined);
   }
 }

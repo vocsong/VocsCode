@@ -1,12 +1,13 @@
 /** Node-only workspace file listing and bounded text I/O. */
 import { isUtf8 } from 'node:buffer';
-import { constants, promises as fs, type BigIntStats } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { imageMimeType, type WorkspaceImage } from '../shared/image-files';
 import type { FsEntry } from '../shared/types';
 import { FILE_PREVIEW_MAX_BYTES, type IpcResponse, type WorkspaceFileResolution } from '../shared/ipc';
 import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from './bots/private-files';
+import { diskFs as fs } from './util/disk-fs';
 import { isWithin as isPathWithin } from './util/paths';
 
 const DEFAULT_MAX_BYTES = 400_000;

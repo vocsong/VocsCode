@@ -1,5 +1,6 @@
 import { promises as fs, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, HarnessUpdate } from '../shared/types';
@@ -149,11 +150,15 @@ export interface CaptureResult {
   timedOut?: boolean;
 }
 
+/** Told about each command that ended, by whoever watches the work it is part of. */
+export const commandEnded = new AsyncLocalStorage<() => void>();
+
 export function runCapture(
   cmd: string,
   args: string[],
   opts: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string } = {}
 ): Promise<CaptureResult> {
+  const ended = commandEnded.getStore();
   return new Promise((resolve) => {
     const stdout = { chunks: [] as Buffer[], bytes: 0, truncated: false };
     const stderr = { chunks: [] as Buffer[], bytes: 0, truncated: false };
@@ -197,6 +202,7 @@ export function runCapture(
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      ended?.();
       resolve(result(code, extraStderr, timedOut));
     };
     const timeout = setTimeout(() => {

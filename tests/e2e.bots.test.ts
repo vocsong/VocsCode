@@ -646,4 +646,55 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await win.getByTestId('bot-row').locator('.bot-avatar').waitFor();
     await shot('zen');
   }, 120_000);
+
+  it('B-14, B-17: cleans up worktrees with an Electron in them, one it had looked through and one it was deleting when it closed', async () => {
+    const { win } = await open({ answer: () => ({ text: 'OK.' }) });
+    const { dir, project } = world!;
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Tidy');
+    const resources = path.join('node_modules', 'electron', 'dist', 'resources');
+    const archive = path.join(resources, 'default_app.asar');
+    const electron = path.join(__dirname, '..', archive);
+    const trees = path.join(project, '.vocs-code', 'worktrees');
+    const make = async (name: string): Promise<string> => {
+      const place = path.join(trees, name);
+      git(project, 'worktree', 'add', '-q', '-b', `vocscode/${name}`, place);
+      await fs.mkdir(path.join(place, resources), { recursive: true });
+      await fs.copyFile(electron, path.join(place, archive));
+      return place;
+    };
+    const [whole, cut] = [await make('whole'), await make('cut')];
+    // What was left on the user's PC: moved aside, checked, and all but this one file deleted.
+    const holding = path.join(trees, '.vocs-removing-CHMd4G');
+    const staged = path.join(holding, 'cut');
+    await fs.mkdir(holding);
+    git(project, 'worktree', 'move', cut, staged);
+    await fs.writeFile(path.join(holding, '.vocs-checked'), '');
+    for (const name of await fs.readdir(staged)) if (name !== 'node_modules') await fs.rm(path.join(staged, name));
+
+    const file = path.join(dir, 'data', 'bots.json');
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { bots: { id: string }[]; jobs: object[] };
+    const job = (id: string, name: string, place: string, cleanup: object) => ({
+      id, botId: saved.bots[0]!.id, title: name, brief: name, projectRoot: project, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {},
+      worktree: { path: path.join(trees, name), branch: `vocscode/${name}`, base: git(project, 'rev-parse', 'main') }, ended: { outcome: 'finished', summary: 'Done.', at: 1 }, cleanup: { at: 1, ...cleanup }, ...(place === cut ? { moved: [staged] } : {})
+    });
+    saved.jobs = [job('job_aaaaaa', 'whole', whole, { state: 'blocked', reason: 'Not yet.' }), job('job_bbbbbb', 'cut', cut, { state: 'pending' })];
+    await fs.writeFile(file, JSON.stringify(saved));
+
+    await world!.relaunch();
+    await expect.poll(async () => (await jobs()).find(({ id }) => id === 'job_bbbbbb')?.cleanup, { timeout: 20_000 }).toMatchObject({ state: 'done' });
+    expect(await there(holding)).toBe(false);
+
+    // Looking through a folder must not leave its files open: Windows would let nobody move or delete it any more.
+    const session = await world!.invoke('sessions:create', { title: 'A look', config: { harness: 'claude', projectRoot: project, permissionMode: 'ask' }, checkoutBranch: 'vocscode/whole' });
+    const { size } = await fs.stat(electron);
+    expect(await world!.invoke('fs:list', { sessionId: session.id, relPath: resources })).toMatchObject([{ name: 'default_app.asar', isDir: false, size }]);
+    expect(await world!.invoke('fs:resolve', { sessionId: session.id, path: archive.replaceAll('\\', '/') })).toMatchObject({ status: 'resolved', kind: 'file' });
+    await world!.invoke('sessions:archive', { id: session.id, archived: true });
+    await world!.invoke('bots:job', { id: 'job_aaaaaa', action: 'clean' });
+    expect((await jobs()).find(({ id }) => id === 'job_aaaaaa')?.cleanup).toMatchObject({ state: 'done' });
+    expect(await fs.readdir(trees)).toEqual([]);
+    expect(worktrees()).toBe(1);
+    expect(git(project, 'branch', '--format=%(refname:short)')).toBe('main');
+  }, 120_000);
 });
