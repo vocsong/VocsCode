@@ -259,8 +259,10 @@ export interface IpcContract {
   'bots:remove': [{ id: string }, void];
   /** Without `memoryId` it adds; empty text removes. */
   'bots:memory': [{ id: string; memoryId?: string; text: string }, void];
-  /** `clean` retries a cleanup that was held up; `start` stops waiting and tries again. */
-  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' }, { message: string }];
+  /** `clean` retries a cleanup that was held up; `start` stops waiting and tries again; `continue` and `hold` are about a usage limit. */
+  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' }, { message: string }];
+  /** The same two for the bot itself, whose jobs are decided on one by one. */
+  'bots:limit': [{ id: string; action: 'continue' | 'hold' }, { message: string }];
   'bots:suggestion': [{ id: string; answer: 'started' | 'later' | 'never' }, void];
   /** Brings a cleaned-up branch back and names it. */
   'bots:restore': [{ id: string }, { branch: string }];

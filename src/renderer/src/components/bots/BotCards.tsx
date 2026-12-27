@@ -6,16 +6,17 @@ import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
 import { openJobPullRequest, sessionsOf, useBots, type OpenJob } from '../../store/bots';
 import { askConfirm, Button, Icon, Spinner } from '../ui';
+import { LimitButtons, type LimitAction } from './BotLimit';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {
-  queued: 'Queued', working: 'Working', deciding: 'With the bot', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', done: 'Done', dropped: 'Dropped'
+  queued: 'Queued', working: 'Working', paused: 'Paused', deciding: 'With the bot', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', done: 'Done', dropped: 'Dropped'
 };
 
 /** The one short state of a job in a list, the same in the sidebar and above the composer. */
 export const jobWord = ({ job, status, sessions }: OpenJob): string => jobPhase(job, status, sessions) ?? JOB_LABELS[status];
 
-const MARKS = { 'needs-you': 'alert', queued: 'clock', review: 'pr', done: 'check', dropped: 'x', deciding: 'activity', cleaning: 'activity' } as const;
+const MARKS = { 'needs-you': 'alert', queued: 'clock', paused: 'pause', review: 'pr', done: 'check', dropped: 'x', deciding: 'activity', cleaning: 'activity' } as const;
 
 /** Its mark there. */
 export const JobMark = ({ status }: { status: BotJobStatus }) => (status === 'working' ? <Spinner size={12} /> : <Icon name={MARKS[status]} size={12} />);
@@ -56,7 +57,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
       setBusy(false);
     }
   };
-  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask') => act(async () => (await invoke('bots:job', { id: job.id, action })).message);
+  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | LimitAction) => act(async () => (await invoke('bots:job', { id: job.id, action })).message);
   const drop = async (anchor: HTMLElement) => {
     if (!await askConfirm({
       title: `Drop “${job.title}”?`, anchor, danger: true, confirmLabel: 'Drop job',
@@ -73,6 +74,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
         {status === 'working' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
+        {job.limit && !job.attention && status !== 'working' && !own.some((session) => session.status === 'awaiting') && <LimitButtons limit={job.limit} busy={busy} starts={!job.paused} run={(action) => void run(action)} />}
         {!job.ended && !job.plain && !job.mergeRequest?.cardId && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(merges ? 'ask' : 'merge')}
           title={merges ? 'Shows you a card to decide on instead' : 'Merges without asking you, once the bot calls it ready and its checks pass'}>{merges ? 'Ask me first' : 'Merge when ready'}</Button>}
         {!job.ended && job.attention?.kind === 'start' && <Button size="sm" disabled={busy} onClick={() => void run('start')}>Try again</Button>}

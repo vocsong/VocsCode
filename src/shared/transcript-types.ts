@@ -5,6 +5,7 @@
 import type { GitMergeMethod } from './git-types';
 import type { HarnessId, ModelRef } from './harness-types';
 import type { SubagentRunMode, SubagentRunStatus } from './subagents';
+import type { UsageLimit } from './usage-limit';
 import type { UsageTotals } from './usage-types';
 
 /** Live view of a Vocs Code subagent run, as the pi extension reports it. */
@@ -164,6 +165,8 @@ export type TranscriptItem =
        */
       carried?: boolean;
       error?: string;
+      /** Set by a harness that reports usage limits as data, on a turn one refused. Read it with `usageLimitOf`. */
+      limit?: UsageLimit;
     }
   | {
       id: string;

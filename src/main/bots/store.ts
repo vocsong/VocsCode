@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
+import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
 import { errorMessage } from '../util/async';
@@ -20,6 +21,8 @@ export interface BotEvent {
   text: string;
   /** Told with the next update or message, but not a reason to wake the bot. */
   quiet?: boolean;
+  /** The user or a routine asked for it, so it is told even to a bot whose updates are off. */
+  owed?: boolean;
   /** The message it went out with, and the last turn that had ended by then. It is gone once the message's own turn ended well. */
   given?: { item: string; after?: string };
   at: number;
@@ -38,6 +41,8 @@ export interface BotState {
   schedules: string[];
   /** What the user typed to a bot, or to one of its jobs, until it has arrived there. */
   unread: { botId: string; jobId?: string; item: string; text: string }[];
+  /** Accounts that are out of usage. */
+  pauses: BotPause[];
 }
 
 const text = (max: number) => z.string().max(max);
@@ -61,7 +66,7 @@ export const profileSchema = z.strictObject({
 });
 
 const memory = z.object({ id: z.string(), text: text(BOT_LIMITS.memory), by: z.enum(['you', 'bot']), at: time });
-const bot = profileSchema.extend({ id: z.string().min(1), createdAt: time, updatedAt: time, archived: z.boolean().optional(), chatSessionId: z.string().nullable(), memory: z.array(memory) });
+const bot = profileSchema.extend({ id: z.string().min(1), createdAt: time, updatedAt: time, archived: z.boolean().optional(), held: z.boolean().optional(), chatSessionId: z.string().nullable(), memory: z.array(memory) });
 const place = z.object({ path: z.string(), branch: z.string() });
 const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
@@ -74,6 +79,7 @@ const job = z.object({
   }).optional(),
   mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
   background: z.record(z.string(), z.array(z.object({ id: z.string(), label: z.string() }))).optional(), cutOff: z.record(z.string(), z.array(z.string())).optional(),
+  paused: z.object({ at: time, sessions: z.array(z.string()), off: z.boolean().optional() }).optional(),
   halted: z.boolean().optional(), attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup', 'closed']), text: z.string(), at: time }).optional(),
   autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
   reported: z.array(z.string()).optional(), seenReview: z.object({ comments: z.array(z.string()), decision: z.string().optional() }).optional(),
@@ -91,11 +97,14 @@ const stateSchema = z.object({
     id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), landed: z.boolean().optional(), label: z.string(), at: time, expiresAt: time
   })),
   events: z.array(z.object({
-    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
   schedules: z.array(z.string()),
-  unread: z.array(z.object({ botId: z.string(), jobId: z.string().optional(), item: z.string(), text: z.string() })).default([])
+  unread: z.array(z.object({ botId: z.string(), jobId: z.string().optional(), item: z.string(), text: z.string() })).default([]),
+  pauses: z.array(z.object({
+    account: z.string(), model: z.string().optional(), since: time, at: time, resetsAt: time.optional(), nextAt: time.optional(), tries: z.number().int().nonnegative(), credits: z.boolean().optional()
+  })).default([])
 });
 
 /** What is kept from a v0.4 preview profile: who the bot is and what it was told to remember. */
@@ -107,7 +116,7 @@ const previewSchema = z.object({
   }))
 });
 
-export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [] });
+export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [], pauses: [] });
 
 /** `desktop-dev-k3f9ab`: readable in a folder name or a log, and never reused. */
 export function newBotId(name: string, taken: readonly Bot[]): string {

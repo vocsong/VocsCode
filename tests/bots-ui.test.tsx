@@ -709,3 +709,58 @@ it('B-23: starts with only the safe leftovers ticked, warns about the rest, and 
   await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Restore branch' })); });
   expect(calls('bots:restore')).toEqual([{ id: 'rp_1' }]);
 });
+
+describe('a usage limit', () => {
+  const resetsAt = Date.now() + 2 * 3_600_000;
+  const at = new Date(resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const line = `Paused: usage limit · continues at ${at}`;
+  const quiet = [chat, { ...work, status: 'idle' as const }];
+  const stopped = (limit: BotJob['limit'] = { resetsAt }) => job({ paused: { at: 1, sessions: ['s_job'] }, limit });
+  const buttons = (card: HTMLElement) => within(card).getAllByRole('button').map((button) => button.textContent);
+
+  it('B-33: shows on the card, in the strip and in the sidebar when a job goes on, and lets the user decide', async () => {
+    world({ jobs: [stopped()] }, quiet);
+    answers['bots:job'] = ({ action }) => ({ message: action });
+    render(<><Sidebar /><OngoingActivityStrip session={chat} /><JobCard job={stopped()} /></>);
+    for (const place of ['bot-job', 'ongoing-job', 'bot-job-row']) expect(screen.getByTestId(place).dataset.status).toBe('paused');
+    expect(screen.getByTestId('bot-job').textContent).toContain(`Paused`);
+    for (const place of ['bot-job', 'ongoing-job', 'bot-row']) expect(screen.getByTestId(place).textContent).toContain(line);
+    expect(screen.getByTestId('bot-job-row').title).toContain(line);
+    // Neither an error nor something that wants the user.
+    expect(screen.getByTestId('bot-row').dataset.status).toBe('idle');
+    expect(screen.getByTestId('ongoing-jobs').dataset.needs).toBeUndefined();
+    const card = screen.getByTestId('bot-job');
+    expect(buttons(card)).toEqual(['Open session', 'Continue now', 'Don’t continue', 'Merge when ready', 'Drop']);
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Continue now' })); });
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Don’t continue' })); });
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'continue' }, { id: 'job_aaaaaa', action: 'hold' }]);
+  });
+
+  it('says when the time is unknown, when it waits for the user, and when a queued job starts', () => {
+    const triesAt = resetsAt;
+    for (const [entry, text, offers] of [
+      [stopped({ triesAt }), `reset time unknown, tries again at ${at}`, ['Continue now', 'Don’t continue']],
+      [stopped({ resetsAt, off: true }), 'won’t continue by itself', ['Continue now']],
+      [stopped({ triesAt, needsYou: 'credits' }), 'Out of usage credits.', ['Continue now', 'Don’t continue']],
+      [job({ sessionIds: [], limit: { resetsAt } }), `Queued · usage limit · starts at ${at}`, ['Start now']]
+    ] as const) {
+      world({ jobs: [entry] }, quiet);
+      const { unmount } = render(<JobCard job={entry} />);
+      expect(screen.getByTestId('bot-job').textContent).toContain(text);
+      expect(buttons(screen.getByTestId('bot-job')).filter((name) => /now|Don’t/.test(name ?? ''))).toEqual(offers);
+      unmount();
+    }
+    expect(summarize(bot(), [stopped({ triesAt, needsYou: 'credits' })], quiet)).toMatchObject({ needs: 1, line: 'Needs you: Stop the flicker' });
+  });
+
+  it('shows in the bot’s own chat, with the same two choices', async () => {
+    world({ bots: [bot({ limit: { resetsAt } })], jobs: [] }, quiet);
+    answers['bots:limit'] = ({ action }) => ({ message: action });
+    render(<><Sidebar /><OngoingActivityStrip session={chat} /></>);
+    expect(screen.getByTestId('bot-limit').textContent).toContain(line);
+    expect(screen.getByTestId('bot-row').textContent).toContain(line);
+    await act(async () => confirm('Continue now'));
+    await act(async () => confirm('Don’t continue'));
+    expect(calls('bots:limit')).toEqual([{ id: 'dev', action: 'continue' }, { id: 'dev', action: 'hold' }]);
+  });
+});

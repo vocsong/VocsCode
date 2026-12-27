@@ -39,6 +39,7 @@ import {
 } from './claude-provider';
 import { withSessionId } from '../session-env';
 import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type TaskNotificationLike, type TaskProgressLike, type TaskStartedLike, type TaskUpdatedLike } from './claude-subagents';
+import { ClaudeLimitTracker } from './claude-limit';
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
   askClaudeUserQuestion,
@@ -78,6 +79,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   readonly id = 'claude' as const;
   private q: Query | null = null;
   private readonly subscription = new ClaudeSubscriptionTracker();
+  private readonly limits = new ClaudeLimitTracker();
   private fastMode = false;
   private fastModeModel: ModelRef | undefined;
   private input = new AsyncQueue<SDKUserMessage>();
@@ -264,6 +266,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     // a resumed process opens at zero, so without this the first turn after every resume would be
     // measured against the totals already recorded and thrown away.
     this.usage.beginProcess();
+    this.limits.reset();
     // The app can configure a window before the process exists; hand it over as soon as it does.
     if (this.autoCompactionWindow !== undefined) {
       void this.applyAutoCompactionWindow().catch((e) => this.ctx.log('warn', `claude auto-compaction window rejected: ${errorMessage(e)}`));
@@ -424,6 +427,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   private handle(msg: SDKMessage, q: Query): void {
     if (msg.type === 'rate_limit_event') {
       this.subscription.observe(msg, q);
+      this.limits.observe(msg.rate_limit_info);
       return;
     }
     // State is reported on init, status and result messages. A request is not proof of activation.
@@ -465,7 +469,10 @@ export class ClaudeAdapter implements HarnessAdapter {
         // The child's own transcript lives in its run, never in the parent's: this message is one
         // the subagent produced, so every block belongs to the delegation, not to the answer.
         if (msg.parent_tool_use_id) this.subagents.onNestedAssistant(msg.parent_tool_use_id, msg as unknown as NestedAssistantLike);
-        else this.usage.reportAssistantContext(msg.message);
+        else {
+          this.usage.reportAssistantContext(msg.message);
+          this.limits.answered(msg.error);
+        }
         for (const block of content) {
           if (block.type === 'text' && !msg.parent_tool_use_id) {
             if (!block.text && !this.currentAssistant) continue;
@@ -552,6 +559,7 @@ export class ClaudeAdapter implements HarnessAdapter {
         }
         const interrupted = turnMsg.terminal_reason === 'aborted_streaming' || turnMsg.terminal_reason === 'aborted_tools';
         const status = interrupted ? 'interrupted' : isError ? 'failed' : 'completed';
+        const limit = status === 'failed' ? this.limits.ended(detail, Date.now()) : undefined;
         const reconciled = this.plan.endTurn(status !== 'completed');
         if (this.currentPlanId) this.emitPlan(reconciled);
         this.currentPlanId = null;
@@ -571,7 +579,8 @@ export class ClaudeAdapter implements HarnessAdapter {
             durationMs: wallMs || msg.duration_ms,
             costUsd: turnCost,
             usage,
-            error: isError ? `${msg.subtype}${'result' in msg && msg.result ? `: ${msg.result}` : ''}` : undefined
+            error: isError ? `${msg.subtype}${'result' in msg && msg.result ? `: ${msg.result}` : ''}` : undefined,
+            ...(limit ? { limit } : {})
           }
         });
         this.turnStartedAt = 0;
