@@ -153,8 +153,12 @@ export interface BotJob {
   mayMerge?: boolean;
   /** Someone stopped it, and nothing of it has worked since. */
   halted?: boolean;
-  /** Something only the user can settle. */
-  attention?: { kind: 'limit' | 'start' | 'merge' | 'cleanup'; text: string; at: number };
+  /** What each of its sessions has running in the background right now, saved so that a restart can tell what was cut off. */
+  background?: Record<string, { id: string; label: string }[]>;
+  /** Its sessions that were at work when the app closed and have not worked since, each with what it had running in the background. */
+  cutOff?: Record<string, string[]>;
+  /** Something only the user can settle. `closed`: the app closed on it, and its bot does not bring that up by itself. */
+  attention?: { kind: 'limit' | 'start' | 'merge' | 'cleanup' | 'closed'; text: string; at: number };
   /** Follow-ups the bot sent since the user last wrote. */
   autoTurns: number;
   checkFailures: number;

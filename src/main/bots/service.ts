@@ -102,6 +102,9 @@ export class BotService implements SessionBots {
     return this.deps.store.flush();
   }
 
+  /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
+  systemEnding(): void { this.jobs.systemEnding(); }
+
   private async prune(): Promise<void> {
     const now = this.ctx.now();
     const { restore, jobs } = this.ctx.state;
@@ -205,6 +208,10 @@ export class BotService implements SessionBots {
   userTurn(meta: SessionMeta, { item, withState }: { item: string; withState: boolean }): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
+    if (meta.bot?.role === 'job') {
+      const first = withState ? this.jobs.lookFirst(meta.bot.jobId, meta.id) : undefined;
+      return first && `<vocs-code-state>\n${first}\n</vocs-code-state>`;
+    }
     const news = this.wakes.userTurn(bot.id, item, withState);
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
@@ -233,7 +240,7 @@ export class BotService implements SessionBots {
     this.ctx.forgetBackground(id);
     const turn = this.turning.get(id);
     if (turn) turn.stopped = true;
-    if (bot?.role === 'job') this.jobs.halt(bot.jobId);
+    if (bot?.role === 'job') this.jobs.halt(bot.jobId, id);
     else if (bot) this.jobs.reconsider(bot.botId);
   }
 
@@ -252,7 +259,7 @@ export class BotService implements SessionBots {
       if (event.status !== 'running') return;
       if (!this.turning.has(sessionId)) this.turning.set(sessionId, { stopped: false });
       this.ctx.wentOn(sessionId);
-      if (owner.role === 'job') this.jobs.began(owner.jobId);
+      if (owner.role === 'job') this.jobs.began(owner.jobId, sessionId);
       return;
     }
     const { item } = event;

@@ -1839,10 +1839,10 @@ export class SessionManager {
     else await dispatch();
   }
 
-  /** The transcript keeps what the user typed; a bot also sees where its jobs stand, and from here on the turn is the user's. */
+  /** The transcript keeps what the user typed; a bot also sees where its jobs stand, and a job what the app closed on. From here on the turn is the user's. */
   private async dispatchUserInput(meta: SessionMeta, input: UserInput & { transcriptItemId: string }, command: boolean): Promise<void> {
     const item = input.transcriptItemId;
-    const state = meta.bot?.role === 'chat' ? this.deps.bots?.userTurn(meta, { item, withState: !command }) : undefined;
+    const state = meta.bot ? this.deps.bots?.userTurn(meta, { item, withState: !command }) : undefined;
     try {
       await this.dispatchInput(meta.id, state ? { ...input, text: `${state}\n\n${input.text}` } : input, undefined, undefined, () => this.deps.bots?.delivered(meta, item));
     } catch (error) {
