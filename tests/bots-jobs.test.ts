@@ -2714,7 +2714,9 @@ describe('after a restart', () => {
     await again.manager.send(chat, { text: 'What happened?' });
     await eventually(() => expect(again.chatTurns).toHaveLength(2));
     expect(again.state().events.some(({ text }) => STOPPED.test(text)), 'that takes longer').toBe(false);
-    for (const seen of again.chatTurns) expect(seen).toMatch(/"Fix the flicker" in repo: It was stopped\./);
+    // Of two, the app may not have found out yet which one is still to be told.
+    const line = what === 'both its sessions' ? /"Fix the flicker" in repo: (?:It|One of its sessions) was stopped\./ : /"Fix the flicker" in repo: It was stopped\./;
+    for (const seen of again.chatTurns) expect(seen).toMatch(line);
     found();
     await isFiled(again);
     await eventually(() => expect(again.manager.get(chat)?.status).toBe('idle'));
@@ -2722,7 +2724,7 @@ describe('after a restart', () => {
     await again.manager.send(chat, { text: 'And now?' });
     await eventually(() => expect(again.chatTurns).toHaveLength(3));
     expect(again.chatTurns[2]).toMatch(/Its session was stopped\.[^]*Half done\.[^]*And now\?$/);
-    expect(again.chatTurns[2]).not.toContain('It was stopped.');
+    expect(again.chatTurns[2]).toContain('"Fix the flicker" in repo: Waiting for the bot');
     expect(again.jobTurns).toEqual([]);
   });
 
@@ -2747,7 +2749,7 @@ describe('after a restart', () => {
     await eventually(() => expect(again.state().events).toHaveLength(1));
     await again.manager.send(chat, { text: 'What happened?' });
     await eventually(() => expect(again.chatTurns).toHaveLength(1));
-    expect(again.chatTurns[0]).toMatch(/in repo: It was stopped\.[^]*Its session was stopped\./);
+    expect(again.chatTurns[0]).toMatch(/in repo: One of its sessions was stopped\.[^]*Its session was stopped\./);
     found();
     await eventually(() => expect(again.state().events.map(({ text }) => text)).toContainEqual(expect.stringMatching(/^Session 2 was stopped\./)));
 
@@ -2757,8 +2759,10 @@ describe('after a restart', () => {
     again.job = world.job;
     await again.manager.send(first!, { text: 'Go on' });
     await eventually(() => expect(again.jobTurns.at(-1)).toBe('Go on'));
-    await again.manager.stop(first!);
+    // The other one has nothing to stop, so nothing more is to come of that.
+    await again.service.jobAction(job.id, 'stop');
     await eventually(() => expect(again.state().events.some(({ text }) => text.includes('Go on: half done.'))).toBe(true));
+    expect(again.jobOf('Fix the flicker').halted).toBeUndefined();
     await again.manager.send(second!, { text: 'Go on too' });
     await eventually(() => expect(again.jobTurns.at(-1)).toBe('Go on too'));
     const wait = new Promise<void>((resolve) => { found = resolve; });
@@ -2787,9 +2791,11 @@ describe('after a restart', () => {
     await again.manager.send(chat, { text: 'What happened?' });
     await eventually(() => expect(again.chatTurns).toHaveLength(1));
     expect(again.chatTurns[0]).toMatch(/in repo: It was stopped\.[^]*Half done\./);
+    expect(again.jobOf('Fix the flicker').halted, 'the second is saved as well').toBe(true);
     again.looking = undefined;
     for (const go of waits) go();
     await eventually(() => expect(again.state().events.some(({ text }) => text.includes('Further on.'))).toBe(true));
+    expect(again.jobOf('Fix the flicker').halted).toBeUndefined();
   });
 
   it('says that you just stopped a job when you write before that is on file, without a restart too', async () => {

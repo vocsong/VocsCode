@@ -251,7 +251,7 @@ export class BotService implements SessionBots {
     this.ctx.forgetBackground(id);
     const turn = this.turning.get(id);
     if (turn) turn.stopped = true;
-    if (bot?.role === 'job') this.jobs.halt(bot.jobId, id);
+    if (bot?.role === 'job') this.jobs.halt(bot.jobId, id, !!turn);
     else if (bot) this.jobs.reconsider(bot.botId);
   }
 

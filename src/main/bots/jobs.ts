@@ -576,8 +576,9 @@ export class BotJobs {
 
   /** Where it stands, for its bot. A stop is on file only once Git and GitHub were asked too, and until then the job looks as if it waits for the bot. */
   line(job: BotJob, bot: Bot): string {
-    const stopped = !job.ended && !this.isTyping(job.id) && (this.recovering && job.halted || job.sessionIds.some((id) => this.unfiled.has(id) && (this.behind.has(job.id) || this.reporting.has(id))));
-    return jobLine(job, this.ctx.sessionsOf(job), bot, stopped ? `${this.isBusy(job) ? 'One of its sessions' : 'It'} was stopped. What it said until then follows later.` : undefined);
+    const sessions = job.sessionIds.filter((id) => this.unfiled.has(id) && (this.behind.has(job.id) || this.reporting.has(id)));
+    const stopped = !job.ended && !this.isTyping(job.id) && (this.recovering && job.halted || !!sessions.length);
+    return jobLine(job, this.ctx.sessionsOf(job), bot, stopped ? `${sessions.length && sessions.length < job.sessionIds.length ? 'One of its sessions' : 'It'} was stopped. What it said until then follows later.` : undefined);
   }
 
   /** What a job has to look at before it goes on from where the app closed on it, whichever of its sessions goes first. */
@@ -614,12 +615,12 @@ export class BotJobs {
   /** Called the moment something happens, so a merge that is being prepared right then doesn't go out either. */
   touch(id: string): void { this.changes.set(id, (this.changes.get(id) ?? 0) + 1); }
 
-  /** Someone stopped one of its sessions. Saved too, so that nobody carries it on after a restart. */
-  halt(id: string, sessionId: string): void {
+  /** Someone stopped one of its sessions. Saved too, so that nobody carries it on after a restart. `midTurn`: that ended a turn, which is still to be told. */
+  halt(id: string, sessionId: string, midTurn: boolean): void {
     this.touch(id);
     if (this.ctx.findJob(id)?.ended) return;
     this.halts.add(id);
-    this.unfiled.set(sessionId, Symbol(sessionId));
+    if (midTurn) this.unfiled.set(sessionId, Symbol(sessionId));
     this.release(sessionId);
     void this.ctx.editJob(id, (draft) => {
       draft.halted = true;
@@ -769,7 +770,7 @@ export class BotJobs {
           if (this.reporting.get(sessionId) === turn.id) this.reporting.delete(sessionId);
           this.stopFiled(sessionId, stop);
         };
-        if (meta && jobId) this.lane(jobId, 'turn', () => this.turnEnded(jobId, meta, turn).then(filed, (error: unknown) => {
+        if (meta && jobId) this.lane(jobId, 'turn', () => this.turnEnded(jobId, meta, turn, stop).then(filed, (error: unknown) => {
           // Not on file, so it is still to come.
           if (!this.finishedTurns.has(sessionId)) this.finishedTurns.set(sessionId, turn);
           this.settleSoon(this.ctx.waits.retryMs);
@@ -782,16 +783,16 @@ export class BotJobs {
     this.settleTimer.unref?.();
   }
 
-  /** `lost`: what else it had running in the background when the app closed. */
-  private async turnEnded(id: string, meta: SessionMeta, turn: TurnEnd, lost: readonly string[] = []): Promise<void> {
+  /** `stop`: what ended it, if someone did. `lost`: what else it had running in the background when the app closed. */
+  private async turnEnded(id: string, meta: SessionMeta, turn: TurnEnd, stop: symbol | undefined, lost: readonly string[] = []): Promise<void> {
     const job = this.ctx.findJob(id);
     if (!job || job.seenTurns[meta.id] === turn.id) return;
     const items = await this.ctx.deps.sessions.transcript(meta.id);
     const heard = this.ctx.jobChange(id, (draft) => {
       // One that was cut off has no end to remember, so that is everything there is by now.
       draft.seenTurns[meta.id] = turn.cut ? items.at(-1)?.id ?? turn.id : turn.id;
-      // Another of its sessions may have been stopped with it, and be next.
-      if (!draft.sessionIds.some((other) => other !== meta.id && this.unfiled.has(other))) delete draft.halted;
+      // Another of its sessions may have been stopped too, or this one again since.
+      if (!draft.sessionIds.some((other) => this.unfiled.has(other) && (other !== meta.id || this.unfiled.get(other) !== stop))) delete draft.halted;
       // It went out just before the app closed, and that was not noted down any more.
       if (turn.cut === 'closed' && draft.briefs && items.some((item) => item.kind === 'user' && item.bot?.kind === 'brief')) delete draft.briefs[meta.id];
       // It works after all.
@@ -1591,8 +1592,8 @@ export class BotJobs {
       if (cut && !job.halted && last?.kind === 'user' && !items.slice(told + 1).some(({ kind }) => kind === 'assistant' || kind === 'tool')) {
         // It had not said or done anything yet, so it may not have got this. Telling it again does no harm.
         await this.ctx.editJob(id, (draft) => { draft.briefs = { ...draft.briefs, [meta.id]: last.text }; });
-      } else if (cut) await this.turnEnded(id, meta, { id: `cut:${meta.id}:${items.at(-1)?.id}`, status: 'interrupted', cut: job.halted ? 'stopped' : 'closed' }, lost).then(() => this.stopFiled(meta.id, stops.get(meta.id)));
-      else if (turn?.kind === 'turn' && end > seen) await this.turnEnded(id, meta, turn, lost);
+      } else if (cut) await this.turnEnded(id, meta, { id: `cut:${meta.id}:${items.at(-1)?.id}`, status: 'interrupted', cut: job.halted ? 'stopped' : 'closed' }, stops.get(meta.id), lost).then(() => this.stopFiled(meta.id, stops.get(meta.id)));
+      else if (turn?.kind === 'turn' && end > seen) await this.turnEnded(id, meta, turn, stops.get(meta.id), lost);
       // Its bot has heard of that turn, but not of what became of the rest.
       else if (lost.length) {
         await this.tell({ botId: job.botId, jobId: id, key: `closed:${newId('ev')}`, title: `${id} · ${job.title}`, text: closedOn(lost) }, this.ctx.jobChange(id, (draft) => { this.cutOff(draft, meta.id, lost); }));
