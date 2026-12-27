@@ -122,7 +122,21 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(session).toMatchObject({ bot: { role: 'job', jobId: job!.id }, config: { effort: 'high', permissionMode: 'full-auto', harness: pi ? 'pi' : 'claude' }, cwd: job!.worktree!.path });
     expect(await there(job!.worktree!.path)).toBe(true);
     expect(worktrees()).toBe(2);
+    // The bot has said its piece and is idle; its job still shows right above the composer, and opens from there.
+    await win.getByText('I’ll come back when there’s something to look at.').waitFor(soon);
+    await expect.poll(async () => (await world!.invoke('sessions:list', undefined)).find((entry) => entry.bot?.role === 'chat')?.status, soon).toBe('idle');
+    const strip = win.getByTestId('ongoing-job');
+    await strip.and(win.locator('[data-status="working"]')).waitFor();
+    const [line, composer] = [await strip.boundingBox(), await win.locator('.composer').boundingBox()];
+    expect(line!.y + line!.height, 'in view, not scrolled under the composer').toBeLessThanOrEqual(composer!.y);
     await shot('working');
+    await strip.getByText('desktop · Started just now').waitFor();
+    expect(await strip.getByRole('button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
+    await strip.getByRole('button', { name: 'Open session' }).focus();
+    await win.keyboard.press('Enter');
+    await win.getByTitle('Back to Desktop Dev').waitFor();
+    expect(await strip.count(), 'the session of a job shows no jobs').toBe(0);
+    await win.getByTitle('Back to Desktop Dev').click();
     await tab(win, 'Recent').click();
     await win.getByText('No sessions yet. Create one to start.').waitFor();
     await tab(win, 'Projects').click();
@@ -134,6 +148,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const merge = win.getByRole('button', { name: 'Confirm squash and merge' });
     await merge.waitFor(soon);
     await card.and(win.locator('[data-status="needs-you"]')).waitFor(soon);
+    await strip.and(win.locator('[data-status="needs-you"]')).getByText('Ready to merge').waitFor();
     expect(world!.model.turns.some((turn) => !isBot(turn) && JSON.stringify(turn.body).includes('PROJECT-RULES'))).toBe(true);
     await win.getByText('It needs your go-ahead to merge.').waitFor(soon);
     await win.getByTestId('bot-row').getByText('Needs you: Stop the sidebar flicker').waitFor();
@@ -149,6 +164,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await merge.click();
     await card.and(win.locator('[data-status="done"]')).waitFor(soon);
     await win.getByText('Merged and cleaned up.', { exact: true }).waitFor(soon);
+    await strip.waitFor({ state: 'detached' });
     expect((await world!.github()).prs).toMatchObject([{ state: 'MERGED' }]);
     expect(await there(job!.worktree!.path)).toBe(false);
     expect(worktrees()).toBe(1);
@@ -386,6 +402,45 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await world!.win.getByTestId('bot-stopped').waitFor(soon);
     expect(await world!.win.locator('.transcript').locator('.msg-text, .md, .bot-note, .tool-card, .work-head, .turn-footer, .bot-update').allInnerTexts(), 'the same after a restart').toEqual(before);
   }, 180_000);
+
+  it('B-05, B-26: says what the bot is doing above the jobs it has running, without saying it twice', async () => {
+    const gates = { reply: () => undefined as void, job: () => undefined as void };
+    const reply = new Promise<void>((resolve) => { gates.reply = resolve; });
+    const work = new Promise<void>((resolve) => { gates.job = resolve; });
+    const { win, shot } = await open({
+      files: { 'sidebar.ts': 'export const redrawOnFocus = true;\n' },
+      answer: async (turn) => {
+        if (!isBot(turn)) {
+          if (!turn.prompt.includes('Find out why it flickers')) return { text: 'Title' };
+          await work;
+          return { text: 'Nothing to change.' };
+        }
+        if (!turn.prompt.endsWith('Fix the flicker')) return { text: 'OK.' };
+        if (turn.step === 0) return { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the sidebar flicker', brief: 'Find out why it flickers.' } }] };
+        await reply;
+        return { text: 'On it. I’ll be back with the result.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    await say(win, 'Fix the flicker');
+    const [line, strip] = [win.getByTestId('bot-status'), win.getByTestId('ongoing-job')];
+    await strip.and(win.locator('[data-status="working"]')).waitFor(soon);
+    await line.getByText('Thinking…').waitFor(soon);
+    expect(await win.getByText(/Starting a job|Background|running/i).and(win.locator('.transcript *')).count(), 'the job is told of in one place').toBe(0);
+    const box = async (name: string) => (await win.locator(name).boundingBox())!;
+    const [status, jobsBox, composer] = [await box('.bot-status'), await box('.ongoing-jobs'), await box('.composer')];
+    expect(status.y + status.height).toBeLessThanOrEqual(jobsBox.y);
+    expect(jobsBox.y + jobsBox.height).toBeLessThanOrEqual(composer.y);
+    await shot('chat-job-working');
+    gates.reply();
+    await win.getByText('On it. I’ll be back with the result.').waitFor(soon);
+    await line.waitFor({ state: 'detached' });
+    expect(await strip.getAttribute('data-status'), 'the bot is done, its job is not').toBe('working');
+    expect((await box('.ongoing-jobs')).y + (await box('.ongoing-jobs')).height, 'still followed to the end').toBeLessThanOrEqual((await box('.composer')).y);
+    await shot('chat-job-idle');
+    gates.job();
+  }, 120_000);
 
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });

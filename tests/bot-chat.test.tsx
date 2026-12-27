@@ -249,6 +249,35 @@ describe('while it works', () => {
     expect(status()).toBeUndefined();
   });
 
+  it('says what the bot does and leaves its jobs to the jobs above the composer', () => {
+    const job = { id: 'job_aaaaaa', botId: 'ada', title: 'Stop the flicker', brief: 'x', projectRoot: 'C:/work/app', createdAt: 1, updatedAt: 1, sessionIds: ['s_job'], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} } as BotJob;
+    const work = session({ id: 's_job', title: 'Work', status: 'running', bot: { botId: 'ada', role: 'job', jobId: job.id } });
+    const open = (items: TranscriptItem[], meta: SessionMeta) => {
+      useBots.setState({ jobs: [job] });
+      put(items, meta);
+      useStore.setState({ sessions: [meta, work] } as never);
+      render(<Transcript session={meta} />);
+    };
+    open([you('Go'), bots('start_job', { status: 'running' })], live);
+    expect(status()).toBe('Starting a job…');
+    cleanup();
+    for (const name of ['start_job', 'add_session', 'message_job', 'request_merge']) {
+      open([you('Go'), bots(name)], live);
+      expect(status(), name).toBe('Thinking…');
+      expect(screen.getByTestId('ongoing-jobs').textContent).toMatch(/^Stop the flickerWorking/);
+      cleanup();
+    }
+    // The bot's own background work is no strip of its own, but its jobs stay.
+    open([you('Go'), says('On it.'), over()], session({ ongoing: [{ id: 'task:1', kind: 'task', label: 'npm run watch', startedAt: 1 }] }));
+    expect(status()).toBe('Still busy in the background…');
+    expect(screen.queryByTestId('ongoing-autonomous')).toBeNull();
+    expect(screen.getAllByTestId('ongoing-job')).toHaveLength(1);
+    cleanup();
+    open([you('Go'), says('On it.'), over()], session());
+    expect(status()).toBeUndefined();
+    expect(screen.getAllByTestId('ongoing-job')).toHaveLength(1);
+  });
+
   it('counts a reply that gained a part as new', () => {
     const [ask, first, more] = [you('Go'), says('One.'), says('Two.')];
     const items = [ask, first, read(), more];
@@ -260,7 +289,7 @@ describe('while it works', () => {
     const task = { id: 'task:1', kind: 'task' as const, label: 'npm run watch', startedAt: 1 };
     useStore.setState({ processSummary: { bySession: { s_chat: [{ pid: 4242, startedAt: 1, name: 'node', label: 'node server.js', detached: true }] } } } as never);
     show([you('Go'), says('Started.'), over()], session({ ongoing: [task] }));
-    expect(status()).toBe('Still working on it…');
+    expect(status()).toBe('Still busy in the background…');
     expect(screen.queryByTestId('ongoing-activity')).toBeNull();
     cleanup();
     show([you('Go'), says('Started.'), over()], session({ ongoing: [{ ...task, detail: 'wakeup' }] }));

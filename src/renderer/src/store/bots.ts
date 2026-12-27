@@ -61,6 +61,26 @@ export async function openJobPullRequest(url: string): Promise<boolean> {
 export const sessionsOf = (job: BotJob, sessions: readonly SessionMeta[]): SessionMeta[] =>
   job.sessionIds.flatMap((id) => sessions.find((session) => session.id === id) ?? []);
 
+export interface OpenJob { job: BotJob; status: BotJobStatus }
+
+const NO_JOBS: BotJob[] = [];
+const NO_SESSIONS: SessionMeta[] = [];
+
+/** The bot whose current conversation this is, if it is one. */
+const chatBotId = (session: SessionMeta): string | undefined => (session.bot?.role === 'chat' && !session.archived ? session.bot.botId : undefined);
+
+const jobRank = (status: BotJobStatus): number => (status === 'needs-you' ? 0 : status === 'queued' ? 2 : 1);
+
+/** The open jobs of the bot whose chat this is: those that need the user first, those still to start last, newest first among equals. */
+export function useOpenJobs(session: SessionMeta): OpenJob[] {
+  const botId = chatBotId(session);
+  const jobs = useBots((s) => (botId ? s.jobs : NO_JOBS));
+  const sessions = useStore((s) => (botId ? s.sessions : NO_SESSIONS));
+  return jobs.filter((job) => job.botId === botId && isOpenJob(job))
+    .map((job) => ({ job, status: jobStatus(job, sessionsOf(job, sessions)) }))
+    .sort((a, b) => jobRank(a.status) - jobRank(b.status) || b.job.createdAt - a.job.createdAt);
+}
+
 export interface BotSummary {
   /** What wants the user, if anything. */
   needs: number;

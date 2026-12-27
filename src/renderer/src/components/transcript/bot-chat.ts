@@ -318,7 +318,7 @@ export function repliedLast(items: readonly TranscriptItem[], chunks: readonly R
 /** What the bot is doing right now, in plain words; empty while its reply is being written or it does nothing. */
 export function botStatus(items: readonly TranscriptItem[], chunks: readonly RenderChunk[], status: string, background: boolean): string {
   if (status === 'starting') return 'Getting ready…';
-  if (status !== 'running') return background && status !== 'awaiting' ? 'Still working on it…' : '';
+  if (status !== 'running') return background && status !== 'awaiting' ? 'Still busy in the background…' : '';
   if (repliedLast(items, chunks)?.streaming) return '';
   let done: ToolItem | undefined;
   for (let at = items.length - 1; at >= 0; at--) {
@@ -326,8 +326,9 @@ export function botStatus(items: readonly TranscriptItem[], chunks: readonly Ren
     if (item?.kind === 'tool') {
       if (item.status === 'running') return doing(item);
       done ??= item;
-    } else if (item?.kind === 'info' && item.level === 'warn' && item.text.startsWith('Retrying (')) return done ? doing(done) : 'Trying again…';
+    } else if (item?.kind === 'info' && item.level === 'warn' && item.text.startsWith('Retrying (')) return 'Trying again…';
     else if (item?.kind !== 'plan' && item?.kind !== 'info') break;
   }
-  return done ? doing(done) : 'Thinking…';
+  // What it set going has a card or a place among its jobs by now, and speaks for itself there.
+  return done && (isLook(done) || !BOT_TOOLS[shortName(done)]) ? doing(done) : 'Thinking…';
 }
