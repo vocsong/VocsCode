@@ -296,12 +296,14 @@ export function placeBeside(anchor: Box, size: { width: number; height: number }
  *  anchor on screen: Zen's rail stays open and a row keeps its hover actions. */
 const DIALOG_ANCHOR_ATTR = 'data-dialog-anchor';
 
-export function Modal({ title, onClose, children, width = 720, footer, anchor, dialogProps, overlay }: {
+export function Modal({ title, onClose, children, width = 720, footer, closeLabel = 'Close', anchor, dialogProps, overlay }: {
   title: React.ReactNode;
   onClose: () => void;
   children: React.ReactNode;
   width?: number;
   footer?: React.ReactNode;
+  /** Names the corner button where “Close” could be taken for something else. */
+  closeLabel?: string;
   /** Opens the dialog as a popover at this element instead of centred over a dimmed window. An
    *  element that has already left the page falls back to the centred dialog. */
   anchor?: HTMLElement | null;
@@ -399,7 +401,7 @@ export function Modal({ title, onClose, children, width = 720, footer, anchor, d
       >
         <div className="modal-header">
           <div className="modal-title" id={titleId}>{title}</div>
-          <Button variant="ghost" size="sm" icon="x" onClick={onClose} aria-label="Close" />
+          <Button variant="ghost" size="sm" icon="x" onClick={onClose} aria-label={closeLabel} />
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}

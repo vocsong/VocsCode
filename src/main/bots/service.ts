@@ -13,7 +13,7 @@ import { removeTree } from '../util/remove-tree';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
-import { chatInstructions, jobInstructions, jobLine, stateText } from './prompts';
+import { chatInstructions, jobInstructions, stateText } from './prompts';
 import { newBotId, type BotState } from './store';
 import { BotTools } from './tools';
 import { BotWakes } from './wakes';
@@ -41,7 +41,7 @@ export class BotService implements SessionBots {
   /** Bots whose running harness was told who they are before the user last changed that, and when one of their tools passed the change on. */
   private readonly outdated = new Map<string, { told?: number }>();
   /** Bots' sessions in the middle of a turn, and whether someone stopped it. */
-  private readonly turning = new Map<string, { stopped: boolean }>();
+  private readonly turning = new Map<string, { stopped: boolean; asks?: boolean }>();
   private pruneTimer?: NodeJS.Timeout;
   private ready?: Promise<void>;
 
@@ -103,6 +103,18 @@ export class BotService implements SessionBots {
     this.jobs.close();
     return this.deps.store.flush();
   }
+
+  /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
+  systemEnding(): void { this.jobs.systemEnding(); }
+
+  /** A job that is being started or written to is at work before its session is. */
+  isJobWorking(jobId: string): boolean {
+    const job = this.ctx.findJob(jobId);
+    return !!job && this.jobs.isWorking(job);
+  }
+
+  /** Whether one of the bots' sessions has nothing left to go on with. */
+  settled(meta: SessionMeta): boolean { return this.ctx.settled(meta); }
 
   private async prune(): Promise<void> {
     const now = this.ctx.now();
@@ -207,10 +219,14 @@ export class BotService implements SessionBots {
   userTurn(meta: SessionMeta, { item, withState }: { item: string; withState: boolean }): string | undefined {
     const bot = this.botOf(meta);
     if (!bot) return;
+    if (meta.bot?.role === 'job') {
+      const first = withState ? this.jobs.lookFirst(meta.bot.jobId) : undefined;
+      return first && `<vocs-code-state>\n${first}\n</vocs-code-state>`;
+    }
     const news = this.wakes.userTurn(bot.id, item, withState);
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
-    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => jobLine(job, this.ctx.sessionsOf(job), bot));
+    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => this.jobs.line(job, bot));
     return stateText(lines, news);
   }
 
@@ -235,7 +251,7 @@ export class BotService implements SessionBots {
     this.ctx.forgetBackground(id);
     const turn = this.turning.get(id);
     if (turn) turn.stopped = true;
-    if (bot?.role === 'job') this.jobs.halt(bot.jobId);
+    if (bot?.role === 'job') this.jobs.halt(bot.jobId, id, !!turn);
     else if (bot) this.jobs.reconsider(bot.botId);
   }
 
@@ -247,14 +263,24 @@ export class BotService implements SessionBots {
   }
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
-    if (event.type !== 'item.upsert' && event.type !== 'status') return;
+    if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
     const owner = this.deps.sessions.get(sessionId)?.bot;
     if (!owner) return;
+    if (event.type === 'approval.request') {
+      const turn = this.turning.get(sessionId);
+      if (turn) turn.asks = true;
+      return;
+    }
     if (event.type === 'status') {
       if (event.status !== 'running') return;
-      if (!this.turning.has(sessionId)) this.turning.set(sessionId, { stopped: false });
+      const turn = this.turning.get(sessionId) ?? { stopped: false };
+      this.turning.set(sessionId, turn);
+      const answered = turn.asks;
+      turn.asks = false;
+      // Stopping takes the question back, and the turn that asked it runs for another moment. That is no new one.
+      if (answered && turn.stopped) return;
       this.ctx.wentOn(sessionId);
-      if (owner.role === 'job') this.jobs.began(owner.jobId);
+      if (owner.role === 'job') this.jobs.began(owner.jobId, sessionId);
       return;
     }
     const { item } = event;
@@ -345,6 +371,7 @@ export class BotService implements SessionBots {
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
     if (chat && effort && before.effort !== profile.effort) await this.deps.sessions.setEffort(chat.id, effort);
     if (profile.proactivity !== 'off') this.wakes.schedule(botId);
+    else await this.jobs.switchedOff(botId);
     return this.ctx.bot(botId);
   }
 

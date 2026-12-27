@@ -82,6 +82,7 @@ import type { ClaudeAgentFileInfo } from './claude-agent-files';
 import type { ShellKind, ShellOption, TerminalInfo } from './terminal';
 import type { DictationLocalStatus, DictationResult, LocalModelId } from './dictation';
 import type { WorkspaceImage } from './image-files';
+import type { CloseChoice, CloseState } from './closing';
 import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } from './processes';
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
@@ -153,6 +154,11 @@ export interface IpcContract {
   'desktop:setFocus': [{ sessionId: string | null }, void];
   /** The sessions in the panes on screen; local-only, so main can tell whether a finished turn was seen. */
   'desktop:setVisible': [{ sessionIds: string[] }, void];
+  /** The question before closing on running work, or that the app waits for it to end. Desktop owner only. */
+  'closing:state': [void, CloseState | null];
+  /** The window shows question `id`. */
+  'closing:shown': [{ id: number }, void];
+  'closing:answer': [{ id: number; choice: CloseChoice }, void];
   /** The session the desktop is on, and whether its window is foregrounded. */
   'desktop:focus': [void, DesktopFocus];
 
@@ -614,6 +620,7 @@ export const PUSH_CHANNELS = {
   desktopFocus: 'push:desktopFocus',
   updateState: 'push:updateState',
   processSummary: 'push:processSummary',
+  closing: 'push:closing',
   dictationStatus: 'push:dictationStatus',
   projectMemoryChanged: 'push:projectMemoryChanged',
   modelCatalogChanged: 'push:modelCatalogChanged',
@@ -648,6 +655,7 @@ export type PushPayloads = {
   'push:updateState': UpdateState;
   /** Tracked process counts for the Processes tab badge, sent with every background sample. */
   'push:processSummary': ProcessSummary;
+  'push:closing': CloseState | null;
   /** Local dictation engine: download progress and server state. Desktop only. */
   'push:dictationStatus': DictationLocalStatus;
   /** Desktop-only invalidation after a passive capture; carries no memory content. */

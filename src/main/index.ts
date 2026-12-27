@@ -4,12 +4,14 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BrowserWindow, Menu, Notification, app, ipcMain, nativeTheme, net, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, Menu, Notification, app, ipcMain, dialog, nativeTheme, net, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
 import { PUSH_CHANNELS } from '../shared/ipc';
+import { closeHeldUp, closeList, closeQuestion, closeWhenDone } from '../shared/closing';
 import { hasOngoingWork } from '../shared/ongoing';
 import { sessionTitleText } from '../shared/session-title';
 import { AnalyticsStore } from './analytics';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
+import { CloseGuard, closeWork, warnsBeforeClosing } from './close-guard';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
 import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
@@ -116,6 +118,7 @@ let sessions: SessionManager | null = null;
 let terminals: TerminalManager | null = null;
 let remoteHost: RemoteHost | null = null;
 let updater: UpdateService | null = null;
+let closeGuard: CloseGuard | null = null;
 let processErrorHandlersInstalled = false;
 
 /** Console-only until userData is known (see main()), then also a rotating file under logs/. */
@@ -572,6 +575,40 @@ async function main(): Promise<void> {
     log: logTo
   });
   sessionsRef.subscribe((env) => botService.onEvent(env));
+
+  // Closing the last window ends every session, so it asks first while something is at work.
+  const guard = new CloseGuard({
+    work: () => {
+      const { bots, jobs } = botService.snapshot();
+      return closeWork({ sessions: sessionsRef.list({ refreshGit: false }), bots, jobs, isJobWorking: (id) => botService.isJobWorking(id), settled: (meta) => botService.settled(meta) });
+    },
+    show: (state) => {
+      const window = currentWindow();
+      if (!window || window.isDestroyed()) return false;
+      pushToRenderer(window, PUSH_CHANNELS.closing, state);
+      return true;
+    },
+    alert: (asked) => {
+      if (e2eQuiet) return;
+      if (asked) windowController?.focus();
+      else currentWindow()?.flashFrame(true);
+    },
+    askNatively: async ({ work }) => {
+      const window = currentWindow();
+      const options: Electron.MessageBoxOptions = {
+        type: 'question', title: APP_NAME, message: 'Close Vocs Code?', detail: [closeQuestion(work), '', ...closeList(work), '', ...closeHeldUp(work), '', 'If you let it wait and change your mind, close the window again.'].join('\n').trim(),
+        buttons: ['Keep it open', closeWhenDone(work), 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true
+      };
+      const { response } = await (window && !window.isDestroyed() ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+      return (['keep', 'wait', 'close'] as const)[response] ?? 'keep';
+    },
+    quit: () => app.quit(),
+    log
+  });
+  closeGuard = guard;
+  const holdClose = (): boolean => !quitting && warnsBeforeClosing(process.env) && guard.hold();
+  // macOS asks its programs to quit when it shuts down, and would take a question for a no.
+  powerMonitor.on('shutdown', () => guard.letPass(60_000));
   sessionsChangedHooks.push(() => botService.onSessionsChanged());
 
   // Which session the desktop window is on (unseen-turn marks, the graph's selected session). The
@@ -627,8 +664,10 @@ async function main(): Promise<void> {
   // In-app auto-update (issue #198): packaged builds only — never in dev, and opt-out for e2e runs.
   // The startup check is deferred a beat so the first paint and git reads do not share its network.
   if (app.isPackaged && !process.env.VOCS_CODE_UPDATER_DISABLE) {
+    const facade = electronUpdaterFacade(logTo);
     updater = new UpdateService({
-      facade: electronUpdaterFacade(logTo),
+      // Installing an update already asked.
+      facade: { ...facade, quitAndInstall: () => { guard.letPass(60_000); facade.quitAndInstall(); } },
       isPackaged: true,
       isAnySessionLive: () => !!sessionsRef.list().some((s) => s.status === 'starting' || s.status === 'running' || s.status === 'awaiting' || hasOngoingWork(s)),
       push: (state) => pushAll(PUSH_CHANNELS.updateState, state),
@@ -736,6 +775,7 @@ async function main(): Promise<void> {
     analyticsSync,
     updater: updater ?? undefined,
     processes,
+    closing: guard,
     skillPack,
     modelCatalog,
     getWindow: currentWindow,
@@ -803,7 +843,19 @@ async function main(): Promise<void> {
       botService.windowFocused(focused);
     },
     watchRenderer,
-    onDidStartLoading: () => terminals?.detachAll()
+    onDidStartLoading: () => terminals?.detachAll(),
+    holdClose: () => process.platform !== 'darwin' && holdClose(),
+    onSystemEnding: () => {
+      log('info', 'the system is shutting down or signing out');
+      // It only asks here, and says so when it does. Until then a click on X is the user's again.
+      guard.letPass(5000);
+      botService.systemEnding();
+    },
+    onSystemEnd: () => {
+      log('info', 'the system is ending the app');
+      guard.letGo();
+      void botService.close().catch((error) => log('warn', `bots: could not save before the system ended the app: ${describeError(error)}`));
+    }
   });
   windowController = winController;
 
@@ -875,10 +927,17 @@ async function main(): Promise<void> {
   app.on('window-all-closed', () => {
     // macOS convention: stay resident so the 'activate' dock handler can reopen a window.
     log('debug', 'all windows closed');
-    if (process.platform !== 'darwin') app.quit();
+    if (process.platform === 'darwin') return;
+    // The window is gone, so whoever closed it was asked, or had nothing to be asked about.
+    guard.letGo();
+    app.quit();
   });
   app.on('before-quit', (e) => {
     if (quitting) return;
+    if (holdClose()) {
+      e.preventDefault();
+      return;
+    }
     quitting = true;
     e.preventDefault();
     harnessUpdateScheduler?.stop();
@@ -918,6 +977,7 @@ function installProcessErrorHandlers(): void {
   process.on('unhandledRejection', (reason) => log('warn', `unhandled rejection: ${describeError(reason)}`));
   process.on('uncaughtException', (error) => {
     log('error', `uncaught exception: ${describeError(error)}`);
+    closeGuard?.letGo();
     if (app.isReady()) app.quit();
     else process.exitCode = 1;
   });

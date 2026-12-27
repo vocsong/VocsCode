@@ -2,7 +2,8 @@
  * A bots world for tests: the real service, session manager, session store and Git, with the model
  * and GitHub scripted. Import after mocking `../src/main/harness/registry`.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { subscribe } from 'node:diagnostics_channel';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -83,6 +84,8 @@ export interface World {
   stopsFail?: boolean;
   /** What the last look at a pull request waits for, right before GitHub gets the merge. */
   lastLook?: Promise<void>;
+  /** What every look at a pull request waits for, as it does on GitHub. */
+  looking?: (() => Promise<void>) | undefined;
   /** What going back to an earlier message waits for. */
   rewinding?: Promise<void>;
   clock: { now: number };
@@ -95,7 +98,7 @@ export interface World {
   /** Commits a file in a job's worktree. */
   commit(cwd: string, name: string, text: string): Promise<string>;
   openPr(job: BotJob, over?: Partial<PrFacts>): PrFacts;
-  restart(): Promise<World>;
+  restart(over?: Pick<World, 'looking'>): Promise<World>;
   close(): Promise<void>;
 }
 
@@ -108,7 +111,7 @@ afterAll(async () => {
 });
 let item = 0;
 
-export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits> } = {}): Promise<World> {
+export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking'] } = {}): Promise<World> {
   const fresh = !over.dir;
   const dir = over.dir ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-')));
   const repo = path.join(dir, 'repo');
@@ -198,8 +201,13 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
     getSecret: async () => undefined, pushEvent: vi.fn(), pushSessions: () => late.service?.onSessionsChanged(), notify, log: vi.fn(), disposeWaitMs: 20,
     get bots() { return late.service; }
   });
+  // Before the world is there: the service looks as soon as it starts.
+  const looks = { looking: over.looking };
   const github: World['github'] = {
-    facts: vi.fn(async (target) => 'url' in target ? prs.get(target.url) ?? null : [...prs.values()].find((pr) => pr.branch === target.branch) ?? null),
+    facts: vi.fn(async (target) => {
+      await looks.looking?.();
+      return 'url' in target ? prs.get(target.url) ?? null : [...prs.values()].find((pr) => pr.branch === target.branch) ?? null;
+    }),
     mergedHeads: vi.fn(async () => null),
     preview: vi.fn(async (url) => {
       const pr = prs.get(url)!;
@@ -229,6 +237,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
 
   const world: World = {
     dir, repo, service, routines, manager, store, settings, notify, endProcesses, log, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
+    get looking() { return looks.looking; }, set looking(wait) { looks.looking = wait; },
     chat: () => undefined,
     job: ({ say }) => say('Done.'),
     state: () => botStore.current,
@@ -258,9 +267,9 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       prs.set(pr.url, pr);
       return pr;
     },
-    restart: async () => {
+    restart: async (over = {}) => {
       await world.close();
-      return makeWorld({ dir, files: prs, clock });
+      return makeWorld({ dir, files: prs, clock, ...over });
     },
     close: async () => {
       await routines.stop();
@@ -282,6 +291,28 @@ export async function closeWorlds(): Promise<void> {
   }
 }
 
+/** When the app last started a command, or one of them ended. */
+let moved = 0;
+subscribe('child_process', (message) => {
+  moved = Date.now();
+  (message as { process: ChildProcess }).process.once('exit', () => { moved = Date.now(); });
+});
+
+/**
+ * Waits for something that takes the app several Git commands, one after the other. How long they take together is
+ * up to the PC, so this gives up once nothing has moved for a while: no command started, and none ended. Or after a
+ * minute, since something that fails can be tried again and again.
+ */
+export async function eventually(check: () => void): Promise<void> {
+  const from = Date.now();
+  for (;;) {
+    try { check(); return; } catch (error) {
+      if (Date.now() - Math.max(from, moved) > 8000 || Date.now() - from > 60_000) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
 /** A bot with its conversation, and a first message that starts one job. */
 export async function withJob(world: World, title = 'Fix the flicker', profile: Partial<BotProfile> = {}, ask = `Please do this: ${title}`): Promise<{ botId: string; chat: string; job: BotJob }> {
   const bot = await world.service.create(world.profile(profile));
@@ -291,7 +322,7 @@ export async function withJob(world: World, title = 'Fix the flicker', profile: 
     else await react(turn);
   };
   await world.manager.send(bot.chatSessionId!, { text: ask });
-  await vi.waitFor(() => expect(world.jobOf(title).sessionIds.length).toBeGreaterThan(0), { timeout: 8000 });
-  await vi.waitFor(() => expect(world.jobTurns.length).toBeGreaterThan(0), { timeout: 8000 });
+  await eventually(() => expect(world.jobOf(title).sessionIds.length).toBeGreaterThan(0));
+  await eventually(() => expect(world.jobTurns.length).toBeGreaterThan(0));
   return { botId: bot.id, chat: bot.chatSessionId!, job: world.jobOf(title) };
 }

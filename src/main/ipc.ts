@@ -48,6 +48,7 @@ export function frameOwnerRefusal(channel: string, req: unknown): string | undef
   if (channel.startsWith('subscriptions:')) return 'Subscription usage requires the local desktop owner.';
   if (channel === 'fs:writeText') return 'Saving workspace text requires the local desktop owner.';
   if (channel === 'desktop:setFocus' || channel === 'desktop:setVisible') return 'Updating desktop focus requires the local desktop owner.';
+  if (channel.startsWith('closing:')) return 'Closing Vocs Code requires the local desktop owner.';
   if (channel === 'analytics:refreshPullRequests') return 'PR analytics refresh requires the local desktop owner.';
   if (channel === 'pi:firstPromptCommands') return 'Local Pi command discovery requires the local desktop owner.';
   if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
@@ -90,6 +91,7 @@ export interface IpcDeps {
   updater?: UpdateService;
   /** Every process the app started (the Processes panel), wired in index.ts. */
   processes?: HandlerDeps['processes'];
+  closing?: HandlerDeps['closing'];
   skillPack?: HandlerDeps['skillPack'];
   modelCatalog?: ModelCatalogCache;
   getWindow: () => BrowserWindow | null;
@@ -199,6 +201,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     analyticsSync: deps.analyticsSync,
     updater: deps.updater,
     processes: deps.processes,
+    closing: deps.closing,
     skillPack: deps.skillPack,
     modelCatalog: deps.modelCatalog,
     log: deps.log,

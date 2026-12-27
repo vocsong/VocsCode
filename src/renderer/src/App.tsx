@@ -6,6 +6,7 @@ import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { RightPanel } from './components/RightPanel';
 import { projectOf } from '../../shared/bots';
 import { BotDialogs } from './components/bots/BotDialogs';
+import { CloseWarning } from './components/CloseWarning';
 import { useBots } from './store/bots';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarNavStart, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { SessionPanes } from './components/SessionPanes';
@@ -102,6 +103,8 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
+      // Nothing opens or moves behind the question before closing.
+      if (st.closing?.phase === 'asking') return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.altKey && e.key.toLowerCase() === 'n') {
         // Ctrl+Alt+N: folder-picker flow (native picker, then the full new-session dialog).
@@ -268,6 +271,7 @@ export function App() {
         {settings.onboardingDone && <SkillPackNotice />}
       </Suspense>
       <Toasts />
+      <CloseWarning />
     </div>
   );
 }

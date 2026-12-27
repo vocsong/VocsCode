@@ -1038,3 +1038,50 @@
   gap: 8px;
   margin-top: 8px;
 }
+
+/* Waiting to close: over the page, below the title bar and under any dialog. */
+.close-wait {
+  position: fixed;
+  top: calc(var(--titlebar) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(640px, calc(100vw - 32px));
+  padding: 8px 8px 8px 14px;
+  font-size: 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.close-wait.is-empty {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+.close-wait [role='status'] {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.close-wait .btn {
+  flex-shrink: 0;
+}
+.close-wait strong {
+  font-weight: 500;
+  color: var(--amber);
+}
+.close-question .modal-body :is(p, ul) {
+  margin: 0;
+}
+.close-question .modal-body ul {
+  margin-top: 10px;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.close-question .modal-body .callout {
+  margin-top: 10px;
+}

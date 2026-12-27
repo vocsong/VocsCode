@@ -62,6 +62,7 @@ export function desktopOwnerRefusal(channel: string, req: unknown): string | und
   if (channel.startsWith('subscriptions:')) return 'Subscription usage requires the local desktop owner.';
   if (channel === 'fs:writeText') return 'Saving workspace text requires the local desktop owner.';
   if (channel === 'desktop:setFocus' || channel === 'desktop:setVisible') return 'Updating desktop focus requires the local desktop owner.';
+  if (channel.startsWith('closing:')) return 'Closing Vocs Code requires the local desktop owner.';
   return undefined;
 }
 

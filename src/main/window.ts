@@ -27,6 +27,12 @@ export interface MainWindowOptions {
   onWindowFocus: (focused: boolean) => void;
   watchRenderer: (contents: Electron.WebContents) => void;
   onDidStartLoading: () => void;
+  /** The window is about to close. True keeps it open. */
+  holdClose: () => boolean;
+  /** Windows is about to end every program, unless one of them objects. */
+  onSystemEnding: () => void;
+  /** Windows is ending this one now. */
+  onSystemEnd: () => void;
 }
 
 export class MainWindowController {
@@ -134,6 +140,11 @@ export class MainWindowController {
       win.setSkipTaskbar(true);
       win.showInactive();
     });
+    win.on('close', (event) => {
+      if (opts.holdClose()) event.preventDefault();
+    });
+    win.on('query-session-end', () => opts.onSystemEnding());
+    win.on('session-end', () => opts.onSystemEnd());
     win.on('closed', () => {
       opts.log('debug', 'window closed');
       this.window = null;

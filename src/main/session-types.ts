@@ -96,7 +96,7 @@ export interface SessionBots {
   release(sessionId: string): void;
   /** The user sends this now, or an earlier message anew. It is unread until it is delivered, or turns out not to be. */
   typed(meta: SessionMeta, message: { item: string; text: string }): void;
-  /** The user's message is about to go out. Returns where its jobs stand, to put in front of what they typed. */
+  /** The user's message is about to go out. Returns where its jobs stand, or what a job has to know first, to put in front of what they typed. */
   userTurn(meta: SessionMeta, turn: { item: string; withState: boolean }): string | undefined;
   /** That message starts a turn now. */
   delivered(meta: SessionMeta, item: string): void;
