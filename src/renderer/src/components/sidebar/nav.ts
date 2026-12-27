@@ -86,7 +86,7 @@ export interface SidebarBotGroup {
 
 /**
  * Bots by when the user last wrote to them, each with its jobs. `held` is an order of job ids to
- * keep, so rows stay where they are while the pointer is over them; jobs that come later follow in
+ * keep, so rows stay where they are while the pointer moves over them; jobs that come later follow in
  * the order they came.
  */
 export function groupSidebarBots(
@@ -133,9 +133,10 @@ function recentNavModel(visible: SessionMeta[]): SidebarNavFolder[] {
  * then the sessions of the jobs shown under it. Always reflects non-archived sessions, except for ended
  * jobs while they show, and no search filter.
  */
-export function sidebarNavModel(sessions: SessionMeta[], settings: AppSettings | null, bots: SidebarBots): SidebarNavFolder[] {
+export function sidebarNavModel(all: SessionMeta[], settings: AppSettings | null, bots: SidebarBots): SidebarNavFolder[] {
   const view = sidebarViewOf(settings);
   if (view === 'bots') {
+    const sessions = all.filter((s) => s.bot);
     return groupSidebarBots(bots, sessions, { archived: false, expanded: settings?.expandedBots }).map(({ bot, open, ended, expanded, endedShown }) => ({
       root: bot.id,
       sessionIds: [
@@ -145,7 +146,7 @@ export function sidebarNavModel(sessions: SessionMeta[], settings: AppSettings |
       ]
     }));
   }
-  const visible = sessions.filter((s) => !s.archived && inSidebarView(s, view));
+  const visible = all.filter((s) => !s.archived && inSidebarView(s, view));
   if (view === 'recent') return recentNavModel(visible);
   return groupSidebarFolders(visible, {
     folders: settings?.folders,

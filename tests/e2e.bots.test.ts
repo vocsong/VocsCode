@@ -385,7 +385,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await says(link, 'Needs you');
 
     const rows = () => tree.getByRole('treeitem').evaluateAll((items) => items.map((item) => `${item.getAttribute('aria-level')} ${item.querySelector('.session-label-name, .bot-job-title')!.textContent}`));
-    expect(await rows()).toEqual(['1 Website', `2 ${link}`, `2 ${footer}`, '1 Desktop Dev', `2 ${flicker}`, `2 ${updater}`, ...(await jobs()).filter((job) => [icons, slow].includes(job.title as typeof icons)).sort((a, b) => b.createdAt - a.createdAt).map((job) => `2 ${job.title}`), '2 Ended', '1 Research']);
+    // The pointer still lies where it folded Research; once it rests, the list settles.
+    await expect.poll(rows, soon).toEqual(['1 Website', `2 ${link}`, `2 ${footer}`, '1 Desktop Dev', `2 ${flicker}`, `2 ${updater}`, ...(await jobs()).filter((job) => [icons, slow].includes(job.title as typeof icons)).sort((a, b) => b.createdAt - a.createdAt).map((job) => `2 ${job.title}`), '2 Ended', '1 Research']);
 
     // A job opens its own session and is the one selected row.
     await row(icons).click();

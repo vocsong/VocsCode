@@ -1,5 +1,5 @@
 /** The sidebar's Bots list: a tree of bots, the most recently used first, with each bot's jobs under it. */
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { jobDetail, jobPhase, jobStatus, mergesItself, type Bot, type BotJobStatus } from '../../../../shared/bots';
 import type { SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
@@ -23,6 +23,9 @@ interface TreeItem {
 }
 
 type Row = { key: string; level: number; at: number; of: number; group: SidebarBotGroup } & ({ kind: 'bot' } | { kind: 'ended'; open: boolean } | { kind: 'job'; entry: SidebarJob });
+
+/** A pointer that rests this long is parked there, not aiming at a row. */
+const POINTER_RESTS_MS = 3000;
 
 const endedKey = (botId: string): string => `${botId}:ended`;
 const openBotOrSettings = (bot: Bot): void => { if (!bot.archived) void openBot(bot.id).catch(toastError); else editBot(bot.id); };
@@ -72,8 +75,11 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
   const sessions = useMemo(() => all.filter((session) => session.bot), [all]);
   const expanded = useStore((s) => s.settings?.expandedBots);
   const activeId = useStore((s) => (s.view === 'chat' ? s.activeId : null));
-  // While the pointer is over the list its jobs keep their order, so a click lands on the row it was aimed at.
+  // While the pointer moves over the list its jobs keep their order, so a click lands on the row it was aimed at.
   const [held, setHeld] = useState<string[] | null>(null);
+  const rests = useRef<number | undefined>(undefined);
+  const release = () => { window.clearTimeout(rests.current); setHeld(null); };
+  useEffect(() => () => window.clearTimeout(rests.current), []);
   const groups = useMemo(() => groupSidebarBots({ bots, jobs, showEnded }, sessions, { archived, expanded, held }), [bots, jobs, showEnded, sessions, archived, expanded, held]);
   const rows = useMemo(() => rowsOf(groups, sessions), [groups, sessions]);
 
@@ -106,7 +112,12 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
   return (
     <div
       ref={tree} className="bot-tree" role="tree" aria-label={archived ? 'Archived bots and their jobs' : 'Bots and their jobs'} data-testid="bot-tree" onKeyDown={onTreeKey}
-      onPointerEnter={() => setHeld(groups.flatMap((group) => group.open.map(({ job }) => job.id)))} onPointerLeave={() => setHeld(null)}
+      onPointerMove={() => {
+        window.clearTimeout(rests.current);
+        rests.current = window.setTimeout(release, POINTER_RESTS_MS);
+        if (!held) setHeld(groups.flatMap((group) => group.open.map(({ job }) => job.id)));
+      }}
+      onPointerLeave={release}
       onFocus={(e) => {
         const key = (e.target as HTMLElement).dataset.treeKey;
         const row = rows.find((entry) => entry.key === key);

@@ -255,7 +255,7 @@ describe('a bot’s jobs in the sidebar', () => {
     crew({ jobs: [old, fresh] }, crowd().map((entry) => (entry.id === 's_old' ? { ...entry, status: 'idle' as const } : entry)));
     render(<Sidebar />);
     expect(tree().slice(0, 3)).toEqual(['1:Desktop Dev', '2:Newest | Working', '2:Old but asks | With the bot']);
-    fireEvent.pointerEnter(screen.getByRole('tree'));
+    fireEvent.pointerMove(screen.getByRole('tree'));
     const added = job({ id: 'job_add', title: 'Just started', createdAt: 900, sessionIds: [] });
     act(() => crew({ jobs: [old, fresh, added] }));
     expect(tree().slice(0, 4)).toEqual(['1:Desktop Dev', '2:Newest | Working', '2:Old but asks | Needs you', '2:Just started | Queued']);
@@ -266,6 +266,16 @@ describe('a bot’s jobs in the sidebar', () => {
     act(() => crew({ jobs: [old, fresh, added] }));
     fireEvent.pointerLeave(screen.getByRole('tree'));
     expect(tree().slice(0, 4)).toEqual(['1:Desktop Dev', '2:Old but asks | Needs you', '2:Just started | Queued', '2:Newest | Working']);
+    // A pointer left lying there does not keep what needs you from coming first.
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerMove(screen.getByRole('tree'));
+      act(() => crew({ jobs: [old, { ...fresh, attention: { kind: 'limit', text: 'x', at: 1 } }, added] }));
+      expect(tree()[1]).toBe('2:Old but asks | Needs you');
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(tree().slice(1, 3)).toEqual(['2:Newest | Needs you', '2:Old but asks | Needs you']);
+    } finally { vi.useRealTimers(); }
+    act(() => crew({ jobs: [old, fresh, added] }));
     act(() => row('Newest').focus());
     // The window goes to the background, which blurs the row but leaves it the focused one.
     fireEvent.blur(row('Newest'));
