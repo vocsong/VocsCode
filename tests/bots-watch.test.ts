@@ -282,7 +282,7 @@ describe('B-34: a job that stands still', () => {
   });
 
   it('has it told once when a background command shows no sign of life', async () => {
-    const { world } = await left([command('Draw 80 picture sheets')]);
+    const { world, turn } = await left([command('Draw 80 picture sheets')]);
     await pass(world, STALL.backgroundMs - 2 * MINUTE);
     expect(noticed(world)).toEqual([]);
     await pass(world, 3 * MINUTE);
@@ -291,6 +291,9 @@ describe('B-34: a job that stands still', () => {
     expect(shown(world)).toMatchObject({ status: 'background', word: 'May be stuck' });
     await pass(world, 3 * STALL.backgroundMs);
     expect(noticed(world)).toHaveLength(1);
+    runs(turn);
+    await pass(world, 2 * STALL.backgroundMs);
+    expect(shown(world), 'nothing is left that could be stuck').toMatchObject({ status: 'idle', detail: expect.not.stringContaining('may be stuck') });
   });
 
   it('does the same for a helper that says nothing any more', async () => {

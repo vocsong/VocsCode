@@ -387,12 +387,11 @@ export function sessionCommands(list: readonly TrackedProcess[]): Map<string, Tr
 export const canSeeInto = (commands: readonly TrackedProcess[]): boolean =>
   !commands.some((p) => /^(?:ba|da|z)?sh\.exe$/i.test(p.name) && !commands.some((child) => child !== p && child.ppid === p.pid));
 
-/** A shell that was started for one command. On Windows an MCP server is started with `cmd /c`, so that one says nothing. */
+/**
+ * A shell that was started for one command, whatever that is about: a build of an MCP server is work too. On Windows
+ * a server itself is started with `cmd /c`, so that one says nothing.
+ */
 const runsCommand = (p: TrackedProcess): boolean => {
-  // Claude Code starts a command this way, whatever is in it, and nothing else.
-  if (p.command?.includes('/shell-snapshots/')) return true;
-  // A folder may well be called mcp, so this asks for more than that.
-  if (MCP_SERVER_PATTERN.test(p.command ?? '')) return false;
   const exe = stem(p.name).toLowerCase();
   return SHELLS.has(exe) && /\s-\w*c\s/.test(p.command ?? '') || (exe === 'powershell' || exe === 'pwsh') && /\s-(?:c|command|file|encodedcommand|enc)\b/i.test(p.command ?? '');
 };
@@ -401,8 +400,6 @@ const HARNESS_BINARIES = new Set(['claude', 'codex', 'agy', 'dsh', 'gemini', 'cu
 const HARNESS_SCRIPT_PATTERN = /(?:pi-coding-agent|@anthropic-ai\/claude-agent-sdk|@cursor\/sdk|@deepseek-ai\/dsh)/i;
 const HARNESS_WRAPPED_PATTERN = /(?:pi-coding-agent|claude(?:\.exe|\b)|codex(?:\.exe|\b)|@cursor\/sdk|\bagy\b|\bdsh\b|\bvh\b|\bgemini\b|@anthropic-ai\/claude-agent-sdk)/i;
 const MCP_INFRA_PATTERN = /(?:vocs-memory|gitnexus-scope|cua-driver|@modelcontextprotocol|mcp[-_.]?(?:server|proxy|bridge)|--mcp\b|\bmcp\b)/i;
-
-const MCP_SERVER_PATTERN = /@modelcontextprotocol|mcp[-_.]?(?:server|proxy|bridge)|--mcp\b/i;
 
 /** True when the process itself is a harness CLI/runtime (e.g. spawned under a Windows cmd.exe shim). */
 function isHarnessRuntime(p: TrackedProcess): boolean {

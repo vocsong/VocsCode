@@ -95,6 +95,7 @@ Known limits:
 - Signs are counted for a session, not for each command. One that hangs beside a busy one is not noticed until the busy one is over.
 - A turn or command that goes quiet a second time in the same turn is shown, but not told again.
 - A job with a server running is not called idle, however long the bot leaves it.
+- An MCP server that was started through `bash -c` or PowerShell can't be told from a command, so it counts as one.
 - A command that hangs while it uses the processor, such as an endless loop, looks alive.
 - Whether something is a server or a timer is read from its name. A guess that is wrong only keeps the app quiet.
 - A question to you is found by its question mark in what the bot said since you last wrote.

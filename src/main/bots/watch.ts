@@ -152,8 +152,9 @@ export class JobWatch {
   isStuck(job: BotJob): boolean {
     return !!job.stalls?.some(({ key }) => {
       const [kind, sessionId = ''] = key.split(':');
-      const limit = kind === 'turn' ? STALL.turnMs : kind === 'background' ? STALL.backgroundMs : Infinity;
-      return this.ctx.now() - (this.seen.get(sessionId)?.since ?? Infinity) >= limit;
+      const meta = this.ctx.deps.sessions.get(sessionId);
+      const quiet = this.ctx.now() - (this.seen.get(sessionId)?.since ?? Infinity);
+      return !!meta && (kind === 'turn' ? inTurn(meta) && quiet >= STALL.turnMs : kind === 'background' && background([meta]).length > 0 && quiet >= STALL.backgroundMs);
     });
   }
 

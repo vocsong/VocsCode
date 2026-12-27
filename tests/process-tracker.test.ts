@@ -560,9 +560,10 @@ describe('process tracker', () => {
     expect(await sample(T0, at(0, 0))).toBe(T0);
     expect(await sample(T0 + 10_000, at(150, 0)), 'the loop itself works').toBe(T0 + 10_000);
     expect(await sample(T0 + 20_000, at(150, 9_000)), 'a busy MCP server is no work').toBe(T0 + 10_000);
-    source.commands.set(2020, 'powershell.exe -Command "node C:/tools/mcp-server.js"').set(2021, 'node C:/tools/mcp-server.js');
-    const wrapped = [proc(2020, 2000, T0 - 20_000, 'powershell.exe'), proc(2021, 2020, T0 - 19_000, 'node.exe', { cpuMs: 9_000 })];
-    expect(await sample(T0 + 21_000, [...at(150, 9_000), ...wrapped]), 'nor one that a shell started').toBe(T0 + 10_000);
+    source.commands.set(2020, 'bash -lc "npm --workspace packages/mcp-server run build"').set(2021, 'node build.js');
+    const build = [proc(2020, 2000, T0 - 20_000, 'bash.exe'), proc(2021, 2020, T0 - 19_000, 'node.exe', { cpuMs: 9_000 })];
+    expect(await sample(T0 + 21_000, [...at(150, 9_000), ...build]), 'building one is').toBe(T0 + 21_000);
+    await sample(T0 + 22_000, at(150, 9_000));
     expect(t.lastSign('s_a')?.clear, 'its sleep has left the tree').toBe(false);
     source.commands.set(2006, 'node build.js');
     await sample(T0 + 30_000, [...at(150, 9_000), proc(2006, 2003, T0 + 25_000, 'node.exe')]);
