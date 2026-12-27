@@ -1,16 +1,17 @@
 /** A bot's open jobs in its chat's activity strip: a line each, over what the job's card says and offers. */
 import { useEffect, useRef, useState } from 'react';
 import type { OpenJob } from '../../store/bots';
-import { Icon, Spinner } from '../ui';
-import { JOB_LABELS, JobCardBody } from './BotCards';
+import { Icon } from '../ui';
+import { JobCardBody, JobMark, jobWord } from './BotCards';
 
-function JobLine({ entry: { job, status } }: { entry: OpenJob }) {
+function JobLine({ entry }: { entry: OpenJob }) {
+  const { job, status } = entry;
   return (
     <>
-      {status === 'working' ? <Spinner size={12} /> : <Icon name={status === 'needs-you' ? 'alert' : status === 'queued' ? 'clock' : status === 'review' ? 'pr' : 'activity'} size={12} />}
+      <JobMark status={status} />
       <span className="ongoing-desc" title={job.title}>{job.title}</span>
       <span className="spacer" />
-      <span className="bot-pill" data-status={status}>{JOB_LABELS[status]}</span>
+      <span className="bot-pill" data-status={status}>{jobWord(entry)}</span>
     </>
   );
 }

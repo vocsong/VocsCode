@@ -17,12 +17,12 @@ import { Badge, Button, Icon } from './ui';
 import { projectOf } from '../../../shared/bots';
 import { canUseBots, editBot, summarize, useBots } from '../store/bots';
 import { BotRows } from './bots/BotRows';
-import { groupSidebarFolders, inSidebarView, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';
+import { groupSidebarFolders, inSidebarView, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarNavStart, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';
 import { SessionRow } from './sidebar/SessionRow';
 import { FolderStyleButton, UpdatePill } from './sidebar/SidebarPickers';
 import { useSidebarDnd } from './sidebar/useSidebarDnd';
 
-export { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, sortSessionRows, type SidebarNavFolder };
+export { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarNavStart, sidebarViewOf, sortSessionRows, type SidebarNavFolder };
 
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_FOLDER_STYLES: Record<string, FolderStyle> = {};

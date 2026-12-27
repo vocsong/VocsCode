@@ -29,6 +29,36 @@
   .bot-line { display: flex; align-items: center; gap: 6px; color: var(--fg-muted); font-size: 12px; min-width: 0; }
   .bot-line > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bot-needs { flex-shrink: 0; min-width: 17px; padding: 0 5px; border-radius: 9px; background: var(--amber-soft); color: var(--amber); font-size: 11px; font-weight: 650; line-height: 17px; text-align: center; }
+  .bot-tree { container-type: inline-size; }
+  .bot-tree [role='treeitem']:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .bot-fold { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 16px; height: 22px; margin: 0 -5px 0 -4px; border-radius: var(--radius-sm); color: var(--fg-faint); }
+  .bot-fold:not(:empty):hover { background: var(--bg-hover); color: var(--fg); }
+  .bot-row .session-label-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-row.holds-active .session-label-name { color: var(--fg); font-weight: 600; }
+
+  /* A bot's jobs: its nodes, one line each, their marks under its face and their titles under its name. */
+  .bot-job-row { display: flex; align-items: center; gap: 9px; --mark-x: 33px; --indent: 39px; position: relative; min-height: 26px; padding: 3px 8px 3px 20px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: var(--fg-muted); }
+  .bot-job-row::before { content: ''; position: absolute; left: calc(var(--mark-x) - 0.5px); top: 0; bottom: 0; width: 1px; background: linear-gradient(var(--border-strong) 4px, transparent 4px 22px, var(--border-strong) 22px); }
+  .bot-job-row.last::before { background: linear-gradient(var(--border-strong) 4px, transparent 4px); }
+  .bot-job-row + .bot-row { margin-top: 4px; }
+  .bot-job-row[aria-level='3'] { --mark-x: 43px; padding-left: 30px; }
+  .bot-job-row:hover { background: var(--bg-hover); }
+  .bot-job-row.active { background: var(--bg-elev); box-shadow: 0 0 0 1px var(--border), var(--shadow-sm); color: var(--fg); }
+  .bot-job-row.active::before, .bot-job-row.active.last::before { left: 0; top: 5px; bottom: 5px; width: 3px; border-radius: 2px; background: var(--bot); }
+  .bot-job-mark { position: relative; display: grid; place-content: center; flex-shrink: 0; width: 26px; height: 18px; margin-right: 4px; }
+  .bot-job-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-job-state { flex-shrink: 0; font-size: 11px; color: var(--fg-faint); }
+  .bot-job-row[data-status='needs-you'] { color: var(--fg); }
+  .bot-job-row[data-status='needs-you'] .bot-job-title { font-weight: 600; }
+  .bot-job-row[data-status='needs-you'] :is(.bot-job-mark, .bot-job-state) { color: var(--amber); font-weight: 600; }
+  .bot-job-row[data-status='working'] :is(.bot-job-mark, .bot-job-state) { color: var(--blue); }
+  .bot-job-row.ended .bot-job-title { flex: 0 1 auto; }
+  /* A narrow sidebar keeps the title readable: the state goes under it. */
+  @container (max-width: 235px) {
+    .bot-job-row { flex-wrap: wrap; row-gap: 0; }
+    .bot-job-row:not(.ended) .bot-job-title { flex-basis: calc(100% - var(--indent)); }
+    .bot-tree .bot-job-row:not(.ended) .bot-job-state { margin-left: var(--indent); padding-left: 0; }
+  }
   .bots-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 18px 14px; color: var(--fg-muted); font-size: 13px; line-height: 1.5; }
 
   /* A job or suggestion, in the conversation and in the panel. */
@@ -98,6 +128,12 @@
   :root[data-ui='zen'] .bot-row .session-pin { width: var(--zen-rail); }
   :root[data-ui='zen'] .bot-row .bot-avatar { width: 20px; height: 20px; border-radius: 7px; font-size: 10.5px; }
   :root[data-ui='zen'] .bot-line > span:first-child { display: none; }
+  :root[data-ui='zen'] .bot-fold { order: 1; margin: 0 0 0 4px; }
+  :root[data-ui='zen'] .bot-job-row { gap: 0; margin-right: 10px; padding: 3px 8px 3px 0; border-radius: 0 10px 10px 0; }
+  :root[data-ui='zen'] .bot-job-row { --mark-x: calc(var(--zen-rail) / 2); --indent: var(--zen-rail); }
+  :root[data-ui='zen'] .bot-job-row.active { background: var(--bg-hover); box-shadow: none; }
+  :root[data-ui='zen'] .bot-job-mark { width: var(--zen-rail); margin: 0; }
+  :root[data-ui='zen'] .bot-job-state { padding-left: 8px; }
   :root[data-ui='zen'] .bots-empty { padding: 18px 12px 18px var(--zen-rail); }
 }
 @layer modes {

@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { EMPTY_BOTS, isOpenJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot } from '../../../shared/bots';
 import type { SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke, on } from '../api';
-import { useStore } from '../store';
+import { toastError, useStore } from '../store';
 
 interface BotsState extends BotsSnapshot {
   loaded: boolean;
@@ -11,14 +11,19 @@ interface BotsState extends BotsSnapshot {
   editor: { botId?: string } | null;
   /** The project whose leftovers are under review. */
   leftovers: string | null;
+  /** Bots whose ended jobs the sidebar shows, for as long as the window is open. */
+  showEnded: string[];
   /** Bots' chats show every step, as a session does. Off at every start. */
   details: boolean;
 }
 
-export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null, details: false }));
+export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null, showEnded: [], details: false }));
 
 /** Only the desktop's own window has bots; a paired browser is refused these channels. */
 export const canUseBots = (): boolean => canInvoke('bots:snapshot');
+
+/** How many ended jobs a list shows, newest first. */
+export const ENDED_JOBS_SHOWN = 20;
 
 /** One subscription per window, independent of what is mounted. */
 export function connectBots(): () => void {
@@ -39,6 +44,15 @@ export function connectBots(): () => void {
 export const editBot = (botId?: string): void => useBots.setState({ editor: botId ? { botId } : {} });
 export const showBotDetails = (details: boolean): void => useBots.setState({ details });
 export const reviewLeftovers = (root: string): void => useBots.setState({ leftovers: root });
+
+/** Shows or hides a bot's jobs in the sidebar. Saved at once in this window too, so that a second one right after builds on the first. */
+export function showBotJobs(botId: string, open: boolean): void {
+  const { settings } = useStore.getState();
+  if (!settings) return;
+  const expandedBots = { ...settings.expandedBots, [botId]: open };
+  useStore.setState({ settings: { ...settings, expandedBots } });
+  void invoke('settings:update', { expandedBots }).catch(toastError);
+}
 
 export async function openBot(id: string): Promise<void> {
   const { sessionId } = await invoke('bots:open', { id });
@@ -61,7 +75,13 @@ export async function openJobPullRequest(url: string): Promise<boolean> {
 export const sessionsOf = (job: BotJob, sessions: readonly SessionMeta[]): SessionMeta[] =>
   job.sessionIds.flatMap((id) => sessions.find((session) => session.id === id) ?? []);
 
-export interface OpenJob { job: BotJob; status: BotJobStatus }
+/** A job, where it stands, and its sessions. */
+export interface OpenJob { job: BotJob; status: BotJobStatus; sessions: SessionMeta[] }
+
+export function withStatus(job: BotJob, sessions: readonly SessionMeta[]): OpenJob {
+  const own = sessionsOf(job, sessions);
+  return { job, status: jobStatus(job, own), sessions: own };
+}
 
 const NO_JOBS: BotJob[] = [];
 const NO_SESSIONS: SessionMeta[] = [];
@@ -77,7 +97,7 @@ export function useOpenJobs(session: SessionMeta): OpenJob[] {
   const jobs = useBots((s) => (botId ? s.jobs : NO_JOBS));
   const sessions = useStore((s) => (botId ? s.sessions : NO_SESSIONS));
   return jobs.filter((job) => job.botId === botId && isOpenJob(job))
-    .map((job) => ({ job, status: jobStatus(job, sessionsOf(job, sessions)) }))
+    .map((job) => withStatus(job, sessions))
     .sort((a, b) => jobRank(a.status) - jobRank(b.status) || b.job.createdAt - a.job.createdAt);
 }
 

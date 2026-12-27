@@ -20,7 +20,7 @@ import { Header } from '../src/renderer/src/components/Header';
 import { OngoingActivityStrip } from '../src/renderer/src/components/OngoingActivityStrip';
 import { RightPanel } from '../src/renderer/src/components/RightPanel';
 import { SessionControls } from '../src/renderer/src/components/SessionControls';
-import { Sidebar } from '../src/renderer/src/components/Sidebar';
+import { Sidebar, sidebarNavModel, sidebarNavStart } from '../src/renderer/src/components/Sidebar';
 import { BotDialogs } from '../src/renderer/src/components/bots/BotDialogs';
 import { JobCard, JobCardById, SuggestionCard } from '../src/renderer/src/components/bots/BotCards';
 import { Item } from '../src/renderer/src/components/transcript/Groups';
@@ -49,7 +49,7 @@ const settings = { folders: ['C:/work/app', 'C:/work/site'], folderStyles: {}, f
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
   useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [] } as never);
-  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, ...over });
+  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
 }
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
 const layout = (name: string) => within(screen.getByRole('group', { name: 'Session list layout' })).getByRole('button', { name });
@@ -116,6 +116,199 @@ describe('the sidebar', () => {
 
   it('says so when a bot could not answer', () => {
     expect(summarize(bot(), [], [{ ...chat, status: 'error' }])).toMatchObject({ failed: true, line: expect.stringContaining('Couldn’t answer') });
+  });
+});
+
+describe('a bot’s jobs in the sidebar', () => {
+  const pr = { url: 'https://github.com/o/r/pull/7', number: 7, state: 'open' as const, head: 'a', base: 'main', checks: 'passed' as const, merge: 'ready' as const };
+  const jobSession = (id: string, jobId: string, over: Partial<SessionMeta> = {}, botId = 'dev') => session(id, { bot: { botId, role: 'job', jobId }, ...over });
+  const old = job({ id: 'job_old', title: 'Old but asks', createdAt: 100, sessionIds: ['s_old'] });
+  const fresh = job({ id: 'job_new', title: 'Newest', createdAt: 300, sessionIds: ['s_new', 's_new2'] });
+  const queued = job({ id: 'job_wait', title: 'Not started', createdAt: 200, sessionIds: [] });
+  const site = job({ id: 'job_site', botId: 'web', title: 'Site work', createdAt: 400, sessionIds: ['s_site'], pr: { ...pr, checks: 'running' } });
+  const ended = (n: number, over: Partial<BotJob> = {}) => job({ id: `job_end${n}`, title: `Ended ${n}`, createdAt: n, sessionIds: [`s_end${n}`], ended: { outcome: 'landed', summary: 'x', at: n }, cleanup: { state: 'done', at: n }, ...over });
+  const crowd = (): SessionMeta[] => [
+    { ...chat, lastUserMessageAt: 50 }, session('s_web', { title: 'Website', lastUserMessageAt: 20, bot: { botId: 'web', role: 'chat' } }), session('s_plain', { title: 'My own session' }),
+    jobSession('s_old', 'job_old', { status: 'awaiting' }), jobSession('s_new', 'job_new', { status: 'running' }), jobSession('s_new2', 'job_new'), jobSession('s_site', 'job_site', {}, 'web'), jobSession('s_end1', 'job_end1', { archived: true })
+  ];
+  const crew = (over: Partial<BotsSnapshot> = {}, sessions = crowd()) => world({ bots: [bot(), bot({ id: 'web', name: 'Website', chatSessionId: 's_web' })], jobs: [old, queued, fresh, site], ...over }, sessions);
+  /** Each row as `level:text`, in order. */
+  const tree = () => screen.getAllByRole('treeitem').map((row) => `${row.getAttribute('aria-level')}:${row.querySelector('.session-label-name, .bot-job-title')?.textContent}${row.querySelector('.bot-job-state') ? ` | ${row.querySelector('.bot-job-state')!.textContent}` : ''}`);
+  const row = (name: string) => screen.getAllByRole('treeitem').find((item) => item.getAttribute('aria-label')!.startsWith(name))!;
+  const selected = () => screen.getAllByRole('treeitem').filter((item) => item.getAttribute('aria-selected') === 'true').map((item) => item.getAttribute('aria-label'));
+  const press = async (key: string, over = {}) => { await act(async () => { fireEvent.keyDown(document.activeElement!, { key, ...over }); }); };
+
+  it('puts each bot’s open jobs under it, those that need you first and then the newest, in the words of the cards', async () => {
+    crew({ jobs: [old, queued, fresh, site, ended(1)] });
+    render(<Sidebar />);
+    expect(tree()).toEqual(['1:Desktop Dev', '2:Old but asks | Needs you', '2:Newest | Working', '2:Not started | Queued', '2:Ended | 1', '1:Website', '2:Site work | Checks running']);
+    expect(row('Old but asks').title).toBe('Old but asks\nWaiting for your answer in its session');
+    act(() => crew({ jobs: [{ ...fresh, sessionIds: ['s_new2'], pr, mergeRequest: { head: 'a', base: 'main', summary: 'x', at: 1, cardId: 'c' } }, { ...site, pr: { ...pr, checks: 'failed' } }] }));
+    expect(tree()).toEqual(['1:Desktop Dev', '2:Newest | Ready to merge', '1:Website', '2:Site work | Checks failed']);
+    expect(row('Newest').getAttribute('aria-label')).toBe('Newest, Ready to merge, Needs you');
+    // Jobs stay out of the other lists, folded or not.
+    for (const name of ['Recent', 'Projects']) {
+      await act(async () => { fireEvent.click(layout(name)); });
+      expect(screen.getAllByTestId('session-row').map((entry) => entry.getAttribute('data-session-id'))).toEqual(['s_plain']);
+      expect(screen.queryByRole('tree')).toBeNull();
+    }
+  });
+
+  it('says the same as the strip above the composer, for every job of the bot', () => {
+    const review = { ...pr, checks: 'running' as const };
+    const jobs = [
+      old, queued, fresh,
+      job({ id: 'job_ask', title: 'Asks to merge', createdAt: 80, sessionIds: ['s_new2'], pr, mergeRequest: { head: 'a', base: 'main', summary: 'x', at: 1, cardId: 'c' } }),
+      job({ id: 'job_fail', title: 'Checks fail', createdAt: 70, sessionIds: ['s_new2'], pr: { ...pr, checks: 'failed' } }), job({ id: 'job_run2', title: 'Checks go', createdAt: 60, sessionIds: ['s_new2'], pr: review })
+    ];
+    crew({ jobs });
+    render(<><Sidebar /><OngoingActivityStrip session={chat} /></>);
+    const read = (rows: HTMLElement[], title: string, state: string) => Object.fromEntries(rows.map((entry) => [entry.querySelector(title)!.textContent, [entry.dataset.status, entry.querySelector(state)!.textContent]]));
+    const strip = read(screen.getAllByTestId('ongoing-job'), '.ongoing-desc', '.bot-pill');
+    expect(strip).toMatchObject({ 'Asks to merge': ['needs-you', 'Ready to merge'], 'Checks fail': ['review', 'Checks failed'], 'Checks go': ['review', 'Checks running'], 'Not started': ['queued', 'Queued'], Newest: ['working', 'Working'] });
+    expect(read(screen.getAllByTestId('bot-job-row'), '.bot-job-title', '.bot-job-state')).toEqual(strip);
+  });
+
+  it('opens the session its card opens and selects that row, and the bot still opens its chat', async () => {
+    crew();
+    render(<Sidebar />);
+    await act(async () => { fireEvent.click(row('Newest')); });
+    expect(useStore.getState().activeId).toBe('s_new');
+    expect(selected()).toEqual(['Newest, Working']);
+    expect(row('Desktop Dev').className).toContain('holds-active');
+    expect(row('Website').className).not.toContain('holds-active');
+    // Another session of the same job is still that job.
+    act(() => useStore.setState({ activeId: 's_new2' }));
+    expect(selected()).toEqual(['Newest, Working']);
+    await act(async () => { fireEvent.click(row('Desktop Dev')); });
+    expect(useStore.getState().activeId).toBe('s_chat');
+    expect(selected()).toEqual([row('Desktop Dev').getAttribute('aria-label')]);
+  });
+
+  it('shows a job without a session as waiting, and leads to its bot instead of failing', async () => {
+    crew();
+    render(<Sidebar />);
+    expect(row('Not started').title).toContain('No session to open. Opens Desktop Dev instead.');
+    await act(async () => { fireEvent.click(row('Not started')); });
+    expect(useStore.getState()).toMatchObject({ activeId: 's_chat', toasts: [] });
+  });
+
+  it('remembers what you fold, and a folded bot still says that you are needed and holds the selection', async () => {
+    crew();
+    const view = render(<Sidebar />);
+    await act(async () => { fireEvent.click(within(row('Desktop Dev')).getByTestId('bot-fold')); });
+    expect(calls('settings:update')).toEqual([{ expandedBots: { dev: false } }]);
+    expect(calls('bots:open')).toEqual([]);
+    view.unmount();
+    render(<Sidebar />);
+    expect(tree()).toEqual(['1:Desktop Dev', '1:Website', '2:Site work | Checks running']);
+    expect(row('Desktop Dev').getAttribute('aria-expanded')).toBe('false');
+    expect(within(row('Desktop Dev')).getByTitle('1 waiting for you').textContent).toBe('1');
+    act(() => useStore.setState({ activeId: 's_new' }));
+    expect(selected()).toEqual([row('Desktop Dev').getAttribute('aria-label')]);
+  });
+
+  it('keeps both when two bots are folded faster than the first is saved', async () => {
+    crew();
+    answers['settings:update'] = () => new Promise(() => undefined);
+    render(<Sidebar />);
+    for (const name of ['Desktop Dev', 'Website']) await act(async () => { fireEvent.click(within(row(name)).getByTestId('bot-fold')); });
+    expect(calls('settings:update').at(-1)).toEqual({ expandedBots: { dev: false, web: false } });
+    expect(tree()).toEqual(['1:Desktop Dev', '1:Website']);
+  });
+
+  it('keeps ended jobs behind one closed row, the last 20 of them, and opens their archived session', async () => {
+    crew({ jobs: [fresh, ended(1), ...Array.from({ length: 21 }, (_, n) => ended(n + 2, { sessionIds: [] }))] });
+    const view = render(<Sidebar />);
+    expect(tree()).toEqual(['1:Desktop Dev', '2:Newest | Working', '2:Ended | 20', '1:Website']);
+    expect(row('Website').hasAttribute('aria-expanded'), 'no arrow without jobs').toBe(false);
+    expect(within(row('Website')).queryByTestId('bot-fold')).toBeNull();
+    view.unmount();
+    // With nothing open the bot starts folded.
+    crew({ jobs: [ended(1), ended(2, { ended: { outcome: 'dropped', summary: 'x', at: 2 }, sessionIds: [] })] });
+    render(<Sidebar />);
+    expect(tree()).toEqual(['1:Desktop Dev', '1:Website']);
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-fold')); });
+    fireEvent.click(screen.getByTestId('bot-ended'));
+    expect(tree()).toEqual(['1:Desktop Dev', '2:Ended | 2', '3:Ended 2 | Dropped', '3:Ended 1 | Done', '1:Website']);
+    await act(async () => { fireEvent.click(row('Ended 1')); });
+    expect(useStore.getState().activeId).toBe('s_end1');
+    expect(selected()).toEqual(['Ended 1, Done']);
+  });
+
+  it('works from the keyboard as one tree with one tab stop', async () => {
+    crew({ jobs: [old, fresh, site, ended(1)] });
+    render(<Sidebar />);
+    const stops = () => screen.getAllByRole('treeitem').filter((item) => item.tabIndex === 0).map((item) => item.getAttribute('aria-label')!.split(',')[0]);
+    const at = () => document.activeElement?.getAttribute('aria-label')?.split(',')[0];
+    expect(stops()).toEqual(['Desktop Dev']);
+    act(() => row('Desktop Dev').focus());
+    await press('ArrowDown');
+    await press('ArrowDown');
+    expect([at(), stops()]).toEqual(['Newest', ['Newest']]);
+    await press('Enter');
+    expect(useStore.getState().activeId).toBe('s_new');
+    await press('ArrowDown');
+    await press('ArrowRight');
+    await press('ArrowRight');
+    expect(at()).toBe('Ended 1');
+    await press('ArrowLeft');
+    await press('ArrowLeft');
+    expect([at(), tree().length]).toEqual(['Ended jobs', 6]);
+    await press('ArrowLeft');
+    await press('ArrowLeft');
+    expect([at(), row('Desktop Dev').getAttribute('aria-expanded')]).toEqual(['Desktop Dev', 'false']);
+    await press('ArrowRight');
+    await press('End');
+    expect(at()).toBe('Site work');
+    await press('Home');
+    expect(at()).toBe('Desktop Dev');
+    await press('ArrowDown', { ctrlKey: true });
+    expect(at(), 'Ctrl+Arrow belongs to the window').toBe('Desktop Dev');
+  });
+
+  it('keeps up as jobs change, without moving rows under the pointer or losing the keyboard', async () => {
+    crew({ jobs: [old, fresh] }, crowd().map((entry) => (entry.id === 's_old' ? { ...entry, status: 'idle' as const } : entry)));
+    render(<Sidebar />);
+    expect(tree().slice(0, 3)).toEqual(['1:Desktop Dev', '2:Newest | Working', '2:Old but asks | With the bot']);
+    fireEvent.pointerMove(screen.getByRole('tree'));
+    const added = job({ id: 'job_add', title: 'Just started', createdAt: 900, sessionIds: [] });
+    act(() => crew({ jobs: [old, fresh, added] }));
+    expect(tree().slice(0, 4)).toEqual(['1:Desktop Dev', '2:Newest | Working', '2:Old but asks | Needs you', '2:Just started | Queued']);
+    // Another one that comes, or turns to you, goes last as well.
+    const later = job({ id: 'job_later', title: 'Even later', createdAt: 950, sessionIds: [], attention: { kind: 'start', text: 'x', at: 1 } });
+    act(() => crew({ jobs: [old, fresh, added, later] }));
+    expect(tree()[4]).toBe('2:Even later | Needs you');
+    act(() => crew({ jobs: [old, fresh, added] }));
+    fireEvent.pointerLeave(screen.getByRole('tree'));
+    expect(tree().slice(0, 4)).toEqual(['1:Desktop Dev', '2:Old but asks | Needs you', '2:Just started | Queued', '2:Newest | Working']);
+    // A pointer left lying there does not keep what needs you from coming first.
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerMove(screen.getByRole('tree'));
+      act(() => crew({ jobs: [old, { ...fresh, attention: { kind: 'limit', text: 'x', at: 1 } }, added] }));
+      expect(tree()[1]).toBe('2:Old but asks | Needs you');
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(tree().slice(1, 3)).toEqual(['2:Newest | Needs you', '2:Old but asks | Needs you']);
+    } finally { vi.useRealTimers(); }
+    act(() => crew({ jobs: [old, fresh, added] }));
+    act(() => row('Newest').focus());
+    // The window goes to the background, which blurs the row but leaves it the focused one.
+    fireEvent.blur(row('Newest'));
+    act(() => crew({ jobs: [old, added, { ...fresh, ended: { outcome: 'landed', summary: 'x', at: 1 }, cleanup: { state: 'done', at: 1 } }] }));
+    expect(document.activeElement).toBe(row('Desktop Dev'));
+  });
+
+  it('Ctrl+Arrow walks the rows on screen, and starts from the job or bot an unlisted session belongs to', () => {
+    crew({ jobs: [old, queued, fresh, site, ended(1)] });
+    const model = (expandedBots = {}) => sidebarNavModel(crowd(), { ...settings, expandedBots }, useBots.getState());
+    const from = (id: string, expandedBots = {}) => sidebarNavStart(model(expandedBots), crowd(), useBots.getState().jobs, id);
+    expect(model()).toEqual([{ root: 'dev', sessionIds: ['s_chat', 's_old', 's_new'] }, { root: 'web', sessionIds: ['s_web', 's_site'] }]);
+    expect(model({ dev: false })[0]).toEqual({ root: 'dev', sessionIds: ['s_chat'] });
+    expect([from('s_new'), from('s_new2'), from('s_new', { dev: false }), from('s_plain')]).toEqual(['s_new', 's_new', 's_chat', 's_plain']);
+    expect(from('s_end1'), 'hidden among the ended ones').toBe('s_chat');
+    useBots.setState({ showEnded: ['dev'] });
+    expect([model()[0]!.sessionIds, model({ dev: false })[0]!.sessionIds, from('s_end1')]).toEqual([['s_chat', 's_old', 's_new', 's_end1'], ['s_chat'], 's_end1']);
   });
 });
 

@@ -109,7 +109,7 @@ async function expectTold(): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: closing with work running', () => {
-  it('B-29, B-30: asks first, waits when told to, and a bot hears once what closing cut off', async () => {
+  it('B-30, B-31: asks first, waits when told to, and a bot hears once what closing cut off', async () => {
     await leaveRunning(true);
     const { win } = world!;
     await pressClose();
@@ -141,7 +141,7 @@ describe.runIf(enabled)('electron e2e: closing with work running', () => {
     expect(heard(CUT_OFF)).toBe(1);
   }, 240_000);
 
-  it('B-30: closes by itself once the work is done, when told to wait for it', async () => {
+  it('B-31: closes by itself once the work is done, when told to wait for it', async () => {
     await leaveRunning(false);
     await pressClose();
     await question().getByRole('button', { name: 'Close when it is done' }).click();
@@ -151,13 +151,13 @@ describe.runIf(enabled)('electron e2e: closing with work running', () => {
     expect(heard('The suite is running.')).toBe(1);
   }, 180_000);
 
-  it('B-29: a bot hears what a crash cut off', async () => {
+  it('B-30: a bot hears what a crash cut off', async () => {
     await leaveRunning(false);
     await kill();
     await expectTold();
   }, 180_000);
 
-  it.runIf(process.platform === 'win32')('B-29, B-30: Windows shutting down is never asked about, and its bot hears of it after the restart', async () => {
+  it.runIf(process.platform === 'win32')('B-30, B-31: Windows shutting down is never asked about, and its bot hears of it after the restart', async () => {
     await leaveRunning(true);
     await pressClose();
     await question().waitFor();
