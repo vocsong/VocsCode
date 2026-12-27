@@ -159,6 +159,12 @@ describe('B-34: a job that stands still', () => {
     await pass(world, STALL.followMs + MINUTE);
     expect(noticed(world)).toEqual([]);
     expect(world.manager.get(session)?.status).toBe('running');
+    // Nor once that turn is over: it did follow.
+    turn.ctx.emit({ type: 'item.upsert', item: { id: 'after', kind: 'turn', ts: Date.now(), status: 'completed' } });
+    turn.ctx.emit({ type: 'status', status: 'idle' });
+    await eventually(() => { expect(world.chatTurns).toHaveLength(3); expect(world.state().events).toEqual([]); });
+    await pass(world, STALL.followMs + MINUTE);
+    expect(noticed(world)).toEqual([]);
   });
 
   it('has it told once when a turn shows no sign of life, and shows that on the job until there is one', async () => {
@@ -252,6 +258,10 @@ describe('B-35: what is no standstill', () => {
     let n = 0;
     await pass(world, 5 * STALL.backgroundMs, () => { if (n++ % 5 === 0) world.signs.set(session, world.clock.now); });
     expect(noticed(world)).toEqual([]);
+    // Once nobody uses it, the job itself is what nobody is at.
+    await pass(world, 3 * STALL.backgroundMs);
+    expect(noticed(world)).toHaveLength(1);
+    expect(noticed(world)[0]).toMatch(/Nothing of it has run for \d+m, except for what it left running: npm run dev\. It has no open pull request/);
   });
 
   it('counts no time in which the PC slept', async () => {

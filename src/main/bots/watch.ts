@@ -178,8 +178,9 @@ export class JobWatch {
       this.idle.set(job.id, now);
       void this.nobodyAtIt(job).then((stands) => {
         const current = this.ctx.findJob(job.id);
+        const left = background(sessions).map(({ label }) => label);
         // Reading that took a moment.
-        if (stands && current && !current.ended && !current.stopped && !current.attention && this.isIdle(current, this.ctx.sessionsOf(current), this.ctx.now())) this.stall(job, 'idle', '', `Nothing of it has run for ${span(now - since)}. It has no open pull request, and you have done nothing with its last report.`);
+        if (stands && current && !current.ended && !current.stopped && !current.attention && this.isIdle(current, this.ctx.sessionsOf(current), this.ctx.now())) this.stall(job, 'idle', '', `Nothing of it has run for ${span(now - since)}${left.length ? `, except for what it left running: ${named(left)}` : ''}. It has no open pull request, and you have done nothing with its last report.`);
       }).catch(this.warn(job.id));
     }
   }
