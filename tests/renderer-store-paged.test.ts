@@ -156,7 +156,7 @@ describe('resync and reset', () => {
   });
 
   it('never invokes a channel the host refuses', async () => {
-    const refused = new Set(['terminal:list', 'update:state', 'agent:state', 'desktop:focus']);
+    const refused = new Set(['terminal:list', 'update:state', 'agent:state', 'desktop:focus', 'closing:state']);
     (window as unknown as { harness: { can?: (channel: string) => boolean } }).harness.can = (channel: string) => !refused.has(channel);
     invoke.mockImplementation((channel: string) => {
       if (channel === 'settings:get') return Promise.resolve(settings);
