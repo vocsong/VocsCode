@@ -632,6 +632,7 @@ describe('hearing back', () => {
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('It left this running in the background: npm run dev.'), soon);
     expect(world.chatTurns.at(-1)).toContain('Built the page.');
     expect(status(world, 'Build the page')).toBe('background');
+    expect(world.service.isJobWorking(world.jobOf('Build the page').id), 'and nobody waits for it').toBe(false);
 
     // A test run it started just now, or a subagent however old, is still work.
     for (const [title, item] of [['Run the tests', background('npm test', Date.now())], ['Ask a helper', background('Explore', Date.now() - 60 * 60_000, { kind: 'subagent' })]] as const) {

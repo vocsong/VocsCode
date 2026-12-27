@@ -21,7 +21,7 @@ const MARKS = { 'needs-you': 'alert', queued: 'clock', review: 'pr', done: 'chec
 export const JobMark = ({ status }: { status: BotJobStatus }) => (status === 'working' ? <Spinner size={12} /> : <Icon name={MARKS[status]} size={12} />);
 
 export function JobCard({ job }: { job: BotJob }) {
-  useMinutes();
+  useMinutes(!job.ended);
   const sessions = sessionsOf(job, useStore((s) => s.sessions));
   const status = jobStatus(job, sessions);
   return (
@@ -37,7 +37,7 @@ export function JobCard({ job }: { job: BotJob }) {
 
 /** What a job's card says and offers under its title, on the card and in the strip above the composer. */
 export function JobCardBody({ job }: { job: BotJob }) {
-  useMinutes();
+  useMinutes(!job.ended);
   const sessions = useStore((s) => s.sessions);
   const points = useBots((s) => s.restore);
   const bot = useBots((s) => s.bots.find((entry) => entry.id === job.botId));

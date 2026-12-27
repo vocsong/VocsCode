@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BotStore, profileSchema } from '../src/main/bots/store';
+import { BotStore, emptyState, profileSchema } from '../src/main/bots/store';
 import type { BotProfile } from '../src/shared/bots';
 import { closeWorlds, git, makeWorld, there, withJob } from './support/bots';
 import { injectDiskFull } from './support/disk-full';
@@ -49,6 +49,15 @@ describe('the saved file', () => {
     expect(store.problem).toContain('have not been changed');
     await expect(addSchedule(store, 'r_1')).rejects.toThrow('have not been changed');
     expect(await fs.readFile(store.file, 'utf8')).toBe(text);
+  });
+
+  it('takes a job that an earlier version saved as stopped for stopped', async () => {
+    const dir = await home();
+    const job = { botId: 'ada', title: 'Fix it', brief: 'Fix it', projectRoot: dir, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} };
+    await fs.writeFile(path.join(dir, 'bots.json'), JSON.stringify({ ...emptyState(), jobs: [{ ...job, id: 'job_a', halted: true }, { ...job, id: 'job_b' }] }));
+    const store = new BotStore(dir);
+    await store.load();
+    expect(store.current.jobs.map(({ stopped }) => stopped)).toEqual([true, undefined]);
   });
 
   it('carries over who a v0.4 preview bot was and what it was told, and nothing that granted anything', async () => {

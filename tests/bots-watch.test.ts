@@ -1,6 +1,6 @@
 /** What the app shows of a job that runs on in the background, and when it tells a bot that one stands still (B-33 to B-36). */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { background, jobDetail, jobPhase, jobStatus, MAX_AUTO_TURNS, span, type BotProfile } from '../src/shared/bots';
+import { background, jobDetail, jobPhase, jobStatus, MAX_AUTO_TURNS, span, type BotJob, type BotProfile } from '../src/shared/bots';
 import type { OngoingItem } from '../src/shared/ongoing';
 import { STALL } from '../src/main/bots/watch';
 import { closeWorlds, eventually, makeWorld, withJob, type Turn, type World } from './support/bots';
@@ -22,7 +22,7 @@ const command = (label: string, minutes = 10): OngoingItem => ({ id: `task:${lab
 const helper = (label = 'Review the diff'): OngoingItem => ({ id: `subagent:${label}`, kind: 'subagent', label, startedAt: Date.now() - MINUTE });
 const runs = ({ ctx }: Pick<Turn, 'ctx'>, ...items: OngoingItem[]) => ctx.emit({ type: 'ongoing', source: 'tasks', items });
 /** Only `pass` looks, so each test decides when time goes by. */
-const open = (over: Parameters<typeof makeWorld>[0] = {}) => makeWorld({ ...over, waits: { pollMs: 10_000_000 } });
+const open = (over: Parameters<typeof makeWorld>[0] = {}) => makeWorld({ ...over, waits: { pollMs: 10_000_000, ...over.waits } });
 const look = (world: World) => { (Reflect.get(world.service, 'jobs') as { poll(): void }).poll(); };
 /** Time goes by while the app runs, with a look every few minutes. `each` happens before every look. */
 async function pass(world: World, ms: number, each: () => void = () => undefined): Promise<void> {
@@ -47,8 +47,8 @@ const shown = (world: World) => {
 const heard = (world: World, chat: string) => eventually(() => { expect(world.chatTurns.length).toBeGreaterThan(1); expect(world.manager.get(chat)?.status).toBe('idle'); expect(world.state().events).toEqual([]); });
 
 /** A job whose turn is over and told, with these still going on. */
-async function left(items: OngoingItem[], profile: Partial<BotProfile> = {}) {
-  const world = await open();
+async function left(items: OngoingItem[], profile: Partial<BotProfile> = {}, over: Parameters<typeof open>[0] = {}) {
+  const world = await open(over);
   let turn: Turn | undefined;
   world.job = (now) => { turn = now; runs(now, ...items); now.say('Under way.'); };
   const { chat, job } = await withJob(world, TITLE, profile);
@@ -131,6 +131,14 @@ describe('B-33: what a job shows', () => {
     expect(again.jobOf(TITLE).live!.activeAt!, 'what was said last, not the restart').toBeLessThanOrEqual(at + MINUTE);
   });
 
+  it('still names a server while a follow-up waits for its turn', async () => {
+    const { world } = await left([command('npm run dev')]);
+    const job = { ...world.jobOf(TITLE), outbox: [{ text: 'Go on' }] } satisfies BotJob;
+    const sessions = job.sessionIds.map((id) => world.manager.get(id)!);
+    expect(jobStatus(job, sessions)).toBe('queued');
+    expect(jobDetail(job, 'queued', sessions)).toMatch(/^Queued · Working in the background · \d+m · npm run dev/);
+  });
+
   it('names times in words', () => {
     expect([59_000, MINUTE, 65 * MINUTE, 120 * MINUTE, 49 * 60 * MINUTE].map(span)).toEqual(['', '1m', '1h 5m', '2h', '2d']);
     expect(background([{ status: 'idle', ongoing: [helper(), { ...helper(), kind: 'hook' }] }])).toHaveLength(1);
@@ -145,7 +153,7 @@ describe('B-34: a job that stands still', () => {
     expect(noticed(world)).toEqual([]);
     await pass(world, 2 * MINUTE);
     await eventually(() => expect(noticed(world)).toHaveLength(1));
-    expect(noticed(world)[0]).toMatch(/running in the background and is over, or gone: Draw 80 picture sheets/);
+    expect(noticed(world)[0]).toMatch(/running in the background and has been over, or gone, for \d+m: Draw 80 picture sheets/);
     expect(noticed(world)[0], 'it can’t know that').not.toMatch(/\b(?:dead|died|killed|crashed)\b/);
     await pass(world, 5 * STALL.idleMs);
     expect(noticed(world), 'nor for being idle since').toHaveLength(1);
@@ -184,6 +192,81 @@ describe('B-34: a job that stands still', () => {
     expect(noticed(world), 'once for one turn').toHaveLength(1);
   });
 
+  it('tells of each session, whatever becomes of the other', async () => {
+    const world = await open();
+    const turns: Turn[] = [];
+    const ends: (() => void)[] = [];
+    world.job = (now) => { turns.push(now); now.say('Looking.'); return new Promise<void>((resolve) => { ends.push(resolve); }); };
+    let free = () => {};
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Get it reviewed')) await call('add_session', { job: world.jobOf(TITLE).id, brief: 'Review it' });
+      if (text.endsWith('Think')) await new Promise<void>((resolve) => { free = resolve; });
+    };
+    const { chat } = await withJob(world);
+    const idle = () => eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+    await idle();
+    await world.manager.send(chat, { text: 'Get it reviewed' });
+    await eventually(() => expect(turns).toHaveLength(2));
+    await idle();
+    await world.manager.send(chat, { text: 'Think' });
+    await eventually(() => expect(world.chatTurns.at(-1)).toMatch(/Think$/));
+    await pass(world, STALL.turnMs + MINUTE);
+    expect(world.jobOf(TITLE).stalls).toHaveLength(2);
+    free();
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    expect(noticed(world)[0]).toMatch(/Session 1 has been in the middle[^]*Session 2 has been in the middle/);
+    await idle();
+    // The second one finishes, and the first is still where it was.
+    ends[1]!();
+    await eventually(() => expect(world.jobOf(TITLE).stalls).toHaveLength(1));
+    await idle();
+    await pass(world, 3 * STALL.turnMs);
+    expect(noticed(world)).toHaveLength(1);
+  });
+
+  it('takes it back when the job goes on while that is being saved', async () => {
+    // An update waits longer than a save takes, as it really does.
+    const { world, turn } = await left([command('Draw 80 picture sheets')], {}, { waits: { batchMs: 200 } });
+    runs(turn);
+    await pass(world, STALL.followMs - MINUTE);
+    const store = (Reflect.get(world.service, 'deps') as { store: unknown }).store as { update(change: (draft: unknown) => unknown): Promise<unknown> };
+    const update = store.update.bind(store);
+    vi.spyOn(store, 'update').mockImplementation((change) => {
+      const saved = update(change);
+      // It is on its way to the disk, and what is read meanwhile doesn't know of it.
+      if (!world.state().jobs[0]?.stalls && String(change).includes('change?.(draft)')) turn.ctx.emit({ type: 'status', status: 'running' });
+      return saved;
+    });
+    await pass(world, 2 * MINUTE);
+    await eventually(() => expect(world.manager.get(world.jobOf(TITLE).sessionIds[0]!)?.status).toBe('running'));
+    await eventually(() => expect(world.jobOf(TITLE).stalls).toBeUndefined());
+    expect(world.state().events).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(noticed(world)).toEqual([]);
+  });
+
+  it('names what a job left running that its harness knows nothing of, and says nothing while that works', async () => {
+    const world = await open();
+    const { chat, job } = await withJob(world);
+    await heard(world, chat);
+    const session = job.sessionIds[0]!;
+    world.left.set(session, ['vite dev']);
+    await pass(world, 3 * STALL.idleMs, () => world.signs.set(session, world.clock.now));
+    expect(noticed(world)).toEqual([]);
+    expect(shown(world)).toMatchObject({ status: 'idle', detail: expect.stringMatching(/^Write to the bot to carry on\. · Still running: vite dev · last activity/) });
+    await pass(world, STALL.idleMs + MINUTE);
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    expect(noticed(world)[0]).toContain('all that still runs is what it left behind: vite dev');
+  });
+
+  it('counts on when someone sets the clock back', async () => {
+    const { world } = await hanging();
+    look(world);
+    world.clock.now -= 60 * MINUTE;
+    await pass(world, STALL.turnMs + 5 * MINUTE);
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+  });
+
   it('has it told once when a background command shows no sign of life', async () => {
     const { world } = await left([command('Draw 80 picture sheets')]);
     await pass(world, STALL.backgroundMs - 2 * MINUTE);
@@ -211,7 +294,7 @@ describe('B-34: a job that stands still', () => {
     expect(noticed(world)).toEqual([]);
     await pass(world, 2 * MINUTE);
     await eventually(() => expect(noticed(world)).toHaveLength(1));
-    expect(noticed(world)[0]).toMatch(/Nothing of it has run for \d+m[^]*done nothing with its last report/);
+    expect(noticed(world)[0]).toMatch(/Nothing has happened in it for \d+m, and nothing of it runs\. [^]*done nothing with its last report/);
     await pass(world, 5 * STALL.idleMs);
     expect(noticed(world)).toHaveLength(1);
   });
@@ -258,10 +341,9 @@ describe('B-35: what is no standstill', () => {
     let n = 0;
     await pass(world, 5 * STALL.backgroundMs, () => { if (n++ % 5 === 0) world.signs.set(session, world.clock.now); });
     expect(noticed(world)).toEqual([]);
-    // Once nobody uses it, the job itself is what nobody is at.
+    // Nor once nobody uses it any more.
     await pass(world, 3 * STALL.backgroundMs);
-    expect(noticed(world)).toHaveLength(1);
-    expect(noticed(world)[0]).toMatch(/Nothing of it has run for \d+m, except for what it left running: npm run dev\. It has no open pull request/);
+    expect(noticed(world)).toEqual([]);
   });
 
   it('counts no time in which the PC slept', async () => {
@@ -305,6 +387,51 @@ describe('B-35: what is no standstill', () => {
     await pass(other, 3 * STALL.idleMs);
     expect(noticed(other)).toEqual([]);
     expect(other.chatTurns, 'nothing at all').toHaveLength(turns);
+  });
+
+  it('leaves a job alone whose background work is over while its pull request is open', async () => {
+    const world = await open();
+    let turn: Turn | undefined;
+    world.job = async (now) => { turn = now; await world.commit(now.meta.cwd, 'fix.txt', 'fixed\n'); world.openPr(world.jobOf(TITLE)); runs(now, command('npm run build')); now.say('Opened it.'); };
+    const { chat } = await withJob(world);
+    await eventually(() => expect(world.jobOf(TITLE).pr?.state).toBe('open'));
+    await heard(world, chat);
+    runs(turn!);
+    await pass(world, 3 * STALL.idleMs);
+    expect(noticed(world)).toEqual([]);
+  });
+
+  it('says nothing of a command it can’t see into, not even that it was quiet for long', async () => {
+    const { world, session } = await left([command('npm run build')]);
+    expect(shown(world).detail).toContain('last activity just now');
+    world.unseen.add(session);
+    await pass(world, 3 * STALL.backgroundMs);
+    expect(noticed(world)).toEqual([]);
+    expect(shown(world)).toMatchObject({ status: 'background', detail: expect.not.stringContaining('last activity') });
+    world.signs.set(session, world.clock.now);
+    look(world);
+    expect(shown(world).detail).toContain('last activity just now');
+  });
+
+  it('says nothing of a command whose process it never found', async () => {
+    const { world, session } = await left([command('npm run build')]);
+    world.signs.set(session, 0);
+    await pass(world, 3 * STALL.backgroundMs);
+    expect(noticed(world)).toEqual([]);
+  });
+
+  it('does not tell it again when the bot’s turn failed on it and you stopped the job meanwhile', async () => {
+    const { world, chat, job } = await hanging();
+    let fail = () => {};
+    world.chat = ({ text }) => text.includes(NOTICED) ? new Promise<void>((_, reject) => { fail = () => reject(new Error('overloaded')); }) : undefined;
+    await pass(world, STALL.turnMs + MINUTE);
+    await eventually(() => { expect(noticed(world)).toHaveLength(1); expect(world.state().events[0]?.given).toBeDefined(); });
+    await world.service.jobAction(job.id, 'stop');
+    fail();
+    await eventually(() => expect(world.manager.get(chat)?.status).not.toBe('running'));
+    await quiet();
+    await pass(world, 3 * STALL.idleMs);
+    expect(noticed(world)).toHaveLength(1);
   });
 
   it.each(['the job', 'its session'])('never speaks of a job when you stopped %s', async (what) => {

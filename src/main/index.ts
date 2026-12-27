@@ -571,6 +571,7 @@ async function main(): Promise<void> {
     },
     // Without the tracker nobody can tell.
     lastSign: (sessionId) => processesRef?.lastSign(sessionId),
+    leftRunning: (sessionId, since) => processesRef?.leftRunning(sessionId, since) ?? [],
     otherProfiles: otherProfiles(app.getPath('appData'), userData),
     notify: notifySession,
     changed: () => pushAll(PUSH_CHANNELS.botsChanged, botService.snapshot()),

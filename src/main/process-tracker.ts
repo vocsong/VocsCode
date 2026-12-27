@@ -18,8 +18,8 @@
  *
  * A PID alone is never trusted: every comparison also matches the creation time.
  */
-import type { ProcessEndResult, ProcessList, ProcessOwner, ProcessSummary, ProcessTarget, TrackedProcess } from '../shared/processes';
-import { classifySessionOngoingProcesses, processKey, sessionCommands } from '../shared/processes';
+import type { ProcessEndResult, ProcessList, ProcessOwner, ProcessSummary, ProcessTarget, SessionOngoingProcess, TrackedProcess } from '../shared/processes';
+import { classifySessionOngoingProcesses, canSeeInto, CONSOLE_HOSTS, processKey, sessionCommands } from '../shared/processes';
 import { readJson, writeJson } from './util/fs';
 import { JOB_OWNER, type ProcessSource, type RawProcess } from './process-snapshot';
 import { observeOwnedSpawns } from './process-context';
@@ -83,8 +83,6 @@ interface Registry {
   processes: SavedProcess[];
 }
 
-/** Windows console hosts: one per console program, gone with it. Tracked, never listed. */
-const CONSOLE_HOSTS = new Set(['conhost.exe', 'openconsole.exe']);
 /** Core Windows processes are not app work, even if their creation time is readable. */
 const WINDOWS_SYSTEM_IMAGES = new Set([
   'system', 'secure system', 'registry', 'memory compression',
@@ -102,6 +100,8 @@ const SIGN_CPU_MS = 100;
 /** An older sample says nothing about now. */
 const SIGN_FRESH_MS = 60_000;
 
+export interface SignOfLife { at: number; clear: boolean }
+
 export class ProcessTracker {
   private readonly claims = new Map<number, Claim>();
   /** The previous sample's tracked set (with console hosts), keyed by pid:startedAt. */
@@ -110,7 +110,8 @@ export class ProcessTracker {
   private readonly cpu = new Map<string, { cpuMs: number; at: number }>();
   private readonly commands = new Map<string, string>();
   /** What each session's commands were at their last sign of life. */
-  private readonly signs = new Map<string, { keys: string; cpuMs: number; at: number }>();
+  private readonly signs = new Map<string, { keys: string; cpuMs: number; at: number; clear: boolean }>();
+  private bySession: Record<string, SessionOngoingProcess[]> = {};
   private latest: { list: ProcessList; tracked: Map<string, TrackedProcess>; raw: RawProcess[] } | null = null;
   private inflight: Promise<ProcessList> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -380,6 +381,7 @@ export class ProcessTracker {
     this.latest = { list, tracked, raw };
     this.save(processes);
     const bySession = classifySessionOngoingProcesses(processes);
+    this.bySession = bySession;
     const hasBySession = Object.keys(bySession).length > 0;
     const summary: ProcessSummary = {
       count: processes.length,
@@ -403,16 +405,27 @@ export class ProcessTracker {
     const live = new Set(tracked.flatMap((p) => p.owner.sessionId ?? []));
     for (const id of this.signs.keys()) if (!live.has(id) && !commands.has(id)) this.signs.delete(id);
     for (const id of new Set([...commands.keys(), ...this.signs.keys()])) {
+      const clear = canSeeInto(commands.get(id) ?? []);
       const own = (commands.get(id) ?? []).map(processKey).sort();
       const [keys, cpuMs, before] = [own.join(), own.reduce((sum, key) => sum + cpuOf(key), 0), this.signs.get(id)];
-      if (!before || before.keys !== keys || cpuMs - before.cpuMs >= SIGN_CPU_MS) this.signs.set(id, { keys, cpuMs, at });
+      if (!before || before.keys !== keys || cpuMs - before.cpuMs >= SIGN_CPU_MS) this.signs.set(id, { keys, cpuMs, at, clear });
+      else before.clear = clear;
     }
   }
 
-  /** When a session's own commands last did something: 0 if they never did, undefined if that can't be told right now. */
-  lastSign(sessionId: string): number | undefined {
-    if (!this.latest || this.now() - this.latest.list.sampledAt > SIGN_FRESH_MS) return undefined;
-    return this.signs.get(sessionId)?.at ?? 0;
+  /** When a session's own commands last did something, 0 if they never did. `clear`: they can be seen, so otherwise they are quiet. Undefined if nothing can be told right now. */
+  lastSign(sessionId: string): SignOfLife | undefined {
+    if (!this.latest) return undefined;
+    // Nothing is sampled while the app has nothing running at all, and then there is nothing to miss.
+    if (this.timer && this.now() - this.latest.list.sampledAt > SIGN_FRESH_MS) return undefined;
+    const sign = this.signs.get(sessionId);
+    return { at: sign?.at ?? 0, clear: sign?.clear ?? true };
+  }
+
+  /** What a session left running that its harness may not know of, such as a server that detached itself. Only a sample from after `since` can tell. */
+  leftRunning(sessionId: string, since: number): string[] {
+    if (!this.latest || this.latest.list.sampledAt <= since) return [];
+    return (this.bySession[sessionId] ?? []).filter((entry) => !entry.terminalId).map((entry) => entry.label);
   }
 
   /** Puts every session process not yet in its session's Job into it, so its future children are too. */

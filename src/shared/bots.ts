@@ -190,6 +190,8 @@ export interface BotJobLive {
   next?: 'you' | 'unread';
   /** It is at work, but has shown no sign of life for so long that its bot was told. */
   stuck?: boolean;
+  /** Processes its sessions left running that no harness told of, by name. Nobody hears when they end, so it is still somebody's move. */
+  left?: string[];
 }
 
 export interface BotSuggestion {
@@ -305,10 +307,10 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   if (status === 'needs-you') return line('Ready to merge', pr, running);
   const then = merges ? 'merges when ready' : '';
   switch (status) {
-    case 'queued': return line(job.after ? 'Starts when the job before it is done' : 'Queued', then);
+    case 'queued': return line(job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
     case 'working': return line('Working', pr, then, lastActivity(job, now));
     case 'background': return line(running, lastActivity(job, now), pr, job.pr?.state === 'open' && (job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), then);
-    case 'idle': return line(idleLine(job), lastActivity(job, now), then);
+    case 'idle': return line(idleLine(job), leftLine(job.live), lastActivity(job, now), then);
     case 'review': {
       if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
       // The bot called it ready, so only its checks are missing.
@@ -319,11 +321,15 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   }
 }
 
+/** "Still running: vite", for what its harness knows nothing of. */
+export const leftLine = (live: BotJobLive | undefined): string =>
+  live?.left?.length ? `Still running: ${live.left.slice(0, 2).map(short).join(', ')}${live.left.length > 2 ? ` and ${live.left.length - 2} more` : ''}` : '';
+
 /** Nothing runs and the bot does nothing about it, so this says who can. */
 function idleLine({ live, stopped, stalls }: BotJob): string {
   if (stopped) return 'Stopped. Write to the bot to carry on.';
   const ended = stalls?.some(({ key }) => key.startsWith('ended:')) ? ' What it had in the background is over, and it did not go on.' : '';
-  return `Nothing is running.${ended} ${live?.next === 'unread' ? 'The bot reads the last report when you write to it.' : 'Write to the bot to carry on.'}`;
+  return `${live?.left?.length ? '' : 'Nothing is running.'}${ended} ${live?.next === 'unread' ? 'The bot reads the last report when you write to it.' : 'Write to the bot to carry on.'}`.trim();
 }
 
 /** A more exact word than the status itself, where a list has room for one word only. Follows `jobDetail`. */

@@ -159,6 +159,8 @@ export class BotStore {
       const raw: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
       const current = stateSchema.safeParse(raw);
       const state = current.success ? current.data : fromPreview(raw);
+      // Earlier versions forgot a stop once it was on file. Nobody is to be told that such a job stands still.
+      if (state) for (const entry of state.jobs) if (entry.halted) entry.stopped ??= true;
       if (state) this.state = state;
       else this.problem = 'Your saved bots are in a format this version cannot read. They have not been changed.';
     } catch (error) {

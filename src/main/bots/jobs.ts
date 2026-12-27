@@ -21,7 +21,7 @@ import { mergeCommand, refusedJobs } from './merge-words';
 import { jobLine, lookFirst } from './prompts';
 import { Steps, Stuck } from './steps';
 import type { BotEvent, BotState } from './store';
-import { JobWatch, stallNews } from './watch';
+import { isStallNews, isStallOf, JobWatch } from './watch';
 import {
   checkoutState, deleteBranch, dropRestorePoint, expiry, finishRemoval, isAncestor, isHalfRemoved, LandedChanges, listWorktrees, projectBase, registeredAt, RemovalCutShort, removeCheckout, saveRestorePoint, worktreeKey, type WorktreeEntry
 } from './worktrees';
@@ -93,6 +93,13 @@ const some = (names: readonly string[]): string => names.slice(0, 4).join(', ') 
 /** Nobody knows what became of it: a process of its own can outlive the app. */
 const closedOn = (running: readonly string[]): string =>
   `When Vocs Code closed, this was still running in the background: ${some(running)}. It may not have finished. Message the job to check on it and carry on, or ask the user.`;
+
+/** What stood still in this session, and in the job as a whole, does no more. Another of its sessions may still. */
+function goesOn(job: BotJob, sessionId: string): void {
+  const rest = (job.stalls ?? []).filter(({ key }) => !isStallOf(key, sessionId));
+  if (rest.length) job.stalls = rest;
+  else delete job.stalls;
+}
 
 function forgetBackground(job: BotJob, sessionId: string): void {
   const { [sessionId]: _gone, ...rest } = job.background ?? {};
@@ -325,22 +332,23 @@ export class BotJobs {
     if (this.ctx.deps.sessions.get(sessionId)?.bot?.role === 'job') this.watch.onEvent(sessionId, event);
   }
 
-  live(job: BotJob): BotJobLive {
+  live(job: BotJob, unread = this.ctx.state.events.some((event) => event.jobId === job.id && !event.quiet)): BotJobLive {
     const activeAt = this.watch.activeAt(job);
     const chat = this.ctx.state.bots.find((bot) => bot.id === job.botId)?.chatSessionId;
     const answering = chat ? this.ctx.deps.sessions.get(chat)?.status : undefined;
-    const unread = this.ctx.state.events.some((event) => event.jobId === job.id && !event.quiet);
+    const left = this.watch.left(job);
     const more = this.isWorking(job) || this.reports(job) || answering === 'running' || answering === 'starting' || unread && !this.deaf(job.botId);
-    return { ...(activeAt === undefined ? {} : { activeAt }), ...(more ? {} : { next: unread ? 'unread' : 'you' }), ...(this.watch.isStuck(job) ? { stuck: true } : {}) };
+    return { ...(activeAt === undefined ? {} : { activeAt }), ...(more ? {} : { next: unread ? 'unread' : 'you' }), ...(this.watch.isStuck(job) ? { stuck: true } : {}), ...(left.length ? { left } : {}) };
   }
 
   /** Has the window drawn again if one of the jobs stands differently, or its last activity is a minute out. */
   showLive(): void {
     let news = false;
+    const unread = new Set(this.ctx.state.events.flatMap((event) => event.quiet ? [] : event.jobId ?? []));
     for (const job of this.ctx.state.jobs) {
       if (job.ended) { this.shownLive.delete(job.id); continue; }
-      const [now, before] = [this.live(job), this.shownLive.get(job.id)];
-      if (before && now.next === before.next && now.stuck === before.stuck && (now.activeAt ?? 0) - (before.activeAt ?? 0) < 60_000) continue;
+      const [now, before] = [this.live(job, unread.has(job.id)), this.shownLive.get(job.id)];
+      if (before && now.next === before.next && now.stuck === before.stuck && now.left?.join() === before.left?.join() && (now.activeAt ?? 0) - (before.activeAt ?? 0) < 60_000) continue;
       this.shownLive.set(job.id, now);
       news = true;
     }
@@ -674,9 +682,9 @@ export class BotJobs {
     }).catch(this.warn(`${id} stop`));
   }
 
-  /** Takes back what its bot has not read yet of it standing still. */
-  private forgetStall(draft: BotState, id: string): void {
-    draft.events = draft.events.filter((event) => event.key !== stallNews(id) || !!event.given);
+  /** Takes back what its bot was told of it standing still, so that a turn that failed on it doesn't repeat it either. */
+  private forgetStall(draft: BotState, id: string, sessionId?: string): void {
+    draft.events = draft.events.filter((event) => event.jobId !== id || !isStallNews(event) || !isStallOf(event.key, sessionId));
   }
 
   private stopFiled(sessionId: string, stop: symbol | undefined): void {
@@ -692,9 +700,9 @@ export class BotJobs {
     this.watch.began(sessionId);
     const { stalls, stopped } = this.ctx.findJob(id) ?? {};
     // Also when a stop is still being saved: this comes after it.
-    if (stalls || stopped || this.halts.has(id)) void this.ctx.update((draft) => {
-      this.ctx.jobChange(id, (job) => { delete job.stalls; delete job.stopped; })(draft);
-      this.forgetStall(draft, id);
+    if (stalls || stopped || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
+      this.ctx.jobChange(id, (job) => { goesOn(job, sessionId); delete job.stopped; })(draft);
+      this.forgetStall(draft, id, sessionId);
     }).catch(this.warn(`${id} start`));
     if (this.ctx.findJob(id)?.attention?.kind === 'closed') void this.ctx.editJob(id, (draft) => { if (draft.attention?.kind === 'closed') delete draft.attention; }).catch(this.warn(`${id} start`));
     // A message that cut in stops one turn for the next, which can be sooner than the stop is saved.
@@ -857,7 +865,7 @@ export class BotJobs {
       // It works after all.
       if (!turn.cut && draft.attention?.kind === 'start') delete draft.attention;
       // Its bot hears of this now, so what stood still before is settled.
-      delete draft.stalls;
+      goesOn(draft, meta.id);
       if (turn.cut === 'closed' || lost.length) this.cutOff(draft, meta.id, lost);
     });
     // The harness refused what it was sent, and the user is asked about that already.
@@ -1141,8 +1149,8 @@ export class BotJobs {
         : !current && !pr ? 'GitHub could not be asked. Try again in a moment.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
       if (notReady && !go) throw new Error(notReady);
       const failed = !notReady && pr?.checks === 'failed';
-      // Not its checks: whether they pass is looked at anyway.
-      const news = this.unheard(botId).filter((event) => (event.jobId ?? id) === id && !event.key.startsWith('checks:') && !read.has(event.id));
+      // Not its checks, nor that it was quiet: both are looked at anyway.
+      const news = this.unheard(botId).filter((event) => (event.jobId ?? id) === id && !event.key.startsWith('checks:') && !isStallNews(event) && !read.has(event.id));
       const ask = !notReady && !failed && !news.length && pr?.head && pr.base ? { head: pr.head, base: pr.base } : undefined;
       // Something the user clicks from here on is saved after this, so it wins.
       await this.ctx.editJob(id, (draft) => {

@@ -1,6 +1,6 @@
 /** What a bot is told: who it is, how it works, and what changed since it last looked. */
 import path from 'node:path';
-import { jobDetail, jobStatus, lastActivity, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import { jobDetail, jobStatus, lastActivity, leftLine, mergesItself, type Bot, type BotJob } from '../../shared/bots';
 import type { SessionMeta } from '../../shared/types';
 import type { BotEvent } from './store';
 
@@ -60,7 +60,7 @@ export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot,
   const status = jobStatus(job, sessions);
   const waits = status === 'deciding' || status === 'idle';
   // The user's words for this name the bot, and here it reads them itself.
-  const detail = waits ? stopped ? '' : [job.stopped ? 'It was stopped. Nothing is running' : 'Nothing is running', lastActivity(job)].filter(Boolean).join(' · ')
+  const detail = waits ? stopped ? '' : [`${job.stopped ? 'It was stopped. ' : ''}${leftLine(job.live) || 'Nothing is running'}`, lastActivity(job)].filter(Boolean).join(' · ')
     : jobDetail(job, status, sessions, mergesItself(job, bot));
   return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${detail}${job.pr ? ` (${job.pr.url})` : ''}${stopped ? `${detail ? '. ' : ''}${stopped}` : ''}`;
 }

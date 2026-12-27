@@ -480,7 +480,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       answer: (turn) => {
         if (!isBot(turn)) {
           if (!turn.prompt.includes('Draw all of them')) return { text: 'Title' };
-          return turn.step ? { text: 'The drawing is under way.' } : { calls: [{ tool: 'Bash', args: { description: 'Draw 80 picture sheets', command: 'for n in $(seq 1 80); do sleep 5; done', run_in_background: true } }] };
+          return turn.step ? { text: 'The drawing is under way.' } : { calls: [{ tool: 'Bash', args: { description: 'Draw 80 picture sheets', command: `node -e "setInterval(() => { const end = Date.now() + 300; while (Date.now() < end); }, 3000)"`, run_in_background: true } }] };
         }
         if (!turn.prompt.endsWith('Draw them')) return { text: 'OK.' };
         return turn.step ? { text: 'It is drawing.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title, brief: 'Draw all of them.' } }] };
@@ -492,6 +492,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const places = [win.locator('.transcript').getByTestId('bot-job'), win.getByTestId('ongoing-job'), win.getByTestId('bot-job-row')];
     for (const place of places) await place.and(win.locator('[data-status="background"]')).waitFor(soon);
     const [card, strip, row] = places as [typeof places[0], typeof places[0], typeof places[0]];
+    // It says nothing, but it uses the processor, and that is activity.
+    const activeAt = async () => (await jobs())[0]?.live?.activeAt ?? 0;
+    const quiet = await activeAt();
+    await expect.poll(activeAt, { timeout: 90_000, interval: 1000 }).toBeGreaterThan(quiet + 15_000);
     // The next minute draws itself: nothing in the app changes meanwhile.
     for (const place of places) await place.getByText(/^In background · [12]m$/).waitFor({ timeout: 80_000 });
     const detail = /Working in the background · [12]m · Draw 80 picture sheets.* · last activity (?:just now|\dm ago)/;
@@ -507,7 +511,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     for (const place of places) await place.getByText('Waits for you', { exact: true }).waitFor(soon);
     expect(await strip.textContent()).toContain('Stopped. Write to the bot to carry on.');
     await shot('background-stopped');
-  }, 180_000);
+  }, 240_000);
 
   it('B-29: shows every bot’s jobs under it, opens them, and remembers what is folded', async () => {
     let release: () => void = () => undefined;

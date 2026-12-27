@@ -310,7 +310,8 @@ describe('B-30: a bot whose updates are off', () => {
     const { world, chat } = await leftBehind();
     const again = await crash(world);
     await vi.waitFor(() => { expect(again.jobOf(TITLE).cutOff).toBeDefined(); expect(again.manager.get(chat)?.status).toBe('idle'); }, soon);
-    expect(statusOf(again).status).not.toBe('needs-you');
+    // With the bot, or already read by it.
+    expect(['deciding', 'idle']).toContain(statusOf(again).status);
     await again.service.update(again.jobOf(TITLE).botId, again.profile(off));
     expect(statusOf(again).status).toBe('needs-you');
   });

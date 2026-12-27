@@ -89,8 +89,9 @@ const everyFewSeconds = (tell: () => void): () => void => {
   const timer = setInterval(tell, REDRAW_MS);
   return () => clearInterval(timer);
 };
-/** Draws again as minutes pass, for words such as "25m". Each counts from its own start, so the clock's minute is no guide. */
-export const useMinutes = (): number => useSyncExternalStore(everyFewSeconds, () => Math.floor(Date.now() / REDRAW_MS));
+const never = (): (() => void) => () => undefined;
+/** Draws again as minutes pass, for words such as "25m". Each counts from its own start, so the clock's minute is no guide. `on`: there are such words. */
+export const useMinutes = (on = true): number => useSyncExternalStore(on ? everyFewSeconds : never, () => on ? Math.floor(Date.now() / REDRAW_MS) : 0);
 
 const NO_JOBS: BotJob[] = [];
 const NO_SESSIONS: SessionMeta[] = [];
