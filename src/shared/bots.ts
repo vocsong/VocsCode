@@ -254,6 +254,14 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   }
 }
 
+/** A more exact word than the status itself, where a list has room for one word only. Follows `jobDetail`. */
+export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = []): string | undefined {
+  if (status === 'needs-you') return job.ended || job.attention || sessions.some((session) => session.status === 'awaiting') ? undefined : 'Ready to merge';
+  if (status !== 'review') return undefined;
+  if (job.pr?.checks === 'failed') return 'Checks failed';
+  return job.pr?.checks === 'running' ? 'Checks running' : undefined;
+}
+
 export const isOpenJob = (job: BotJob): boolean => !job.ended || job.cleanup?.state !== 'done';
 
 /** Whether a bot may work in this folder. `folders` is the sidebar's project list. */

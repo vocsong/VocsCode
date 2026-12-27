@@ -59,6 +59,7 @@ Defaults:
 | B-23 | Old worktrees exist | Review leftovers | Each shows what it holds; only ones proven to hold nothing unique and not used in the last day are preselected; sessions of another copy of the app count as in use. Removal is your click, and whatever isn't in the project as commits can be brought back for 30 days |
 | B-24 | An update is waiting | The bot's turn fails, its harness can't start or crashes, or the app closes midway | It stays unread and is told again after 1, 5 and 15 minutes, then with your next message; a finished turn is never repeated |
 | B-25 | A bot with a running conversation | You change its role, memory or projects | Its next turn knows, in the same conversation. A turn under way finishes first. It is told of the change before it does anything more, and can't merge without asking you |
+| B-26 | Bots with jobs | Look at the Bots tab, or select a job there | Each bot is a branch of one tree, with its open jobs under it: a mark, the title and one short state in the cards' words. Those that need you come first, then the newest; while the pointer is over the list they keep their places. A job opens the session its card opens and is the selected row. One without a session shows as waiting and opens its bot's chat. The last 20 ended jobs are behind a closed **Ended** row and open from the archive. A bot is unfolded while it has open jobs, until you fold or unfold it yourself, which is remembered; folded, it still counts what needs you and stands for the open job. The arrow keys work as in any tree, Ctrl+Arrow walks the bots and the jobs shown, and Ctrl+Shift+Arrow goes from bot to bot. There are no actions here, and jobs stay out of Projects and Recent |
 
 Owner of every row: the lead. Live provider behaviour is the owner's acceptance test.
 
@@ -69,7 +70,7 @@ Owner of every row: the lead. Live provider behaviour is the owner's acceptance 
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, a corrupt file, and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25, B-26). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 

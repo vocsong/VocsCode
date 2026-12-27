@@ -18,6 +18,9 @@ export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, 
 /** Only the desktop's own window has bots; a paired browser is refused these channels. */
 export const canUseBots = (): boolean => canInvoke('bots:snapshot');
 
+/** How many ended jobs a list shows, newest first. */
+export const ENDED_JOBS_SHOWN = 20;
+
 /** One subscription per window, independent of what is mounted. */
 export function connectBots(): () => void {
   if (!canUseBots()) return () => undefined;

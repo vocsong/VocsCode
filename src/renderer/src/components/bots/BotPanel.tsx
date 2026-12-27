@@ -4,7 +4,7 @@ import { BOT_LIMITS, isOpenJob, jobStatus, type Bot, type BotMemory } from '../.
 import { invoke } from '../../api';
 import { basename } from '../../format';
 import { toastError, useStore } from '../../store';
-import { reviewLeftovers, sessionsOf, useBots } from '../../store/bots';
+import { ENDED_JOBS_SHOWN, reviewLeftovers, sessionsOf, useBots } from '../../store/bots';
 import { askConfirm, Button } from '../ui';
 import { JobCard } from './BotCards';
 import './bots.css';
@@ -26,7 +26,7 @@ export function BotJobsTab({ bot }: { bot: Bot }) {
       {!jobs.length && <p className="muted small">No jobs yet. Ask {bot.name} for something in the chat.</p>}
       {group('Needs you', waiting)}
       {group('Open', open.filter((job) => !waiting.includes(job)))}
-      {group('Ended', ended.slice(0, 20))}
+      {group('Ended', ended.slice(0, ENDED_JOBS_SHOWN))}
       {(merged.length > 0 || sentBack > 0) && <p className="muted small">Merged {merged.length} · by itself {merged.filter((job) => job.mergedBy === 'bot').length} · sent back {sentBack}</p>}
       {projects.length > 0 && <section aria-label="Leftovers">
         <h3>Leftovers</h3>

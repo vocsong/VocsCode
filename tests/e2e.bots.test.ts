@@ -327,6 +327,124 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(heard.at(-1)?.prompt).toMatch(/Leave the migration in after all[^]*Done: Leave the migration in after all\./);
   });
 
+  it('B-26: shows every bot’s jobs under it, opens them, and remembers what is folded', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const [flicker, icons, slow, updater, risky] = ['Stop the sidebar flicker when the window gets focus', 'Cache the toolbar icons', 'Speed up the slowest test', 'Rewrite the updater', 'Try another framework'] as const;
+    const [link, footer, compare] = ['Fix the broken pricing link', 'Redraw the footer', 'Compare image libraries'] as const;
+    const { win, shot } = await open({
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 820 } },
+      answer: async (turn) => {
+        if (!isBot(turn)) {
+          if (!turn.tools.includes('Bash')) return { text: 'Title' };
+          const title = [flicker, icons, link, compare].find((name) => turn.prompt.includes(`Do this: ${name}`));
+          if (title) return fix(turn, `${title.split(' ')[0]!.toLowerCase()}.ts`, 'export {};', title);
+          if (turn.prompt.includes(risky)) return { text: 'It is not worth it.' };
+          await held;
+          return { text: 'Done.' };
+        }
+        const order = /Start: (.+)$/.exec(turn.prompt)?.[1]?.split(' | ');
+        if (order) return turn.step ? { text: 'On it.' } : { calls: order.map((title) => ({ tool: 'start_job', args: { project: 'desktop', title, brief: `Do this: ${title}` } })) };
+        const next = /Then (job_[a-f0-9]{6}): (.+)$/.exec(turn.prompt);
+        if (next) return turn.step ? { text: 'It is next.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: next[2], brief: `Do this: ${next[2]}`, after: next[1] } }] };
+        if (told(turn, flicker, 'github.com') && !turn.step) return { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'No more redraws.' } }] };
+        return { text: 'Noted.' };
+      }
+    });
+    const create = async (name: string, color: 'blue' | 'violet' | 'green', permissionMode: 'full-auto' | 'ask' = 'full-auto') =>
+      (await world!.invoke('bots:create', { name, role: '', color, harness: 'claude', projects: 'all', permissionMode, merge: 'ask', proactivity: 'jobs', hours: { from: 0, to: 24 } })).chatSessionId!;
+    const send = (id: string, text: string) => world!.invoke('sessions:send', { id, input: { text, mode: 'now' } });
+    const called = async (title: string) => (await jobs()).find((job) => job.title === title);
+    const tree = win.getByRole('tree', { name: 'Bots and their jobs' });
+    const row = (name: string) => tree.getByRole('treeitem', { name: new RegExp(`^${name},`) });
+    const says = (title: string, state: string) => row(title).getByText(state, { exact: true }).waitFor(soon);
+    const [research, website, desktop] = [await create('Research', 'green', 'ask'), await create('Website', 'violet', 'ask'), await create('Desktop Dev', 'blue')];
+
+    await send(research, `Start: ${compare}`);
+    await says(compare, 'Needs you');
+    await row('Research').getByTestId('bot-fold').click();
+    await row(compare).waitFor({ state: 'detached' });
+    expect(await row('Research').getAttribute('aria-label')).toContain(`Needs you: ${compare}`);
+    await row('Research').getByTitle('1 waiting for you').waitFor();
+
+    await send(desktop, `Start: ${flicker} | ${risky}`);
+    await says(flicker, 'Ready to merge');
+    await says(risky, 'With the bot');
+    await world!.invoke('bots:job', { id: (await called(risky))!.id, action: 'drop' });
+    await row(risky).waitFor({ state: 'detached', timeout: soon.timeout });
+    await world!.setGithub((state) => { state.checking = true; });
+    await send(desktop, `Start: ${icons} | ${slow}`);
+    await says(icons, 'Checks running');
+    await says(slow, 'Working');
+    await expect.poll(async () => (await world!.invoke('sessions:get', { id: desktop }))?.status, soon).toMatch(/idle|pr/);
+    await send(desktop, `Then ${(await called(slow))!.id}: ${updater}`);
+    await says(updater, 'Queued');
+    await send(website, `Start: ${footer}`);
+    await says(footer, 'Working');
+    await send(website, `Start: ${link}`);
+    await says(link, 'Needs you');
+
+    const rows = () => tree.getByRole('treeitem').evaluateAll((items) => items.map((item) => `${item.getAttribute('aria-level')} ${item.querySelector('.session-label-name, .bot-job-title')!.textContent}`));
+    expect(await rows()).toEqual(['1 Website', `2 ${link}`, `2 ${footer}`, '1 Desktop Dev', `2 ${flicker}`, `2 ${updater}`, ...(await jobs()).filter((job) => [icons, slow].includes(job.title as typeof icons)).sort((a, b) => b.createdAt - a.createdAt).map((job) => `2 ${job.title}`), '2 Ended', '1 Research']);
+
+    // A job opens its own session and is the one selected row.
+    await row(icons).click();
+    await win.getByTitle('Back to Desktop Dev').waitFor();
+    const selected = () => tree.locator('[aria-selected="true"]').evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')));
+    expect(await selected()).toEqual([`${icons}, Checks running`]);
+    await win.locator('.composer-box').hover();
+    await shot('tree-light');
+    // One that waits for its turn has none, and leads to its bot.
+    await row(updater).click();
+    await win.getByTestId('session-title').and(win.getByText('Desktop Dev', { exact: true })).waitFor();
+    // An ended one opens from the archive.
+    await tree.getByTestId('bot-ended').click();
+    await row(risky).click();
+    await win.getByTitle('Back to Desktop Dev').waitFor();
+    await win.locator('.transcript').getByText('It is not worth it.').waitFor();
+    expect(await selected()).toEqual([`${risky}, Dropped`]);
+    await shot('tree-ended');
+    await tree.getByTestId('bot-ended').click();
+
+    // The keyboard: arrows inside the tree, Ctrl+Arrow from anywhere.
+    await row(flicker).click();
+    await row(flicker).focus();
+    await win.keyboard.press('ArrowUp');
+    expect(await win.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toContain('Desktop Dev');
+    await win.locator('.composer-box textarea').focus();
+    await win.keyboard.press('Control+ArrowUp');
+    await expect.poll(async () => (await selected())[0]).toContain('Desktop Dev');
+    await win.keyboard.press('Control+ArrowDown');
+    await expect.poll(selected).toEqual([`${flicker}, Ready to merge, Needs you`]);
+
+    for (const [name, settings, width] of [['tree-dark', { theme: 'dark' }, 280], ['tree-narrow', {}, 200], ['tree-zen', { uiMode: 'zen' }, 280]] as const) {
+      await world!.invoke('settings:update', { ...settings, sidebarWidth: width });
+      await (name === 'tree-zen' ? win.locator('.sidebar') : win.locator('.composer-box')).hover();
+      await win.locator('.sidebar').evaluate((side) => Promise.all(side.getAnimations({ subtree: true }).filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished)));
+      const clipped = await tree.getByTestId('bot-job-row').evaluateAll((items) => items.filter((item) => {
+        const [title, state] = ['.bot-job-title', '.bot-job-state'].map((part) => item.querySelector(part)!.getBoundingClientRect());
+        return title!.width < 60 || state!.right > item.getBoundingClientRect().right;
+      }).length);
+      expect(clipped, `${name}: every title is readable and every state is whole`).toBe(0);
+      await shot(name);
+    }
+    await win.locator('.composer-box').hover();
+    await win.locator('.sidebar').evaluate((side) => Promise.all(side.getAnimations({ subtree: true }).filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished)));
+    await shot('tree-rail');
+    await world!.invoke('settings:update', { uiMode: 'standard', theme: 'light' });
+
+    await world!.relaunch();
+    const again = world!.win.getByRole('tree', { name: 'Bots and their jobs' });
+    await again.getByRole('treeitem', { name: new RegExp(`^${flicker},`) }).waitFor();
+    expect(await again.getByRole('treeitem', { name: /^Research,/ }).getAttribute('aria-expanded')).toBe('false');
+    release();
+    for (const name of ['Recent', 'Projects']) {
+      await tab(world!.win, name).click();
+      await expect.poll(() => tab(world!.win, name).getAttribute('aria-pressed')).toBe('true');
+      expect(await world!.win.getByTestId('session-row').count()).toBe(0);
+    }
+  }, 240_000);
+
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });
     const old = path.join(world!.project, '.vocs-code', 'worktrees');

@@ -2,13 +2,15 @@
  * Pure sidebar grouping, ordering, and keyboard-navigation helpers.
  * Keeps rendered folder groups and Ctrl+Arrow / Ctrl+Shift+Arrow navigation on one shared model.
  */
+import { isOpenJob, jobStatus, type Bot, type BotJob, type BotJobStatus } from '../../../../shared/bots';
 import type { AppSettings, SessionMeta } from '../../../../shared/types';
 import { basename } from '../../format';
+import { ENDED_JOBS_SHOWN, sessionsOf } from '../../store/bots';
 import { inSidebarView, sidebarViewOf, sortSessionRows } from '../../sessionOrder';
 
 export { inSidebarView, sidebarViewOf, sortSessionRows };
 
-/** One folder in sidebar display order, with its non-archived session ids in row order. */
+/** One folder in sidebar display order, with its non-archived session ids in row order. In the Bots view, a bot. */
 export interface SidebarNavFolder {
   root: string;
   sessionIds: string[];
@@ -57,6 +59,44 @@ export function groupSidebarFolders(
   return groups;
 }
 
+export interface SidebarJob {
+  job: BotJob;
+  status: BotJobStatus;
+  sessions: SessionMeta[];
+}
+
+export interface SidebarBotGroup {
+  bot: Bot;
+  /** What needs the user first, then newest first. */
+  open: SidebarJob[];
+  /** Newest first, no more than the panel lists. */
+  ended: BotJob[];
+  expanded: boolean;
+}
+
+/**
+ * Bots by when the user last wrote to them, each with its jobs. `held` is an order of job ids to
+ * keep, so rows stay where they are while the pointer is over them; jobs not in it follow.
+ */
+export function groupSidebarBots(
+  { bots, jobs }: { bots: readonly Bot[]; jobs: readonly BotJob[] },
+  sessions: SessionMeta[],
+  opts: { archived: boolean; expanded?: Record<string, boolean>; held?: readonly string[] | null }
+): SidebarBotGroup[] {
+  const order = sortSessionRows(sessions.filter((session) => session.bot?.role === 'chat')).map((session) => session.id);
+  const place = (list: readonly string[], id: string | null) => { const at = id ? list.indexOf(id) : -1; return at < 0 ? list.length : at; };
+  const held = opts.held ?? [];
+  return bots.filter((bot) => !!bot.archived === opts.archived)
+    .sort((a, b) => place(order, a.chatSessionId) - place(order, b.chatSessionId) || b.createdAt - a.createdAt)
+    .map((bot) => {
+      const own = jobs.filter((job) => job.botId === bot.id).sort((a, b) => b.createdAt - a.createdAt);
+      const open = own.filter(isOpenJob)
+        .map((job) => { const work = sessionsOf(job, sessions); return { job, status: jobStatus(job, work), sessions: work }; })
+        .sort((a, b) => place(held, a.job.id) - place(held, b.job.id) || Number(b.status === 'needs-you') - Number(a.status === 'needs-you'));
+      return { bot, open, ended: own.filter((job) => !isOpenJob(job)).slice(0, ENDED_JOBS_SHOWN), expanded: opts.expanded?.[bot.id] ?? open.length > 0 };
+    });
+}
+
 /**
  * The Recent view as nav entries: one flat recency order (sortSessionRows over every folder),
  * cut into runs of consecutive rows from the same folder, so Ctrl+Shift+Arrow jumps to the next
@@ -75,17 +115,36 @@ function recentNavModel(visible: SessionMeta[]): SidebarNavFolder[] {
 /**
  * Sidebar display order mirrored as a pure model so keyboard navigation (Ctrl+Arrow) matches what
  * the sidebar renders: folders by saved order with sessions by sortSessionRows, or — in the Recent
- * view — one recency order across folders. Always reflects non-archived sessions, no search filter.
+ * view — one recency order across folders. In the Bots view each bot is a folder: its conversation,
+ * then the sessions of the open jobs shown under it. Always reflects non-archived sessions, no search filter.
  */
-export function sidebarNavModel(sessions: SessionMeta[], settings: AppSettings | null): SidebarNavFolder[] {
+export function sidebarNavModel(sessions: SessionMeta[], settings: AppSettings | null, bots: { bots: readonly Bot[]; jobs: readonly BotJob[] }): SidebarNavFolder[] {
   const view = sidebarViewOf(settings);
+  if (view === 'bots') {
+    return groupSidebarBots(bots, sessions, { archived: false, expanded: settings?.expandedBots }).map(({ bot, open, expanded }) => ({
+      root: bot.id,
+      sessionIds: [
+        ...sessions.filter((s) => s.id === bot.chatSessionId).map((s) => s.id),
+        ...(expanded ? open.flatMap((entry) => entry.sessions[0]?.id ?? []) : [])
+      ]
+    }));
+  }
   const visible = sessions.filter((s) => !s.archived && inSidebarView(s, view));
-  if (view !== 'folders') return recentNavModel(visible);
+  if (view === 'recent') return recentNavModel(visible);
   return groupSidebarFolders(visible, {
     folders: settings?.folders,
     folderOrder: settings?.folderOrder,
     includeEmptyFolders: true
   }).map((g) => ({ root: g.root, sessionIds: g.list.map((s) => s.id) }));
+}
+
+/** Where Ctrl+Arrow starts from: a bot's session without a row of its own stands on its job's row, or else on its bot's. */
+export function sidebarNavStart(model: SidebarNavFolder[], sessions: readonly SessionMeta[], jobs: readonly BotJob[], activeId: string | null): string | null {
+  const tag = sessions.find((s) => s.id === activeId)?.bot;
+  const group = tag && model.find((f) => f.root === tag.botId);
+  if (!group || !activeId || group.sessionIds.includes(activeId)) return activeId;
+  const siblings = (tag.role === 'job' && jobs.find((job) => job.id === tag.jobId)?.sessionIds) || [];
+  return group.sessionIds.find((id) => siblings.includes(id)) ?? group.sessionIds[0] ?? activeId;
 }
 
 /** Flat session rows in visual order across all folders. */
