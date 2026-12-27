@@ -167,8 +167,9 @@ describe.runIf(enabled)('electron e2e: closing with work running', () => {
       [string]$user::SendMessage([IntPtr]${handle}, 0x11, [IntPtr]0, [IntPtr]0)
       [void]$user::SendMessage([IntPtr]${handle}, 0x16, [IntPtr]1, [IntPtr]0)`;
     expect(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' }).trim(), 'Windows may go on').toBe('1');
-    // Windows ends it from here; the app does not ask any more.
-    await pressClose().catch(() => undefined);
+    // Windows ends it from here; Playwright's hold on it would only get in the way.
+    await expect.poll(async () => fs.readFile(path.join(world!.dir, 'data', 'logs', 'main.log'), 'utf8'), soon).toContain('the system is ending the app');
+    await kill();
     await expectTold();
   }, 180_000);
 });

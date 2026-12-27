@@ -218,7 +218,7 @@ export class BotService implements SessionBots {
     const bot = this.botOf(meta);
     if (!bot) return;
     if (meta.bot?.role === 'job') {
-      const first = withState ? this.jobs.lookFirst(meta.bot.jobId, meta.id) : undefined;
+      const first = withState ? this.jobs.lookFirst(meta.bot.jobId) : undefined;
       return first && `<vocs-code-state>\n${first}\n</vocs-code-state>`;
     }
     const news = this.wakes.userTurn(bot.id, item, withState);
@@ -359,6 +359,7 @@ export class BotService implements SessionBots {
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
     if (chat && effort && before.effort !== profile.effort) await this.deps.sessions.setEffort(chat.id, effort);
     if (profile.proactivity !== 'off') this.wakes.schedule(botId);
+    else await this.jobs.switchedOff(botId);
     return this.ctx.bot(botId);
   }
 

@@ -87,11 +87,10 @@ const some = (names: readonly string[]): string => names.slice(0, 4).join(', ') 
 const closedOn = (running: readonly string[]): string =>
   `When Vocs Code closed, this was still running in the background: ${some(running)}. It may not have finished. Message the job to check on it and carry on, or ask the user.`;
 
-/** Takes one session out of what is kept per session. */
-function forget(job: BotJob, what: 'background' | 'cutOff', sessionId: string): void {
-  const { [sessionId]: _gone, ...rest } = job[what] ?? {};
-  if (Object.keys(rest).length) Object.assign(job, { [what]: rest });
-  else delete job[what];
+function forgetBackground(job: BotJob, sessionId: string): void {
+  const { [sessionId]: _gone, ...rest } = job.background ?? {};
+  if (Object.keys(rest).length) job.background = rest;
+  else delete job.background;
 }
 
 /** Long output keeps its opening and its end, where agents put the point and the result. */
@@ -199,8 +198,8 @@ export class BotJobs {
   private readonly noted = new Map<string, string>();
   /** Sessions the user stopped, whose agent may still have something running. Nobody has to hear of that. */
   private readonly letGo = new Set<string>();
-  /** Sessions that have worked since the app started, which is a moment before that is saved. */
-  private readonly resumed = new Set<string>();
+  /** Jobs that were told to look at what the app closed on. Forgotten again if that did not get through. */
+  private readonly looked = new Set<string>();
   /** Until the jobs of the last run are looked at, what was saved with them stands. */
   private recovering = true;
   private endingAt = 0;
@@ -504,7 +503,7 @@ export class BotJobs {
     if (effort && this.ctx.settled(meta)) await this.ctx.deps.sessions.setEffort(meta.id, effort).catch(this.warn(`${job.id} effort`));
     // One that was stopped before it knew what it is for hears that first.
     const brief = job.briefs?.[meta.id];
-    await this.send(job, meta, [this.lookFirst(job.id, meta.id), brief, text].filter((part) => part !== undefined).join('\n\n'), 'message');
+    await this.send(job, meta, [this.lookFirst(job.id), brief, text].filter((part) => part !== undefined).join('\n\n'), 'message');
     if (brief !== undefined) await this.briefed(job.id, meta.id);
   }
 
@@ -528,10 +527,14 @@ export class BotJobs {
     }
   }
 
-  /** What a session has to look at before it goes on from where the app closed on it. */
-  lookFirst(id: string, sessionId: string): string | undefined {
-    const running = this.ctx.findJob(id)?.cutOff?.[sessionId];
-    return running?.length && !this.resumed.has(sessionId) ? lookFirst(running) : undefined;
+  /** What a job has to look at before it goes on from where the app closed on it, whichever of its sessions goes first. */
+  lookFirst(id: string): string | undefined {
+    const job = this.ctx.findJob(id);
+    if (!job || this.looked.has(id)) return;
+    // Until the app has caught up with the last run, that is still saved as running.
+    const before = this.recovering || this.behind.has(id) ? Object.values(job.background ?? {}).flat().map(({ label }) => label) : [];
+    const running = new Set([...Object.values(job.cutOff ?? {}).flat(), ...before]);
+    return running.size ? lookFirst([...running]) : undefined;
   }
 
   /** Stops its sessions, and takes back what the bot asked to merge and what was still to be sent. Says whether it was going to merge by itself. */
@@ -566,7 +569,7 @@ export class BotJobs {
     this.release(sessionId);
     void this.ctx.editJob(id, (draft) => {
       draft.halted = true;
-      forget(draft, 'background', sessionId);
+      forgetBackground(draft, sessionId);
     }).catch(this.warn(`${id} stop`));
   }
 
@@ -574,11 +577,8 @@ export class BotJobs {
   began(id: string, sessionId: string): void {
     this.refused.delete(id);
     this.letGo.delete(sessionId);
-    this.resumed.add(sessionId);
-    if (this.ctx.findJob(id)?.cutOff?.[sessionId]) void this.ctx.editJob(id, (draft) => {
-      forget(draft, 'cutOff', sessionId);
-      if (!draft.cutOff && draft.attention?.kind === 'closed') delete draft.attention;
-    }).catch(this.warn(`${id} start`));
+    this.looked.add(id);
+    if (this.ctx.findJob(id)?.attention?.kind === 'closed') void this.ctx.editJob(id, (draft) => { if (draft.attention?.kind === 'closed') delete draft.attention; }).catch(this.warn(`${id} start`));
     // A message that cut in stops one turn for the next, which can be sooner than the stop is saved.
     if (this.halts.delete(id) || this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
   }
@@ -684,6 +684,12 @@ export class BotJobs {
       this.touch(owner.jobId);
       this.reporting.set(sessionId, turn.id);
       for (const [item, { job, sent }] of this.typing) if (sent && job === owner.jobId) this.typing.delete(item);
+      // A harness can begin a turn for a message it then refuses, so only one that got somewhere has looked.
+      if (turn.status === 'failed') this.looked.delete(owner.jobId);
+      if (this.ctx.findJob(owner.jobId)?.cutOff) void this.ctx.editJob(owner.jobId, (draft) => {
+        if (turn.status === 'failed') this.showCutOff(draft);
+        else delete draft.cutOff;
+      }).catch(this.warn(`${owner.jobId} turn`));
     }
     this.finishedTurns.set(sessionId, turn);
     this.settleSoon();
@@ -768,8 +774,10 @@ export class BotJobs {
 
   /** Keeps what a session has running in the background with its job: when the app is closed or crashes, nothing else knows of it. */
   private noteBackground(job: BotJob, meta: SessionMeta): void {
-    if (this.closed || this.recovering || job.ended || this.behind.has(job.id) || Date.now() - this.endingAt < SYSTEM_ENDS_MS) return;
+    if (this.closed || this.recovering || job.ended || this.behind.has(job.id)) return;
     const running = this.letGo.has(meta.id) ? [] : (meta.ongoing ?? []).flatMap(({ kind, id, label }) => kind === 'hook' ? [] : [{ id, label: label.replace(/\s+/g, ' ').trim().slice(0, 200) }]);
+    // An agent that Windows ended before the app has not finished what it had running.
+    if (Date.now() - this.endingAt < SYSTEM_ENDS_MS && !this.letGo.has(meta.id)) running.push(...(job.background?.[meta.id] ?? []).filter(({ id }) => !running.some((entry) => entry.id === id)));
     const key = JSON.stringify(running.map(({ id }) => id));
     if (key === (this.noted.get(meta.id) ?? JSON.stringify((job.background?.[meta.id] ?? []).map(({ id }) => id)))) return;
     this.noted.set(meta.id, key);
@@ -778,9 +786,10 @@ export class BotJobs {
       const own = draft.jobs.find((entry) => entry.id === job.id);
       if (!own || own.ended) return;
       if (running.length) own.background = { ...own.background, [meta.id]: running };
-      else forget(own, 'background', meta.id);
+      else forgetBackground(own, meta.id);
     }).catch((error: unknown) => {
       if (this.noted.get(meta.id) === key) this.noted.delete(meta.id);
+      setTimeout(() => this.onSessionsChanged(), this.ctx.waits.retryMs).unref?.();
       this.warn(`${job.id} background work`)(error);
     });
   }
@@ -791,17 +800,34 @@ export class BotJobs {
     this.noted.set(sessionId, '[]');
   }
 
-  systemEnding(): void { this.endingAt = Date.now(); }
+  systemEnding(): void {
+    this.endingAt = Date.now();
+    // It can still be called off.
+    setTimeout(() => this.onSessionsChanged(), SYSTEM_ENDS_MS + 1000).unref?.();
+  }
 
-  /** The app closed on it. A bot that is switched off says nothing, so the job itself has to show it. */
+  /** The app closed on it. */
   private cutOff(draft: BotJob, sessionId: string, running: readonly string[]): void {
-    forget(draft, 'background', sessionId);
-    draft.cutOff = { ...draft.cutOff, [sessionId]: [...running] };
-    if (this.ctx.bot(draft.botId).proactivity !== 'off') return;
+    forgetBackground(draft, sessionId);
+    draft.cutOff = { ...draft.cutOff, [sessionId]: [...new Set([...(draft.cutOff?.[sessionId] ?? []), ...running])] };
+    // Written to before the app had caught up with it, it is at work again already.
+    if (!this.looked.has(draft.id)) this.showCutOff(draft);
+  }
+
+  /** A bot that is switched off says nothing, so the job itself has to show it. */
+  private showCutOff(draft: BotJob): void {
+    if (!draft.cutOff || draft.ended || this.ctx.bot(draft.botId).proactivity !== 'off') return;
+    const running = Object.values(draft.cutOff).flat();
     draft.attention ??= {
       kind: 'closed', at: this.ctx.now(),
       text: running.length ? `Vocs Code closed while this was still running: ${some(running)}. It may not have finished.` : 'Vocs Code closed while it was working, so it did not finish.'
     };
+  }
+
+  /** The user switched its updates off, maybe before the bot heard of this. */
+  async switchedOff(botId: string): Promise<void> {
+    const cut = (job: BotJob) => job.botId === botId && !!job.cutOff && !this.looked.has(job.id);
+    if (this.ctx.state.jobs.some(cut)) await this.ctx.update((draft) => { for (const job of draft.jobs.filter(cut)) this.showCutOff(job); });
   }
 
   // ---- worktrees agents make themselves -------------------------------------------------------

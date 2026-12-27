@@ -204,7 +204,7 @@ export type BotJobStatus = 'queued' | 'working' | 'deciding' | 'review' | 'needs
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 
 /** A command that runs on in the background this long is taken for a server or a watcher, which never ends. */
-const LEFT_RUNNING_MS = 2 * 60_000;
+export const LEFT_RUNNING_MS = 2 * 60_000;
 export const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'task' && item.detail === 'local_bash' && now - item.startedAt > LEFT_RUNNING_MS;
 
 /** What a session left running that nobody has to wait for. */

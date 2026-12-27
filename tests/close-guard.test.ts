@@ -1,7 +1,7 @@
 /** The question before closing on running work: when it is asked, what each answer does, and what is never held up. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloseGuard, closeWork, warnsBeforeClosing, type CloseWorkSources } from '../src/main/close-guard';
-import { closeHeldUp, closeList, closeQuestion, closeWaiting, type CloseState, type CloseWork } from '../src/shared/closing';
+import { closeHeldUp, closeList, closeQuestion, closeWaiting, type CloseChoice, type CloseState, type CloseWork } from '../src/shared/closing';
 import type { OngoingItem } from '../src/shared/ongoing';
 import type { SessionMeta } from '../src/shared/types';
 
@@ -12,7 +12,7 @@ beforeEach(() => { vi.useFakeTimers({ now: NOW }); });
 afterEach(() => { vi.useRealTimers(); });
 
 /** `blank`: there is a window, but it shows nothing. */
-function setup(first: CloseWork[], { visible = true, blank = false, native = false }: { visible?: boolean; blank?: boolean; native?: boolean } = {}) {
+function setup(first: CloseWork[], { visible = true, blank = false, native = 'keep' }: { visible?: boolean; blank?: boolean; native?: CloseChoice } = {}) {
   const world = { work: first, shown: null as CloseState | null, closes: undefined as boolean | undefined };
   const quit = vi.fn(() => { world.closes = !guard.hold(); });
   const alert = vi.fn();
@@ -148,7 +148,7 @@ describe('close guard', () => {
   it('never holds up Windows shutting down, or an update, and asks again if that was called off', async () => {
     const { press, guard, world } = setup([work('Fix login')]);
     press();
-    guard.letPass();
+    guard.letPass(60_000);
     expect(world.shown).toBeNull();
     expect(guard.hold()).toBe(false);
     await seconds(61);
@@ -168,10 +168,20 @@ describe('close guard', () => {
   });
 
   it.each([{ blank: true }, { visible: false }])('asks with a system dialog when the window does not show it: %j', async (window) => {
-    const { guard, askNatively, world } = setup([work('Fix login')], { ...window, native: true });
+    const { guard, askNatively, world } = setup([work('Fix login')], { ...window, native: 'close' });
     expect(guard.hold()).toBe(true);
     await seconds(4);
     expect(askNatively).toHaveBeenCalledOnce();
+    expect(world.closes).toBe(true);
+  });
+
+  it('can be told to wait by a system dialog, too', async () => {
+    const { guard, world, quit } = setup([work('Fix login')], { visible: false, native: 'wait' });
+    guard.hold();
+    await seconds(5);
+    expect(quit).not.toHaveBeenCalled();
+    world.work = [];
+    await seconds(25);
     expect(world.closes).toBe(true);
   });
 
@@ -213,13 +223,13 @@ describe('what closing would stop', () => {
 
   it('counts turns, messages that wait, and work in the background', () => {
     expect(list({ sessions: [session('turn', { status: 'running' }), session('opening', { status: 'starting' }), session('queued', { queued: 1 }), session('background', { ongoing: [item()] }), session('asks', { status: 'awaiting' })] }))
-      .toEqual(['session turn working', 'session opening working', 'session queued working', 'session background working', 'session asks needs-you']);
+      .toEqual(['session asks needs-you', 'session turn working', 'session opening working', 'session queued working', 'session background working']);
   });
 
   it('knows what may never end by itself', () => {
     const old = NOW - 10 * 60_000;
-    expect(list({ sessions: [session('server', { ongoing: [item({ startedAt: old })] }), session('both', { ongoing: [item({ startedAt: old }), item({ id: 'subagent:1', kind: 'subagent' })] }), session('cron', { ongoing: [item({ detail: 'cron' })] })] }))
-      .toEqual(['session server endless', 'session both working', 'session cron endless']);
+    expect(list({ sessions: [session('server', { ongoing: [item({ startedAt: old })] }), session('both', { ongoing: [item({ startedAt: old }), item({ id: 'subagent:1', kind: 'subagent' })] }), session('cron', { ongoing: [item({ detail: 'cron' })] }), session('terminal', { ongoing: [item({ detail: 'terminal', startedAt: old })] })] }))
+      .toEqual(['session server endless', 'session cron endless', 'session terminal endless', 'session both working']);
   });
 
   it('counts a job once, by its own title, and a bot by its name', () => {
@@ -253,5 +263,12 @@ describe('wording', () => {
     expect(closeHeldUp([work('a', 'needs-you'), work('b', 'needs-you'), work('c', 'endless')])).toEqual([
       '“a” and “b” need your answer before they can finish.', '“c” has something running in the background that may never end by itself.'
     ]);
+  });
+
+  it('never names more than three in all', () => {
+    const all = [...['a', 'b'].map((name) => work(name, 'needs-you')), ...['c', 'd', 'e'].map((name) => work(name, 'endless')), work('f')];
+    expect([...closeList(all), ...closeHeldUp(all)].join(' ')).not.toMatch(/“?[def]”/);
+    expect(closeHeldUp(all)).toEqual(['“a” and “b” need your answer before they can finish.', '“c” and 2 more have something running in the background that may never end by itself.']);
+    expect(closeHeldUp([...['a', 'b', 'c'].map((name) => work(name, 'needs-you')), work('d', 'endless')])[1]).toBe('1 other has something running in the background that may never end by itself.');
   });
 });

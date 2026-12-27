@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BrowserWindow, Menu, Notification, app, ipcMain, dialog, nativeTheme, net, powerMonitor, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
 import { PUSH_CHANNELS } from '../shared/ipc';
-import { closeHeldUp, closeList, closeQuestion } from '../shared/closing';
+import { closeHeldUp, closeList, closeQuestion, closeWhenDone } from '../shared/closing';
 import { hasOngoingWork } from '../shared/ongoing';
 import { sessionTitleText } from '../shared/session-title';
 import { AnalyticsStore } from './analytics';
@@ -597,10 +597,10 @@ async function main(): Promise<void> {
       const window = currentWindow();
       const options: Electron.MessageBoxOptions = {
         type: 'question', title: APP_NAME, message: 'Close Vocs Code?', detail: [closeQuestion(work), '', ...closeList(work), '', ...closeHeldUp(work)].join('\n').trim(),
-        buttons: ['Keep it open', 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true
+        buttons: ['Keep it open', closeWhenDone(work), 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true
       };
       const { response } = await (window && !window.isDestroyed() ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
-      return response === 1;
+      return (['keep', 'wait', 'close'] as const)[response] ?? 'keep';
     },
     quit: () => app.quit(),
     log
@@ -608,7 +608,7 @@ async function main(): Promise<void> {
   closeGuard = guard;
   const holdClose = (): boolean => !quitting && warnsBeforeClosing(process.env) && guard.hold();
   // macOS asks its programs to quit when it shuts down, and would take a question for a no.
-  powerMonitor.on('shutdown', () => guard.letPass());
+  powerMonitor.on('shutdown', () => guard.letPass(60_000));
   sessionsChangedHooks.push(() => botService.onSessionsChanged());
 
   // Which session the desktop window is on (unseen-turn marks, the graph's selected session). The
@@ -667,7 +667,7 @@ async function main(): Promise<void> {
     const facade = electronUpdaterFacade(logTo);
     updater = new UpdateService({
       // Installing an update already asked.
-      facade: { ...facade, quitAndInstall: () => { guard.letPass(); facade.quitAndInstall(); } },
+      facade: { ...facade, quitAndInstall: () => { guard.letPass(60_000); facade.quitAndInstall(); } },
       isPackaged: true,
       isAnySessionLive: () => !!sessionsRef.list().some((s) => s.status === 'starting' || s.status === 'running' || s.status === 'awaiting' || hasOngoingWork(s)),
       push: (state) => pushAll(PUSH_CHANNELS.updateState, state),
@@ -847,10 +847,12 @@ async function main(): Promise<void> {
     holdClose: () => process.platform !== 'darwin' && holdClose(),
     onSystemEnding: () => {
       log('info', 'the system is shutting down or signing out');
-      guard.letPass();
+      // It only asks here, and says so when it does. Until then a click on X is the user's again.
+      guard.letPass(5000);
       botService.systemEnding();
     },
     onSystemEnd: () => {
+      log('info', 'the system is ending the app');
       guard.letGo();
       void botService.close().catch((error) => log('warn', `bots: could not save before the system ended the app: ${describeError(error)}`));
     }

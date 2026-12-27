@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jobDetail, jobStatus } from '../src/shared/bots';
 import type { OngoingItem } from '../src/shared/ongoing';
+import { SessionManager } from '../src/main/session-manager';
 import { closeWorlds, makeWorld, withJob, type Turn, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -174,6 +175,57 @@ describe('B-30: work in the background when Vocs Code closed', () => {
     const again = await crash(world);
     await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('may not have finished'), soon);
   });
+
+  it('keeps up with what starts after Windows asked to shut down, in case that is called off', async () => {
+    const { world, turn } = await leftBehind();
+    world.service.systemEnding();
+    runs(turn, command(), command('npm run dev'));
+    await vi.waitFor(() => expect(Object.values(world.jobOf(TITLE).background ?? {})[0]).toHaveLength(2), soon);
+    const again = await crash(world);
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('npm run dev'), soon);
+  });
+
+  it('has the agent look first even if you write to it before the app has caught up', async () => {
+    const { world, session } = await leftBehind();
+    let open = () => undefined as void;
+    const held = new Promise<void>((resolve) => { open = resolve; });
+    const read = SessionManager.prototype.transcript;
+    vi.spyOn(SessionManager.prototype, 'transcript').mockImplementation(async function (this: SessionManager, id) { await held; return read.call(this, id); });
+    const again = await world.restart();
+    try {
+      await again.manager.send(session, { text: 'Carry on, please.' });
+      await vi.waitFor(() => expect(again.jobTurns[0]).toMatch(/npm run test:all[^]*check what is already done[^]*Carry on, please\.$/), soon);
+    } finally { open(); }
+  });
+
+  it('has it look first again when its harness refused the message that said so', async () => {
+    const { world, session } = await leftBehind();
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.jobOf(TITLE).cutOff).toBeDefined(), soon);
+    again.promptRefuses = ({ bot }) => bot?.role === 'job' ? 'No API key' : undefined;
+    await again.manager.send(session, { text: 'Carry on' }).catch(() => undefined);
+    await vi.waitFor(() => expect(again.manager.get(session)?.status).toBe('idle'), soon);
+    await quiet();
+    expect(again.jobTurns).toEqual([]);
+    again.promptRefuses = undefined;
+    await again.manager.send(session, { text: 'Now carry on' });
+    await vi.waitFor(() => expect(again.jobTurns[0]).toMatch(/check what is already done[^]*Now carry on$/), soon);
+    await vi.waitFor(() => expect(again.jobOf(TITLE).cutOff).toBeUndefined(), soon);
+  });
+
+  it('has the job look first whichever of its sessions left something running', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withJob(world);
+    await heardAll(world, chat);
+    world.job = (turn) => { runs(turn, command()); turn.say('Reviewing.'); };
+    world.chat = async ({ text, call }) => { if (text.endsWith('Get it reviewed')) await call('add_session', { job: job.id, brief: 'Review it' }); };
+    await world.manager.send(chat, { text: 'Get it reviewed' });
+    await vi.waitFor(() => { const { sessionIds, background } = world.jobOf(TITLE); expect(background?.[sessionIds[1]!]).toHaveLength(1); }, soon);
+    const again = await crash(world);
+    again.job = ({ say }) => say('It had finished.');
+    again.chat = async ({ text, call }) => { if (text.includes('may not have finished')) await call('message_job', { job: job.id, text: 'Carry on, please.' }); };
+    await vi.waitFor(() => expect(again.jobTurns.at(-1)).toMatch(/npm run test:all[^]*check what is already done[^]*Carry on, please\.$/), soon);
+  });
 });
 
 describe('B-30: a bot whose updates are off', () => {
@@ -206,6 +258,15 @@ describe('B-30: a bot whose updates are off', () => {
     await vi.waitFor(() => expect(statusOf(again).status).toBe('needs-you'), soon);
     await again.manager.send(chat, { text: 'Where are we?' });
     await vi.waitFor(() => expect(again.chatTurns.join('\n')).toMatch(/closed while its session was working[^]*Where are we\?$/), soon);
+  });
+
+  it('leaves it with you when you switch them off before the bot heard of it', async () => {
+    const { world, chat } = await leftBehind();
+    const again = await crash(world);
+    await vi.waitFor(() => { expect(again.jobOf(TITLE).cutOff).toBeDefined(); expect(again.manager.get(chat)?.status).toBe('idle'); }, soon);
+    expect(statusOf(again).status).toBe('deciding');
+    await again.service.update(again.jobOf(TITLE).botId, again.profile(off));
+    expect(statusOf(again).status).toBe('needs-you');
   });
 
   it('leaves alone a job you had stopped, and one with nothing going on', async () => {

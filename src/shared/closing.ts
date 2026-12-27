@@ -1,5 +1,5 @@
 /** What the warning before closing says, wherever it is shown. Keep this file free of Node/Electron/DOM imports. */
-import { isServer } from './bots';
+import { isServer, LEFT_RUNNING_MS } from './bots';
 import type { OngoingItem } from './ongoing';
 
 /** `endless`: all it has left is something that may never end by itself, such as a dev server. */
@@ -27,13 +27,15 @@ export interface CloseState {
 const NAMED = 3;
 
 const sentence = (parts: readonly string[]): string => parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
-const quoted = (work: readonly CloseWork[]): string => {
-  const { names, more } = closeNames(work);
-  return sentence([...names.map((name) => `“${name}”`), ...(more ? [`${more} more`] : [])]);
+/** Those of `some` that are named anywhere at all, and how many others there are. */
+const quoted = (some: readonly CloseWork[], work = some): string => {
+  const named = some.filter((entry) => work.slice(0, NAMED).includes(entry));
+  const more = some.length - named.length;
+  return sentence([...named.map(({ title }) => `“${title}”`), ...(more ? [named.length ? `${more} more` : `${more} ${more === 1 ? 'other' : 'others'}`] : [])]);
 };
 
 export const mayNeverEnd = (item: OngoingItem, now = Date.now()): boolean =>
-  isServer(item, now) || item.detail === 'schedule' || item.detail === 'cron' || item.kind === 'builder' && item.detail === 'stalled';
+  isServer(item, now) || item.detail === 'terminal' && now - item.startedAt > LEFT_RUNNING_MS || item.detail === 'schedule' || item.detail === 'cron' || item.kind === 'builder' && item.detail === 'stalled';
 
 /** "2 jobs and 1 session" */
 export function closeCount(work: readonly CloseWork[]): string {
@@ -64,8 +66,8 @@ export function closeHeldUp(work: readonly CloseWork[]): string[] {
   const asks = work.filter((entry) => entry.state === 'needs-you');
   const endless = work.filter((entry) => entry.state === 'endless');
   return [
-    ...(asks.length ? [`${quoted(asks)} ${asks.length === 1 ? 'needs your answer before it' : 'need your answer before they'} can finish.`] : []),
-    ...(endless.length ? [`${quoted(endless)} ${endless.length === 1 ? 'has' : 'have'} something running in the background that may never end by itself.`] : [])
+    ...(asks.length ? [`${quoted(asks, work)} ${asks.length === 1 ? 'needs your answer before it' : 'need your answer before they'} can finish.`] : []),
+    ...(endless.length ? [`${quoted(endless, work)} ${endless.length === 1 ? 'has' : 'have'} something running in the background that may never end by itself.`] : [])
   ];
 }
 

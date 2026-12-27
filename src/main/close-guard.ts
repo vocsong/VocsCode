@@ -15,8 +15,6 @@ const HELD_UP_MS = 60_000;
 const REMIND_MS = 10 * 60_000;
 /** A window that doesn't show the question by then can't. */
 const SHOWN_MS = 3000;
-/** How long Windows or an update has to end the app without a question. Either can still be called off. */
-const PASS_MS = 60_000;
 
 export interface CloseGuardDeps {
   work: () => CloseWork[];
@@ -24,8 +22,8 @@ export interface CloseGuardDeps {
   show: (state: CloseState | null) => boolean;
   /** The user has to see the question. `asked`: they just tried to close, so the window may come to the front. */
   alert: (asked: boolean) => void;
-  /** Asks without the window's help. True closes. */
-  askNatively: (state: CloseState) => Promise<boolean>;
+  /** Asks without the window's help. */
+  askNatively: (state: CloseState) => Promise<CloseChoice>;
   quit: () => void;
   log: Logger;
 }
@@ -57,7 +55,7 @@ export function closeWork({ sessions, bots, jobs, isJobWorking, settled }: Close
   const order = ['working', 'needs-you', 'endless'] as const;
   const states = new Map(sessions.map((session) => [session.id, stateOf(session)]));
   const ofJobs = new Set(jobs.flatMap((job) => job.sessionIds));
-  return [
+  const work = [
     ...jobs.flatMap((job): CloseWork[] => {
       const found = job.sessionIds.map((id) => states.get(id));
       const state = order.find((entry) => found.includes(entry)) ?? (isJobWorking(job.id) ? 'working' : undefined);
@@ -70,6 +68,9 @@ export function closeWork({ sessions, bots, jobs, isJobWorking, settled }: Close
       return [bot ? { id: session.id, kind: 'bot', title: bot.name, state } : { id: session.id, kind: 'session', title: session.title, state }];
     })
   ];
+  // The few that are named are first of all those that won't end by themselves.
+  const first = ['needs-you', 'endless', 'working'] as const;
+  return first.flatMap((state) => work.filter((entry) => entry.state === state));
 }
 
 export class CloseGuard {
@@ -101,9 +102,9 @@ export class CloseGuard {
     return true;
   }
 
-  /** Windows is shutting down, or an update installs: the next minute's closing is not the user's to confirm. */
-  letPass(): void {
-    this.passUntil = Date.now() + PASS_MS;
+  /** Whoever closes it in this time is not the user: an update that installs, or Windows shutting down. Either can still be called off. */
+  letPass(ms: number): void {
+    this.passUntil = Date.now() + ms;
     this.set(null);
   }
 
@@ -148,10 +149,10 @@ export class CloseGuard {
     this.deps.show(null);
     void this.deps.askNatively(state).catch((error: unknown) => {
       this.deps.log('warn', `close warning: the system dialog failed: ${describeError(error)}`);
-      return false;
-    }).then((close) => {
+      return 'keep' as const;
+    }).then((choice) => {
       this.native = false;
-      this.answer(state.id, close ? 'close' : 'keep');
+      this.answer(state.id, choice);
     });
   }
 
