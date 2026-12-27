@@ -1,18 +1,40 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { jobDetail, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
+import { jobDetail, jobPhase, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { openJobPullRequest, sessionsOf, useBots } from '../../store/bots';
-import { askConfirm, Button } from '../ui';
+import { openJobPullRequest, sessionsOf, useBots, type OpenJob } from '../../store/bots';
+import { askConfirm, Button, Icon, Spinner } from '../ui';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {
   queued: 'Queued', working: 'Working', deciding: 'With the bot', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', done: 'Done', dropped: 'Dropped'
 };
 
+/** The one short state of a job in a list, the same in the sidebar and above the composer. */
+export const jobWord = ({ job, status, sessions }: OpenJob): string => jobPhase(job, status, sessions) ?? JOB_LABELS[status];
+
+const MARKS = { 'needs-you': 'alert', queued: 'clock', review: 'pr', done: 'check', dropped: 'x', deciding: 'activity', cleaning: 'activity' } as const;
+
+/** Its mark there. */
+export const JobMark = ({ status }: { status: BotJobStatus }) => (status === 'working' ? <Spinner size={12} /> : <Icon name={MARKS[status]} size={12} />);
+
 export function JobCard({ job }: { job: BotJob }) {
+  const status = jobStatus(job, sessionsOf(job, useStore((s) => s.sessions)));
+  return (
+    <article className="bot-card" data-testid="bot-job" data-job-id={job.id} data-status={status} aria-label={`Job: ${job.title}`}>
+      <div className="bot-card-head">
+        <span className="bot-card-title" title={job.title}>{job.title}</span>
+        <span className="bot-pill" data-status={status}>{JOB_LABELS[status]}</span>
+      </div>
+      <JobCardBody job={job} />
+    </article>
+  );
+}
+
+/** What a job's card says and offers under its title, on the card and in the strip above the composer. */
+export function JobCardBody({ job }: { job: BotJob }) {
   const sessions = useStore((s) => s.sessions);
   const points = useBots((s) => s.restore);
   const bot = useBots((s) => s.bots.find((entry) => entry.id === job.botId));
@@ -45,11 +67,7 @@ export function JobCard({ job }: { job: BotJob }) {
   };
   const pr = job.pr;
   return (
-    <article className="bot-card" data-testid="bot-job" data-job-id={job.id} data-status={status} aria-label={`Job: ${job.title}`}>
-      <div className="bot-card-head">
-        <span className="bot-card-title" title={job.title}>{job.title}</span>
-        <span className="bot-pill" data-status={status}>{JOB_LABELS[status]}</span>
-      </div>
+    <>
       <div className="bot-card-detail">{basename(job.projectRoot)} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}` : jobDetail(job, status, own, merges)}</div>
       <div className="bot-card-actions">
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
@@ -62,7 +80,7 @@ export function JobCard({ job }: { job: BotJob }) {
         {(!job.ended || job.cleanup?.state === 'blocked') && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}
         {kept.map((point) => <RestoreButton key={point.id} point={point} named={kept.length > 1} />)}
       </div>
-    </article>
+    </>
   );
 }
 

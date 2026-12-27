@@ -626,6 +626,7 @@
   background: color-mix(in srgb, var(--blue-soft) 55%, var(--bg-elev));
 }
 .ongoing-strip.ongoing-processes,
+.ongoing-strip.ongoing-jobs,
 .ongoing-strip.pull-request-status {
   background: var(--bg-elev);
 }
@@ -722,6 +723,47 @@
 .ongoing-row > .icon {
   color: var(--fg-muted);
   flex-shrink: 0;
+}
+/* A bot's jobs: a line each, over its card's details and buttons. A long list scrolls instead of growing. */
+.ongoing-jobs[data-needs] {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--border));
+}
+.ongoing-jobs [data-status='needs-you'] > .ongoing-head > .icon:first-child,
+.ongoing-needs {
+  color: var(--amber);
+}
+.ongoing-needs {
+  font-weight: 600;
+}
+.ongoing-jobs .ongoing-list {
+  gap: 0;
+  padding: 4px 0;
+  max-height: min(205px, 34vh);
+  overflow-y: auto;
+}
+.ongoing-jobs .ongoing-list .ongoing-head {
+  min-height: 28px;
+  padding-block: 3px;
+}
+.ongoing-jobs .ongoing-head > :is(.icon, .spinner) {
+  flex-shrink: 0;
+}
+.ongoing-jobs .ongoing-desc {
+  font-weight: 600;
+}
+/* Under the title, past the icon. */
+.ongoing-job-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 10px 8px 30px;
+}
+.ongoing-jobs .ongoing-toggle:hover {
+  background: var(--bg-hover);
+}
+.ongoing-jobs .ongoing-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .jump-bottom {
   position: absolute;

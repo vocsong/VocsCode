@@ -2,10 +2,10 @@
  * Pure sidebar grouping, ordering, and keyboard-navigation helpers.
  * Keeps rendered folder groups and Ctrl+Arrow / Ctrl+Shift+Arrow navigation on one shared model.
  */
-import { isOpenJob, jobStatus, type Bot, type BotJob, type BotJobStatus } from '../../../../shared/bots';
+import { isOpenJob, type Bot, type BotJob } from '../../../../shared/bots';
 import type { AppSettings, SessionMeta } from '../../../../shared/types';
 import { basename } from '../../format';
-import { ENDED_JOBS_SHOWN, sessionsOf } from '../../store/bots';
+import { ENDED_JOBS_SHOWN, sessionsOf, withStatus, type OpenJob } from '../../store/bots';
 import { inSidebarView, sidebarViewOf, sortSessionRows } from '../../sessionOrder';
 
 export { inSidebarView, sidebarViewOf, sortSessionRows };
@@ -59,12 +59,6 @@ export function groupSidebarFolders(
   return groups;
 }
 
-export interface SidebarJob {
-  job: BotJob;
-  status: BotJobStatus;
-  sessions: SessionMeta[];
-}
-
 /** The bots store, as far as the list needs it. */
 export interface SidebarBots {
   bots: readonly Bot[];
@@ -76,7 +70,7 @@ export interface SidebarBots {
 export interface SidebarBotGroup {
   bot: Bot;
   /** What needs the user first, then newest first. */
-  open: SidebarJob[];
+  open: OpenJob[];
   /** Newest first, no more than the panel lists. */
   ended: BotJob[];
   /** Its jobs show, and among them its ended ones. */
@@ -102,7 +96,7 @@ export function groupSidebarBots(
     .map((bot) => {
       const own = jobs.filter((job) => job.botId === bot.id).sort((a, b) => b.createdAt - a.createdAt);
       const open = own.filter(isOpenJob)
-        .map((job) => { const work = sessionsOf(job, sessions); return { job, status: jobStatus(job, work), sessions: work }; })
+        .map((job) => withStatus(job, sessions))
         .sort((a, b) => opts.held
           ? place(opts.held, a.job.id) - place(opts.held, b.job.id) || a.job.createdAt - b.job.createdAt
           : Number(b.status === 'needs-you') - Number(a.status === 'needs-you'));

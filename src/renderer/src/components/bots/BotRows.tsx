@@ -1,16 +1,16 @@
 /** The sidebar's Bots list: a tree of bots, the most recently used first, with each bot's jobs under it. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { jobDetail, jobPhase, jobStatus, mergesItself, type Bot, type BotJobStatus } from '../../../../shared/bots';
+import { jobDetail, mergesItself, type Bot } from '../../../../shared/bots';
 import type { SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { editBot, ENDED_JOBS_SHOWN, openBot, sessionsOf, showBotJobs, summarize, useBots } from '../../store/bots';
+import { editBot, ENDED_JOBS_SHOWN, openBot, showBotJobs, summarize, useBots, withStatus, type OpenJob } from '../../store/bots';
 import { showContextMenu } from '../ContextMenu';
-import { groupSidebarBots, type SidebarBotGroup, type SidebarJob } from '../sidebar/nav';
-import { Button, Icon, Spinner } from '../ui';
+import { groupSidebarBots, type SidebarBotGroup } from '../sidebar/nav';
+import { Button, Icon } from '../ui';
 import { BotAvatar } from './BotAvatar';
-import { JOB_LABELS } from './BotCards';
+import { JOB_LABELS, JobMark, jobWord } from './BotCards';
 
 /** Where a row sits in the tree, for screen readers, and its place in the tab order: one stop for the whole tree. */
 interface TreeItem {
@@ -22,7 +22,7 @@ interface TreeItem {
   'data-tree-key': string;
 }
 
-type Row = { key: string; level: number; at: number; of: number; group: SidebarBotGroup } & ({ kind: 'bot' } | { kind: 'ended'; open: boolean } | { kind: 'job'; entry: SidebarJob });
+type Row = { key: string; level: number; at: number; of: number; group: SidebarBotGroup } & ({ kind: 'bot' } | { kind: 'ended'; open: boolean } | { kind: 'job'; entry: OpenJob });
 
 /** A pointer that rests this long is parked there, not aiming at a row. */
 const POINTER_RESTS_MS = 3000;
@@ -39,10 +39,7 @@ function rowsOf(groups: SidebarBotGroup[], sessions: SessionMeta[]): Row[] {
     const of = open.length + (ended.length ? 1 : 0);
     const jobs = open.map((entry, at): Row => ({ kind: 'job', key: entry.job.id, level: 2, at: at + 1, of, group, entry }));
     if (!ended.length) return [head, ...jobs];
-    return [head, ...jobs, { kind: 'ended', key: endedKey(bot.id), level: 2, at: of, of, group, open: endedShown }, ...(endedShown ? ended.map((job, at): Row => {
-      const own = sessionsOf(job, sessions);
-      return { kind: 'job', key: job.id, level: 3, at: at + 1, of: ended.length, group, entry: { job, status: jobStatus(job, own), sessions: own } };
-    }) : [])];
+    return [head, ...jobs, { kind: 'ended', key: endedKey(bot.id), level: 2, at: of, of, group, open: endedShown }, ...(endedShown ? ended.map((job, at): Row => ({ kind: 'job', key: job.id, level: 3, at: at + 1, of: ended.length, group, entry: withStatus(job, sessions) })) : [])];
   });
 }
 
@@ -187,11 +184,9 @@ function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, session
   );
 }
 
-const mark = (status: BotJobStatus) => status === 'working' ? <Spinner size={10} />
-  : <Icon name={({ 'needs-you': 'alert', queued: 'clock', review: 'pr', done: 'check', dropped: 'x' } as const)[status as string] ?? 'activity'} size={12} />;
-
-function JobRow({ item, bot, entry: { job, status, sessions }, active, last }: { item: TreeItem; bot: Bot; entry: SidebarJob; active: boolean; last: boolean }) {
-  const state = jobPhase(job, status, sessions) ?? JOB_LABELS[status];
+function JobRow({ item, bot, entry, active, last }: { item: TreeItem; bot: Bot; entry: OpenJob; active: boolean; last: boolean }) {
+  const { job, status, sessions } = entry;
+  const state = jobWord(entry);
   const [first] = sessions;
   const detail = jobDetail(job, status, sessions, mergesItself(job, bot));
   return (
@@ -203,7 +198,7 @@ function JobRow({ item, bot, entry: { job, status, sessions }, active, last }: {
       // Without a session there is only the bot to ask about it.
       onClick={() => { if (first) void useStore.getState().setActive(first.id).catch(toastError); else openBotOrSettings(bot); }}
     >
-      <span className="bot-job-mark" aria-hidden>{mark(status)}</span>
+      <span className="bot-job-mark" aria-hidden><JobMark status={status} /></span>
       <span className="bot-job-title">{job.title}</span>
       <span className="bot-job-state">{state}</span>
     </div>
