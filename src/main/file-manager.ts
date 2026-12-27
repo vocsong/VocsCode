@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { stat } from 'node:fs/promises';
 import { win32 } from 'node:path';
+import { diskFs } from './util/disk-fs';
 
 /** Prefer the Vocs Win Tools installation. Never search a project's cwd or PATH for an executable. */
 export async function tryVocsExplorer(target: string, action: 'open' | 'select'): Promise<boolean> {
@@ -12,7 +12,7 @@ export async function tryVocsExplorer(target: string, action: 'open' | 'select')
   const dir = win32.join(local, 'Programs', 'vocs-win-tools');
   try {
     // openPath also handles ordinary documents. Leave their file associations alone.
-    if (action === 'open' && !(await stat(target)).isDirectory()) return false;
+    if (action === 'open' && !(await diskFs.stat(target)).isDirectory()) return false;
     const args = action === 'select' ? ['--select', target] : [target];
     const child = spawn(win32.join(dir, 'vocs-explorer.exe'), args, {
       cwd: dir, detached: true, stdio: 'ignore', shell: false

@@ -346,9 +346,31 @@ describe('restore points', () => {
 describe('leftovers', () => {
   const kept: BotRestorePoint[] = [];
   const leftovers = (over: Partial<ConstructorParameters<typeof Leftovers>[0]> = {}) => new Leftovers({
-    inUse: async () => ({ folders: [], branches: [] }), mergedHeads: async () => null, keep: async (point) => { kept.push(point); }, unkeep: async (point) => { kept.splice(kept.indexOf(point), 1); await dropRestorePoint(point); }, ...over
+    inUse: async () => ({ folders: [], branches: [] }), mergedHeads: async () => null, keep: async (point) => { kept.push(point); }, unkeep: async (point) => { kept.splice(kept.indexOf(point), 1); await dropRestorePoint(point); }, stuckMs: 60_000, ...over
   });
   beforeEach(() => { kept.length = 0; });
+
+  it('goes on with the next one when the disk never answers for one', async () => {
+    const [stuck, fine] = [await worktree('stuck'), await worktree('fine')];
+    const { rm, unlink } = fs;
+    let free: () => void = () => undefined;
+    const until = new Promise<void>((resolve) => { free = resolve; });
+    const isIn = (target: unknown) => String(target).split(path.sep).includes('stuck');
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => { if (isIn(target)) await until; return rm(target, options); });
+    vi.spyOn(fs, 'unlink').mockImplementation(async (target) => { if (isIn(target)) await until; return unlink(target); });
+    try {
+      const spare = leftovers({ stuckMs: 3000 });
+      const { id, items } = await spare.scan(root);
+      const pick = [stuck, fine].map((place) => items.find((item) => item.path === place)!.id);
+      const results = await spare.remove(id, pick);
+      expect(results.find((result) => result.id === pick[0])).toMatchObject({ ok: false, detail: expect.stringContaining('It got stuck') });
+      expect(results.find((result) => result.id === pick[1])).toEqual({ id: pick[1], ok: true });
+      expect(await there(fine)).toBe(false);
+    } finally {
+      free();
+      vi.restoreAllMocks();
+    }
+  });
 
   it('says what each holds, preselects only what is proven spare, and leaves used ones out', async () => {
     const done = await worktree('done');

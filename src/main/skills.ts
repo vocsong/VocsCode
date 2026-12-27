@@ -1,10 +1,10 @@
 /** Harness skill discovery and management. A skill is a folder with a SKILL.md (name/description frontmatter). No Electron imports. */
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { FRONTMATTER_DIALECTS, splitFrontmatter } from '../shared/frontmatter';
 import type { SkillHarness, SkillInfo, SkillRootInfo } from '../shared/types';
 import { claudeConfigDir, codexHome, piAgentDir, userHome } from './harness-homes';
 import { errorMessage } from './util/async';
+import { diskFs as fs } from './util/disk-fs';
 import { ensureDir, exists, rmrf } from './util/fs';
 
 /** Harnesses that load a global skills directory, in harness-meta display order. */

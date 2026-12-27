@@ -40,6 +40,10 @@ export interface BotWaits {
   pauseMs: number;
   /** An answer to a tool can't have been read before this, so what is called sooner was called without it. */
   readMs: number;
+  /** How long cleaning up may go without getting anywhere before it is given up. One Git command may take a minute. */
+  stuckMs: number;
+  /** How long whoever asked for a clean-up waits to hear how it went. A bot’s tool has to answer within two minutes. */
+  answerMs: number;
 }
 
 export interface BotsDeps {
@@ -88,7 +92,7 @@ export class BotContext {
   private readonly background = new Map<string, { ids: readonly string[]; over?: number | undefined }>();
 
   constructor(readonly deps: BotsDeps) {
-    this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000, pauseMs: 5000, readMs: 1000 };
+    this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000, pauseMs: 5000, readMs: 1000, stuckMs: 180_000, answerMs: 20_000 };
   }
 
   now(): number { return this.deps.now?.() ?? Date.now(); }

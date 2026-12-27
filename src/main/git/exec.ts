@@ -1,9 +1,10 @@
 /** Shared git/gh subprocess runners, path helpers, and logging for `src/main/git/*`. */
-import fsCallback, { constants, promises as fs } from 'node:fs';
+import fsCallback, { constants } from 'node:fs';
 import path from 'node:path';
 import type { BotPrivateFiles } from '../bots/private-files';
 import type { Logger } from '../log';
 import { runCapture, which, type CaptureResult } from '../runtime';
+import { diskFs as fs } from '../util/disk-fs';
 import { SingleFlight } from './singleflight';
 
 const gitRootFlight = new SingleFlight<string | null>();

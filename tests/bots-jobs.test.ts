@@ -2410,7 +2410,7 @@ describe('ending a job', () => {
     await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
     const folder = job.worktree!.path;
     git(world.repo, 'worktree', 'lock', folder);
-    expect(await world.service.jobAction(job.id, 'drop')).toContain('nothing was removed');
+    expect(await world.service.jobAction(job.id, 'drop')).toContain('not cleaned up');
     git(world.repo, 'worktree', 'unlock', folder);
     const later = await world.commit(folder, 'later.txt', 'later\n');
     await world.service.jobAction(job.id, 'clean');

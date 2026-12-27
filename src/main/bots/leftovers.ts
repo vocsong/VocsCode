@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { BotRestorePoint, Leftover, LeftoverResult, LeftoverScan } from '../../shared/bots';
 import { git, gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
-import { exists } from '../util/fs';
+import { onDisk } from '../util/disk-fs';
+import { Steps } from './steps';
 import { branchMovedAt, checkoutState, deleteBranch, isAncestor, isHalfRemoved, LandedChanges, lastUsedAt, listWorktrees, projectBase, RemovalCutShort, removeCheckout, saveRestorePoint, worktreeKey } from './worktrees';
 
 const SCAN_TTL_MS = 30 * 60_000;
@@ -22,6 +23,8 @@ export interface LeftoverDeps {
   keep: (point: BotRestorePoint) => Promise<void>;
   /** Nothing was removed after all, so there is nothing to bring back. */
   unkeep: (point: BotRestorePoint) => Promise<void>;
+  /** How long a removal may go without getting anywhere before the next one gets its turn. */
+  stuckMs: number;
 }
 
 async function eachLimited<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
@@ -71,7 +74,7 @@ export class Leftovers {
       if (commitAt) item.lastCommitAt = commitAt;
       if (entry.locked) return { ...item, detail: 'Locked in Git', blocked: 'Someone locked this worktree.' };
       if (await isHalfRemoved(entry.path)) return { ...item, safe: true, detail: 'Its removal was cut short. What it held is kept.' };
-      if (!(await exists(entry.path))) {
+      if (!(await onDisk(entry.path))) {
         const why = await proof(head, branch);
         return { ...item, safe: !!why, detail: why ? `The folder is gone. ${why}` : 'The folder is gone, but its branch has work that never landed' };
       }
@@ -118,7 +121,8 @@ export class Leftovers {
         if (place && using.folders.some((folder) => worktreeKey(folder) === place) || item.branch && using.branches.includes(item.branch)) {
           throw new Error('A session or job started using it.');
         }
-        await this.removeOne(item);
+        const steps = new Steps(this.deps.stuckMs);
+        await steps.watch(() => this.removeOne(item, steps));
         result = { id: item.id, ok: true };
         held.scan.items = held.scan.items.filter((other) => other !== item);
       } catch (error) {
@@ -130,14 +134,18 @@ export class Leftovers {
     return results;
   }
 
-  private async removeOne(item: Leftover): Promise<void> {
+  private async removeOne(item: Leftover, steps: Steps): Promise<void> {
     const { root, head, branch } = item;
+    const { trash } = this.deps;
+    const watched = { signal: steps.signal, progress: steps.moved };
+    steps.next('deleting the folder');
     if (item.path && await isHalfRemoved(item.path)) {
-      await removeCheckout(root, item.path, { head });
+      await removeCheckout(root, item.path, { ...watched, head });
+      steps.next('deleting its branch');
       if (branch) await deleteBranch(root, branch, head);
       return;
     }
-    const checkout = item.path && await exists(item.path) ? item.path : undefined;
+    const checkout = item.path && await onDisk(item.path) ? item.path : undefined;
     const state = checkout ? await checkoutState(checkout) : undefined;
     if (state && !state.changed) throw new Error('Git could not check this folder.');
     const changed = state?.changed ?? [];
@@ -148,14 +156,21 @@ export class Leftovers {
       root, head, branch: branch ?? `restored/${head.slice(0, 8)}`, label: branch ?? item.path ?? head, ...(checkout ? { checkout, changed } : {})
     });
     if (saved) await this.deps.keep(saved.point);
+    // The Recycle Bin says nothing until it has the whole folder.
+    const dispose = trash && (async (dir: string) => {
+      steps.pause();
+      try { await trash(dir); } finally { steps.resume(); }
+    });
+    steps.next('deleting the folder');
     try {
       // A folder that held something goes to the Recycle Bin, for the ignored files a restore point leaves out.
-      if (item.path) await removeCheckout(root, item.path, { head, ...(saved?.tree ? { tree: saved.tree } : {}), ...(!item.safe && this.deps.trash ? { dispose: this.deps.trash } : {}) });
+      if (item.path) await removeCheckout(root, item.path, { ...watched, head, ...(saved?.tree ? { tree: saved.tree } : {}), ...(!item.safe && dispose ? { dispose } : {}) });
       else if (branch) await deleteBranch(root, branch, head);
     } catch (error) {
       if (saved && !(error instanceof RemovalCutShort)) await this.deps.unkeep(saved.point);
       throw error;
     }
+    steps.next('deleting its branch');
     if (item.path && branch) await deleteBranch(root, branch, head);
   }
 }

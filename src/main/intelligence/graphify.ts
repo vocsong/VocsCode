@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { GraphEdge, GraphIndexStatus, GraphNode } from '../../shared/intelligence';
 import { killTree, spawnTool } from '../harness/spawn';
 import { errorMessage } from '../util/async';
+import { removeTree } from '../util/remove-tree';
 
 /** Standalone/default path. The desktop supplies an app-owned cache root instead. */
 export const GRAPHIFY_CACHE_DIR = '.vocs-code/graphify';
@@ -637,7 +638,7 @@ export class GraphifyProvider {
       const stat = await lstatOrNull(dir);
       if (!stat) return false;
       if (stat.isSymbolicLink()) await fs.unlink(dir).catch(() => fs.rmdir(dir));
-      else await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      else await removeTree(dir);
       return true;
     } catch (error) {
       this.deps.log('warn', `graphify cache could not be cleared for ${scope.projectRoot}: ${errorMessage(error)}`);
@@ -765,7 +766,7 @@ export class GraphifyProvider {
       this.cache.delete(committed);
       return undefined;
     } finally {
-      await fs.rm(staging, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      await removeTree(staging);
     }
   }
 

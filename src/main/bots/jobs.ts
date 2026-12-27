@@ -14,13 +14,14 @@ import { git, gitRoot } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
 import { errorMessage } from '../util/async';
-import { exists } from '../util/fs';
+import { onDisk } from '../util/disk-fs';
 import { isWithin, samePath } from '../util/paths';
 import { Lanes, newId, type BotContext, type NewEvent } from './context';
 import { mergeCommand, refusedJobs } from './merge-words';
+import { Steps, Stuck } from './steps';
 import type { BotEvent, BotState } from './store';
 import {
-  checkoutState, deleteBranch, dropRestorePoint, expiry, isAncestor, isHalfRemoved, LandedChanges, listWorktrees, projectBase, registeredAt, removeCheckout, saveRestorePoint, worktreeKey, type WorktreeEntry
+  checkoutState, deleteBranch, dropRestorePoint, expiry, finishRemoval, isAncestor, isHalfRemoved, LandedChanges, listWorktrees, projectBase, registeredAt, RemovalCutShort, removeCheckout, saveRestorePoint, worktreeKey, type WorktreeEntry
 } from './worktrees';
 
 /** GitHub lists a new commit's checks some seconds after the push, so none yet doesn't mean there are none. */
@@ -75,6 +76,11 @@ interface CleanupStep {
   branches: Tip[];
   /** Commits that are not on the target branch, and the name to bring each back under. */
   keep: Tip[];
+}
+
+/** The clean-up of a job that just ended. In an object, since a promise on its own would be waited for. */
+interface Cleaning {
+  cleaning: Promise<string>;
 }
 
 const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -181,6 +187,8 @@ export class BotJobs {
   private readonly paused = new Set<string>();
   /** Jobs whose past the app has not caught up with since it started. */
   private readonly behind = new Set<string>();
+  /** Jobs whose last clean-up was given up while something in it still holds on to their folder. */
+  private readonly stuck = new Set<string>();
   private readonly prSignatures = new Map<string, string>();
   private readonly polledAt = new Map<string, number>();
   private settleTimer?: NodeJS.Timeout;
@@ -311,11 +319,11 @@ export class BotJobs {
     const stops = this.stops.get(id);
     try {
       const bot = this.ctx.bot(job.botId);
-      if (!(await exists(job.projectRoot))) throw new Error('The project folder is missing.');
+      if (!(await onDisk(job.projectRoot))) throw new Error('The project folder is missing.');
       const root = await gitRoot(job.projectRoot);
       const base = root ? await projectBase(root, job.from, true) : null;
       if (root && !base) throw new Error(job.from ? `There is no branch ${job.from} to start from.` : 'This repository has no commits yet.');
-      const meta = await this.repos.run(worktreeKey(root ?? job.projectRoot), () => this.ctx.deps.sessions.createForBot({
+      const meta = await this.inTurn(root ?? job.projectRoot, id, () => this.ctx.deps.sessions.createForBot({
         title: job.title,
         config: { ...this.config(bot, job), useWorktree: !!root },
         ...(base && base.ref !== 'HEAD' ? { worktreeBase: base.ref } : {})
@@ -330,6 +338,26 @@ export class BotJobs {
     } catch (error) {
       await this.needsUser(id, 'start', `It could not start: ${errorMessage(error)}`);
     }
+  }
+
+  /** Opens a worktree when it is its turn. One that takes forever is still waited for here, but no longer by the rest of the project. */
+  private async inTurn<T>(root: string, id: string, open: () => Promise<T>): Promise<T> {
+    let opened: Promise<T> | undefined;
+    await this.repos.run(worktreeKey(root), async () => {
+      const work = opened = open();
+      const over = await this.within(work.then(() => true, () => true), this.ctx.waits.stuckMs);
+      if (!over) this.ctx.deps.log('warn', `bots: ${id} still has no worktree in ${root}, so other jobs there go first`);
+    });
+    if (!opened) throw new Error('It did not get its turn.');
+    return opened;
+  }
+
+  /** What comes of it, or nothing if that takes longer. */
+  private async within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([work, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })]);
+    } finally { clearTimeout(timer); }
   }
 
   /** Another go at a job that could not start: with a new session, or with those that never got what they are for. */
@@ -391,6 +419,8 @@ export class BotJobs {
   async addSession(id: string, brief: string, { effort, byUser }: { effort?: EffortLevel; byUser: boolean }): Promise<void> {
     this.touch(id);
     const stops = this.stops.get(id);
+    // Not after a clean-up that is under way.
+    if (this.ctx.job(id).ended) throw new Error('That job is not open.');
     await this.lanes.run(id, async () => {
       const job = this.ctx.job(id);
       if (job.ended || !job.sessionIds.length) throw new Error('That job is not open.');
@@ -877,7 +907,8 @@ export class BotJobs {
   /** The bot judged the current head ready. Whether that is enough to merge is not the bot's call. `said`: what the user wrote, when this turn answers them. */
   requestMerge(id: string, summary: string, said?: Promise<Said | undefined>): Promise<string> {
     const told = said?.catch((error: unknown): undefined => { this.warn(`${id} could not read the user’s message`)(error); });
-    const { botId } = this.ctx.job(id);
+    const { botId, ended } = this.ctx.job(id);
+    if (ended) return Promise.resolve(`It already ended: ${ended.summary}`);
     if (this.unread(botId)) return Promise.resolve(UNREAD);
     const asOf = this.asOf(id);
     // This turn began before the user changed the bot. That is enough to ask them, and to merge the next one decides.
@@ -1061,17 +1092,30 @@ export class BotJobs {
   // ---- ending and cleaning up -----------------------------------------------------------------
 
   /** The bot says a job is over; this checks that it is. */
-  finish(id: string, outcome: 'done' | 'dropped', summary: string, byUser: boolean): Promise<string> {
+  async finish(id: string, outcome: 'done' | 'dropped', summary: string, byUser: boolean): Promise<string> {
     this.touch(id);
-    return this.lanes.run(id, async () => {
-      if (outcome === 'dropped') return this.drop(id, summary, byUser);
+    const over = (job: BotJob) => job.ended && job.cleanup?.state !== 'blocked' ? `It already ended: ${job.ended.summary}` : undefined;
+    // Its clean-up may be under way, and nothing here has to wait for that.
+    const before = over(this.ctx.job(id));
+    if (before) return before;
+    const said = await this.lanes.run(id, async () => {
+      if (outcome === 'dropped') return over(this.ctx.job(id)) ?? this.drop(id, summary, byUser);
       if (this.hasWork(this.ctx.job(id))) throw new Error('It is still working. Wait for its update, or stop it.');
       await this.syncPr(id);
       const job = this.ctx.job(id);
-      if (job.ended && job.cleanup?.state !== 'blocked') return `It already ended: ${job.ended.summary}`;
+      const already = over(job);
+      if (already) return already;
       if (job.pr?.state === 'open') throw new Error('Its pull request is still open. Use request_merge, or drop the job.');
       return this.end(id, await this.changedAnything(job) ? 'landed' : 'finished', summary);
     });
+    if (typeof said === 'string') return said;
+    const { ended, pr } = this.ctx.job(id);
+    return `${await this.answer(id, said)}${ended?.outcome === 'dropped' && pr?.state === 'open' ? ` Its pull request is still open on GitHub: ${pr.url}` : ''}`;
+  }
+
+  /** How cleaning up went, or that it is still going: whoever asked can't wait for that forever. */
+  private async answer(id: string, { cleaning }: Cleaning): Promise<string> {
+    return await this.within(cleaning, this.ctx.waits.answerMs) ?? `${this.ctx.job(id).ended?.summary ?? ''} Its clean-up is still going, and is reported once it is over.`.trim();
   }
 
   private async changedAnything(job: BotJob): Promise<boolean> {
@@ -1080,18 +1124,17 @@ export class BotJobs {
     return !!tip && tip !== job.worktree.base;
   }
 
-  private async drop(id: string, summary: string, byUser: boolean): Promise<string> {
+  private async drop(id: string, summary: string, byUser: boolean): Promise<Cleaning> {
     const job = this.ctx.job(id);
-    if (job.ended && job.cleanup?.state !== 'blocked') return `It already ended: ${job.ended.summary}`;
     if (!byUser && (job.pr || await this.changedAnything(job) || job.worktree && (await checkoutState(job.worktree.path)).changed?.length)) {
       throw new Error('It has work in it, so only the user can drop it. Ask them.');
     }
     await this.stop(id);
-    const done = await this.end(id, 'dropped', summary);
-    return job.pr?.state === 'open' ? `${done} Its pull request is still open on GitHub: ${job.pr.url}` : done;
+    return this.end(id, 'dropped', summary);
   }
 
-  private async end(id: string, outcome: BotJobOutcome, summary: string): Promise<string> {
+  /** The job is over from here on. Cleaning up comes next in its lane, and reports on its own. */
+  private async end(id: string, outcome: BotJobOutcome, summary: string): Promise<Cleaning> {
     const at = this.ctx.now();
     const asked = this.ctx.job(id);
     await this.ctx.editJob(id, (draft) => {
@@ -1101,7 +1144,13 @@ export class BotJobs {
       delete draft.mergeRequest;
     });
     await this.settleCard(asked, 'dismissed');
-    return this.cleanUp(id);
+    return this.clean(id);
+  }
+
+  private clean(id: string): Cleaning {
+    const cleaning = this.lanes.run(id, async () => this.closed ? 'It is cleaned up the next time Vocs Code starts.' : this.cleanUp(id));
+    cleaning.catch(this.warn(`${id} cleanup`));
+    return { cleaning };
   }
 
   /** Safe to repeat from the start: every step looks at what is still there. */
@@ -1109,15 +1158,22 @@ export class BotJobs {
     const job = this.ctx.job(id);
     let message: string;
     let cleanup: NonNullable<BotJob['cleanup']>;
+    const steps = new Steps(this.ctx.waits.stuckMs);
     try {
-      await this.tidy(job);
+      if (this.stuck.has(id)) throw new Stuck('The last try has not let go of its folder yet. Restart Vocs Code, then clean up again.');
+      await steps.watch(() => this.tidy(job, steps));
       const kept = this.ctx.state.restore.some((point) => point.jobId === id && !point.landed);
       cleanup = { state: 'done', at: this.ctx.now() };
       message = `${job.ended?.summary ?? ''} ${job.worktree ? 'Its sessions, worktree and local branch are cleaned up.' : 'Its session is filed away.'}${kept ? ' A restore point is kept for 30 days.' : ''}`.trim();
     } catch (error) {
       const reason = errorMessage(error);
       cleanup = { state: 'blocked', reason, at: this.ctx.now() };
-      message = `The job ended, but nothing was removed: ${reason}`;
+      message = error instanceof Stuck || error instanceof RemovalCutShort ? `The job ended, but its clean-up isn’t finished: ${reason}` : `The job ended, but nothing was removed: ${reason}`;
+      this.ctx.deps.log('warn', `bots: ${id} was not cleaned up: ${reason}`);
+      if (steps.signal.aborted) {
+        this.stuck.add(id);
+        void steps.settled().then(() => { this.stuck.delete(id); });
+      }
     }
     await this.tell({ botId: job.botId, jobId: id, key: `end:${id}`, title: `${id} · ${job.title}`, text: message }, this.ctx.jobChange(id, (draft) => { draft.cleanup = cleanup; }));
     if (job.ended?.outcome === 'landed') this.onLanded(job.botId);
@@ -1125,12 +1181,14 @@ export class BotJobs {
     return message;
   }
 
-  retryCleanup(id: string): Promise<string> {
-    return this.lanes.run(id, async () => {
-      if (this.ctx.job(id).cleanup?.state !== 'blocked') throw new Error('Nothing is waiting to be cleaned up.');
+  async retryCleanup(id: string): Promise<string> {
+    const blocked = () => { if (this.ctx.job(id).cleanup?.state !== 'blocked') throw new Error('Nothing is waiting to be cleaned up.'); };
+    blocked();
+    return this.answer(id, await this.lanes.run(id, async () => {
+      blocked();
       await this.ctx.editJob(id, (draft) => { draft.cleanup = { state: 'pending', at: this.ctx.now() }; });
-      return this.cleanUp(id);
-    });
+      return this.clean(id);
+    }));
   }
 
   /** Someone else working in a job's folder keeps it, such as a session the user forked from it. */
@@ -1139,13 +1197,22 @@ export class BotJobs {
     if (guest) throw new Error(`Another session${guest.title ? `, “${guest.title}”,` : ''} is using its worktree. Archive that session first.`);
   }
 
-  private async tidy(job: BotJob): Promise<void> {
+  private async tidy(job: BotJob, steps: Steps): Promise<void> {
     const { deps } = this.ctx;
     const sessions = this.ctx.sessionsOf(job).filter((meta) => !meta.archived);
-    for (const meta of sessions) await deps.sessions.stop(meta.id);
-    const archive = async () => { for (const meta of sessions) await deps.sessions.archiveForBot(meta.id); };
+    for (const meta of sessions) {
+      steps.next('stopping its sessions');
+      await deps.sessions.stop(meta.id);
+    }
+    const archive = async () => {
+      for (const meta of sessions) {
+        steps.next('filing its sessions away');
+        await deps.sessions.archiveForBot(meta.id);
+      }
+    };
     const root = job.worktree && await gitRoot(job.projectRoot);
     if (!job.worktree || !root) return archive();
+    steps.next('asking Git about the project');
     const dropped = job.ended?.outcome === 'dropped';
     const entries = await listWorktrees(root);
     if (!entries) throw new Error('Git could not list this project’s worktrees.');
@@ -1176,13 +1243,14 @@ export class BotJobs {
     // Look at everything before touching anything: a half-cleaned job would be harder to settle.
     const plan: CleanupStep[] = [];
     for (const { path: place, branch, entry, own } of places) {
+      steps.next('looking for work that is not saved elsewhere');
       const names = [...new Set([branch, entry?.branch ?? ''])].filter(Boolean);
       const branches = (await Promise.all(names.map(async (name): Promise<Tip> => ({ name, head: await tipOf(name) })))).filter(({ head }) => head);
       const head = entry?.head || branches[0]?.head;
       if (!head) continue; // Already gone.
       // One whose deletion had started was looked at, and saved, before that.
       const folderAt = entry?.path ?? place;
-      const state = folderAt && entry && !await isHalfRemoved(folderAt) && await exists(folderAt) ? await checkoutState(folderAt) : undefined;
+      const state = folderAt && entry && !await isHalfRemoved(folderAt) && await onDisk(folderAt) ? await checkoutState(folderAt) : undefined;
       const folder = path.basename(place ?? '');
       if (state && !state.changed) throw new Error(`Git could not check ${folder}.`);
       if (state?.midOperation) throw new Error(`A rebase or merge is unfinished in ${folder}.`);
@@ -1193,6 +1261,7 @@ export class BotJobs {
       const keep: Tip[] = [];
       for (const [index, tip] of tips.entries()) {
         if (keep.some((other) => other.head === tip.head)) continue;
+        steps.moved();
         const spare = await holds(tip.head);
         if (!spare && own && !dropped) {
           const ahead = Number((await git(root, ['rev-list', '--count', `${base?.sha}..${tip.head}`])).stdout.trim()) || 1;
@@ -1206,24 +1275,39 @@ export class BotJobs {
       plan.push({ ...(entry ? { path: entry.path } : {}), head, changed, branches, keep });
     }
     await archive();
+    steps.next('ending what its sessions left running');
     if (plan.length) await deps.endProcesses?.(job.sessionIds);
-    await this.repos.run(worktreeKey(root), async () => {
-      await this.assertUnshared(job, folders);
-      await this.takeDown(job, root, plan);
+    steps.next('waiting for its turn in the project');
+    // Given up or not, the next in line gets its turn.
+    steps.pause();
+    await this.repos.run(worktreeKey(root), () => {
+      steps.resume();
+      return steps.guard(this.takeDown(job, root, plan, folders, steps));
     });
   }
 
-  private async takeDown(job: BotJob, root: string, plan: readonly CleanupStep[]): Promise<void> {
+  private async takeDown(job: BotJob, root: string, plan: readonly CleanupStep[], folders: readonly string[], steps: Steps): Promise<void> {
+    await this.assertUnshared(job, folders);
+    const watched = { signal: steps.signal, progress: steps.moved };
     for (const step of plan) {
       let tree: string | undefined;
       for (const [index, tip] of step.keep.entries()) {
+        steps.next('saving a restore point');
         const files = index === 0 && tip.head === step.head && step.path && step.changed.length ? { checkout: step.path, changed: step.changed } : {};
         tree = (await this.keep(job, root, tip, files)) ?? tree;
       }
+      steps.next('deleting its worktree');
       if (step.path) await removeCheckout(root, step.path, {
-        head: step.head, ...(tree ? { tree } : {}), moving: (dir) => this.ctx.editJob(job.id, (draft) => { draft.moved = [...draft.moved ?? [], dir]; })
+        ...watched, head: step.head, ...(tree ? { tree } : {}), moving: (dir) => this.ctx.editJob(job.id, (draft) => { draft.moved = [...draft.moved ?? [], dir]; })
       });
-      for (const { name, head } of step.branches) await deleteBranch(root, name, head);
+      for (const { name, head } of step.branches) {
+        steps.next('deleting its branch');
+        await deleteBranch(root, name, head);
+      }
+    }
+    for (const place of job.moved ?? []) {
+      steps.next('deleting what an earlier try left');
+      await finishRemoval(root, place, watched);
     }
   }
 
@@ -1295,7 +1379,7 @@ export class BotJobs {
     }
     for (const job of state.jobs.filter(isOpenJob)) {
       if (job.ended) {
-        if (job.cleanup?.state === 'pending') this.lane(job.id, 'cleanup', () => this.cleanUp(job.id));
+        if (job.cleanup?.state === 'pending') this.clean(job.id);
         continue;
       }
       this.recoverJob(job.id);
