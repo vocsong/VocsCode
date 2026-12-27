@@ -42,7 +42,7 @@ const sessions = [
   session('G:/proj/a', 'a-archived', { updatedAt: 2000, archived: true }),
 ];
 
-const model = () => sidebarNavModel(sessions, settings, EMPTY_BOTS);
+const model = () => sidebarNavModel(sessions, settings, { ...EMPTY_BOTS, showEnded: [] });
 
 describe('sidebar nav model', () => {
   it('orders folders by folderOrder and sessions by recency, skipping archived', () => {
@@ -111,7 +111,7 @@ describe('Recent view nav model', () => {
     session('G:/proj/a', 'a-pin', { updatedAt: 50, pinned: true, pinnedAt: 10 }),
     session('G:/proj/b', 'b-archived', { updatedAt: 9_999, lastUserMessageAt: 9_999, archived: true }),
   ];
-  const recentModel = () => sidebarNavModel(mixed, recent, EMPTY_BOTS);
+  const recentModel = () => sidebarNavModel(mixed, recent, { ...EMPTY_BOTS, showEnded: [] });
 
   it('lists every folder in one recency order, split into runs of the same folder', () => {
     expect(recentModel()).toEqual([

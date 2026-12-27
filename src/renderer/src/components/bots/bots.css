@@ -37,7 +37,7 @@
   .bot-row.holds-active .session-label-name { color: var(--fg); font-weight: 600; }
 
   /* A bot's jobs: its nodes, one line each, their marks under its face and their titles under its name. */
-  .bot-job-row { display: flex; align-items: center; gap: 9px; --mark-x: 33px; position: relative; min-height: 26px; padding: 3px 8px 3px 20px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: var(--fg-muted); }
+  .bot-job-row { display: flex; align-items: center; gap: 9px; --mark-x: 33px; --indent: 39px; position: relative; min-height: 26px; padding: 3px 8px 3px 20px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: var(--fg-muted); }
   .bot-job-row::before { content: ''; position: absolute; left: calc(var(--mark-x) - 0.5px); top: 0; bottom: 0; width: 1px; background: linear-gradient(var(--border-strong) 4px, transparent 4px 22px, var(--border-strong) 22px); }
   .bot-job-row.last::before { background: linear-gradient(var(--border-strong) 4px, transparent 4px); }
   .bot-job-row + .bot-row { margin-top: 4px; }
@@ -56,8 +56,8 @@
   /* A narrow sidebar keeps the title readable: the state goes under it. */
   @container (max-width: 235px) {
     .bot-job-row { flex-wrap: wrap; row-gap: 0; }
-    .bot-job-row:not(.ended) .bot-job-title { flex-basis: calc(100% - 39px); }
-    .bot-job-row:not(.ended) .bot-job-state { margin-left: 39px; }
+    .bot-job-row:not(.ended) .bot-job-title { flex-basis: calc(100% - var(--indent)); }
+    .bot-job-row:not(.ended) .bot-job-state { margin-left: calc(var(--indent) - var(--state-gap, 0px)); }
   }
   .bots-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 18px 14px; color: var(--fg-muted); font-size: 13px; line-height: 1.5; }
 
@@ -117,9 +117,9 @@
   :root[data-ui='zen'] .bot-line > span:first-child { display: none; }
   :root[data-ui='zen'] .bot-fold { order: 1; margin: 0 0 0 4px; }
   :root[data-ui='zen'] .bot-job-row { gap: 0; margin-right: 10px; padding: 3px 8px 3px 0; border-radius: 0 10px 10px 0; }
-  :root[data-ui='zen'] .bot-job-row { --mark-x: calc(var(--zen-rail) / 2); }
+  :root[data-ui='zen'] .bot-job-row { --mark-x: calc(var(--zen-rail) / 2); --indent: var(--zen-rail); --state-gap: 8px; }
   :root[data-ui='zen'] .bot-job-row.active { background: var(--bg-hover); box-shadow: none; }
   :root[data-ui='zen'] .bot-job-mark { width: var(--zen-rail); margin: 0; }
-  :root[data-ui='zen'] .bot-job-state { margin-left: 8px; }
+  :root[data-ui='zen'] .bot-job-state { padding-left: var(--state-gap); }
   :root[data-ui='zen'] .bots-empty { padding: 18px 12px 18px var(--zen-rail); }
 }

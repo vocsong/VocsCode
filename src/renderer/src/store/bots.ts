@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { EMPTY_BOTS, isOpenJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot } from '../../../shared/bots';
 import type { SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke, on } from '../api';
-import { useStore } from '../store';
+import { toastError, useStore } from '../store';
 
 interface BotsState extends BotsSnapshot {
   loaded: boolean;
@@ -11,9 +11,11 @@ interface BotsState extends BotsSnapshot {
   editor: { botId?: string } | null;
   /** The project whose leftovers are under review. */
   leftovers: string | null;
+  /** Bots whose ended jobs the sidebar shows, for as long as the window is open. */
+  showEnded: string[];
 }
 
-export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null }));
+export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null, showEnded: [] }));
 
 /** Only the desktop's own window has bots; a paired browser is refused these channels. */
 export const canUseBots = (): boolean => canInvoke('bots:snapshot');
@@ -39,6 +41,15 @@ export function connectBots(): () => void {
 
 export const editBot = (botId?: string): void => useBots.setState({ editor: botId ? { botId } : {} });
 export const reviewLeftovers = (root: string): void => useBots.setState({ leftovers: root });
+
+/** Shows or hides a bot's jobs in the sidebar. Saved at once in this window too, so that a second one right after builds on the first. */
+export function showBotJobs(botId: string, open: boolean): void {
+  const { settings } = useStore.getState();
+  if (!settings) return;
+  const expandedBots = { ...settings.expandedBots, [botId]: open };
+  useStore.setState({ settings: { ...settings, expandedBots } });
+  void invoke('settings:update', { expandedBots }).catch(toastError);
+}
 
 export async function openBot(id: string): Promise<void> {
   const { sessionId } = await invoke('bots:open', { id });

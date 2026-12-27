@@ -417,13 +417,14 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await win.keyboard.press('Control+ArrowDown');
     await expect.poll(selected).toEqual([`${flicker}, Ready to merge, Needs you`]);
 
-    for (const [name, settings, width] of [['tree-dark', { theme: 'dark' }, 280], ['tree-narrow', {}, 200], ['tree-zen', { uiMode: 'zen' }, 280]] as const) {
+    for (const [name, settings, width] of [['tree-dark', { theme: 'dark' }, 280], ['tree-narrow', {}, 200], ['tree-zen', { uiMode: 'zen' }, 280], ['tree-zen-narrow', {}, 200]] as const) {
       await world!.invoke('settings:update', { ...settings, sidebarWidth: width });
-      await (name === 'tree-zen' ? win.locator('.sidebar') : win.locator('.composer-box')).hover();
+      await (name.startsWith('tree-zen') ? win.locator('.sidebar') : win.locator('.composer-box')).hover();
       await win.locator('.sidebar').evaluate((side) => Promise.all(side.getAnimations({ subtree: true }).filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished)));
       const clipped = await tree.getByTestId('bot-job-row').evaluateAll((items) => items.filter((item) => {
         const [title, state] = ['.bot-job-title', '.bot-job-state'].map((part) => item.querySelector(part)!.getBoundingClientRect());
-        return title!.width < 60 || state!.right > item.getBoundingClientRect().right;
+        const mark = item.querySelector('.bot-job-mark')!.getBoundingClientRect();
+        return title!.width < 60 || title!.left < mark.right || state!.left < mark.right || state!.right > item.getBoundingClientRect().right;
       }).length);
       expect(clipped, `${name}: every title is readable and every state is whole`).toBe(0);
       await shot(name);

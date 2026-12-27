@@ -48,7 +48,7 @@ const settings = { folders: ['C:/work/app', 'C:/work/site'], folderStyles: {}, f
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
   useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [] } as never);
-  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, ...over });
+  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
 }
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
 const layout = (name: string) => within(screen.getByRole('group', { name: 'Session list layout' })).getByRole('button', { name });
@@ -192,6 +192,15 @@ describe('a bot’s jobs in the sidebar', () => {
     expect(selected()).toEqual([row('Desktop Dev').getAttribute('aria-label')]);
   });
 
+  it('keeps both when two bots are folded faster than the first is saved', async () => {
+    crew();
+    answers['settings:update'] = () => new Promise(() => undefined);
+    render(<Sidebar />);
+    for (const name of ['Desktop Dev', 'Website']) await act(async () => { fireEvent.click(within(row(name)).getByTestId('bot-fold')); });
+    expect(calls('settings:update').at(-1)).toEqual({ expandedBots: { dev: false, web: false } });
+    expect(tree()).toEqual(['1:Desktop Dev', '1:Website']);
+  });
+
   it('keeps ended jobs behind one closed row, the last 20 of them, and opens their archived session', async () => {
     crew({ jobs: [fresh, ended(1), ...Array.from({ length: 21 }, (_, n) => ended(n + 2, { sessionIds: [] }))] });
     const view = render(<Sidebar />);
@@ -250,20 +259,30 @@ describe('a bot’s jobs in the sidebar', () => {
     const added = job({ id: 'job_add', title: 'Just started', createdAt: 900, sessionIds: [] });
     act(() => crew({ jobs: [old, fresh, added] }));
     expect(tree().slice(0, 4)).toEqual(['1:Desktop Dev', '2:Newest | Working', '2:Old but asks | Needs you', '2:Just started | Queued']);
+    // Another one that comes, or turns to you, goes last as well.
+    const later = job({ id: 'job_later', title: 'Even later', createdAt: 950, sessionIds: [], attention: { kind: 'start', text: 'x', at: 1 } });
+    act(() => crew({ jobs: [old, fresh, added, later] }));
+    expect(tree()[4]).toBe('2:Even later | Needs you');
+    act(() => crew({ jobs: [old, fresh, added] }));
     fireEvent.pointerLeave(screen.getByRole('tree'));
     expect(tree().slice(0, 4)).toEqual(['1:Desktop Dev', '2:Old but asks | Needs you', '2:Just started | Queued', '2:Newest | Working']);
     act(() => row('Newest').focus());
+    // The window goes to the background, which blurs the row but leaves it the focused one.
+    fireEvent.blur(row('Newest'));
     act(() => crew({ jobs: [old, added, { ...fresh, ended: { outcome: 'landed', summary: 'x', at: 1 }, cleanup: { state: 'done', at: 1 } }] }));
     expect(document.activeElement).toBe(row('Desktop Dev'));
   });
 
   it('Ctrl+Arrow walks the rows on screen, and starts from the job or bot an unlisted session belongs to', () => {
-    crew({ jobs: [old, queued, fresh, site] });
+    crew({ jobs: [old, queued, fresh, site, ended(1)] });
     const model = (expandedBots = {}) => sidebarNavModel(crowd(), { ...settings, expandedBots }, useBots.getState());
     const from = (id: string, expandedBots = {}) => sidebarNavStart(model(expandedBots), crowd(), useBots.getState().jobs, id);
     expect(model()).toEqual([{ root: 'dev', sessionIds: ['s_chat', 's_old', 's_new'] }, { root: 'web', sessionIds: ['s_web', 's_site'] }]);
     expect(model({ dev: false })[0]).toEqual({ root: 'dev', sessionIds: ['s_chat'] });
     expect([from('s_new'), from('s_new2'), from('s_new', { dev: false }), from('s_plain')]).toEqual(['s_new', 's_new', 's_chat', 's_plain']);
+    expect(from('s_end1'), 'hidden among the ended ones').toBe('s_chat');
+    useBots.setState({ showEnded: ['dev'] });
+    expect([model()[0]!.sessionIds, model({ dev: false })[0]!.sessionIds, from('s_end1')]).toEqual([['s_chat', 's_old', 's_new', 's_end1'], ['s_chat'], 's_end1']);
   });
 });
 

@@ -5,7 +5,7 @@ import type { SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { editBot, ENDED_JOBS_SHOWN, openBot, sessionsOf, summarize, useBots } from '../../store/bots';
+import { editBot, ENDED_JOBS_SHOWN, openBot, sessionsOf, showBotJobs, summarize, useBots } from '../../store/bots';
 import { showContextMenu } from '../ContextMenu';
 import { groupSidebarBots, type SidebarBotGroup, type SidebarJob } from '../sidebar/nav';
 import { Button, Icon, Spinner } from '../ui';
@@ -26,19 +26,17 @@ type Row = { key: string; level: number; at: number; of: number; group: SidebarB
 
 const endedKey = (botId: string): string => `${botId}:ended`;
 const openBotOrSettings = (bot: Bot): void => { if (!bot.archived) void openBot(bot.id).catch(toastError); else editBot(bot.id); };
-const setExpanded = (botId: string, open: boolean): void => void invoke('settings:update', { expandedBots: { ...useStore.getState().settings?.expandedBots, [botId]: open } }).catch(toastError);
 
 /** The rows on screen, in order. */
-function rowsOf(groups: SidebarBotGroup[], showEnded: readonly string[], sessions: SessionMeta[]): Row[] {
+function rowsOf(groups: SidebarBotGroup[], sessions: SessionMeta[]): Row[] {
   return groups.flatMap((group, index): Row[] => {
-    const { bot, open, ended, expanded } = group;
+    const { bot, open, ended, expanded, endedShown } = group;
     const head: Row = { kind: 'bot', key: bot.id, level: 1, at: index + 1, of: groups.length, group };
     if (!expanded) return [head];
     const of = open.length + (ended.length ? 1 : 0);
     const jobs = open.map((entry, at): Row => ({ kind: 'job', key: entry.job.id, level: 2, at: at + 1, of, group, entry }));
     if (!ended.length) return [head, ...jobs];
-    const showing = showEnded.includes(bot.id);
-    return [head, ...jobs, { kind: 'ended', key: endedKey(bot.id), level: 2, at: of, of, group, open: showing }, ...(showing ? ended.map((job, at): Row => {
+    return [head, ...jobs, { kind: 'ended', key: endedKey(bot.id), level: 2, at: of, of, group, open: endedShown }, ...(endedShown ? ended.map((job, at): Row => {
       const own = sessionsOf(job, sessions);
       return { kind: 'job', key: job.id, level: 3, at: at + 1, of: ended.length, group, entry: { job, status: jobStatus(job, own), sessions: own } };
     }) : [])];
@@ -69,15 +67,15 @@ function onTreeKey(e: KeyboardEvent<HTMLElement>): void {
   e.preventDefault();
 }
 
-export function BotRows({ sessions, archived }: { sessions: SessionMeta[]; archived: boolean }) {
-  const { bots, jobs, loaded, problem } = useBots();
+export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; archived: boolean }) {
+  const { bots, jobs, showEnded, loaded, problem } = useBots();
+  const sessions = useMemo(() => all.filter((session) => session.bot), [all]);
   const expanded = useStore((s) => s.settings?.expandedBots);
   const activeId = useStore((s) => (s.view === 'chat' ? s.activeId : null));
-  const [showEnded, setShowEnded] = useState<string[]>([]);
   // While the pointer is over the list its jobs keep their order, so a click lands on the row it was aimed at.
   const [held, setHeld] = useState<string[] | null>(null);
-  const groups = useMemo(() => groupSidebarBots({ bots, jobs }, sessions, { archived, expanded, held }), [bots, jobs, sessions, archived, expanded, held]);
-  const rows = useMemo(() => rowsOf(groups, showEnded, sessions), [groups, showEnded, sessions]);
+  const groups = useMemo(() => groupSidebarBots({ bots, jobs, showEnded }, sessions, { archived, expanded, held }), [bots, jobs, showEnded, sessions, archived, expanded, held]);
+  const rows = useMemo(() => rowsOf(groups, sessions), [groups, sessions]);
 
   // The open session is a job's: its row is the selected one, or its bot's while that is folded away.
   const tag = activeId ? sessions.find((session) => session.id === activeId)?.bot : undefined;
@@ -114,7 +112,8 @@ export function BotRows({ sessions, archived }: { sessions: SessionMeta[]; archi
         const row = rows.find((entry) => entry.key === key);
         if (row) { focused.current = { key: row.key, botId: row.group.bot.id }; setStop(row.key); }
       }}
-      onBlur={() => { focused.current = null; }}
+      // A window in the background keeps its focused element, and so its place.
+      onBlur={(e) => { if (document.activeElement !== e.target) focused.current = null; }}
     >
       {rows.map((row, index) => {
         const { bot } = row.group;
@@ -124,7 +123,7 @@ export function BotRows({ sessions, archived }: { sessions: SessionMeta[]; archi
         if (row.kind === 'job') return <JobRow key={row.key} item={item} bot={bot} entry={row.entry} active={active} last={last} />;
         if (row.kind === 'bot') return <BotRow key={row.key} item={item} group={row.group} sessions={sessions} active={active} holdsActive={!active && tag?.botId === bot.id} />;
         const count = row.group.ended.length;
-        const toggle = () => setShowEnded((now) => (row.open ? now.filter((id) => id !== bot.id) : [...now, bot.id]));
+        const toggle = () => useBots.setState({ showEnded: row.open ? showEnded.filter((id) => id !== bot.id) : [...showEnded, bot.id] });
         return (
           <div key={row.key} {...item} className={`bot-job-row ended${last ? ' last' : ''}`} data-testid="bot-ended" aria-expanded={row.open} aria-label={`Ended jobs, ${count}`} title={count === ENDED_JOBS_SHOWN ? `The last ${count} ended jobs` : undefined} data-fold onClick={toggle}>
             <span className="bot-job-mark" aria-hidden><Icon name={row.open ? 'chevron' : 'chevronRight'} size={12} /></span>
@@ -152,14 +151,14 @@ function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, session
       title={`${bot.name}: ${line}`} onClick={open}
       onContextMenu={(e) => showContextMenu(e, [
         ...(bot.archived ? [] : [{ label: 'Open', icon: 'arrowRight' as const, onSelect: open }]),
-        ...(foldable ? [{ label: expanded ? 'Hide jobs' : 'Show jobs', icon: expanded ? 'chevronRight' as const : 'chevron' as const, onSelect: () => setExpanded(bot.id, !expanded) }] : []),
+        ...(foldable ? [{ label: expanded ? 'Hide jobs' : 'Show jobs', icon: expanded ? 'chevronRight' as const : 'chevron' as const, onSelect: () => showBotJobs(bot.id, !expanded) }] : []),
         { label: 'Settings', icon: 'settings', onSelect: () => editBot(bot.id) },
         { separator: true },
         { label: bot.archived ? 'Restore' : 'Archive', icon: bot.archived ? 'restore' : 'archive', onSelect: () => void invoke('bots:archive', { id: bot.id, archived: !bot.archived }).catch(toastError) }
       ])}
     >
       {/* The arrow keys do the same, so it is no stop of its own. */}
-      {foldable ? <span className="bot-fold" data-fold data-testid="bot-fold" aria-hidden title={expanded ? 'Hide jobs' : 'Show jobs'} onClick={(e) => { e.stopPropagation(); setExpanded(bot.id, !expanded); }}>
+      {foldable ? <span className="bot-fold" data-fold data-testid="bot-fold" aria-hidden title={expanded ? 'Hide jobs' : 'Show jobs'} onClick={(e) => { e.stopPropagation(); showBotJobs(bot.id, !expanded); }}>
         <Icon name={expanded ? 'chevron' : 'chevronRight'} size={12} />
       </span> : <span className="bot-fold" aria-hidden />}
       <div className="session-pin"><BotAvatar bot={bot} /></div>
