@@ -569,6 +569,9 @@ async function main(): Promise<void> {
       const running = (await processesRef?.list())?.processes.filter(({ owner }) => !!owner.sessionId && sessionIds.includes(owner.sessionId)) ?? [];
       if (running.length) await processesRef?.end(running.map(({ pid, startedAt }) => ({ pid, startedAt })));
     },
+    // Without the tracker nobody can tell.
+    lastSign: (sessionId) => processesRef?.lastSign(sessionId),
+    leftRunning: (sessionId, since) => processesRef?.leftRunning(sessionId, since) ?? [],
     otherProfiles: otherProfiles(app.getPath('appData'), userData),
     notify: notifySession,
     changed: () => pushAll(PUSH_CHANNELS.botsChanged, botService.snapshot()),

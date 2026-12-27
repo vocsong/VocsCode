@@ -74,7 +74,7 @@ const job = z.object({
   }).optional(),
   mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
   background: z.record(z.string(), z.array(z.object({ id: z.string(), label: z.string() }))).optional(), cutOff: z.record(z.string(), z.array(z.string())).optional(),
-  halted: z.boolean().optional(), attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup', 'closed']), text: z.string(), at: time }).optional(),
+  halted: z.boolean().optional(), stopped: z.boolean().optional(), stalls: z.array(z.object({ key: z.string(), at: time })).optional(), attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup', 'closed']), text: z.string(), at: time }).optional(),
   autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
   reported: z.array(z.string()).optional(), seenReview: z.object({ comments: z.array(z.string()), decision: z.string().optional() }).optional(),
   ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
@@ -159,6 +159,8 @@ export class BotStore {
       const raw: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
       const current = stateSchema.safeParse(raw);
       const state = current.success ? current.data : fromPreview(raw);
+      // Earlier versions forgot a stop once it was on file. Nobody is to be told that such a job stands still.
+      if (state) for (const entry of state.jobs) if (entry.halted) entry.stopped ??= true;
       if (state) this.state = state;
       else this.problem = 'Your saved bots are in a format this version cannot read. They have not been changed.';
     } catch (error) {

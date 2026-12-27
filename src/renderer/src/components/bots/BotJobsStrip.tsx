@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { OpenJob } from '../../store/bots';
 import { Icon } from '../ui';
 import { JobCardBody, JobMark, jobWord } from './BotCards';
+import { useMinutes } from './minutes';
 
 function JobLine({ entry }: { entry: OpenJob }) {
+  useMinutes();
   const { job, status } = entry;
   return (
     <>

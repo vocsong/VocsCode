@@ -49,7 +49,11 @@ export class BotWakes {
   private focused = false;
   private awaySince: number;
 
-  constructor(private readonly ctx: BotContext) {
+  constructor(
+    private readonly ctx: BotContext,
+    /** Not to be told yet. */
+    private readonly holdsBack: (event: BotEvent) => boolean
+  ) {
     this.awaySince = ctx.now();
   }
 
@@ -111,7 +115,7 @@ export class BotWakes {
       this.schedule(event.botId);
       // A bot that is switched off says nothing, so its jobs speak for themselves.
       const bot = this.ctx.state.bots.find((entry) => entry.id === event.botId);
-      if (bot?.proactivity === 'off' && bot.chatSessionId && event.jobId && !event.quiet) {
+      if (bot?.proactivity === 'off' && bot.chatSessionId && event.jobId && !event.quiet && !this.holdsBack(event)) {
         this.ctx.deps.notify(bot.chatSessionId, bot.name, `${this.ctx.findJob(event.jobId)?.title ?? 'A job'} has an update`, 'turnCompleted');
       }
     }
@@ -120,7 +124,7 @@ export class BotWakes {
   /** What the bot has not been given yet. */
   pending(botId: string): BotEvent[] {
     const given = new Set(this.handed.get(botId)?.flatMap((batch) => [...batch.events]));
-    return this.ctx.state.events.filter((event) => event.botId === botId && !given.has(event.id) && !this.heard.has(event.id));
+    return this.ctx.state.events.filter((event) => event.botId === botId && !given.has(event.id) && !this.heard.has(event.id) && !this.holdsBack(event));
   }
 
   private hasNews(botId: string): boolean { return this.pending(botId).some((event) => !event.quiet); }
@@ -205,6 +209,11 @@ export class BotWakes {
   /** Called whenever sessions change, so a bot hears as soon as its conversation is free. */
   retryAll(): void {
     for (const botId of new Set([...this.ctx.state.events.filter((event) => !event.quiet).map((event) => event.botId), ...this.afterNews])) this.schedule(botId);
+  }
+
+  /** Nothing reaches it until the user writes. */
+  isDeaf(botId: string): boolean {
+    return this.ctx.state.bots.find((entry) => entry.id === botId)?.proactivity === 'off' || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
   }
 
   private reachable(bot: Bot | undefined): bot is Bot & { chatSessionId: string } {

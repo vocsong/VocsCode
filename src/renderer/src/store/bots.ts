@@ -118,15 +118,17 @@ export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly 
   const waiting = having('needs-you');
   const asks = chat?.status === 'awaiting' ? 1 : 0;
   const working = having('working').length;
+  const behind = having('background').length;
   const needs = waiting.length + asks;
   const failed = chat?.status === 'error' || chat?.unseenFailed === true;
   const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-  const says = (line: string): BotSummary => ({ needs, working, failed, line });
+  const says = (line: string): BotSummary => ({ needs, working: working + behind, failed, line });
   if (asks) return says('Has a question for you');
   const [first] = waiting;
   if (first) return says(`Needs you: ${first.job.title}`);
   if (chat?.status === 'running' || chat?.status === 'starting') return says('Thinking…');
   if (failed) return says('Couldn’t answer. Open it to see why.');
   if (working) return says(`${many(working, 'job')} working`);
+  if (behind) return says(`${many(behind, 'job')} working in the background`);
   return says(open.length ? many(open.length, 'open job') : 'Idle');
 }

@@ -4,12 +4,13 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import type { BotJobLive } from '../../shared/bot-activity';
 import {
   isOpenJob, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobPr, type BotRestorePoint
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
-import type { EffortLevel, GitMergeRequest, MergeCard, SessionMeta, TranscriptItem } from '../../shared/types';
+import type { EffortLevel, GitMergeRequest, MergeCard, SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
 import { git, gitRoot } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
@@ -21,6 +22,7 @@ import { mergeCommand, refusedJobs } from './merge-words';
 import { jobLine, lookFirst } from './prompts';
 import { Steps, Stuck } from './steps';
 import type { BotEvent, BotState } from './store';
+import { isStallNews, isStallOf, JobWatch } from './watch';
 import {
   checkoutState, deleteBranch, dropRestorePoint, expiry, finishRemoval, isAncestor, isHalfRemoved, LandedChanges, listWorktrees, projectBase, registeredAt, RemovalCutShort, removeCheckout, saveRestorePoint, worktreeKey, type WorktreeEntry
 } from './worktrees';
@@ -92,6 +94,13 @@ const some = (names: readonly string[]): string => names.slice(0, 4).join(', ') 
 /** Nobody knows what became of it: a process of its own can outlive the app. */
 const closedOn = (running: readonly string[]): string =>
   `When Vocs Code closed, this was still running in the background: ${some(running)}. It may not have finished. Message the job to check on it and carry on, or ask the user.`;
+
+/** What stood still in this session, and in the job as a whole, does no more. Another of its sessions may still. */
+function goesOn(job: BotJob, sessionId: string): void {
+  const rest = (job.stalls ?? []).filter(({ key }) => !isStallOf(key, sessionId));
+  if (rest.length) job.stalls = rest;
+  else delete job.stalls;
+}
 
 function forgetBackground(job: BotJob, sessionId: string): void {
   const { [sessionId]: _gone, ...rest } = job.background ?? {};
@@ -227,6 +236,9 @@ export class BotJobs {
   private readonly stuck = new Set<string>();
   private readonly prSignatures = new Map<string, string>();
   private readonly polledAt = new Map<string, number>();
+  private readonly watch: JobWatch;
+  /** What the window was last shown of each job that only the running app knows. */
+  private readonly shownLive = new Map<string, BotJobLive>();
   private settleTimer?: NodeJS.Timeout;
   private pollTimer?: NodeJS.Timeout;
   private closed = false;
@@ -241,8 +253,15 @@ export class BotJobs {
     private readonly unread: (botId: string) => boolean,
     /** Whether the user changed the bot since its harness was told who it is. */
     private readonly outdated: (botId: string) => boolean,
-    private readonly onLanded: (botId: string) => void
-  ) {}
+    private readonly onLanded: (botId: string) => void,
+    /** Whether nothing reaches this bot until the user writes to it. */
+    private readonly deaf: (botId: string) => boolean
+  ) {
+    this.watch = new JobWatch(ctx, {
+      isExpected: (job) => this.isHeld(job.id) || this.reports(job) || ctx.sessionsOf(job).some((meta) => this.finishedTurns.has(meta.id)),
+      isStopped: (sessionId) => this.letGo.has(sessionId), tell
+    });
+  }
 
   private warn(what: string) {
     return (error: unknown) => this.ctx.deps.log('warn', `bots: ${what}: ${errorMessage(error)}`);
@@ -309,6 +328,35 @@ export class BotJobs {
   }
 
   private openJobs(botId: string): BotJob[] { return this.ctx.state.jobs.filter((job) => job.botId === botId && !job.ended); }
+
+  onEvent(sessionId: string, event: SessionEvent): void {
+    if (this.ctx.deps.sessions.get(sessionId)?.bot?.role === 'job') this.watch.onEvent(sessionId, event);
+  }
+
+  holdsBack(event: BotEvent): boolean { return this.watch.holdsBack(event); }
+
+  live(job: BotJob, unread = this.ctx.state.events.some((event) => event.jobId === job.id && !event.quiet)): BotJobLive {
+    const activeAt = this.watch.activeAt(job);
+    const chat = this.ctx.state.bots.find((bot) => bot.id === job.botId)?.chatSessionId;
+    const answering = chat ? this.ctx.deps.sessions.get(chat)?.status : undefined;
+    const left = this.watch.left(job);
+    const more = this.isWorking(job) || this.reports(job) || answering === 'running' || answering === 'starting' || unread && !this.deaf(job.botId);
+    return { ...(activeAt === undefined ? {} : { activeAt }), ...(more ? {} : { next: unread ? 'unread' : 'you' }), ...(this.watch.isStuck(job) ? { stuck: true } : {}), ...(left.length ? { left } : {}) };
+  }
+
+  /** Has the window drawn again if one of the jobs stands differently, or its last activity is a minute out. */
+  showLive(): void {
+    let news = false;
+    const unread = new Set(this.ctx.state.events.flatMap((event) => event.quiet ? [] : event.jobId ?? []));
+    for (const job of this.ctx.state.jobs) {
+      if (job.ended) { this.shownLive.delete(job.id); continue; }
+      const [now, before] = [this.live(job, unread.has(job.id)), this.shownLive.get(job.id)];
+      if (before && now.next === before.next && now.stuck === before.stuck && now.left?.join() === before.left?.join() && (now.activeAt === undefined) === (before.activeAt === undefined) && (now.activeAt ?? 0) - (before.activeAt ?? 0) < 60_000) continue;
+      this.shownLive.set(job.id, now);
+      news = true;
+    }
+    if (news) this.ctx.deps.changed();
+  }
 
   /** Whether this job has to wait: for a place among the ones that work at once, or for the one in its folder. */
   private mustWait(job: BotJob): boolean {
@@ -604,6 +652,7 @@ export class BotJobs {
       delete job.outbox;
       delete job.background;
       job.halted = true;
+      job.stopped = true;
       if (Object.keys(job.briefs ?? {}).length) job.attention ??= { kind: 'start', text: NEVER_TOLD, at: this.ctx.now() };
     });
     for (const sessionId of this.ctx.job(id).sessionIds) await this.ctx.deps.sessions.stop(sessionId);
@@ -626,22 +675,42 @@ export class BotJobs {
     this.halts.add(id);
     if (midTurn) this.unfiled.set(sessionId, Symbol(sessionId));
     this.release(sessionId);
-    void this.ctx.editJob(id, (draft) => {
-      draft.halted = true;
-      forgetBackground(draft, sessionId);
+    void this.ctx.update((draft) => {
+      this.ctx.jobChange(id, (job) => {
+        job.halted = true;
+        job.stopped = true;
+        forgetBackground(job, sessionId);
+      })(draft);
+      const job = this.ctx.findJob(id);
+      this.forgetStall(draft, id, job && this.watch.worksOn(job) ? sessionId : undefined);
     }).catch(this.warn(`${id} stop`));
+  }
+
+  /** Takes back what its bot was told of it standing still, so that a turn that failed on it doesn't repeat it either. */
+  private forgetStall(draft: BotState, id: string, sessionId?: string): void {
+    draft.events = draft.events.filter((event) => event.jobId !== id || !isStallNews(event) || !isStallOf(event.key, sessionId));
   }
 
   private stopFiled(sessionId: string, stop: symbol | undefined): void {
     if (this.unfiled.get(sessionId) === stop) this.unfiled.delete(sessionId);
   }
 
-  /** One of its sessions is at work again. */
-  began(id: string, sessionId: string): void {
+  /** One of its sessions is at work again. `fresh`: in a new turn, and not only since a question in this one was answered. */
+  began(id: string, sessionId: string, fresh: boolean): void {
     this.refused.delete(id);
     this.unfiled.delete(sessionId);
     this.letGo.delete(sessionId);
     this.looked.add(id);
+    this.watch.began(sessionId);
+    const { stalls, stopped } = this.ctx.findJob(id) ?? {};
+    // Also when a stop is still being saved: this comes after it.
+    if (stalls || stopped || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
+      this.ctx.jobChange(id, (job) => {
+        if (fresh) goesOn(job, sessionId);
+        delete job.stopped;
+      })(draft);
+      this.forgetStall(draft, id, sessionId);
+    }).catch(this.warn(`${id} start`));
     if (this.ctx.findJob(id)?.attention?.kind === 'closed') void this.ctx.editJob(id, (draft) => { if (draft.attention?.kind === 'closed') delete draft.attention; }).catch(this.warn(`${id} start`));
     // A message that cut in stops one turn for the next, which can be sooner than the stop is saved.
     if (this.halts.delete(id) || this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
@@ -664,6 +733,7 @@ export class BotJobs {
         if (!jobs.some(({ id }) => id === job.id)) continue;
         job.mayMerge = false;
         also?.(job);
+        if (job.stopped) this.forgetStall(draft, job.id);
       }
     });
     return going.length > 0;
@@ -792,7 +862,7 @@ export class BotJobs {
     const job = this.ctx.findJob(id);
     if (!job || job.seenTurns[meta.id] === turn.id) return;
     const items = await this.ctx.deps.sessions.transcript(meta.id);
-    const heard = this.ctx.jobChange(id, (draft) => {
+    const change = this.ctx.jobChange(id, (draft) => {
       // One that was cut off has no end to remember, so that is everything there is by now.
       draft.seenTurns[meta.id] = turn.cut ? items.at(-1)?.id ?? turn.id : turn.id;
       // Another of its sessions may have been stopped too, or this one again since.
@@ -801,8 +871,14 @@ export class BotJobs {
       if (turn.cut === 'closed' && draft.briefs && items.some((item) => item.kind === 'user' && item.bot?.kind === 'brief')) delete draft.briefs[meta.id];
       // It works after all.
       if (!turn.cut && draft.attention?.kind === 'start') delete draft.attention;
+      // Its bot hears of this now, so what stood still before is settled.
+      goesOn(draft, meta.id);
       if (turn.cut === 'closed' || lost.length) this.cutOff(draft, meta.id, lost);
     });
+    const heard = (draft: BotState) => {
+      change(draft);
+      this.forgetStall(draft, id, meta.id);
+    };
     // The harness refused what it was sent, and the user is asked about that already.
     if (turn.cut === 'stopped' && turn.status === 'failed' && this.refused.has(id)) {
       await this.ctx.update(heard);
@@ -1084,8 +1160,8 @@ export class BotJobs {
         : !current && !pr ? 'GitHub could not be asked. Try again in a moment.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
       if (notReady && !go) throw new Error(notReady);
       const failed = !notReady && pr?.checks === 'failed';
-      // Not its checks: whether they pass is looked at anyway.
-      const news = this.unheard(botId).filter((event) => (event.jobId ?? id) === id && !event.key.startsWith('checks:') && !read.has(event.id));
+      // Not its checks, nor that it was quiet: both are looked at anyway.
+      const news = this.unheard(botId).filter((event) => (event.jobId ?? id) === id && !event.key.startsWith('checks:') && !isStallNews(event) && !read.has(event.id));
       const ask = !notReady && !failed && !news.length && pr?.head && pr.base ? { head: pr.head, base: pr.base } : undefined;
       // Something the user clicks from here on is saved after this, so it wins.
       await this.ctx.editJob(id, (draft) => {
@@ -1501,6 +1577,7 @@ export class BotJobs {
       if (job.ended) continue;
       for (const meta of this.ctx.sessionsOf(job)) {
         this.noteBackground(job, meta);
+        this.watch.changed(meta);
         // Nothing else happens when it turns out not to go on by itself.
         if (this.ctx.watchBackground(meta)) setTimeout(() => this.launchNext(), this.ctx.waits.continueMs + 50).unref?.();
         if (!job.worktree) continue;
@@ -1515,6 +1592,8 @@ export class BotJobs {
 
   /** Reviews and merges happen on GitHub, where no session sees them. */
   poll(): void {
+    this.watch.look();
+    this.showLive();
     for (const job of this.ctx.state.jobs) {
       if (job.ended || !job.pr) continue;
       // One that is over on GitHub but still open here was at work when that came in.
@@ -1582,6 +1661,7 @@ export class BotJobs {
     }
     for (const meta of this.ctx.sessionsOf(job)) {
       const items = await this.ctx.deps.sessions.transcript(meta.id);
+      this.watch.remember(meta.id, items.at(-1)?.ts);
       const heard = job.seenTurns[meta.id];
       const { seen, end, turn, open, cut } = lastTurn(job, meta.id, items);
       const brief = job.briefs?.[meta.id];

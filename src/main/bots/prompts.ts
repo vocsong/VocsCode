@@ -1,5 +1,6 @@
 /** What a bot is told: who it is, how it works, and what changed since it last looked. */
 import path from 'node:path';
+import { lastActivity, leftLine } from '../../shared/bot-activity';
 import { jobDetail, jobStatus, mergesItself, type Bot, type BotJob } from '../../shared/bots';
 import type { SessionMeta } from '../../shared/types';
 import type { BotEvent } from './store';
@@ -18,6 +19,7 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       '- Write each brief for someone with no context: goal, constraints, what done means and how to check it. Ask for a pull request when the project uses them.',
       '- Effort: low for mechanical changes, medium by default, high or above for hard or risky work. What the user says wins.',
       '- Updates about jobs, checks and reviews arrive on their own. Never wait or poll; end your turn.',
+      '- The app tells you once when a job seems to stand still. It only says what it saw, so look before you act.',
       '- When a job reports, read the result. Finished: request_merge if it has a pull request, otherwise finish_job. A question you can answer from what the user told you: message_job. Any other question: ask the user in your own words.',
       '- Only the user starts work. You may continue jobs they approved. Offer anything new with suggest, at most one at a time, and only for something concrete you saw.',
       '- request_merge asks the user, unless they let the job through before: with Merging in your settings, with “Merge when ready” on its card, or with a message that says nothing else, such as “merge it”. You can’t do that for them. If they ask for it in other words, point them to that button.',
@@ -57,8 +59,10 @@ export const lookFirst = (cutOff: readonly string[]): string =>
 
 export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot, stopped?: string): string {
   const status = jobStatus(job, sessions);
-  // Nothing waits for the bot when somebody has just stopped it.
-  const detail = stopped && status === 'deciding' ? '' : jobDetail(job, status, sessions, mergesItself(job, bot));
+  const waits = status === 'deciding' || status === 'idle';
+  // The user's words for this name the bot, and here it reads them itself.
+  const detail = waits ? stopped ? '' : [`${job.stopped ? 'It was stopped. ' : ''}${leftLine(job.live) || 'Nothing is running'}`, lastActivity(job)].filter(Boolean).join(' · ')
+    : jobDetail(job, status, sessions, mergesItself(job, bot));
   return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${detail}${job.pr ? ` (${job.pr.url})` : ''}${stopped ? `${detail ? '. ' : ''}${stopped}` : ''}`;
 }
 
