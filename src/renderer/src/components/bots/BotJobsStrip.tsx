@@ -1,39 +1,60 @@
-/** A bot's open jobs in its chat's activity strip: the panel's words and states, one line each. */
-import { useState } from 'react';
-import { jobDetail, mergesItself } from '../../../../shared/bots';
-import { toastError, useStore } from '../../store';
-import { useBots, type OpenJob } from '../../store/bots';
+/** A bot's open jobs in its chat's activity strip: a line each, over what the job's card says and offers. */
+import { useEffect, useRef, useState } from 'react';
+import type { OpenJob } from '../../store/bots';
 import { Icon, Spinner } from '../ui';
-import { JOB_LABELS } from './BotCards';
+import { JOB_LABELS, JobCardBody } from './BotCards';
 
-function JobRow({ entry: { job, status, sessions } }: { entry: OpenJob }) {
-  const bot = useBots((s) => s.bots.find((candidate) => candidate.id === job.botId));
-  const label = JOB_LABELS[status];
-  // The pill already says the state itself.
-  const detail = jobDetail(job, status, sessions, !!bot && mergesItself(job, bot)).split(' · ').filter((part) => part !== label).join(' · ');
-  const [first] = sessions;
-  const line = (
+function JobLine({ entry: { job, status } }: { entry: OpenJob }) {
+  return (
     <>
       {status === 'working' ? <Spinner size={12} /> : <Icon name={status === 'needs-you' ? 'alert' : status === 'queued' ? 'clock' : status === 'review' ? 'pr' : 'activity'} size={12} />}
       <span className="ongoing-desc" title={job.title}>{job.title}</span>
-      {detail && <span className="ongoing-meta muted small" title={detail}>{detail}</span>}
       <span className="spacer" />
-      <span className="bot-pill" data-status={status}>{label}</span>
+      <span className="bot-pill" data-status={status}>{JOB_LABELS[status]}</span>
     </>
   );
-  const shared = { 'data-testid': 'ongoing-job', 'data-job-id': job.id, 'data-status': status };
-  // A queued job has no session to open yet.
-  return first ? <button type="button" className="ongoing-head ongoing-toggle ongoing-job" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)} {...shared}>{line}</button>
-    : <div className="ongoing-head ongoing-job" {...shared}>{line}</div>;
 }
 
-export function BotJobsStrip({ jobs }: { jobs: OpenJob[] }) {
+const rowProps = ({ job, status }: OpenJob) => ({ 'data-testid': 'ongoing-job', 'data-job-id': job.id, 'data-status': status });
+
+function JobRow({ entry }: { entry: OpenJob }) {
+  const needsYou = entry.status === 'needs-you';
+  // What you chose holds while the job stands where it stood, so one that comes to need you opens by itself.
+  const [chosen, setChosen] = useState<{ open: boolean; needsYou: boolean }>();
+  const open = chosen?.needsYou === needsYou ? chosen.open : needsYou;
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => { if (chosen?.open) row.current?.scrollIntoView?.({ block: 'nearest' }); }, [chosen]);
+  return (
+    <li ref={row} {...rowProps(entry)}>
+      <button type="button" className="ongoing-head ongoing-toggle" aria-expanded={open} onClick={() => setChosen({ open: !open, needsYou })}>
+        <JobLine entry={entry} />
+        <Icon name={open ? 'chevron' : 'chevronRight'} size={12} />
+      </button>
+      {open && <div className="ongoing-job-body"><JobCardBody job={entry.job} /></div>}
+    </li>
+  );
+}
+
+export function BotJobsStrip({ jobs, onHeight }: { jobs: OpenJob[]; onHeight?: (height: number) => void }) {
   const [expanded, setExpanded] = useState(true);
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = strip.current;
+    if (!el || !onHeight || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => onHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onHeight]);
   const needs = jobs.filter(({ status }) => status === 'needs-you').length;
   const [only] = jobs;
   return (
-    <div className="ongoing-strip ongoing-jobs" role="status" data-testid="ongoing-jobs" data-needs={needs || undefined}>
-      {jobs.length === 1 && only ? <JobRow entry={only} /> : (
+    <div ref={strip} className="ongoing-strip ongoing-jobs" role="group" aria-label="Open jobs" data-testid="ongoing-jobs" data-needs={needs || undefined}>
+      {jobs.length === 1 && only ? (
+        <div {...rowProps(only)}>
+          <div className="ongoing-head"><JobLine entry={only} /></div>
+          <div className="ongoing-job-body"><JobCardBody key={only.job.id} job={only.job} /></div>
+        </div>
+      ) : (
         <>
           <button type="button" className="ongoing-head ongoing-toggle" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} data-testid="ongoing-jobs-toggle">
             <Icon name="list" size={12} />
@@ -42,7 +63,7 @@ export function BotJobsStrip({ jobs }: { jobs: OpenJob[] }) {
             <span className="spacer" />
             <Icon name={expanded ? 'chevron' : 'chevronRight'} size={12} />
           </button>
-          {expanded && <ul className="ongoing-list">{jobs.map((entry) => <li key={entry.job.id}><JobRow entry={entry} /></li>)}</ul>}
+          {expanded && <ul className="ongoing-list">{jobs.map((entry) => <JobRow key={entry.job.id} entry={entry} />)}</ul>}
         </>
       )}
     </div>

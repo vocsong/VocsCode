@@ -130,7 +130,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const [line, composer] = [await strip.boundingBox(), await win.locator('.composer').boundingBox()];
     expect(line!.y + line!.height, 'in view, not scrolled under the composer').toBeLessThanOrEqual(composer!.y);
     await shot('working');
-    await strip.focus();
+    await strip.getByText('desktop · Started just now').waitFor();
+    expect(await strip.getByRole('button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
+    await strip.getByRole('button', { name: 'Open session' }).focus();
     await win.keyboard.press('Enter');
     await win.getByTitle('Back to Desktop Dev').waitFor();
     expect(await strip.count(), 'the session of a job shows no jobs').toBe(0);

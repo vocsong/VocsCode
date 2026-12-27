@@ -264,7 +264,7 @@ describe('the jobs above a bot’s composer', () => {
     const { container } = render(<OngoingActivityStrip session={chat} />);
     expect(chat.status).toBe('idle');
     expect(rows()).toEqual(['working: Stop the flicker']);
-    expect(screen.getByTestId('ongoing-job').textContent).toContain('Working');
+    expect(screen.getByTestId('ongoing-job').textContent).toMatch(/Working.*app · Started 3m ago/);
     act(() => { useStore.setState({ sessions: [chat, { ...work, status: 'awaiting' }] }); });
     expect(rows()).toEqual(['needs-you: Stop the flicker']);
     expect(screen.getByTestId('ongoing-job').textContent).toContain('Waiting for your answer in its session');
@@ -291,12 +291,65 @@ describe('the jobs above a bot’s composer', () => {
     expect(rows(), 'folding one bot’s jobs folds no other’s').toHaveLength(2);
   });
 
-  it('opens the session of a job, and offers nothing to open before it has one', async () => {
-    world({ jobs: [job(), job({ id: 'job_b', title: 'Waits its turn', sessionIds: [], createdAt: 1 })] });
-    render(<OngoingActivityStrip session={chat} />);
-    expect(screen.queryByRole('button', { name: /Waits its turn/ })).toBeNull();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Stop the flicker/ })); });
+  const row = (title: string) => screen.getByText(title).closest<HTMLElement>('[data-testid="ongoing-job"]')!;
+  const offers = (element: HTMLElement) => within(element).queryAllByRole('button').filter((button) => !button.hasAttribute('aria-expanded')).map((button) => button.textContent);
+
+  it('says and offers what the card does, whatever the state of the job', () => {
+    const pr = { url: 'https://github.com/o/r/pull/12', number: 12, state: 'open', head: 'a', base: 'main', checks: 'passed', merge: 'ready' } as const;
+    const ended = { outcome: 'landed', summary: '', at: 1 } as const;
+    const states: [Partial<BotJob>, SessionMeta['status'], string[]][] = [
+      [{}, 'running', ['Open session', 'Stop', 'Merge when ready', 'Drop']],
+      [{ mayMerge: true, pr }, 'idle', ['Open session', 'PR 12', 'Ask me first', 'Drop']],
+      [{ sessionIds: [] }, 'idle', ['Merge when ready', 'Drop']],
+      [{ sessionIds: [], attention: { kind: 'start', text: 'No worktree.', at: 1 } }, 'idle', ['Merge when ready', 'Try again', 'Drop']],
+      [{ ended, cleanup: { state: 'blocked', reason: 'A file is open.', at: 1 } }, 'idle', ['Open session', 'Clean up again', 'Drop']]
+    ];
+    for (const [over, status, expected] of states) {
+      world({ jobs: [job(over)] }, [chat, { ...work, status }]);
+      const { unmount } = render(<><OngoingActivityStrip session={chat} /><JobCard job={job(over)} /></>);
+      const [strip, card] = [screen.getByTestId('ongoing-job'), screen.getByTestId('bot-job')];
+      expect(offers(strip)).toEqual(expected);
+      expect(offers(card)).toEqual(expected);
+      expect(strip.querySelector('.bot-card-detail')?.textContent).toBe(card.querySelector('.bot-card-detail')?.textContent);
+      unmount();
+    }
+  });
+
+  it('acts on the job from its buttons, asks before dropping, and waits for one action to end', async () => {
+    let finish: (value: { message: string }) => void = () => undefined;
+    answers['bots:job'] = () => new Promise((resolve) => { finish = resolve; });
+    render(<><OngoingActivityStrip session={chat} /><ConfirmHost /></>);
+    const press = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+    for (const [name, action] of [['Stop', 'stop'], ['Merge when ready', 'merge']] as const) {
+      await press(name);
+      expect(calls('bots:job').at(-1)).toEqual({ id: 'job_aaaaaa', action });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Drop' }).disabled).toBe(true);
+      await act(async () => { finish({ message: 'Done' }); });
+    }
+    await press('Drop');
+    expect(calls('bots:job')).toHaveLength(2);
+    await press('Drop job');
+    expect(calls('bots:job').at(-1)).toEqual({ id: 'job_aaaaaa', action: 'drop' });
+    await act(async () => { finish({ message: 'Dropped' }); });
+    await press('Open session');
     expect(useStore.getState().activeId).toBe('s_job');
+  });
+
+  it('opens each of several jobs on its own, and by itself once one needs you', () => {
+    const other = session('s_b', { status: 'running' });
+    world({ jobs: [job(), job({ id: 'job_b', title: 'Second', sessionIds: ['s_b'], createdAt: 1 })] }, [chat, work, other]);
+    render(<OngoingActivityStrip session={chat} />);
+    const toggle = (title: string) => within(row(title)).getByRole('button', { expanded: offers(row(title)).length > 0 });
+    expect([offers(row('Stop the flicker')), offers(row('Second'))]).toEqual([[], []]);
+    fireEvent.click(toggle('Stop the flicker'));
+    expect(offers(row('Stop the flicker'))).toEqual(['Open session', 'Stop', 'Merge when ready', 'Drop']);
+    expect(offers(row('Second'))).toEqual([]);
+    fireEvent.click(toggle('Second'));
+    fireEvent.click(toggle('Second'));
+    act(() => { useStore.setState({ sessions: [chat, work, { ...other, status: 'awaiting' }] }); });
+    expect(offers(row('Second')), 'closed while it worked, open now that it asks').toEqual(['Open session', 'Merge when ready', 'Drop']);
+    fireEvent.click(toggle('Second'));
+    expect(offers(row('Second'))).toEqual([]);
   });
 
   it('keeps the bot’s own background work beside its jobs', () => {

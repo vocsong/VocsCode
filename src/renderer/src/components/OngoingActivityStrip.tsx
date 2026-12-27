@@ -53,7 +53,7 @@ function itemMeta(item: OngoingItem, now: number): string {
   return parts.join(' · ');
 }
 
-export function OngoingActivityStrip({ session, pullRequest }: { session: SessionMeta; pullRequest?: SessionMeta['pullRequest'] }) {
+export function OngoingActivityStrip({ session, pullRequest, onJobsHeight }: { session: SessionMeta; pullRequest?: SessionMeta['pullRequest']; onJobsHeight?: (height: number) => void }) {
   const autonomous = session.ongoing ?? EMPTY_ONGOING;
   const sessionProcesses = useStore((s) => s.processSummary?.bySession?.[session.id] ?? EMPTY_PROCS);
   const parentRunning = session.status === 'running' || session.status === 'starting';
@@ -308,7 +308,7 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
           )}
         </div>
       )}
-      {jobs.length > 0 && <BotJobsStrip key={session.id} jobs={jobs} />}
+      {jobs.length > 0 && <BotJobsStrip key={session.id} jobs={jobs} onHeight={onJobsHeight} />}
       {pullRequest && <PullRequestStatus pullRequest={pullRequest} />}
     </div>
   );
