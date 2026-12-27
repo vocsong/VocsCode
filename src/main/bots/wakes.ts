@@ -115,7 +115,7 @@ export class BotWakes {
       this.schedule(event.botId);
       // A bot that is switched off says nothing, so its jobs speak for themselves.
       const bot = this.ctx.state.bots.find((entry) => entry.id === event.botId);
-      if (bot?.proactivity === 'off' && bot.chatSessionId && event.jobId && !event.quiet) {
+      if (bot?.proactivity === 'off' && bot.chatSessionId && event.jobId && !event.quiet && !this.holdsBack(event)) {
         this.ctx.deps.notify(bot.chatSessionId, bot.name, `${this.ctx.findJob(event.jobId)?.title ?? 'A job'} has an update`, 'turnCompleted');
       }
     }

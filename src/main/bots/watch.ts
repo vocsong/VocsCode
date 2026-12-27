@@ -166,9 +166,12 @@ export class JobWatch {
   private isOnHold(job: BotJob): boolean {
     const sessions = this.ctx.sessionsOf(job);
     if (job.attention || sessions.some((meta) => meta.status === 'awaiting')) return true;
-    const isStopped = (meta: SessionMeta) => this.jobs.isStopped(meta.id);
-    // One of its sessions can be stopped while another works on.
-    return (!!job.stopped || sessions.some(isStopped)) && !sessions.some((meta) => inTurn(meta) && !isStopped(meta));
+    return (!!job.stopped || sessions.some((meta) => this.jobs.isStopped(meta.id))) && !this.worksOn(job);
+  }
+
+  /** One of its sessions was not stopped and is still at work, whatever became of the others. */
+  worksOn(job: BotJob): boolean {
+    return this.ctx.sessionsOf(job).some((meta) => !this.jobs.isStopped(meta.id) && (inTurn(meta) || background([meta]).length > 0));
   }
 
   /** News of a standstill waits while the job is on hold. It is taken back if the job goes on after that. */

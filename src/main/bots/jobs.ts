@@ -681,7 +681,8 @@ export class BotJobs {
         job.stopped = true;
         forgetBackground(job, sessionId);
       })(draft);
-      this.forgetStall(draft, id);
+      const job = this.ctx.findJob(id);
+      this.forgetStall(draft, id, job && this.watch.worksOn(job) ? sessionId : undefined);
     }).catch(this.warn(`${id} stop`));
   }
 
@@ -861,7 +862,7 @@ export class BotJobs {
     const job = this.ctx.findJob(id);
     if (!job || job.seenTurns[meta.id] === turn.id) return;
     const items = await this.ctx.deps.sessions.transcript(meta.id);
-    const heard = this.ctx.jobChange(id, (draft) => {
+    const change = this.ctx.jobChange(id, (draft) => {
       // One that was cut off has no end to remember, so that is everything there is by now.
       draft.seenTurns[meta.id] = turn.cut ? items.at(-1)?.id ?? turn.id : turn.id;
       // Another of its sessions may have been stopped too, or this one again since.
@@ -874,6 +875,10 @@ export class BotJobs {
       goesOn(draft, meta.id);
       if (turn.cut === 'closed' || lost.length) this.cutOff(draft, meta.id, lost);
     });
+    const heard = (draft: BotState) => {
+      change(draft);
+      this.forgetStall(draft, id, meta.id);
+    };
     // The harness refused what it was sent, and the user is asked about that already.
     if (turn.cut === 'stopped' && turn.status === 'failed' && this.refused.has(id)) {
       await this.ctx.update(heard);

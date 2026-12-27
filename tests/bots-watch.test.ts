@@ -357,7 +357,8 @@ describe('B-35: what is no standstill', () => {
   async function twoAtWork() {
     const world = await open();
     const turns: Turn[] = [];
-    world.job = (now) => { turns.push(now); now.say('Looking.'); return new Promise<void>(() => undefined); };
+    const ends: (() => void)[] = [];
+    world.job = (now) => { turns.push(now); now.say('Looking.'); return new Promise<void>((resolve) => { ends.push(resolve); }); };
     let free = () => {};
     world.chat = async ({ text, call }) => {
       if (text.endsWith('Get it reviewed')) await call('add_session', { job: world.jobOf(TITLE).id, brief: 'Review it' });
@@ -367,7 +368,15 @@ describe('B-35: what is no standstill', () => {
     await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
     await world.manager.send(chat, { text: 'Get it reviewed' });
     await eventually(() => { expect(turns).toHaveLength(2); expect(world.manager.get(chat)?.status).toBe('idle'); });
-    return { world, chat, free: () => free(), second: (status: 'awaiting' | 'running') => turns[1]!.ctx.emit({ type: 'status', status }) };
+    /** The bot is at something else when session 1 is found to stand still. */
+    const waiting = async () => {
+      await world.manager.send(chat, { text: 'Think' });
+      await eventually(() => expect(world.chatTurns.at(-1)).toMatch(/Think$/));
+      await pass(world, STALL.turnMs + MINUTE, () => { world.signs.set(world.jobOf(TITLE).sessionIds[1]!, world.clock.now); });
+      await eventually(() => expect(world.state().events.map(({ key }) => key)).toEqual([expect.stringMatching(/^stall:.*:turn:/)]));
+    };
+    const heardAll = async () => { free(); await eventually(() => { expect(world.manager.get(chat)?.status).toBe('idle'); }); await quiet(); };
+    return { world, turns, ends, waiting, heardAll, second: (status: 'awaiting' | 'running') => turns[1]!.ctx.emit({ type: 'status', status }) };
   }
 
   it('counts no time in which the job waits for you, and calls nothing of it stuck meanwhile', async () => {
@@ -387,19 +396,25 @@ describe('B-35: what is no standstill', () => {
   });
 
   it('keeps what its bot has not heard yet to itself while the job waits for you', async () => {
-    const { world, chat, free, second } = await twoAtWork();
-    await world.manager.send(chat, { text: 'Think' });
-    await eventually(() => expect(world.chatTurns.at(-1)).toMatch(/Think$/));
-    await pass(world, STALL.turnMs + MINUTE);
-    await eventually(() => expect(world.state().events.length).toBeGreaterThan(0));
+    const { world, waiting, heardAll, second } = await twoAtWork();
+    await waiting();
     second('awaiting');
-    free();
-    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
-    await quiet();
+    await heardAll();
     expect(noticed(world)).toEqual([]);
     second('running');
     await eventually(() => expect(noticed(world)).toHaveLength(1));
     expect(noticed(world)[0]).toContain('Session 1 has been');
+  });
+
+  it('takes that back when the session went on meanwhile', async () => {
+    const { world, ends, waiting, heardAll, second } = await twoAtWork();
+    await waiting();
+    second('awaiting');
+    ends[0]!();
+    await eventually(() => expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1));
+    second('running');
+    await heardAll();
+    expect(noticed(world)).toEqual([]);
   });
 
   it('still watches a session that works on after you stopped the other', async () => {
@@ -409,6 +424,41 @@ describe('B-35: what is no standstill', () => {
     await pass(world, STALL.turnMs + 5 * MINUTE);
     await eventually(() => expect(noticed(world)).toHaveLength(1));
     expect(noticed(world)[0]).toContain('Session 1 has been');
+  });
+
+  it('still tells of it when you stop the other before its bot has heard', async () => {
+    const { world, waiting, heardAll } = await twoAtWork();
+    await waiting();
+    await world.manager.stop(world.jobOf(TITLE).sessionIds[1]!);
+    await eventually(() => expect(world.jobOf(TITLE).stopped).toBe(true));
+    await heardAll();
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    expect(noticed(world)[0]).toContain('Session 1 has been');
+  });
+
+  it('still watches what a session has in the background after you stopped the other', async () => {
+    const { world, turns, ends } = await twoAtWork();
+    runs(turns[0]!, command('Draw 80 picture sheets'));
+    ends[0]!();
+    await eventually(() => expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1));
+    await world.manager.stop(world.jobOf(TITLE).sessionIds[1]!);
+    await eventually(() => expect(world.jobOf(TITLE).stopped).toBe(true));
+    await pass(world, STALL.backgroundMs + 5 * MINUTE);
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    expect(noticed(world)[0]).toContain('Session 1 still has this running in the background: Draw 80 picture sheets');
+  });
+
+  it('sends you no notification of it either while the job waits for you', async () => {
+    const { world, job, session, turn } = await hanging({ proactivity: 'off' });
+    const { tell } = Reflect.get(world.service, 'wakes') as { tell(event: object): Promise<void> };
+    const news = { botId: job.botId, jobId: job.id, key: `stall:${job.id}:turn:${session}`, title: 'x', text: 'x' };
+    world.notify.mockClear();
+    turn.ctx.emit({ type: 'status', status: 'awaiting' });
+    await tell.call(Reflect.get(world.service, 'wakes'), news);
+    expect(world.notify.mock.calls.filter(([, , text]) => String(text).includes('has an update'))).toEqual([]);
+    turn.ctx.emit({ type: 'status', status: 'running' });
+    await tell.call(Reflect.get(world.service, 'wakes'), news);
+    expect(world.notify.mock.calls.filter(([, , text]) => String(text).includes('has an update'))).toHaveLength(1);
   });
 
   it('never takes a dev server for a command that hangs', async () => {
