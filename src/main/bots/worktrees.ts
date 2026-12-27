@@ -324,7 +324,8 @@ async function unlinkLinks(dir: string, { progress, signal }: RemoveTreeOptions)
   const pending = [dir];
   while (pending.length) {
     signal?.throwIfAborted();
-    await Promise.all(pending.splice(0, 32).map(async (folder) => {
+    // Also after one failed, the others are waited for: nothing may still be at work here once this returns.
+    const looked = await Promise.allSettled(pending.splice(0, 32).map(async (folder) => {
       const entries = await fs.readdir(folder, { withFileTypes: true });
       progress?.();
       for (const entry of entries) {
@@ -334,6 +335,7 @@ async function unlinkLinks(dir: string, { progress, signal }: RemoveTreeOptions)
         else if (entry.isDirectory()) pending.push(target);
       }
     }));
+    for (const one of looked) if (one.status === 'rejected') throw one.reason;
   }
 }
 

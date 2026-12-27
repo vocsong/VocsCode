@@ -468,6 +468,40 @@ describe('leftovers', () => {
     expect(await there(path.join(base, 'elsewhere'))).toBe(true);
   });
 
+  it('waits for a link that hangs before it lets go of the folder because of another one', async () => {
+    const dir = await worktree('mixed');
+    await commit(dir, '.gitignore', 'link\n');
+    await fs.mkdir(path.join(base, 'elsewhere'));
+    for (const name of ['fails', 'hangs']) {
+      await fs.mkdir(path.join(dir, name));
+      await write(path.join(dir, name), 'kept.txt', 'x');
+      await fs.symlink(path.join(base, 'elsewhere'), path.join(dir, name, 'link'), 'junction');
+    }
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'Folders');
+    const { unlink } = fs;
+    let free: () => void = () => undefined;
+    const until = new Promise<void>((resolve) => { free = resolve; });
+    const order: string[] = [];
+    vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      const inside = String(target).split(path.sep).at(-2);
+      if (inside === 'fails') { order.push('failed'); throw Object.assign(new Error('EPERM'), { code: 'EPERM', path: String(target) }); }
+      if (inside === 'hangs') { await until; order.push('let go'); }
+      return unlink(target);
+    });
+    try {
+      const removal = removeCheckout(root, dir, { head: head(dir) }).catch((error: unknown) => { order.push('returned'); return error; });
+      await vi.waitFor(() => expect(order).toContain('failed'), { timeout: 15_000 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      free();
+      expect(await removal).toMatchObject({ message: expect.stringContaining('It was only partly removed') });
+      expect(order).toEqual(['failed', 'let go', 'returned']);
+    } finally {
+      free();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('says what each holds, preselects only what is proven spare, and leaves used ones out', async () => {
     const done = await worktree('done');
     await fs.mkdir(path.join(done, 'node_modules'));

@@ -32,7 +32,7 @@ function hang(folder: string): { asked: string[]; free: () => void } {
 describe('a clean-up that hangs', () => {
   it('ends as blocked, says so in the log, and lets the rest of the project go on', async () => {
     const world = await makeWorld({ waits: { stuckMs: STUCK_MS } });
-    const { job } = await withJob(world, 'First');
+    const { job, chat } = await withJob(world, 'First');
     const { job: other } = await withJob(world, 'Second');
     await heard(world, 'First');
     await heard(world, 'Second');
@@ -55,6 +55,11 @@ describe('a clean-up that hangs', () => {
     await world.service.jobAction(job.id, 'clean');
     expect(world.jobOf('First').cleanup).toMatchObject({ state: 'blocked', reason: expect.stringContaining('has not let go of its folder') });
     expect(asked).toHaveLength(before);
+    let answer = '';
+    world.chat = async ({ text, call }) => { if (text.endsWith('Go on')) answer = (await call('message_job', { job: job.id, text: 'One more' })).text; };
+    await world.manager.send(chat, { text: 'Go on' });
+    await vi.waitFor(() => expect(answer).toContain('has not let go of its folder'), soon);
+    expect(world.jobOf('First').ended?.outcome).toBe('dropped');
     free();
     await vi.waitFor(async () => {
       if (world.jobOf('First').cleanup?.state === 'blocked') await world.service.jobAction(job.id, 'clean');
