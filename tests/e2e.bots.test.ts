@@ -465,7 +465,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
         if (turn.prompt.endsWith('What comes first?')) { await thought; return { text: 'The flicker, once you say so.' }; }
         const next = /Then (job_[a-f0-9]{6}): (.+)$/.exec(turn.prompt);
         if (next) return turn.step ? { text: 'It is next.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: next[2], brief: `Do this: ${next[2]}`, after: next[1] } }] };
-        if (told(turn, flicker, 'github.com') && !turn.step) return { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'No more redraws.' } }] };
+        // One message may tell of several jobs: this is the id beside this title.
+        const ready = new RegExp(`(job_[a-f0-9]{6})[ ·"]+${flicker}`).exec(turn.prompt)?.[1];
+        if (ready && told(turn, 'github.com') && !turn.step) return { calls: [{ tool: 'request_merge', args: { job: ready, summary: 'No more redraws.' } }] };
         return { text: 'Noted.' };
       }
     });
