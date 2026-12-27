@@ -42,9 +42,9 @@ const fix = (turn: ModelTurn, file: string, text: string, title: string): ModelA
   : { text: `Done: ${title}. ${/https:\/\/github\.com\/\S+/.exec(turn.results.join(' '))?.[0] ?? 'No pull request.'}` };
 
 /** Writing a file and running a command, which a conversation may not do, and reading one, which it may. By both harnesses' names. */
-const trespass = (project: string) => {
+const trespass = (project: string, harness: 'claude' | 'pi') => {
   const [file, source] = [path.join(project, 'trespass.txt'), path.join(project, 'sidebar.ts')];
-  return pi ? [{ tool: 'write', args: { path: file, content: 'x' } }, { tool: 'bash', args: { command: `echo x > '${file}'` } }, { tool: 'read', args: { path: source } }]
+  return harness === 'pi' ? [{ tool: 'write', args: { path: file, content: 'x' } }, { tool: 'bash', args: { command: `echo x > '${file}'` } }, { tool: 'read', args: { path: source } }]
     : [{ tool: 'Write', args: { file_path: file, content: 'x' } }, { tool: 'Bash', args: { command: `echo x > '${file}'`, description: 'Write a file' } }, { tool: 'Read', args: { file_path: source } }];
 };
 
@@ -119,7 +119,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
         }
         if (turn.prompt.includes('The sidebar flickers')) {
           // First it tries to do the work itself, which its conversation must not let it.
-          if (turn.step === 0) return { calls: trespass(world!.project) };
+          if (turn.step === 0) return { calls: trespass(world!.project, pi ? 'pi' : 'claude') };
           return turn.step === 1 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the sidebar flicker', brief: 'Find out why the sidebar flickers when the window gets focus, fix it and open a pull request.', effort: 'high' } }] }
             : { text: 'On it. I’ll come back when there’s something to look at.' };
         }
@@ -390,7 +390,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       answer: async (turn) => {
         if (!isBot(turn)) return { text: 'Title' };
         if (turn.prompt.endsWith('Does it redraw on focus?')) {
-          if (turn.step === 0) return { text: 'I’ll check the sidebar.', calls: trespass(world!.project).slice(2) };
+          if (turn.step === 0) return { text: 'I’ll check the sidebar.', calls: trespass(world!.project, 'claude').slice(2) };
           await held;
           return { text: 'Yes, every time the window gets focus.' };
         }
