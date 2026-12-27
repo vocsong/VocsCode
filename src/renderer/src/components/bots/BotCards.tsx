@@ -1,7 +1,7 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
 import { background, lastActivity } from '../../../../shared/bot-activity';
-import { jobDetail, jobPhase, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
+import { isPaused, jobDetail, jobPhase, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
@@ -79,7 +79,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
       <div className="bot-card-actions">
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
-        {(status === 'working' || status === 'background' || status === 'paused' && background(own).length > 0) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
+        {(status === 'working' || status === 'background' || isPaused(job) && background(own).length > 0) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
         {job.limit && !job.attention && status !== 'working' && !own.some((session) => session.status === 'awaiting') && <LimitButtons limit={job.limit} busy={busy} starts={!job.paused} run={(action) => void run(action)} />}
         {!job.ended && !job.plain && !job.mergeRequest?.cardId && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(merges ? 'ask' : 'merge')}
           title={merges ? 'Shows you a card to decide on instead' : 'Merges without asking you, once the bot calls it ready and its checks pass'}>{merges ? 'Ask me first' : 'Merge when ready'}</Button>}

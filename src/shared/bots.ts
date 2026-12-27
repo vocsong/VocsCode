@@ -267,7 +267,7 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   if (sessions.some((session) => session.status === 'awaiting')) return 'Waiting for your answer in its session';
   const pr = job.pr ? `PR ${job.pr.number}` : '';
   const running = backgroundLine(background(sessions), now);
-  if (isPaused(job) && status !== 'working') return line(limitText(job.limit, now), running);
+  if (isPaused(job) && status !== 'working') return line(limitText(job.limit, now, sessions.some((session) => isWorking(session, now))), running);
   if (status === 'needs-you') return line('Ready to merge', pr, running);
   const then = merges ? 'merges when ready' : '';
   switch (status) {

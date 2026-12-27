@@ -4,7 +4,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { BotJobLive } from '../../shared/bot-activity';
+import { inTurn, type BotJobLive } from '../../shared/bot-activity';
 import {
   isOpenJob, isPaused, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobPr, type BotRestorePoint
 } from '../../shared/bots';
@@ -274,8 +274,9 @@ export class BotJobs {
     private readonly limits: BotLimits
   ) {
     this.watch = new JobWatch(ctx, {
-      // A bot that waits for a usage limit deals with what it has after that.
-      isExpected: (job) => limits.blocksChat(ctx.bot(job.botId)) || this.isHeld(job.id) || this.reports(job) || ctx.sessionsOf(job).some((meta) => this.finishedTurns.has(meta.id)),
+      // A bot that waits for a usage limit, or that the user keeps from going on after one, deals with what it has after that.
+      isExpected: (job) => this.continues(job) || !!ctx.bot(job.botId).held || limits.blocksChat(ctx.bot(job.botId)) || this.isHeld(job.id) || this.reports(job) || ctx.sessionsOf(job).some((meta) => this.finishedTurns.has(meta.id)),
+      mayContinue: (job) => this.continues(job) && !limits.blocksJob(job),
       isStopped: (sessionId) => this.letGo.has(sessionId), tell
     });
   }
@@ -418,8 +419,11 @@ export class BotJobs {
   private continueLimited(jobs: readonly BotJob[]): boolean {
     let waiting = false;
     for (const job of jobs) {
-      if (!this.continues(job) || this.isStuck(job) || this.behind.has(job.id) || this.isWorking(job) || this.ctx.sessionsOf(job).some(({ status }) => status === 'awaiting')) continue;
+      const sessions = this.ctx.sessionsOf(job);
       const hurried = this.hurried.has(job.id);
+      // By itself it lets its work in the background end first, which mostly brings its agent on anyway. The user need not wait for that.
+      const busy = hurried ? this.isHeld(job.id) || sessions.some(inTurn) : this.isWorking(job);
+      if (!this.continues(job) || this.isStuck(job) || this.behind.has(job.id) || busy || sessions.some(({ status }) => status === 'awaiting')) continue;
       if (!hurried && this.limits.blocksJob(job)) continue;
       if (this.paused.has(job.id) || this.mustWait(job) || !hurried && !this.limits.takeJob(job)) { waiting = true; continue; }
       this.hurried.delete(job.id);
@@ -440,7 +444,7 @@ export class BotJobs {
         // Telling the one before takes a moment, and the user can stop or hold it in that time.
         const now = this.ctx.findJob(id);
         if (!now || !this.continues(now) || this.isStuck(now) || this.halted.get(id) !== halted || !now.paused?.sessions.includes(meta.id)) continue;
-        if (!this.ctx.settled(meta) || !hurried && this.limits.blocksSession(meta)) continue;
+        if (hurried ? inTurn(meta) || meta.status === 'awaiting' : !this.ctx.settled(meta) || this.limits.blocksSession(meta)) continue;
         // What its bot wrote meanwhile goes with it.
         if (job.outbox?.length && meta.id === this.ctx.sessionsOf(job)[0]?.id) await this.sendOutbox(id);
         else await this.send(job, meta, [this.lookFirst(id), LIMIT_OVER].filter((part) => part !== undefined).join('\n\n'), 'message');
@@ -448,6 +452,7 @@ export class BotJobs {
       // Its session took it off the list as it began, and until that is saved it looks as if it still waits.
       await this.ctx.deps.store.flush();
     } catch (error) {
+      if (hurried && error instanceof AtWork) this.hurried.add(id);
       await this.notTold(id, error, halted);
     }
   }

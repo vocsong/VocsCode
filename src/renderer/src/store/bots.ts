@@ -1,7 +1,7 @@
 /** Bots, their jobs and suggestions, mirrored from the main process, and which bot dialog is open. */
 import { create } from 'zustand';
 import { limitShort } from '../../../shared/bot-limits';
-import { EMPTY_BOTS, isOpenJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot } from '../../../shared/bots';
+import { EMPTY_BOTS, isOpenJob, isWorking, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot } from '../../../shared/bots';
 import type { SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke, on } from '../api';
 import { toastError, useStore } from '../store';
@@ -134,6 +134,6 @@ export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly 
   if (working) return says(`${many(working, 'job')} working`);
   if (behind) return says(`${many(behind, 'job')} working in the background`);
   const [paused] = having('paused');
-  if (paused) return says(limitShort(paused.job.limit ?? {}));
+  if (paused) return says(limitShort(paused.job.limit ?? {}, undefined, sessionsOf(paused.job, sessions).some((session) => isWorking(session))));
   return says(open.length ? many(open.length, 'open job') : 'Idle');
 }

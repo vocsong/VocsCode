@@ -48,26 +48,26 @@ export const LIMIT_MARGIN = [MINUTE, 2 * MINUTE] as const;
 /** How far apart whatever waited on one account goes on, at least and at most. */
 export const LIMIT_GAP = [15_000, 30_000] as const;
 
-/** When it goes on, in this PC's own time. */
-export function limitWhen({ resetsAt, triesAt, needsYou }: BotLimit, now = Date.now(), goesOn = 'continues'): string {
+/** When it goes on, in this PC's own time. `behind`: it has work in the background, which it lets end first. */
+export function limitWhen({ resetsAt, triesAt, needsYou }: BotLimit, now = Date.now(), goesOn = 'continues', behind = false): string {
   if (needsYou === 'lasting') return 'waits for you';
   if (resetsAt !== undefined && resetsAt > now) return `${goesOn} at ${clockTime(resetsAt, now)}`;
   if (triesAt !== undefined && triesAt > now) return `reset time unknown, tries again at ${clockTime(triesAt, now)}`;
-  return `${goesOn} in a moment`;
+  return behind ? `${goesOn} once its background work is done` : `${goesOn} in a moment`;
 }
 
 /** One line, the same on a job's card, in the strip and in the chat. */
-export function limitText(limit: BotLimit | undefined, now = Date.now()): string {
+export function limitText(limit: BotLimit | undefined, now = Date.now(), behind = false): string {
   if (limit?.off) return 'Paused: usage limit · won’t continue by itself';
   if (limit?.needsYou === 'credits') return `Out of paid usage. Add credits, raise the limit or switch account, then choose “Continue now”.${limit.triesAt !== undefined && limit.triesAt > now ? ` Tries again at ${clockTime(limit.triesAt, now)}.` : ''}`;
   if (limit?.needsYou) return 'The usage limit has lasted for over a week. Check your account, then choose “Continue now”.';
-  return `Paused: usage limit · ${limitWhen(limit ?? {}, now)}`;
+  return `Paused: usage limit · ${limitWhen(limit ?? {}, now, undefined, behind)}`;
 }
 
 /** For the sidebar, which cuts a line short: the time comes first. */
-export function limitShort(limit: BotLimit, now = Date.now()): string {
+export function limitShort(limit: BotLimit, now = Date.now(), behind = false): string {
   if (limit.off) return 'Paused by you · usage limit';
   if (limit.needsYou) return limit.needsYou === 'credits' ? 'Out of paid usage' : 'Usage limit needs you';
   if (limit.resetsAt !== undefined && limit.resetsAt > now) return `Paused until ${clockTime(limit.resetsAt, now)} · usage limit`;
-  return limit.triesAt !== undefined && limit.triesAt > now ? `Paused, tries at ${clockTime(limit.triesAt, now)} · usage limit` : 'Continues in a moment · usage limit';
+  return limit.triesAt !== undefined && limit.triesAt > now ? `Paused, tries at ${clockTime(limit.triesAt, now)} · usage limit` : behind ? 'Continues after its background work · usage limit' : 'Continues in a moment · usage limit';
 }
