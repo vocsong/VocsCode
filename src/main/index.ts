@@ -596,7 +596,7 @@ async function main(): Promise<void> {
     askNatively: async ({ work }) => {
       const window = currentWindow();
       const options: Electron.MessageBoxOptions = {
-        type: 'question', title: APP_NAME, message: 'Close Vocs Code?', detail: [closeQuestion(work), '', ...closeList(work), '', ...closeHeldUp(work)].join('\n').trim(),
+        type: 'question', title: APP_NAME, message: 'Close Vocs Code?', detail: [closeQuestion(work), '', ...closeList(work), '', ...closeHeldUp(work), '', 'If you let it wait and change your mind, close the window again.'].join('\n').trim(),
         buttons: ['Keep it open', closeWhenDone(work), 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true
       };
       const { response } = await (window && !window.isDestroyed() ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));

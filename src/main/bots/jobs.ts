@@ -232,6 +232,8 @@ export class BotJobs {
   }
 
   close(): void {
+    // What could not be saved when it changed gets one more try.
+    this.noteAll();
     this.closed = true;
     clearTimeout(this.settleTimer);
     clearInterval(this.pollTimer);
@@ -397,7 +399,7 @@ export class BotJobs {
 
   /** The session is already open and shown; only its first turn is still on its way. */
   private brief(job: BotJob, meta: SessionMeta): void {
-    void this.holding(job.id, () => this.send(job, meta, job.briefs?.[meta.id] ?? job.brief, 'brief'))
+    void this.holding(job.id, () => this.send(job, meta, [this.lookFirst(job.id), job.briefs?.[meta.id] ?? job.brief].filter((part) => part !== undefined).join('\n\n'), 'brief'))
       .then(() => this.briefed(job.id, meta.id), (error: unknown) => error instanceof AtWork ? this.pause(job.id) : this.refuse(job.id, `Its session could not start working: ${errorMessage(error)}`))
       .then(() => this.passOn(job.id)).catch(this.warn(`${job.id} brief`));
   }
@@ -684,11 +686,11 @@ export class BotJobs {
       this.touch(owner.jobId);
       this.reporting.set(sessionId, turn.id);
       for (const [item, { job, sent }] of this.typing) if (sent && job === owner.jobId) this.typing.delete(item);
-      // A harness can begin a turn for a message it then refuses, so only one that got somewhere has looked.
-      if (turn.status === 'failed') this.looked.delete(owner.jobId);
+      // A turn that was refused or cut short may not have looked at anything.
+      if (turn.status !== 'completed') this.looked.delete(owner.jobId);
       if (this.ctx.findJob(owner.jobId)?.cutOff) void this.ctx.editJob(owner.jobId, (draft) => {
-        if (turn.status === 'failed') this.showCutOff(draft);
-        else delete draft.cutOff;
+        if (turn.status === 'completed') delete draft.cutOff;
+        else if (turn.status === 'failed') this.showCutOff(draft);
       }).catch(this.warn(`${owner.jobId} turn`));
     }
     this.finishedTurns.set(sessionId, turn);
@@ -772,24 +774,30 @@ export class BotJobs {
 
   // ---- work in the background -----------------------------------------------------------------
 
+  private noteAll(): void {
+    for (const job of this.ctx.state.jobs) for (const meta of this.ctx.sessionsOf(job)) this.noteBackground(job, meta);
+  }
+
   /** Keeps what a session has running in the background with its job: when the app is closed or crashes, nothing else knows of it. */
   private noteBackground(job: BotJob, meta: SessionMeta): void {
     if (this.closed || this.recovering || job.ended || this.behind.has(job.id)) return;
     const running = this.letGo.has(meta.id) ? [] : (meta.ongoing ?? []).flatMap(({ kind, id, label }) => kind === 'hook' ? [] : [{ id, label: label.replace(/\s+/g, ' ').trim().slice(0, 200) }]);
-    // An agent that Windows ended before the app has not finished what it had running.
-    if (Date.now() - this.endingAt < SYSTEM_ENDS_MS && !this.letGo.has(meta.id)) running.push(...(job.background?.[meta.id] ?? []).filter(({ id }) => !running.some((entry) => entry.id === id)));
-    const key = JSON.stringify(running.map(({ id }) => id));
+    // An agent that Windows ended before the app has not finished what it had running, so then nothing is taken away.
+    const ending = Date.now() - this.endingAt < SYSTEM_ENDS_MS && !this.letGo.has(meta.id);
+    if (ending && !running.length) return;
+    const key = JSON.stringify([...running.map(({ id }) => id), ...(ending ? ['and what was there'] : [])]);
     if (key === (this.noted.get(meta.id) ?? JSON.stringify((job.background?.[meta.id] ?? []).map(({ id }) => id)))) return;
     this.noted.set(meta.id, key);
     // Not a change anybody is shown.
     void this.ctx.deps.store.update((draft) => {
       const own = draft.jobs.find((entry) => entry.id === job.id);
       if (!own || own.ended) return;
-      if (running.length) own.background = { ...own.background, [meta.id]: running };
+      const kept = ending ? (own.background?.[meta.id] ?? []).filter(({ id }) => !running.some((entry) => entry.id === id)) : [];
+      if (running.length) own.background = { ...own.background, [meta.id]: [...running, ...kept] };
       else forgetBackground(own, meta.id);
     }).catch((error: unknown) => {
       if (this.noted.get(meta.id) === key) this.noted.delete(meta.id);
-      setTimeout(() => this.onSessionsChanged(), this.ctx.waits.retryMs).unref?.();
+      setTimeout(() => this.noteAll(), this.ctx.waits.retryMs).unref?.();
       this.warn(`${job.id} background work`)(error);
     });
   }
@@ -803,7 +811,7 @@ export class BotJobs {
   systemEnding(): void {
     this.endingAt = Date.now();
     // It can still be called off.
-    setTimeout(() => this.onSessionsChanged(), SYSTEM_ENDS_MS + 1000).unref?.();
+    setTimeout(() => this.noteAll(), SYSTEM_ENDS_MS + 1000).unref?.();
   }
 
   /** The app closed on it. */

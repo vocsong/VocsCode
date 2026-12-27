@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jobDetail, jobStatus } from '../src/shared/bots';
 import type { OngoingItem } from '../src/shared/ongoing';
+import type { BotWaits } from '../src/main/bots/context';
+import { BotStore } from '../src/main/bots/store';
 import { SessionManager } from '../src/main/session-manager';
 import { closeWorlds, makeWorld, withJob, type Turn, type World } from './support/bots';
 
@@ -41,10 +43,10 @@ const heardAll = async (world: World, chat: string) => {
   await vi.waitFor(() => { expect(world.chatTurns.length).toBeGreaterThan(1); expect(world.manager.get(chat)?.status).toBe('idle'); expect(world.state().events).toEqual([]); }, soon);
 };
 /** A job whose turn is over and reported, with this still going on. */
-async function leftBehind(profile = {}, ...items: OngoingItem[]) {
-  const world = await makeWorld();
+async function leftBehind(profile = {}, items: OngoingItem | OngoingItem[] = command(), waits: Partial<BotWaits> = {}) {
+  const world = await makeWorld({ waits });
   let turn: Turn | undefined;
-  world.job = (now) => { turn = now; runs(now, ...items.length ? items : [command()]); now.say('Tests are running.'); };
+  world.job = (now) => { turn = now; runs(now, ...[items].flat()); now.say('Tests are running.'); };
   const { chat, job } = await withJob(world, TITLE, profile);
   await vi.waitFor(() => expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1), soon);
   if (!('proactivity' in profile)) await heardAll(world, chat);
@@ -158,7 +160,7 @@ describe('B-30: work in the background when Vocs Code closed', () => {
   });
 
   it('names only what was still running', async () => {
-    const { world, turn } = await leftBehind({}, command(), command('npm run dev'));
+    const { world, turn } = await leftBehind({}, [command(), command('npm run dev')]);
     runs(turn, command('npm run dev'));
     await vi.waitFor(() => expect(Object.values(world.jobOf(TITLE).background ?? {})[0]).toHaveLength(1), soon);
     const again = await crash(world);
@@ -180,7 +182,10 @@ describe('B-30: work in the background when Vocs Code closed', () => {
     const { world, turn } = await leftBehind();
     world.service.systemEnding();
     runs(turn, command(), command('npm run dev'));
+    // And its agent is ended in the same breath.
+    turn.ctx.emit({ type: 'status', status: 'stopped' });
     await vi.waitFor(() => expect(Object.values(world.jobOf(TITLE).background ?? {})[0]).toHaveLength(2), soon);
+    expect(world.manager.get(turn.meta.id)?.ongoing).toBeUndefined();
     const again = await crash(world);
     await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('npm run dev'), soon);
   });
@@ -211,6 +216,38 @@ describe('B-30: work in the background when Vocs Code closed', () => {
     await again.manager.send(session, { text: 'Now carry on' });
     await vi.waitFor(() => expect(again.jobTurns[0]).toMatch(/check what is already done[^]*Now carry on$/), soon);
     await vi.waitFor(() => expect(again.jobOf(TITLE).cutOff).toBeUndefined(), soon);
+  });
+
+  it('has it look first again when you cut in on the turn that was to do so', async () => {
+    const { world, session } = await leftBehind();
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.jobOf(TITLE).cutOff).toBeDefined(), soon);
+    again.job = () => new Promise<void>(() => undefined);
+    await again.manager.send(session, { text: 'Carry on' });
+    await vi.waitFor(() => expect(again.jobTurns).toHaveLength(1), soon);
+    await again.manager.interrupt(session);
+    await vi.waitFor(() => expect(again.manager.get(session)?.status).toBe('idle'), soon);
+    again.job = ({ say }) => say('It had finished.');
+    await again.manager.send(session, { text: 'This way instead' });
+    await vi.waitFor(() => expect(again.jobTurns[1]).toMatch(/check what is already done[^]*This way instead$/), soon);
+  });
+
+  it('tells a new session of that job as well, since it goes first', async () => {
+    const { world, job } = await leftBehind();
+    const again = await world.restart();
+    again.chat = async ({ text, call }) => { if (text.includes('may not have finished')) await call('add_session', { job: job.id, brief: 'Review it' }); };
+    await vi.waitFor(() => expect(again.jobTurns[0]).toMatch(/npm run test:all[^]*check what is already done[^]*Review it$/), soon);
+  });
+
+  it.each([['a moment later', 10], ['on closing, if that comes first', 60_000]])('saves what could not be saved at once %s', async (_when, retryMs) => {
+    const { world, turn } = await leftBehind({}, command(), { retryMs });
+    const update = vi.spyOn(BotStore.prototype, 'update').mockRejectedValueOnce(new Error('The disk is full'));
+    runs(turn, command('npm run dev'));
+    await vi.waitFor(() => expect(update).toHaveBeenCalled(), soon);
+    await quiet();
+    const again = await world.restart();
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toContain('npm run dev'), soon);
+    expect(again.chatTurns.join('\n')).not.toContain('npm run test:all');
   });
 
   it('has the job look first whichever of its sessions left something running', async () => {
