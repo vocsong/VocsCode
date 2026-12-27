@@ -62,6 +62,15 @@ function answer(turn: ModelTurn): ModelAnswer {
 
 const job = async (): Promise<BotJob> => (await world!.invoke('bots:snapshot', undefined)).jobs[0]!;
 const heard = (text: string): number => world!.model.turns.filter((turn) => isBot(turn) && turn.step === 0 && turn.prompt.includes(text)).length;
+/** Every turn is over, the bots' own ones too, and stays so for a moment: until then they count as working. */
+async function quiet(): Promise<void> {
+  let since: number | undefined;
+  await expect.poll(async () => {
+    const idle = (await world!.invoke('sessions:list', undefined)).every((meta) => meta.status === 'idle' && !meta.queued);
+    since = idle ? since ?? performance.now() : undefined;
+    return since !== undefined && performance.now() - since > 1500;
+  }, soon).toBe(true);
+}
 /** What pressing X does. */
 const pressClose = () => world!.app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.close(); });
 const question = () => world!.win.getByRole('dialog', { name: 'Close Vocs Code?' });
@@ -90,6 +99,7 @@ async function leaveRunning(reported: boolean): Promise<void> {
     Date.now = () => now() + 3 * 60_000;
   });
   await expect.poll(() => heard('The suite is running.'), soon).toBe(1);
+  await quiet();
 }
 
 async function relaunch(): Promise<void> {
@@ -134,7 +144,8 @@ describe.runIf(enabled)('electron e2e: closing with work running', () => {
     await expectTold();
 
     // Nothing is running now, so it closes without a question, and nobody hears of it twice.
-    await expect.poll(async () => (await world!.invoke('sessions:list', undefined)).every((meta) => meta.status === 'idle' && !meta.ongoing?.length), soon).toBe(true);
+    await expect.poll(async () => (await world!.invoke('sessions:list', undefined)).every((meta) => !meta.ongoing?.length), soon).toBe(true);
+    await quiet();
     await pressClose();
     await relaunch();
     await new Promise((resolve) => setTimeout(resolve, 5000));
