@@ -104,6 +104,10 @@ Coverage these areas must retain:
   and is told once; a queued message never changes whose turn is running; cleanup never removes work that didn't land without a
   restore point, or a folder another session works in; its chat shows only the conversation, and never hides an answer, a card, a question or an error. `tests/e2e.bots.test.ts` runs real
   Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey on an installed Pi.
+- **Closing with work running:** closing asks first while anything is at work, and never holds up Windows, an update or
+  an automated run. E2E runs (`VOCS_CODE_E2E_UI`, `HARNESS_E2E`) skip the question unless `VOCS_CODE_CLOSE_WARNING=1`,
+  so a suite that sets it has to answer the dialog or end the process itself: Playwright's `app.close()` waits for ever.
+  `tests/e2e.closing.test.ts` closes, crashes and reopens the real app, and sends it what Windows sends at shutdown.
 
 Opt-in runs:
 

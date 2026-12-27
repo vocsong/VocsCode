@@ -105,6 +105,15 @@ export class BotService implements SessionBots {
   /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
   systemEnding(): void { this.jobs.systemEnding(); }
 
+  /** A job that is being started or written to is at work before its session is. */
+  isJobWorking(jobId: string): boolean {
+    const job = this.ctx.findJob(jobId);
+    return !!job && this.jobs.isWorking(job);
+  }
+
+  /** Whether one of the bots' sessions has nothing left to go on with. */
+  settled(meta: SessionMeta): boolean { return this.ctx.settled(meta); }
+
   private async prune(): Promise<void> {
     const now = this.ctx.now();
     const { restore, jobs } = this.ctx.state;

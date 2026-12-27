@@ -39,7 +39,8 @@ export interface BotsApp {
   invoke<K extends IpcChannel>(channel: K, request: IpcRequest<K>): Promise<IpcResponse<K>>;
   github(): Promise<GitHubState>;
   setGithub(change: (state: GitHubState) => void): Promise<void>;
-  relaunch(): Promise<void>;
+  /** `closed`: it is gone already, however that came about. */
+  relaunch(how?: { closed: boolean }): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -137,8 +138,8 @@ export async function launchBotsApp({ answer, files = {}, projectName = 'desktop
       change(state);
       await fs.writeFile(hub, JSON.stringify(state));
     },
-    relaunch: async () => {
-      await world.app.close();
+    relaunch: async ({ closed } = { closed: false }) => {
+      if (!closed) await world.app.close();
       Object.assign(world, await start());
     },
     close: async () => {

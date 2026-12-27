@@ -4,6 +4,7 @@
 import type { AgentState } from '../../../shared/agent';
 import type { IpcRequest } from '../../../shared/ipc';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
+import type { CloseState } from '../../../shared/closing';
 import type { ProcessSummary } from '../../../shared/processes';
 import type { SharedSkillReceipt } from '../../../shared/shared-skills';
 import type { TerminalInfo } from '../../../shared/terminal';
@@ -183,6 +184,8 @@ export interface State {
   updateState: UpdateState;
   /** Tracked process counts, pushed as they change, for the Processes tab badge. */
   processSummary: ProcessSummary | null;
+  /** The question before closing on running work, or that the app waits for it to end. */
+  closing: CloseState | null;
   /** Where the desktop window is looking, from desktop:focus / push:desktopFocus. */
   desktopFocus: DesktopFocus | null;
   /** The sessions in the panes actually on screen (SessionPanes); empty while another view hides them. */

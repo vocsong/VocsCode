@@ -187,6 +187,13 @@ export function registerAppHandlers(ctx: HandlerContext): void {
   handle('desktop:setVisible', (input) => deps.desktopFocus?.setVisible(z.strictObject({ sessionIds: z.array(z.string()).max(32) }).parse(input).sessionIds));
   handle('desktop:focus', () => deps.desktopFocus?.state() ?? { sessionId: null, at: 0, windowFocused: false });
 
+  handle('closing:state', () => deps.closing?.state() ?? null);
+  handle('closing:shown', (input) => deps.closing?.shown(z.strictObject({ id: z.number() }).parse(input).id));
+  handle('closing:answer', (input) => {
+    const { id, choice } = z.strictObject({ id: z.number(), choice: z.enum(['keep', 'wait', 'close']) }).parse(input);
+    deps.closing?.answer(id, choice);
+  });
+
   // The Processes panel. Ending is validated by the tracker against a fresh sample, so a stale row
   // or a reused PID can never end a process the app did not start.
   handle('processes:list', () => deps.processes?.list() ?? { sampledAt: Date.now(), processes: [], error: 'Process tracking is not running.' });

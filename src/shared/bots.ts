@@ -205,7 +205,7 @@ type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archive
 
 /** A command that runs on in the background this long is taken for a server or a watcher, which never ends. */
 const LEFT_RUNNING_MS = 2 * 60_000;
-const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'task' && item.detail === 'local_bash' && now - item.startedAt > LEFT_RUNNING_MS;
+export const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'task' && item.detail === 'local_bash' && now - item.startedAt > LEFT_RUNNING_MS;
 
 /** What a session left running that nobody has to wait for. */
 export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);

@@ -103,6 +103,8 @@ export interface HandlerDeps {
   updater?: UpdateService;
   /** Every process the app started (the Processes panel); absent in tests that do not sample. */
   processes?: Pick<ProcessTracker, 'list' | 'end'>;
+  /** The question before closing on running work; absent in tests. */
+  closing?: Pick<import('../close-guard').CloseGuard, 'state' | 'shown' | 'answer'>;
   /** Composer dictation; built from userData on first use when absent. */
   dictation?: DictationService;
   /** Shared disk-backed model catalog cache; built lazily from userData when absent. */

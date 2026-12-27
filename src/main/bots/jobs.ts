@@ -281,7 +281,7 @@ export class BotJobs {
     try { return await step(); } finally { this.holds.delete(hold); }
   }
 
-  private isWorking(job: BotJob): boolean {
+  isWorking(job: BotJob): boolean {
     return this.isHeld(job.id) || this.isBusy(job);
   }
 

@@ -6,6 +6,7 @@ import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { RightPanel } from './components/RightPanel';
 import { projectOf } from '../../shared/bots';
 import { BotDialogs } from './components/bots/BotDialogs';
+import { CloseWarning } from './components/CloseWarning';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
@@ -265,6 +266,7 @@ export function App() {
         {settings.onboardingDone && <SkillPackNotice />}
       </Suspense>
       <Toasts />
+      <CloseWarning />
     </div>
   );
 }

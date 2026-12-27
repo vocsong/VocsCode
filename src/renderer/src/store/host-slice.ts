@@ -32,6 +32,7 @@ type HostSliceKeys =
   | 'agent'
   | 'updateState'
   | 'processSummary'
+  | 'closing'
   | 'desktopFocus'
   | 'agentPrefill'
   | 'toasts'
@@ -78,6 +79,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     agent: EMPTY_AGENT_STATE,
     updateState: { status: 'idle' },
     processSummary: null,
+    closing: null,
     desktopFocus: null,
     agentPrefill: null,
     toasts: [],
@@ -109,6 +111,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:agentState', (s) => get().setAgentState(s));
             on('push:updateState', (s) => set({ updateState: s }));
             on('push:processSummary', (summary) => set({ processSummary: summary }));
+            on('push:closing', (closing) => set({ closing }));
             on('push:desktopFocus', (focus) => set({ desktopFocus: focus }));
             on('push:modelCatalogChanged', ({ harness, piRuntime, models }) => {
               if (!Array.isArray(models) || !models.length) return;
@@ -134,6 +137,8 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
           if (canInvoke('update:state')) void invoke('update:state', undefined).then((s) => set({ updateState: s })).catch(() => undefined);
           if (canInvoke('agent:state')) void invoke('agent:state', undefined).then((s) => get().setAgentState(s)).catch(() => undefined);
           if (canInvoke('desktop:focus')) void invoke('desktop:focus', undefined).then((focus) => set({ desktopFocus: focus })).catch(() => undefined);
+          // A window that reloaded in the middle of the question asks it again.
+          if (canInvoke('closing:state')) void invoke('closing:state', undefined).then((closing) => set({ closing })).catch(toastError);
           const inList = sessions.filter((s) => !s.archived && inSidebarView(s, sidebarViewOf(settings)));
           const first = inList[0] ?? sessions.find((s) => !s.archived);
           if (storeOptions.openFirstSessionOnBoot !== false) {

@@ -1,4 +1,4 @@
-/** What a job still had running in the background when Vocs Code closed (spec 2026-12-26, B-26). */
+/** What a job still had running in the background when Vocs Code closed (spec 2026-12-26, B-29). */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -56,7 +56,7 @@ const statusOf = (world: World) => {
   return { status, detail: jobDetail(job, status, sessions) };
 };
 
-describe('B-26: work in the background when Vocs Code closed', () => {
+describe('B-29: work in the background when Vocs Code closed', () => {
   it.each(ways)('tells the bot once what was still running after a turn it had heard about, when the app %s', async (way) => {
     const { world, chat } = await leftBehind();
     const again = await leave[way](world);
@@ -176,7 +176,7 @@ describe('B-26: work in the background when Vocs Code closed', () => {
   });
 });
 
-describe('B-26: a bot whose updates are off', () => {
+describe('B-29: a bot whose updates are off', () => {
   const off = { proactivity: 'off' as const };
 
   it.each(ways)('leaves a job that lost sight of its background work with you until it works again, when the app %s', async (way) => {
