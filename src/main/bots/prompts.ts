@@ -1,6 +1,7 @@
 /** What a bot is told: who it is, how it works, and what changed since it last looked. */
 import path from 'node:path';
-import { jobDetail, jobStatus, lastActivity, leftLine, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import { lastActivity, leftLine } from '../../shared/bot-activity';
+import { jobDetail, jobStatus, mergesItself, type Bot, type BotJob } from '../../shared/bots';
 import type { SessionMeta } from '../../shared/types';
 import type { BotEvent } from './store';
 

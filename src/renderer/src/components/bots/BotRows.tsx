@@ -5,12 +5,13 @@ import type { SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { editBot, ENDED_JOBS_SHOWN, openBot, showBotJobs, summarize, useBots, useMinutes, withStatus, type OpenJob } from '../../store/bots';
+import { editBot, ENDED_JOBS_SHOWN, openBot, showBotJobs, summarize, useBots, withStatus, type OpenJob } from '../../store/bots';
 import { showContextMenu } from '../ContextMenu';
 import { groupSidebarBots, type SidebarBotGroup } from '../sidebar/nav';
 import { Button, Icon } from '../ui';
 import { BotAvatar } from './BotAvatar';
 import { JOB_LABELS, JobMark, jobWord } from './BotCards';
+import { useMinutes } from './minutes';
 
 /** Where a row sits in the tree, for screen readers, and its place in the tab order: one stop for the whole tree. */
 interface TreeItem {

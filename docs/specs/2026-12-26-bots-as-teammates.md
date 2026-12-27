@@ -89,6 +89,8 @@ The limits are in `STALL` in `src/main/bots/watch.ts`. A needless wake costs a t
 
 A sign of life is an event of the session, or one of its own commands using a tenth of a second of processor time, starting or ending. The harness, its MCP servers and your terminal tabs don't count, because they are busy without any work going on.
 
+A job you stopped, or that waits for you, is on hold: it is never stalled, and that time counts for nothing. The reasons are in one place, `isOnHold` in the same file. A pause until a usage limit resets belongs there too.
+
 Known limits:
 
 - On Windows, programs of Git Bash itself, among them the `sh` that runs `npm`, leave the process tree. A command that is only waiting for one of those can't be seen into, so it is never called quiet, and after five minutes its last activity is no longer shown. Programs such as `node` or `python` started directly are seen.

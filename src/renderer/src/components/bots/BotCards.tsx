@@ -1,11 +1,13 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { jobDetail, jobPhase, jobStatus, lastActivity, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
+import { lastActivity } from '../../../../shared/bot-activity';
+import { jobDetail, jobPhase, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { openJobPullRequest, sessionsOf, useBots, useMinutes, type OpenJob } from '../../store/bots';
+import { openJobPullRequest, sessionsOf, useBots, type OpenJob } from '../../store/bots';
 import { askConfirm, Button, Icon, Spinner } from '../ui';
+import { useMinutes } from './minutes';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {

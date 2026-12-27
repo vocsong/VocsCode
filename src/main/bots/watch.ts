@@ -3,7 +3,8 @@
  * anyway: events of its sessions, what they have in the background, and what their processes do. No model runs
  * for it. It says what was seen, never that something is dead, and in doubt it says nothing.
  */
-import { background, isOpenJob, span, type BotJob } from '../../shared/bots';
+import { background, span } from '../../shared/bot-activity';
+import { isOpenJob, type BotJob } from '../../shared/bots';
 import type { OngoingItem } from '../../shared/ongoing';
 import type { SessionEvent, SessionMeta } from '../../shared/types';
 import { errorMessage } from '../util/async';
@@ -150,12 +151,26 @@ export class JobWatch {
 
   /** Its bot was told that it is quiet, and it still is, or is again. */
   isStuck(job: BotJob): boolean {
-    return !!job.stalls?.some(({ key }) => {
+    return !this.isOnHold(job) && !!job.stalls?.some(({ key }) => {
       const [kind, sessionId = ''] = key.split(':');
       const meta = this.ctx.deps.sessions.get(sessionId);
       const quiet = this.ctx.now() - (this.seen.get(sessionId)?.since ?? Infinity);
       return !!meta && (kind === 'turn' ? inTurn(meta) && quiet >= STALL.turnMs : kind === 'background' && background([meta]).length > 0 && quiet >= STALL.backgroundMs);
     });
+  }
+
+  /**
+   * It stands still on purpose: the user stopped it, or it waits for them. Any other such reason belongs here and
+   * nowhere else, such as a pause until a usage limit resets. A job on hold is never stalled, and its clock stands still.
+   */
+  private isOnHold(job: BotJob): boolean {
+    return !!job.stopped || !!job.attention || job.sessionIds.some((id) => this.jobs.isStopped(id) || this.ctx.deps.sessions.get(id)?.status === 'awaiting');
+  }
+
+  /** This much time went by that says nothing about it. */
+  private skip(seen: Seen, ms: number, now: number): void {
+    seen.since = Math.min(now, seen.since + ms);
+    if (seen.ended) seen.ended.since = Math.min(now, seen.ended.since + ms);
   }
 
   /** Looks at every open job. */
@@ -167,9 +182,8 @@ export class JobWatch {
     this.lastLook = now;
     if (slept) {
       for (const seen of this.seen.values()) {
-        seen.since = Math.min(now, seen.since + slept);
+        this.skip(seen, slept, now);
         if (seen.at !== undefined) seen.at = Math.min(now, seen.at);
-        if (seen.ended) seen.ended.since = Math.min(now, seen.ended.since + slept);
       }
       for (const [id, since] of this.idle) this.idle.set(id, Math.min(now, since + slept));
     }
@@ -177,15 +191,19 @@ export class JobWatch {
     const sessions = new Set(open.flatMap((job) => job.sessionIds));
     for (const id of this.seen.keys()) if (!sessions.has(id)) this.seen.delete(id);
     for (const id of this.idle.keys()) if (!open.some((job) => job.id === id)) this.idle.delete(id);
-    for (const job of open) this.lookAt(job, now);
+    for (const job of open) this.lookAt(job, now, slept ? 0 : gap);
   }
 
-  private lookAt(job: BotJob, now: number): void {
+  /** `passed`: since the last look, unless that is accounted for. */
+  private lookAt(job: BotJob, now: number, passed: number): void {
     const sessions = this.ctx.sessionsOf(job);
     for (const meta of sessions) this.lookForLife(meta, now);
     const nothing = () => { this.idle.delete(job.id); };
-    // It waits for the user, or the user wants it that way.
-    if (!sessions.length || job.stopped || job.attention || sessions.some((meta) => meta.status === 'awaiting' || this.jobs.isStopped(meta.id))) return nothing();
+    if (!sessions.length) return nothing();
+    if (this.isOnHold(job)) {
+      for (const meta of sessions) this.skip(this.of(meta.id), passed, now);
+      return nothing();
+    }
     for (const meta of sessions) {
       const seen = this.of(meta.id);
       const quiet = now - seen.since;
@@ -246,7 +264,7 @@ export class JobWatch {
     const before = life();
     void this.nobodyAtIt(job).then((nobody) => {
       const current = this.ctx.findJob(job.id);
-      if (nobody && current && !current.ended && !current.stopped && !current.attention && !current.sessionIds.some((id) => this.jobs.isStopped(id)) && stands(current) && life() === before) tell();
+      if (nobody && current && !current.ended && !this.isOnHold(current) && stands(current) && life() === before) tell();
     }).catch(this.warn(job.id));
   }
 

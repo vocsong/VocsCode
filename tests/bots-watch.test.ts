@@ -1,6 +1,7 @@
 /** What the app shows of a job that runs on in the background, and when it tells a bot that one stands still (B-33 to B-36). */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { background, jobDetail, jobPhase, jobStatus, MAX_AUTO_TURNS, span, type BotJob, type BotProfile } from '../src/shared/bots';
+import { background, span } from '../src/shared/bot-activity';
+import { jobDetail, jobPhase, jobStatus, MAX_AUTO_TURNS, type BotJob, type BotProfile } from '../src/shared/bots';
 import type { OngoingItem } from '../src/shared/ongoing';
 import { STALL } from '../src/main/bots/watch';
 import { closeWorlds, eventually, makeWorld, withJob, type Turn, type World } from './support/bots';
@@ -350,6 +351,30 @@ describe('B-35: what is no standstill', () => {
     turn.ctx.emit({ type: 'status', status: 'awaiting' });
     await pass(world, 3 * STALL.turnMs);
     expect(noticed(world)).toEqual([]);
+  });
+
+  it('counts no time in which the job waits for you, and calls nothing of it stuck meanwhile', async () => {
+    const world = await open();
+    const turns: Turn[] = [];
+    world.job = (now) => { turns.push(now); now.say('Looking.'); return new Promise<void>(() => undefined); };
+    world.chat = async ({ text, call }) => { if (text.endsWith('Get it reviewed')) await call('add_session', { job: world.jobOf(TITLE).id, brief: 'Review it' }); };
+    const { chat } = await withJob(world);
+    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+    await world.manager.send(chat, { text: 'Get it reviewed' });
+    await eventually(() => { expect(turns).toHaveLength(2); expect(world.manager.get(chat)?.status).toBe('idle'); });
+    const asks = (status: 'awaiting' | 'running') => turns[1]!.ctx.emit({ type: 'status', status });
+    await pass(world, STALL.turnMs - 10 * MINUTE);
+    asks('awaiting');
+    await pass(world, 3 * STALL.turnMs);
+    asks('running');
+    await pass(world, 5 * MINUTE);
+    expect(noticed(world), 'the first session has been quiet for 25 minutes that count').toEqual([]);
+    await pass(world, 10 * MINUTE);
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    expect(noticed(world)[0]).toContain('Session 1 has been');
+    expect(world.jobOf(TITLE).live?.stuck).toBe(true);
+    asks('awaiting');
+    expect(world.jobOf(TITLE).live?.stuck).toBeFalsy();
   });
 
   it('never takes a dev server for a command that hangs', async () => {

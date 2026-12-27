@@ -1,8 +1,9 @@
 /** A bot's open jobs in its chat's activity strip: a line each, over what the job's card says and offers. */
 import { useEffect, useRef, useState } from 'react';
-import { useMinutes, type OpenJob } from '../../store/bots';
+import type { OpenJob } from '../../store/bots';
 import { Icon } from '../ui';
 import { JobCardBody, JobMark, jobWord } from './BotCards';
+import { useMinutes } from './minutes';
 
 function JobLine({ entry }: { entry: OpenJob }) {
   useMinutes();
