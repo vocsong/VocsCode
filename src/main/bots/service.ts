@@ -48,7 +48,7 @@ export class BotService implements SessionBots {
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
     this.wakes = new BotWakes(this.ctx);
-    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId));
+    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
@@ -132,7 +132,7 @@ export class BotService implements SessionBots {
   snapshot(): BotsSnapshot {
     if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
     const { bots, jobs, suggestions, restore } = this.ctx.state;
-    return structuredClone({ bots, jobs, suggestions, restore });
+    return structuredClone({ bots, jobs: jobs.map((job) => job.ended ? job : { ...job, live: this.jobs.live(job) }), suggestions, restore });
   }
 
   // ---- what the session manager asks ----------------------------------------------------------
@@ -263,6 +263,7 @@ export class BotService implements SessionBots {
   }
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
+    this.jobs.onEvent(sessionId, event);
     if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
     const owner = this.deps.sessions.get(sessionId)?.bot;
     if (!owner) return;
@@ -318,6 +319,8 @@ export class BotService implements SessionBots {
     this.jobs.onSessionsChanged();
     this.endCutTurns();
     this.wakes.retryAll();
+    // Before the window gets the sessions, so a job never looks forgotten between its turn and its report.
+    this.jobs.showLive();
   }
 
   windowFocused(focused: boolean): void { this.wakes.windowFocused(focused); }

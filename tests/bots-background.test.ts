@@ -279,7 +279,7 @@ describe('B-30: a bot whose updates are off', () => {
 
   it.each(ways)('leaves a job that lost sight of its background work with you until it works again, when the app %s', async (way) => {
     const { world, chat, session } = await leftBehind(off);
-    expect(statusOf(world).status).toBe('deciding');
+    expect(statusOf(world).status).toBe('background');
     const again = await leave[way](world);
     await vi.waitFor(() => expect(statusOf(again)).toMatchObject({ status: 'needs-you', detail: expect.stringContaining('npm run test:all') }), soon);
     expect(again.notify).toHaveBeenCalledWith(chat, 'Desktop Dev', expect.stringContaining(TITLE), expect.anything());
@@ -292,7 +292,7 @@ describe('B-30: a bot whose updates are off', () => {
     expect(third.notify, 'without saying so again').not.toHaveBeenCalled();
     third.job = ({ say }) => say('It had finished.');
     await third.manager.send(session, { text: 'Carry on' });
-    await vi.waitFor(() => { expect(third.jobTurns).toHaveLength(1); expect(statusOf(third).status).toBe('deciding'); }, soon);
+    await vi.waitFor(() => { expect(third.jobTurns).toHaveLength(1); expect(statusOf(third).status).toBe('idle'); }, soon);
   });
 
   it('does so for a turn that was cut off as well, and tells the bot once you write to it', async () => {
@@ -310,7 +310,7 @@ describe('B-30: a bot whose updates are off', () => {
     const { world, chat } = await leftBehind();
     const again = await crash(world);
     await vi.waitFor(() => { expect(again.jobOf(TITLE).cutOff).toBeDefined(); expect(again.manager.get(chat)?.status).toBe('idle'); }, soon);
-    expect(statusOf(again).status).toBe('deciding');
+    expect(statusOf(again).status).not.toBe('needs-you');
     await again.service.update(again.jobOf(TITLE).botId, again.profile(off));
     expect(statusOf(again).status).toBe('needs-you');
   });
@@ -320,7 +320,7 @@ describe('B-30: a bot whose updates are off', () => {
     await world.service.jobAction(job.id, 'stop');
     const again = await crash(world);
     await quiet();
-    expect(statusOf(again).status).toBe('deciding');
+    expect(statusOf(again).status).toBe('idle');
   });
 
   it('still sends what waited for the job', async () => {
@@ -333,6 +333,6 @@ describe('B-30: a bot whose updates are off', () => {
     await vi.waitFor(() => expect(world.jobOf(TITLE).outbox).toHaveLength(1), soon);
     const again = await crash(world);
     await vi.waitFor(() => expect(again.jobTurns.at(-1)).toMatch(/npm run test:all[^]*One more thing$/), soon);
-    await vi.waitFor(() => expect(statusOf(again).status).toBe('deciding'), soon);
+    await vi.waitFor(() => expect(statusOf(again).status).toBe('idle'), soon);
   });
 });

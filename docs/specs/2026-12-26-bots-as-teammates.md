@@ -29,6 +29,9 @@ Defaults:
 - **Remote branches stay.** The app removes local worktrees and branches only.
 - **Repeating work.** You can ask a bot for a schedule, which runs with your authority. A follow-up it sets itself runs with none.
 - **Order.** A job can wait for another, and can start from a branch other than the project's default.
+- **Showing and holding are two things.** Whatever a job has running in the background is shown on it, for as long as it runs. Only work that will report back holds a working place, a message, the end of a job or a merge; a command that has run for two minutes, such as a server, holds nothing any more.
+- **The app watches, no model does.** Once a minute it looks at the open jobs with what it knows anyway: events of their sessions, what they have in the background, and what their processes do. A model runs only when a bot is told of something, once for each standstill. The limits are below.
+- **A bot's hours don't hold that back.** Hours are for check-ins, which the bot starts by itself. A standstill is about work you started, and updates on that come at any time, as they do for a job that finishes. Updates **Off** holds back both.
 - **Bounds.** Check-ins look at a bot's first five projects. A bot keeps up to 100 memories. Ended jobs stay listed for 90 days.
 
 ## Behaviour
@@ -67,17 +70,43 @@ Defaults:
 | B-30 | A job ended its turn with a command or a subagent still running in the background | Vocs Code closes, crashes, or is ended by Windows, and starts again | The bot hears once what was running, that it may not have finished, and that it can message the job. Nothing claims that it died: it can outlive the app. Before the agent goes on it is told to check what is done and what still runs. Nothing is said about work that had ended or that you had stopped. With updates off the job shows **Needs you** instead of looking idle, until it works again |
 | B-31 | Jobs, bots or ordinary sessions are at work, or have something in the background | You close the window | It asks first and names up to three. **Keep it open** is the default. **Close when they are done** shows that it waits, can be called off, and closes after 20 quiet seconds. If all that is left needs your answer or may never end, it says so and asks again after a minute, or after ten if you knew that when you chose to wait. Nothing is asked when nothing runs, when Windows shuts down or signs you out, when an update installs, or in automated runs. If the window can't show the question, a system dialog does |
 | B-32 | You stopped a job, and the app has not got that on file yet, such as right after a restart | You write to its bot | The job's line says that it was stopped, not that it waits for the bot, in your message and in what the bot's tools show. What it said until then comes with your next message and wakes nobody |
+| B-33 | A job's turn is over | Something of it still runs in the background; or nothing does | The card, the strip above the composer and the sidebar say the same: **In background** and for how long, with the command's name and the last activity where there is room. That is so for a server too, which still holds nothing. With nothing running it says who acts next: **With the bot** until the bot has read the report, then **Waits for you**. The last activity is the last event of its sessions or the last thing their commands did. No progress is made up |
+| B-34 | An open job of a bot whose updates are on | It stands still: a turn or a background command without a sign of life, background work that is over without a turn after it, or nothing running with nobody at it | Its bot is woken once and told what was seen and for how long, never that the job is dead. The job shows **May be stuck** while it is quiet. The bot looks, and may message it within the limit of B-10, or says nothing. The same standstill is not told again; one after the job has worked again is |
+| B-35 | An open job | It is quiet for a good reason: a build that prints nothing but works, a server, a timer; an open pull request, a question to you, a reminder the bot set, a message on its way; you stopped it; the PC slept; or its processes can't be read | Nobody is woken and no model runs |
+| B-36 | A standstill, with updates **Off**, outside the bot's hours, or told before a restart | — | Off: nobody is woken and the job shows it. Outside the hours: as in B-34. After a restart: not told again |
+
+### When a job stands still
+
+The limits are in `STALL` in `src/main/bots/watch.ts`. A needless wake costs a turn, so each is well past what the same thing takes when all is well.
+
+| What | Limit | Why |
+| --- | --- | --- |
+| A turn without a sign of life | 30 minutes | Models think for minutes, and Claude Code stops a command in a turn after ten by default |
+| A background command or helper without a sign of life | 60 minutes | Builds and downloads can be quiet for long, but they use the processor or start something |
+| Background work is over, and no turn follows | 5 minutes | An agent goes on within seconds; the rest is room for an overloaded model |
+| Nothing runs, and the bot did nothing with the last report | 30 minutes | Long enough for you to read and answer |
+| Time between two looks that counts as sleep | over 5 minutes | The app looks every minute, so the PC slept, and nothing could happen meanwhile |
+
+A sign of life is an event of the session, or one of its own commands using a tenth of a second of processor time, starting or ending. The harness, its MCP servers and your terminal tabs don't count, because they are busy without any work going on.
+
+Known limits:
+
+- Signs are counted for a session, not for each command. One that hangs beside a busy one is not noticed until the busy one is over.
+- A command that hangs while it uses the processor, such as an endless loop, looks alive.
+- Whether something is a server or a timer is read from its name. A guess that is wrong only keeps the app quiet.
+- A question to you is found by its question mark in what the bot said since you last wrote.
 
 Owner of every row: the lead. Live provider behaviour is the owner's acceptance test.
 
 ## Test seams
 
-- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-36, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
 - **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, a corrupt file, and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33). L2. The same suite runs its first journey on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 

@@ -207,6 +207,11 @@ export class BotWakes {
     for (const botId of new Set([...this.ctx.state.events.filter((event) => !event.quiet).map((event) => event.botId), ...this.afterNews])) this.schedule(botId);
   }
 
+  /** Nothing reaches it until the user writes. */
+  isDeaf(botId: string): boolean {
+    return this.ctx.state.bots.find((entry) => entry.id === botId)?.proactivity === 'off' || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
+  }
+
   private reachable(bot: Bot | undefined): bot is Bot & { chatSessionId: string } {
     if (!bot || bot.archived || bot.proactivity === 'off' || !bot.chatSessionId || this.delivering.has(bot.id)) return false;
     if ((this.trouble.get(bot.id) ?? 0) > RETRY_STEPS.length) return false;

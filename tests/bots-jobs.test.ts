@@ -179,7 +179,7 @@ describe('starting work', () => {
     await world.manager.send(bot.chatSessionId!, { text: 'Four things' });
     await vi.waitFor(() => expect(world.jobTurns).toHaveLength(3), soon);
     for (const n of [1, 2]) done.get(`Brief ${n}`)!();
-    await vi.waitFor(() => { expect(world.jobTurns).toContain('Brief 4'); expect([1, 2].map((n) => status(world, `Job ${n}`))).toEqual(['deciding', 'deciding']); }, soon);
+    await vi.waitFor(() => { expect(world.jobTurns).toContain('Brief 4'); expect([1, 2].map((n) => status(world, `Job ${n}`))).toEqual(['idle', 'idle']); }, soon);
     await vi.waitFor(() => expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'), soon);
     await world.manager.send(bot.chatSessionId!, { text: 'Tell both' });
     await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
@@ -631,7 +631,7 @@ describe('hearing back', () => {
     await withJob(world, 'Build the page');
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('It left this running in the background: npm run dev.'), soon);
     expect(world.chatTurns.at(-1)).toContain('Built the page.');
-    expect(status(world, 'Build the page')).toBe('deciding');
+    expect(status(world, 'Build the page')).toBe('background');
 
     // A test run it started just now, or a subagent however old, is still work.
     for (const [title, item] of [['Run the tests', background('npm test', Date.now())], ['Ask a helper', background('Explore', Date.now() - 60 * 60_000, { kind: 'subagent' })]] as const) {
@@ -643,7 +643,8 @@ describe('hearing back', () => {
       await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe(title), soon);
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(world.chatTurns).toHaveLength(before + 1);
-      expect(status(world, title)).toBe('working');
+      expect(status(world, title), 'shown for what it is').toBe('background');
+      expect(world.service.isJobWorking(world.jobOf(title).id)).toBe(true);
       end();
       await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Built the page.'), soon);
       expect(world.chatTurns.at(-1)).not.toContain('left this running');
@@ -2741,7 +2742,7 @@ describe('after a restart', () => {
     await again.manager.send(chat, { text: 'And now?' });
     await eventually(() => expect(again.chatTurns).toHaveLength(3));
     expect(again.chatTurns[2]).toMatch(/Its session was stopped\.[^]*Half done\.[^]*And now\?$/);
-    expect(again.chatTurns[2]).toContain('"Fix the flicker" in repo: Waiting for the bot');
+    expect(again.chatTurns[2]).toContain('"Fix the flicker" in repo: It was stopped. Nothing is running');
     expect(again.jobTurns).toEqual([]);
   });
 
@@ -2782,13 +2783,15 @@ describe('after a restart', () => {
     expect(again.jobOf('Fix the flicker').halted).toBeUndefined();
     await again.manager.send(second!, { text: 'Go on too' });
     await eventually(() => expect(again.jobTurns.at(-1)).toBe('Go on too'));
+    // This turn is over sooner than the start of it is saved, which no real one is.
+    await eventually(() => expect(again.jobOf('Fix the flicker').stopped).toBeUndefined());
     const wait = new Promise<void>((resolve) => { found = resolve; });
     again.looking = () => wait;
     done();
     await eventually(() => expect(again.manager.get(second!)?.status).toBe('idle'));
     await again.manager.send(chat, { text: 'And now?' });
     await eventually(() => expect(again.chatTurns.at(-1)).toMatch(/And now\?$/));
-    expect(again.chatTurns.at(-1)).toContain('in repo: Waiting for the bot');
+    expect(again.chatTurns.at(-1)).toContain('in repo: Nothing is running');
     found();
   });
 

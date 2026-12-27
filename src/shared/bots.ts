@@ -153,6 +153,10 @@ export interface BotJob {
   mayMerge?: boolean;
   /** Someone stopped it, and nothing of it has worked since. */
   halted?: boolean;
+  /** Someone stopped it, and nobody has carried it on since. Unlike `halted` it stays once the stop is on file. */
+  stopped?: boolean;
+  /** What the app has told its bot about it standing still since its last turn began or ended, each once. `key`: what kind, and in which session. */
+  stalls?: { key: string; at: number }[];
   /** What each of its sessions has running in the background right now, saved so that a restart can tell what was cut off. */
   background?: Record<string, { id: string; label: string }[]>;
   /** Its sessions that were at work when the app closed and have not worked since, each with what it had running in the background. */
@@ -174,6 +178,18 @@ export interface BotJob {
   cleanup?: { state: 'pending' | 'blocked' | 'done'; reason?: string; at: number };
   /** Who confirmed the merge, for the bot's track record. */
   mergedBy?: 'you' | 'bot';
+  /** Added to every snapshot, and never saved. */
+  live?: BotJobLive;
+}
+
+/** What only the running app knows of a job. */
+export interface BotJobLive {
+  /** When something last happened in it: output, a tool call, a turn, or a command of it that did something. */
+  activeAt?: number;
+  /** Nothing runs and its bot is not at it, so it is the user's move. `unread`: its bot hears the last report only once the user writes. */
+  next?: 'you' | 'unread';
+  /** It is at work, but has shown no sign of life for so long that its bot was told. */
+  stuck?: boolean;
 }
 
 export interface BotSuggestion {
@@ -199,7 +215,7 @@ export interface BotsSnapshot {
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export type BotJobStatus = 'queued' | 'working' | 'deciding' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
+export type BotJobStatus = 'queued' | 'working' | 'background' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 
@@ -210,9 +226,48 @@ export const isServer = (item: OngoingItem, now: number): boolean => item.kind =
 /** What a session left running that nobody has to wait for. */
 export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
 
-/** A turn is running or about to, or work in the background will bring one on. */
-export const isWorking = (session: SessionState, now = Date.now()): boolean =>
-  session.status === 'running' || session.status === 'starting' || !!session.queued || !!session.ongoing?.some((item) => !isServer(item, now));
+const inTurn = (session: SessionState): boolean => session.status === 'running' || session.status === 'starting' || !!session.queued;
+
+/**
+ * A turn is running or about to, or work in the background will bring one on. This decides what has to wait: places
+ * among the jobs, messages, finishing and merging. What the user is shown is `background`, which leaves nothing out.
+ */
+export const isWorking = (session: SessionState, now = Date.now()): boolean => inTurn(session) || !!session.ongoing?.some((item) => !isServer(item, now));
+
+/** Everything these sessions have running in the background, longest first, whether or not anybody waits for it. */
+export const background = (sessions: readonly SessionState[]): OngoingItem[] =>
+  sessions.flatMap((session) => session.ongoing ?? []).filter((item) => item.kind !== 'hook').sort((a, b) => a.startedAt - b.startedAt);
+
+/** "25m", "1h 5m", "3d". Nothing under a minute. */
+export function span(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return '';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 48) return `${Math.floor(hours / 24)}d`;
+  return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`;
+}
+
+const LABEL = 80;
+const short = (text: string): string => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > LABEL ? `${flat.slice(0, LABEL - 1)}…` : flat;
+};
+const line = (...parts: (string | false | undefined)[]): string => parts.filter(Boolean).join(' · ');
+
+/** "Working in the background · 25m · npm run draw" */
+function backgroundLine(items: readonly OngoingItem[], now: number): string {
+  const [first] = items;
+  if (!first) return '';
+  return line('Working in the background', span(now - first.startedAt), `${short(first.label)}${items.length > 1 ? ` and ${items.length - 1} more` : ''}`);
+}
+
+/** When something last happened in a job, if the app knows. */
+export function lastActivity({ live }: BotJob, now = Date.now()): string {
+  if (live?.activeAt === undefined) return '';
+  const ago = span(now - live.activeAt);
+  return line(`last activity ${ago ? `${ago} ago` : 'just now'}`, live.stuck && 'may be stuck');
+}
 
 export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJobStatus {
   if (job.ended) {
@@ -222,17 +277,21 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   }
   if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
   if (!job.sessionIds.length) return 'queued';
-  if (sessions.some((session) => isWorking(session))) return 'working';
+  if (sessions.some(inTurn)) return 'working';
+  const behind = background(sessions).length > 0;
+  if (sessions.some((session) => isWorking(session))) return behind ? 'background' : 'working';
   if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
-  return job.pr?.state === 'open' ? 'review' : 'deciding';
+  if (behind) return 'background';
+  if (job.pr?.state === 'open') return 'review';
+  return job.live?.next ? 'idle' : 'deciding';
 }
 
 /** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
 export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');
 
 /** One line for a job card: what is happening, or what is wanted from the user. `merges`: see mergesItself. */
-export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false): string {
+export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false, now = Date.now()): string {
   if (job.ended) {
     if (job.cleanup?.state === 'blocked') return job.cleanup.reason ?? 'Cleanup needs you';
     if (status === 'cleaning') return 'Cleaning up';
@@ -242,24 +301,35 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   if (job.attention) return job.attention.text;
   if (sessions.some((session) => session.status === 'awaiting')) return 'Waiting for your answer in its session';
   const pr = job.pr ? `PR ${job.pr.number}` : '';
-  if (status === 'needs-you') return `Ready to merge · ${pr}`;
+  const running = backgroundLine(background(sessions), now);
+  if (status === 'needs-you') return line('Ready to merge', pr, running);
   const then = merges ? 'merges when ready' : '';
-  const line = (...parts: string[]) => parts.filter(Boolean).join(' · ');
   switch (status) {
     case 'queued': return line(job.after ? 'Starts when the job before it is done' : 'Queued', then);
-    case 'working': return line('Working', pr, then);
+    case 'working': return line('Working', pr, then, lastActivity(job, now));
+    case 'background': return line(running, lastActivity(job, now), pr, job.pr?.state === 'open' && (job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), then);
+    case 'idle': return line(idleLine(job), lastActivity(job, now), then);
     case 'review': {
       if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
       // The bot called it ready, so only its checks are missing.
       if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
       return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
     }
-    default: return line('Waiting for the bot', then);
+    default: return line('The bot decides what comes next', lastActivity(job, now), then);
   }
 }
 
+/** Nothing runs and the bot does nothing about it, so this says who can. */
+function idleLine({ live, stopped, stalls }: BotJob): string {
+  if (stopped) return 'Stopped. Write to the bot to carry on.';
+  const ended = stalls?.some(({ key }) => key.startsWith('ended:')) ? ' What it had in the background is over, and it did not go on.' : '';
+  return `Nothing is running.${ended} ${live?.next === 'unread' ? 'The bot reads the last report when you write to it.' : 'Write to the bot to carry on.'}`;
+}
+
 /** A more exact word than the status itself, where a list has room for one word only. Follows `jobDetail`. */
-export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = []): string | undefined {
+export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], now = Date.now()): string | undefined {
+  if (job.live?.stuck && (status === 'working' || status === 'background')) return 'May be stuck';
+  if (status === 'background') return line('In background', span(now - (background(sessions)[0]?.startedAt ?? now)));
   if (status === 'needs-you') return job.ended || job.attention || sessions.some((session) => session.status === 'awaiting') ? undefined : 'Ready to merge';
   if (status !== 'review') return undefined;
   if (job.pr?.checks === 'failed') return 'Checks failed';

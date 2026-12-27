@@ -51,7 +51,7 @@
   .bot-job-row[data-status='needs-you'] { color: var(--fg); }
   .bot-job-row[data-status='needs-you'] .bot-job-title { font-weight: 600; }
   .bot-job-row[data-status='needs-you'] :is(.bot-job-mark, .bot-job-state) { color: var(--amber); font-weight: 600; }
-  .bot-job-row[data-status='working'] :is(.bot-job-mark, .bot-job-state) { color: var(--blue); }
+  .bot-job-row:is([data-status='working'], [data-status='background']) :is(.bot-job-mark, .bot-job-state) { color: var(--blue); }
   .bot-job-row.ended .bot-job-title { flex: 0 1 auto; }
   /* A narrow sidebar keeps the title readable: the state goes under it. */
   @container (max-width: 235px) {
@@ -69,7 +69,7 @@
   .bot-card-detail { color: var(--fg-muted); font-size: 12.5px; overflow-wrap: anywhere; }
   .bot-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
   .bot-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 5px; background: var(--bg-hover); color: var(--fg-muted); font-size: 11px; font-weight: 600; }
-  .bot-pill[data-status='working'] { background: var(--blue-soft); color: var(--blue); }
+  .bot-pill:is([data-status='working'], [data-status='background']) { background: var(--blue-soft); color: var(--blue); }
   .bot-pill[data-status='needs-you'] { background: var(--amber-soft); color: var(--amber); }
   .bot-pill[data-status='review'] { background: var(--purple-soft); color: var(--purple); }
   .bot-pill[data-status='done'] { background: var(--green-soft); color: var(--green); }

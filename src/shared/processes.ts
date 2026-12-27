@@ -341,6 +341,23 @@ export function rootsOf(rows: ProcessRow[]): TrackedProcess[] {
   return rows.filter((row) => row.depth === 0).map((row) => row.process);
 }
 
+/**
+ * What each session's own commands run right now, with everything they started: not its harness, not its MCP
+ * servers, and not what the user runs in a terminal tab.
+ */
+export function sessionCommands(list: readonly TrackedProcess[]): Map<string, TrackedProcess[]> {
+  const out = new Map<string, TrackedProcess[]>();
+  const roots = classifySessionOngoingProcesses(list);
+  for (const [sessionId, notable] of Object.entries(roots)) {
+    const own = list.filter((p) => p.owner.sessionId === sessionId);
+    const found = new Set(own.filter((p) => notable.some((root) => !root.terminalId && processKey(root) === processKey(p))));
+    // A set grows while it is walked, so this reaches every level.
+    for (const parent of found) for (const p of own) if (p.ppid === parent.pid && p.startedAt >= parent.startedAt) found.add(p);
+    if (found.size) out.set(sessionId, [...found]);
+  }
+  return out;
+}
+
 const HARNESS_BINARIES = new Set(['claude', 'codex', 'agy', 'dsh', 'gemini', 'cursor-agent', 'vh']);
 const HARNESS_SCRIPT_PATTERN = /(?:pi-coding-agent|@anthropic-ai\/claude-agent-sdk|@cursor\/sdk|@deepseek-ai\/dsh)/i;
 const HARNESS_WRAPPED_PATTERN = /(?:pi-coding-agent|claude(?:\.exe|\b)|codex(?:\.exe|\b)|@cursor\/sdk|\bagy\b|\bdsh\b|\bvh\b|\bgemini\b|@anthropic-ai\/claude-agent-sdk)/i;

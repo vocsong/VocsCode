@@ -89,6 +89,8 @@ export interface World {
   /** What going back to an earlier message waits for. */
   rewinding?: Promise<void>;
   clock: { now: number };
+  /** When a session's own commands last did something, as the process list would say. Undefined: it can't be read. */
+  signs: Map<string, number | undefined>;
   /** What is saved right now, including what the window is never shown. Reading the file instead would hold up its next save on Windows. */
   state(): Readonly<BotState>;
   profile(over?: Partial<BotProfile>): BotProfile;
@@ -224,19 +226,20 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
     }),
     pullRequests: vi.fn(async () => ({ prs: [], fetchedAt: 0 })), issues: vi.fn(async () => ({ issues: [], fetchedAt: 0 }))
   };
+  const signs: World['signs'] = new Map();
   const botStore = new BotStore(userData);
   const log = vi.fn<Logger>();
   const routines = new RoutineScheduler(new RoutineStore(userData, log), { state: () => 'idle', deliver: vi.fn() }, log);
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines,
-    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, ...over.waits }
+    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, lastSign: (id) => signs.has(id) ? signs.get(id) : 0, otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();
 
   const world: World = {
-    dir, repo, service, routines, manager, store, settings, notify, endProcesses, log, prs, github, clock, chatTurns: [], jobTurns: [], chatStarts: [],
+    dir, repo, service, routines, manager, store, settings, notify, endProcesses, log, prs, github, clock, signs, chatTurns: [], jobTurns: [], chatStarts: [],
     get looking() { return looks.looking; }, set looking(wait) { looks.looking = wait; },
     chat: () => undefined,
     job: ({ say }) => say('Done.'),

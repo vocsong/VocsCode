@@ -526,6 +526,26 @@ describe('process tracker', () => {
     }
   });
 
+  it('tells when a session’s own commands last did something, and when it can’t tell', async () => {
+    const t = tracker({ registryFile: undefined });
+    t.claim(2000, { sessionId: 's_a' });
+    expect(t.lastSign('s_a'), 'not looked yet').toBeUndefined();
+    const claude = proc(2000, APP, T0 - 30_000, 'claude.exe', { cpuMs: 9_000 });
+    const [shell, build] = [proc(2002, 2000, T0 - 20_000, 'cmd.exe'), proc(2003, 2002, T0 - 19_000, 'node.exe')];
+    source.commands.set(2000, 'claude.exe --print').set(2002, 'cmd.exe /c npm run build').set(2003, 'node build.js');
+    const sample = async (at: number, ...rows: RawProcess[]) => { source.table = [proc(APP, 900, T0 - 60_000, 'Vocs Code.exe'), ...rows]; clock = at; await t.refresh(); return t.lastSign('s_a'); };
+    expect(await sample(T0, claude), 'an agent alone is no command').toBe(0);
+    expect(await sample(T0 + 10_000, claude, shell, build)).toBe(T0 + 10_000);
+    expect(await sample(T0 + 20_000, { ...claude, cpuMs: 60_000 }, shell, { ...build, cpuMs: 40 }), 'neither the agent nor a few milliseconds count').toBe(T0 + 10_000);
+    expect(await sample(T0 + 30_000, claude, shell, { ...build, cpuMs: 120 }), 'but they add up').toBe(T0 + 30_000);
+    expect(await sample(T0 + 40_000, claude, shell, { ...build, cpuMs: 130 }, proc(2004, 2003, T0 + 35_000, 'esbuild.exe')), 'a new process, however deep').toBe(T0 + 40_000);
+    expect(await sample(T0 + 50_000, claude), 'and that they ended').toBe(T0 + 50_000);
+    expect(t.lastSign('s_other')).toBe(0);
+    clock += 61_000;
+    expect(t.lastSign('s_a'), 'too long ago to say').toBeUndefined();
+    await t.close();
+  });
+
   it('still samples once at startup and once more before closing an active reader', async () => {
     vi.useFakeTimers();
     const snapshot = vi.spyOn(source, 'snapshot');

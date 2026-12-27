@@ -5,7 +5,7 @@ import type { SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { relTime } from '../../format';
 import { toastError, useStore } from '../../store';
-import { editBot, ENDED_JOBS_SHOWN, openBot, showBotJobs, summarize, useBots, withStatus, type OpenJob } from '../../store/bots';
+import { editBot, ENDED_JOBS_SHOWN, openBot, showBotJobs, summarize, useBots, useMinutes, withStatus, type OpenJob } from '../../store/bots';
 import { showContextMenu } from '../ContextMenu';
 import { groupSidebarBots, type SidebarBotGroup } from '../sidebar/nav';
 import { Button, Icon } from '../ui';
@@ -185,6 +185,7 @@ function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, session
 }
 
 function JobRow({ item, bot, entry, active, last }: { item: TreeItem; bot: Bot; entry: OpenJob; active: boolean; last: boolean }) {
+  useMinutes();
   const { job, status, sessions } = entry;
   const state = jobWord(entry);
   const [first] = sessions;
