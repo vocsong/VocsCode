@@ -718,7 +718,7 @@ describe('a usage limit', () => {
   const stopped = (limit: BotJob['limit'] = { resetsAt }) => job({ paused: { at: 1, sessions: ['s_job'] }, limit });
   const buttons = (card: HTMLElement) => within(card).getAllByRole('button').map((button) => button.textContent);
 
-  it('B-33: shows on the card, in the strip and in the sidebar when a job goes on, and lets the user decide', async () => {
+  it('B-37: shows on the card, in the strip and in the sidebar when a job goes on, and lets the user decide', async () => {
     world({ jobs: [stopped()] }, quiet);
     answers['bots:job'] = ({ action }) => ({ message: action });
     render(<><Sidebar /><OngoingActivityStrip session={chat} /><JobCard job={stopped()} /></>);

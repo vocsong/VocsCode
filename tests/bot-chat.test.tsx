@@ -411,7 +411,7 @@ describe('errors', () => {
     }
   });
 
-  it('B-33: a turn a usage limit refused is no problem, and a run of them is said once', () => {
+  it('B-37: a turn a usage limit refused is no problem, and a run of them is said once', () => {
     const refusal = 'You\'ve hit your 5-hour limit · resets 1:50am (Asia/Singapore)';
     const refused = () => [says(refusal), over('failed', `success: ${refusal}`)];
     show([you('Go'), ...refused(), update(), ...refused(), update(), says('One of two is done.'), ...refused(), you('Hello?'), ...refused(), update(), says('Here I am.'), over()]);

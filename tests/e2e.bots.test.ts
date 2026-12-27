@@ -474,7 +474,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     gates.job();
   }, 120_000);
 
-  it('B-33: waits out a usage limit across a restart, then the job goes on where it was and the bot hears once', async () => {
+  it('B-37: waits out a usage limit across a restart, then the job goes on where it was and the bot hears once', async () => {
     let limited = false;
     const reset = new Date(Date.now() + 2 * 3_600_000).toLocaleTimeString('en-US', { timeZone: 'Asia/Singapore', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
     const refuse = () => { throw new Error(pi ? 'You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.' : `You've hit your 5-hour limit · resets ${reset} (Asia/Singapore) · out of usage credits`); };
