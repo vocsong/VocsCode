@@ -1,10 +1,10 @@
 import type { ChildProcess } from 'node:child_process';
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk';
 import { assertPermissionModeOffered, isEffortLevel } from '../../shared/harness-meta';
 import type { AcpAgentPreset, ApprovalOption, EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { deferred, errorMessage, shortId, sleep, withTimeout } from '../util/async';
+import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
 import { TurnUsageTracker, type TurnUsage } from '../util/turn-usage';
 import { acpModelCatalog, decodeAcpModelValue, findEffortOption, findModelOption, flattenSelect, type ConfigOptionLike } from './acp-config';

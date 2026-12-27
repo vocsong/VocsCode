@@ -3,11 +3,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { Worker } from 'node:worker_threads';
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FileChange } from '../../../shared/types';
 import { which } from '../../runtime';
 import { withSessionId } from '../../session-env';
+import { diskFs as fs } from '../../util/disk-fs';
 import { makeFileChange } from '../../util/file-changes';
 import { killTree } from '../spawn';
 

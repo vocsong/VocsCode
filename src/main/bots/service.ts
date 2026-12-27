@@ -9,6 +9,7 @@ import { which } from '../runtime';
 import type { SessionBots } from '../session-types';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
+import { removeTree } from '../util/remove-tree';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
@@ -50,6 +51,7 @@ export class BotService implements SessionBots {
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
     this.spare = new Leftovers({
+      stuckMs: this.ctx.waits.stuckMs,
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
       keep: (point) => this.ctx.update((draft) => { draft.restore.push(point); }),
       unkeep: async (point) => { await this.ctx.update((draft) => { draft.restore = draft.restore.filter((entry) => entry.id !== point.id); }); await dropRestorePoint(point); }, ...(deps.trash ? { trash: deps.trash } : {})
@@ -394,7 +396,7 @@ export class BotService implements SessionBots {
       draft.unread = draft.unread.filter(other);
       delete draft.checkIns[botId];
     });
-    await fs.rm(this.home(botId), { recursive: true, force: true });
+    await removeTree(this.home(botId));
   }
 
   /** `id` absent adds; empty text removes. */
@@ -432,7 +434,8 @@ export class BotService implements SessionBots {
         const { cleanup, ended } = this.ctx.job(jobId);
         // It landed a moment before.
         if (ended?.outcome !== 'dropped') return said;
-        if (cleanup?.state === 'blocked') return `Dropped, but nothing was removed: ${cleanup.reason}`;
+        if (cleanup?.state === 'blocked') return `Dropped, but not cleaned up: ${cleanup.reason}`;
+        if (cleanup?.state === 'pending') return 'Dropped. Its clean-up is still going.';
         return this.ctx.state.restore.some((point) => point.jobId === jobId) ? 'Dropped and cleaned up. What it had is kept for 30 days.' : 'Dropped and cleaned up.';
       }
       case 'clean':

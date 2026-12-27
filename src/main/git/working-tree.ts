@@ -1,9 +1,9 @@
 /** Working-tree git status, diffs, revert, staging, range evidence, and commit helpers. */
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { GitFileStatus, GitSummary } from '../../shared/types';
 import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from '../bots/private-files';
 import { isOutsideWorkspace, requiresPathApproval } from '../harness/permissions';
+import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
 import { canonicalDir, failure, git, gitRoot, readCapped, timedOut } from './exec';
 import { SingleFlight } from './singleflight';

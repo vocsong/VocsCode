@@ -2,6 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Logger } from '../log';
+import { diskFs } from './disk-fs';
 
 export interface ReadOptions {
   /** Where to report a quarantined or unreadable file; a store silently falling back to empty is a support nightmare. */
@@ -192,5 +193,5 @@ export async function exists(p: string): Promise<boolean> {
 }
 
 export async function rmrf(p: string): Promise<void> {
-  await fs.rm(p, { recursive: true, force: true });
+  await diskFs.rm(p, { recursive: true, force: true });
 }

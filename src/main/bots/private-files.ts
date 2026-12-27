@@ -1,10 +1,11 @@
 /** Application file policy, not confinement for tools or other OS processes. */
-import { promises as fs, realpath, type BigIntStats } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { disk, diskFs as fs } from '../util/disk-fs';
 
 export const BOT_STORE_FILENAME = 'bots.json';
-const nativePath = promisify(realpath.native);
+const nativePath = promisify(disk.realpath.native);
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const loop = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ELOOP';
 const sameIdentity = (a: BigIntStats, b: BigIntStats) => a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;

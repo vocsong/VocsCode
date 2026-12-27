@@ -1,9 +1,9 @@
 /** Tool classification, formatting, diff previews, and AskUserQuestion card handling for Claude Code. */
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { PermissionMode as SdkPermissionMode, PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 import type { FileChange, PermissionMode, TranscriptItem } from '../../shared/types';
 import { truncate } from '../util/async';
+import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
 import { questionAnswerWithNote } from './question-answers';
 import type { HarnessContext } from './types';

@@ -11,7 +11,7 @@
   "ceilings": {
     "asUnknownAs": 42,
     "nonNull": 218,
-    "swallowedCatch": 160,
+    "swallowedCatch": 159,
     "commentOnlyCatch": 90,
     "emptyCatch": 0,
     "any": 0,
@@ -107,7 +107,7 @@
     },
     "src/main/git/worktrees.ts": {
       "nonNull": 1,
-      "swallowedCatch": 3,
+      "swallowedCatch": 2,
       "commentOnlyCatch": 1
     },
     "src/main/handlers/git-fs.ts": {

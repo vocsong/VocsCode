@@ -1,10 +1,12 @@
 /** Isolated git worktree creation, confinement, removal, restore, and checkout provenance. */
-import fsCallback, { promises as fs } from 'node:fs';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_BRANCH_PREFIX, branchSlug, normalizeBranchPrefix } from '../../shared/branch-prefix';
 import type { GitWorktreeInfo } from '../../shared/types';
-import { exists } from '../util/fs';
+import { errorMessage } from '../util/async';
+import { diskFs as fs, onDisk } from '../util/disk-fs';
 import { isWithin, pathKey } from '../util/paths';
+import { removeTree } from '../util/remove-tree';
 import { failure, git, gitRoot, logGit } from './exec';
 
 /** The root itself counts: a worktree folder may be the project folder. */
@@ -35,7 +37,7 @@ export async function gitWorktrees(cwd: string): Promise<{ current: string; work
 
 /** Best-effort local ignore. Never create Git metadata or follow a linked exclude file. */
 export async function excludeVocsCodeDir(root: string, signal?: AbortSignal): Promise<void> {
-  const { O_RDWR, O_APPEND, O_NOFOLLOW } = fsCallback.constants;
+  const { O_RDWR, O_APPEND, O_NOFOLLOW } = constants;
   try {
     const info = path.join(await fs.realpath(root), '.git', 'info');
     if (pathKey(await fs.realpath(info)) !== pathKey(info)) return;
@@ -107,7 +109,7 @@ export async function createWorktree(projectRoot: string, slug: string, opts: { 
   const branchExists = async (b: string) => (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`])).code === 0;
   let name = slug;
   let i = 1;
-  while ((await exists(path.join(base, name))) || (await branchExists(`${prefix}/${name}`))) name = `${slug}-${++i}`;
+  while ((await onDisk(path.join(base, name))) || (await branchExists(`${prefix}/${name}`))) name = `${slug}-${++i}`;
   const wtPath = path.join(base, name);
   const branch = `${prefix}/${name}`;
   const r = await git(root, ['worktree', 'add', '-b', branch, wtPath, ...(startPoint ? [startPoint] : [])], 60_000);
@@ -156,7 +158,7 @@ export async function worktreeAddForBranch(projectRoot: string, branch: string):
   const name = slugify(branch.replace(/\//g, '-'));
   let wtPath = path.join(base, name);
   let i = 1;
-  while (await exists(wtPath)) wtPath = path.join(base, `${name}-${++i}`);
+  while (await onDisk(wtPath)) wtPath = path.join(base, `${name}-${++i}`);
   const r = await git(root, ['worktree', 'add', wtPath, branch], 60_000);
   if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr || r.stdout}`);
   return { path: wtPath, branch };
@@ -174,7 +176,7 @@ export async function removeWorktree(projectRoot: string, wtPath: string, opts: 
   const root = await gitRoot(projectRoot);
   if (!root) return;
   // A folder deleted outside the app has nothing to protect; prune the stale registration instead of failing.
-  if (!(await exists(wtPath))) {
+  if (!(await onDisk(wtPath))) {
     await git(root, ['worktree', 'prune']);
     return;
   }
@@ -194,7 +196,7 @@ export async function removeWorktree(projectRoot: string, wtPath: string, opts: 
       throw new Error(`git worktree remove failed: ${r.stderr || r.stdout}`);
     }
     await git(root, ['worktree', 'prune']);
-    await fs.rm(wtPath, { recursive: true, force: true }).catch(() => undefined);
+    await removeTree(wtPath).catch((error: unknown) => logGit('warn', `could not delete ${wtPath}: ${errorMessage(error)}`));
     return;
   }
   await git(root, ['worktree', 'prune']);
@@ -206,7 +208,7 @@ export async function restoreWorktree(projectRoot: string, wtPath: string, branc
   if (!root) return;
   const branchExists = (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
   if (!branchExists) throw new Error(`Branch ${branch} no longer exists.`);
-  if (await exists(wtPath)) return;
+  if (await onDisk(wtPath)) return;
   // The folder may have been deleted externally, leaving a registration that blocks `worktree add`.
   await git(root, ['worktree', 'prune']);
   const r = await git(root, ['worktree', 'add', wtPath, branch], 60_000);

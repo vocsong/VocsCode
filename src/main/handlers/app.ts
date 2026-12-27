@@ -10,6 +10,7 @@ import { isOutsideWorkspace, requiresPathApproval } from '../harness/permissions
 import { spawnTool } from '../harness/spawn';
 import { which } from '../runtime';
 import { errorMessage } from '../util/async';
+import { diskFs } from '../util/disk-fs';
 import { localAbsolutePath, type HandlerContext } from './context';
 
 export function registerAppHandlers(ctx: HandlerContext): void {
@@ -84,7 +85,7 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     const target = localAbsolutePath(p);
     if (!target) return { ok: false, error: 'Only local absolute paths can be shown in their folder' };
     try {
-      await fs.stat(target);
+      await diskFs.stat(target);
     } catch {
       return { ok: false, error: `${target} was not found` };
     }
