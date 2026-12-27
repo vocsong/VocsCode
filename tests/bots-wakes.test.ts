@@ -530,10 +530,56 @@ describe('what a turn may do', () => {
     expect(refusal('start_job', 'update')).toContain('Only the user');
     expect(refusal('message_job', 'update')).toBeUndefined();
     expect(refusal('schedule', 'schedule')).toContain('Only the user');
+    for (const origin of ['schedule', 'update', 'checkin'] as const) {
+      expect(refusal('delete_routine', origin)).toBeTruthy();
+      expect(refusal('list_routines', origin)).toBeUndefined();
+    }
     for (const tool of ['start_job', 'add_session', 'message_job', 'stop_job', 'request_merge', 'finish_job', 'remember', 'forget', 'follow_up', 'schedule'] as const) {
       expect(refusal(tool, 'checkin')).toContain('A check-in');
     }
     for (const tool of ['list_jobs', 'read_job', 'project_status', 'nothing_to_report', 'suggest'] as const) expect(refusal(tool, 'checkin')).toBeUndefined();
+  });
+
+  it('lists only own repeating routines and deletes one exact duplicate across restart', async () => {
+    const world = await makeWorld();
+    const chat = (await world.service.create(world.profile())).chatSessionId!;
+    const other = (await world.service.create(world.profile({ name: 'Other' }))).chatSessionId!;
+    const replies: { ok: boolean; text: string }[] = [];
+    world.chat = async ({ call }) => {
+      await call('schedule', { name: 'Review', every: '15m', task: 'Private prompt' });
+      if (world.state().schedules.length < 3) return;
+      await call('follow_up', { in: '30m', note: 'later' });
+      const [foreign, keep, remove] = world.state().schedules;
+      await world.routines.pause(chat, keep!);
+      replies.push(await call('list_routines'));
+      for (const id of [foreign, 'Review', (await world.routines.list(chat)).find((r) => r.kind === 'in')!.id, remove, remove]) {
+        replies.push(await call('delete_routine', { id }));
+      }
+    };
+    for (const [index, session] of [other, chat, chat].entries()) {
+      await world.manager.send(session, { text: index === 2 ? 'Schedule Review again and delete just the new one' : 'Schedule Review' });
+      await vi.waitFor(() => {
+        expect(index === 2 ? replies.length : world.state().schedules.length).toBe(index === 2 ? 6 : index + 1);
+        expect(world.manager.get(session)?.status).toBe('idle');
+      }, soon);
+    }
+    const [foreign, keep] = world.state().schedules;
+    const remaining = await world.routines.list(chat);
+    expect(replies.map((r) => r.ok)).toEqual([true, false, false, false, true, false]);
+    const listing = replies[0]!.text;
+    expect(listing).toContain(keep);
+    expect(listing).toContain('15m');
+    expect(listing).toContain('paused');
+    expect(listing).not.toContain(foreign);
+    expect(listing).not.toContain('Private prompt');
+    expect(listing).not.toContain('Follow-up');
+    expect(listing.match(/Review/g)).toHaveLength(2);
+    const restarted = await world.restart();
+    await restarted.routines.start();
+    expect(restarted.state().schedules).toEqual([foreign, keep]);
+    expect((await restarted.routines.list(other)).map((r) => r.id)).toEqual([foreign]);
+    expect(remaining).toMatchObject([{ id: keep, paused: true }, { kind: 'in' }]);
+    expect(await restarted.routines.list(chat)).toEqual(remaining);
   });
 
   it('gives a schedule the user asked for the user’s authority, and the bot’s own follow-up none', async () => {
@@ -551,7 +597,7 @@ describe('what a turn may do', () => {
     const free = () => vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     await pause();
     await free();
-    await world.manager.deliverRoutine(chat, { id: 'r_0123456789abcdef', name: 'Morning', prompt: 'Look at the open work.' }, 'now');
+    await world.manager.deliverRoutine(chat, { id: world.state().schedules[0]!, name: 'Morning', prompt: 'Look at the open work.' }, 'now');
     await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
     await free();
     await world.manager.deliverRoutine(chat, { id: 'r_fedcba9876543210', name: 'Follow-up', prompt: 'the deploy' }, 'now');

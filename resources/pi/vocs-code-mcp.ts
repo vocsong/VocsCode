@@ -189,7 +189,7 @@ export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>
   // A bot's own controls, given only to its conversation; the app authorizes each call itself.
   'vocs-bots': [
     'start_job', 'add_session', 'list_jobs', 'read_job', 'message_job', 'stop_job', 'request_merge', 'finish_job',
-    'project_status', 'remember', 'forget', 'follow_up', 'schedule', 'suggest', 'nothing_to_report'
+    'project_status', 'remember', 'forget', 'follow_up', 'schedule', 'list_routines', 'delete_routine', 'suggest', 'nothing_to_report'
   ]
 };
 

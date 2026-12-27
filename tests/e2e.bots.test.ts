@@ -67,6 +67,36 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
+  it('updates the bot’s Routines panel after exact-id deletion', async () => {
+    const { win } = await open({
+      files: { 'notes.txt': 'Review' },
+      answer: (turn) => {
+        if (!isBot(turn)) return { text: 'Review' };
+        if (turn.prompt.includes('Delete Review')) {
+          if (!turn.step) return { calls: [{ tool: 'list_routines', args: {} }] };
+          if (turn.step === 1) {
+            const id = /r_[a-f0-9]{16}/.exec(turn.results.join(' '))?.[0];
+            return { calls: [{ tool: 'delete_routine', args: { id } }] };
+          }
+          return { text: 'Finished deletion.' };
+        }
+        return turn.step ? { text: 'Review scheduled.' } : { calls: [{ tool: 'schedule', args: { name: 'Review', every: '15m', task: 'Check notes.' } }] };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Reviewer');
+    await say(win, 'Schedule Review every 15 minutes');
+    await win.getByText('Review scheduled.', { exact: true }).waitFor(soon);
+    const tabButton = win.getByRole('button', { name: 'Routines', exact: true });
+    await tabButton.click();
+    const list = win.getByRole('list', { name: 'Session Routines' });
+    await list.getByText('Review', { exact: true }).waitFor();
+    await say(win, 'Delete Review');
+    await win.getByText('Finished deletion.', { exact: true }).waitFor(soon);
+    await tabButton.waitFor({ state: 'detached' });
+    await list.waitFor({ state: 'detached' });
+  }, 120_000);
+
   it('B-01 to B-03, B-05, B-07, B-11, B-14: takes a request from the chat to a merged pull request and cleans up after itself', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });

@@ -51,7 +51,7 @@ export interface BotsDeps {
   store: BotStore;
   sessions: BotSessions;
   settings: () => AppSettings;
-  routines: Pick<RoutineScheduler, 'add'>;
+  routines: Pick<RoutineScheduler, 'add' | 'list' | 'remove'>;
   github: BotGitHub;
   /** resources/mcp/vocs-bots.mjs */
   serverPath: string;
