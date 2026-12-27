@@ -23,7 +23,13 @@ function JobRow({ entry }: { entry: OpenJob }) {
   const [chosen, setChosen] = useState<{ open: boolean; needsYou: boolean }>();
   const open = chosen?.needsYou === needsYou ? chosen.open : needsYou;
   const row = useRef<HTMLLIElement>(null);
-  useEffect(() => { if (chosen?.open) row.current?.scrollIntoView?.({ block: 'nearest' }); }, [chosen]);
+  // Bring what you opened into the list's view. Only the list moves: the transcript follows by the strip's height.
+  useEffect(() => {
+    const list = row.current?.parentElement;
+    if (!chosen?.open || !row.current || !list) return;
+    const [own, view] = [row.current.getBoundingClientRect(), list.getBoundingClientRect()];
+    if (own.bottom > view.bottom) list.scrollTop += Math.min(own.bottom - view.bottom, own.top - view.top);
+  }, [chosen]);
   return (
     <li ref={row} {...rowProps(entry)}>
       <button type="button" className="ongoing-head ongoing-toggle" aria-expanded={open} onClick={() => setChosen({ open: !open, needsYou })}>
@@ -43,7 +49,8 @@ export function BotJobsStrip({ jobs, onHeight }: { jobs: OpenJob[]; onHeight?: (
     if (!el || !onHeight || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => onHeight(el.offsetHeight));
     observer.observe(el);
-    return () => observer.disconnect();
+    // The next strip may be exactly as tall; it still has to count as new.
+    return () => { observer.disconnect(); onHeight(0); };
   }, [onHeight]);
   const needs = jobs.filter(({ status }) => status === 'needs-you').length;
   const [only] = jobs;

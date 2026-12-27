@@ -352,6 +352,19 @@ describe('the jobs above a bot’s composer', () => {
     expect(offers(row('Second'))).toEqual([]);
   });
 
+  it('tells the transcript its height, and that it is gone, so the next one is followed too', () => {
+    vi.stubGlobal('ResizeObserver', class { constructor(private readonly report: () => void) {} observe() { this.report(); } disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(92);
+    try {
+      const heights: number[] = [];
+      const follow = (height: number) => { heights.push(height); };
+      render(<OngoingActivityStrip session={chat} onJobsHeight={follow} />);
+      act(() => { useBots.setState({ jobs: [] }); });
+      act(() => { useBots.setState({ jobs: [job({ id: 'job_b' })] }); });
+      expect(heights).toEqual([92, 0, 92]);
+    } finally { vi.unstubAllGlobals(); vi.restoreAllMocks(); }
+  });
+
   it('keeps the bot’s own background work beside its jobs', () => {
     render(<OngoingActivityStrip session={{ ...chat, ongoing: [{ id: 'a', kind: 'subagent', agent: 'Explore', runId: 'a', label: 'Read the code', startedAt: 1 }] }} />);
     expect(screen.getByTestId('ongoing-autonomous').textContent).toContain('Background Explore running');
