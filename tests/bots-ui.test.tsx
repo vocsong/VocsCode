@@ -278,15 +278,17 @@ describe('the jobs above a bot’s composer', () => {
     const attention = { kind: 'limit', text: 'It has gone back and forth ten times.', at: 1 } as const;
     world({ jobs: [
       job({ createdAt: 30 }), job({ id: 'job_b', title: 'Waits its turn', sessionIds: [], createdAt: 40 }), job({ id: 'job_c', title: 'Asks you', attention, createdAt: 10 }),
-      job({ id: 'job_d', botId: 'other', title: 'Not this bot’s' })
+      job({ id: 'job_d', botId: 'other', title: 'Not this bot’s' }), job({ id: 'job_e', botId: 'other', title: 'Nor this', createdAt: 1 })
     ] });
-    render(<OngoingActivityStrip session={chat} />);
+    const { rerender } = render(<OngoingActivityStrip session={chat} />);
     expect(rows()).toEqual(['needs-you: Asks you', 'working: Stop the flicker', 'queued: Waits its turn']);
     const toggle = screen.getByTestId('ongoing-jobs-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(toggle);
     expect(rows()).toEqual([]);
     expect(toggle.textContent).toBe('3 open jobs1 needs you');
+    rerender(<OngoingActivityStrip session={{ ...chat, id: 's_other', bot: { botId: 'other', role: 'chat' } }} />);
+    expect(rows(), 'folding one bot’s jobs folds no other’s').toHaveLength(2);
   });
 
   it('opens the session of a job, and offers nothing to open before it has one', async () => {

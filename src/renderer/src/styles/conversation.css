@@ -761,7 +761,7 @@
 button.ongoing-job:hover {
   background: var(--bg-hover);
 }
-button.ongoing-job:focus-visible {
+.ongoing-jobs .ongoing-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }

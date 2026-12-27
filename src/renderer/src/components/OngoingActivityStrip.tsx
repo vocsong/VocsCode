@@ -308,7 +308,7 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
           )}
         </div>
       )}
-      {jobs.length > 0 && <BotJobsStrip jobs={jobs} />}
+      {jobs.length > 0 && <BotJobsStrip key={session.id} jobs={jobs} />}
       {pullRequest && <PullRequestStatus pullRequest={pullRequest} />}
     </div>
   );
