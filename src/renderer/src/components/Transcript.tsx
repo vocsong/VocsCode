@@ -1,17 +1,20 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
+import { HARNESS_BY_ID } from '../../../shared/harness-meta';
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';
-import { openJobPullRequest } from '../store/bots';
+import { openJobPullRequest, showBotDetails } from '../store/bots';
 import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
 import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { OngoingActivityStrip } from './OngoingActivityStrip';
 import { TranscriptFind } from './TranscriptFind';
+import { BotStatus, usePlainChat } from './bots/BotChat';
 import { ApprovalCard } from './transcript/ApprovalCard';
+import { botStatus, groupBotChat, repliedLast, rowsAfter, showsItem } from './transcript/bot-chat';
 import {
   canOpenTranscriptPullRequest,
   chunkDeltaStart,
@@ -144,7 +147,9 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const loadEarlier = useStore((s) => s.loadEarlier);
   // A paged transcript's first item index; zero on the desktop, where the whole file is loaded.
   const transcriptStart = useStore((s) => s.transcriptStarts[session.id] ?? 0);
-  const showThinking = useStore((s) => s.showThinking);
+  const plain = usePlainChat(session);
+  // A bot's chat has one switch: its details bring the reasoning along.
+  const showThinking = useStore((s) => s.showThinking) || session.bot?.role === 'chat';
   const jump = useStore((s) => s.searchJump);
   // Subscribe once at the transcript level with primitive selectors so individual AssistantMessage
   // rows never run `s.sessions.find(...)` on every session status/usage push.
@@ -171,7 +176,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     return () => { activeLookup = false; };
   }, [needsRepoSlug, session.id, session.cwd]);
   const githubRepo = prRepo ?? (resolvedRepo?.sessionId === session.id && resolvedRepo.cwd === session.cwd ? resolvedRepo.slug : undefined);
-  const sessionCtx = useMemo(() => ({ cwd: storeCwd, canOpenPr, githubRepo }), [storeCwd, canOpenPr, githubRepo]);
+  const sessionCtx = useMemo(() => ({ cwd: storeCwd, canOpenPr, githubRepo, plain, harness: HARNESS_BY_ID[session.config.harness]?.name }), [storeCwd, canOpenPr, githubRepo, plain, session.config.harness]);
   const ref = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
   const activeRef = useRef(active);
@@ -209,8 +214,11 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     [session.id]
   );
 
-  const chunks = useMemo(() => groupTranscript(items, showThinking), [items, showThinking]);
   const running = session.status === 'running' || session.status === 'starting';
+  const midTurn = running || session.status === 'awaiting';
+  const chunks = useMemo(() => plain ? groupBotChat(items, midTurn) : groupTranscript(items, showThinking), [items, showThinking, plain, plain && midTurn]);
+  // What only waits for its time is not work, and a hook is over in a moment.
+  const worksOn = !!session.ongoing?.some(({ kind, detail }) => kind !== 'hook' && !['wakeup', 'schedule', 'timer', 'cron'].includes(detail ?? ''));
   const pullRequest = session.archived ? undefined : session.pullRequest;
   // Work in flight stays open: that is the stretch nothing has followed yet. Once the next message
   // starts, the stretch is finished and collapses to its header, like every earlier one.
@@ -413,6 +421,11 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // transcript to load when the session was not the active one.
   useEffect(() => {
     if (!jump || jump.sessionId !== session.id || !loaded || !ref.current) return;
+    // Search finds steps too. A match this view leaves out brings the details with it.
+    if (plain && !showsItem(chunks, jump.itemId) && items.some((item) => item.id === jump.itemId)) {
+      showBotDetails(true);
+      return;
+    }
     const el = ref.current.querySelector(`[data-item-id="${CSS.escape(jump.itemId)}"]`);
     const consume = () => useStore.setState((s) => s.searchJump === jump ? { searchJump: null } : {});
     if (!el) {
@@ -432,7 +445,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
       clearTimeout(t);
       el.classList.remove('search-jump-hl');
     };
-  }, [jump, loaded, session.id]);
+  }, [jump, loaded, session.id, plain]);
 
   // Your message for the stretch being read floats at the top once it scrolls away. Row offsets
   // cover unmounted rows too, so this works the same with windowing on.
@@ -527,11 +540,12 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   useEffect(() => setUnseenAfter(null), [session.id]);
   const unseen = useMemo(() => {
     if (unseenAfter === null) return 0;
+    if (plain) return rowsAfter(items, chunks, unseenAfter);
     for (let i = items.length - 1; i >= 0; i--) {
       if (items[i]?.id === unseenAfter) return items.length - 1 - i;
     }
     return 0;
-  }, [items, unseenAfter]);
+  }, [items, unseenAfter, plain, chunks]);
 
   const copyText = async (text: string, what: string) => {
     try {
@@ -576,7 +590,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   return (
     <div className="transcript-wrap">
       <TranscriptSessionContext.Provider value={sessionCtx}>
-        <div className={`transcript ${virtual ? 'virtual' : ''}`} ref={ref} onScroll={onScroll} onContextMenu={onContextMenu}>
+        <div className={`transcript ${virtual ? 'virtual' : ''} ${plain ? 'bot-chat' : ''}`} ref={ref} onScroll={onScroll} onContextMenu={onContextMenu}>
           {!loaded && !transcriptError && <div className="transcript-loading"><Spinner /> Loading…</div>}
           {!loaded && transcriptError && (
             <div className="transcript-error callout warn" role="alert">
@@ -605,12 +619,13 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
             <TranscriptRow key={chunkKey(chunk)} chunk={chunk} sessionId={session.id} canEdit={false} showThinking={showThinking} onImageExpand={onImageExpand} measureRow={measureRow} live={chunk.kind === 'work' && chunk.id === liveWorkId} />
           ))}
           {virtual && range.end < chunks.length && <div className="transcript-spacer" style={{ height: tops[chunks.length]! - tops[range.end]! }} aria-hidden />}
-          {(session.status === 'running' || session.status === 'starting') && (
+          {plain && loaded && items.length > 0 && <BotStatus text={botStatus(items, chunks, session.status, worksOn)} name={session.title} working={midTurn} replied={repliedLast(items, chunks)} />}
+          {running && !plain && (
             <div className="working">
               <Spinner size={12} /> {session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…'}
             </div>
           )}
-          <OngoingActivityStrip session={session} pullRequest={pullRequest} onJobsHeight={setJobsHeight} />
+          <OngoingActivityStrip session={session} pullRequest={pullRequest} plain={plain} onJobsHeight={setJobsHeight} />
         </div>
       </TranscriptSessionContext.Provider>
       {lightbox?.sessionId === session.id && (
@@ -620,7 +635,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
           onClose={() => setLightbox(null)}
         />
       )}
-      {pinnedItem && <PinnedPrompt key={pinnedItem.id} item={pinnedItem} onJump={() => jumpToPrompt(pinned)} />}
+      {/* Messages in a chat are short: pinning one would only cover the next. */}
+      {pinnedItem && !plain && <PinnedPrompt key={pinnedItem.id} item={pinnedItem} onJump={() => jumpToPrompt(pinned)} />}
       <TranscriptFind open={findOpen} onClose={() => setFindOpen(false)} container={ref} revision={chunks} />
       {!stick && (
         <button type="button" className="jump-bottom" onClick={() => { setStick(true); if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }}>

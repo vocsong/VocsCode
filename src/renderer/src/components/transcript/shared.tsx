@@ -9,6 +9,10 @@ export interface TranscriptSessionContextValue {
   cwd: string | undefined;
   canOpenPr: boolean;
   githubRepo?: string;
+  /** Drawn as a plain chat with a bot. */
+  plain?: boolean;
+  /** The harness by its own name, for what went wrong in it. */
+  harness?: string;
 }
 
 /**

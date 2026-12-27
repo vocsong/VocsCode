@@ -80,6 +80,19 @@
   .bot-update > summary::-webkit-details-marker { display: none; }
   .bot-update pre { margin: 6px 0 4px 19px; padding: 10px 12px; max-height: 340px; overflow: auto; border-radius: 9px; background: var(--bg-sunken); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 
+  /* A bot's chat: messages with room around them. Time and copy are there when you point at one. */
+  .bot-chat { --transcript-gap: 6px; }
+  .bot-chat .msg-user-meta .stamp, .bot-reply > .msg-foot { opacity: 0; transition: opacity 0.15s ease; }
+  .bot-chat .msg-user:is(:hover, :focus-within) .stamp, .bot-reply:is(:hover, :focus-within) > .msg-foot { opacity: 1; }
+  .bot-reply > .msg-foot { min-height: 22px; margin-top: 2px; }
+  .bot-reply > div + div:not(.msg-foot) { margin-top: 8px; }
+  .bot-note { display: flex; align-items: flex-start; gap: 6px; padding: 0 0 12px; color: var(--fg-faint); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+  .bot-note > .icon { flex: none; margin-top: 2.5px; color: var(--red); }
+  .bot-note[data-tone='problem'] { color: var(--fg-muted); font-size: 13px; }
+  .bot-status { position: relative; min-height: 20px; color: var(--fg-muted); font-size: 12.5px; line-height: 20px; }
+  .bot-status-line { display: flex; align-items: center; gap: 8px; }
+  .bot-status-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
   .bot-panel { display: flex; flex-direction: column; gap: 14px; padding: 14px; }
   .bot-panel section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .bot-panel p { margin: 0; }
@@ -122,4 +135,8 @@
   :root[data-ui='zen'] .bot-job-mark { width: var(--zen-rail); margin: 0; }
   :root[data-ui='zen'] .bot-job-state { padding-left: 8px; }
   :root[data-ui='zen'] .bots-empty { padding: 18px 12px 18px var(--zen-rail); }
+}
+@layer modes {
+  /* Zen hides times row by row; here the whole foot comes and goes. */
+  :root[data-ui='zen'] .bot-reply .stamp { opacity: 1; }
 }

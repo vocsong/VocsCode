@@ -312,3 +312,8 @@ export interface LeftoverResult {
   ok: boolean;
   detail?: string;
 }
+
+const LATE_NOTE = ' got your last message. It gets it with its next turn.';
+/** What a bot's chat says about a message the app closed on; the chat shows it although it hides other notices. */
+export const lateNote = (name: string): string => `Vocs Code closed before ${name}${LATE_NOTE}`;
+export const isLateNote = (text: string): boolean => text.endsWith(LATE_NOTE);
