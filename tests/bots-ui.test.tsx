@@ -169,6 +169,31 @@ describe('a bot’s jobs in the sidebar', () => {
     expect(read(screen.getAllByTestId('bot-job-row'), '.bot-job-title', '.bot-job-state')).toEqual(strip);
   });
 
+  it('B-33: says on the card, above the composer and in the sidebar what runs on in the background, and keeps the time', () => {
+    vi.useFakeTimers({ now: new Date(2026, 0, 5, 12, 0, 30) });
+    try {
+      const now = Date.now();
+      const one = job({ live: { activeAt: now - 12 * 60_000 } });
+      const quiet = { ...work, status: 'idle' as const, ongoing: [{ id: 't', kind: 'task' as const, label: 'Draw 80 picture sheets', detail: 'local_bash', startedAt: now - 25 * 60_000 }] };
+      world({ jobs: [one] }, [chat, quiet]);
+      const Card = () => <JobCard job={useBots((s) => s.jobs[0]!)} />;
+      render(<><Sidebar /><OngoingActivityStrip session={chat} /><Card /></>);
+      const read = () => [screen.getByTestId('bot-job'), screen.getByTestId('ongoing-job')].map((place) => [place.dataset.status, place.querySelector('.bot-pill')?.textContent, place.querySelector('.bot-card-detail')?.textContent])
+        .concat([[screen.getByTestId('bot-job-row').dataset.status, screen.getByTestId('bot-job-row').querySelector('.bot-job-state')?.textContent, `app · ${screen.getByTestId('bot-job-row').title.split('\n')[1]}`]]);
+      const says = (...what: string[]) => expect(read()).toEqual([what, what, what]);
+      says('background', 'In background · 25m', 'app · Working in the background · 25m · Draw 80 picture sheets · last activity 12m ago');
+      // Bit by bit, as it is drawn: the clock's own minute passes halfway.
+      for (let n = 0; n < 6; n++) act(() => { vi.advanceTimersByTime(10_000); });
+      says('background', 'In background · 26m', 'app · Working in the background · 26m · Draw 80 picture sheets · last activity 13m ago');
+      act(() => { useBots.setState({ jobs: [{ ...one, live: { activeAt: now - 60 * 60_000, stuck: true } }] }); });
+      says('background', 'May be stuck', 'app · Working in the background · 26m · Draw 80 picture sheets · last activity 1h 1m ago · may be stuck');
+      act(() => { useBots.setState({ jobs: [{ ...one, live: { activeAt: now, next: 'you' } }] }); useStore.setState({ sessions: [chat, { ...work, status: 'idle' }] }); });
+      says('idle', 'Waits for you', 'app · Nothing is running. Write to the bot to carry on. · last activity 1m ago');
+      act(() => { useBots.setState({ jobs: [{ ...one, live: {} }] }); });
+      says('deciding', 'With the bot', 'app · The bot decides what comes next');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('opens the session its card opens and selects that row, and the bot still opens its chat', async () => {
     crew();
     render(<Sidebar />);

@@ -11,6 +11,7 @@ import { groupSidebarBots, type SidebarBotGroup } from '../sidebar/nav';
 import { Button, Icon } from '../ui';
 import { BotAvatar } from './BotAvatar';
 import { JOB_LABELS, JobMark, jobWord } from './BotCards';
+import { useMinutes } from './minutes';
 
 /** Where a row sits in the tree, for screen readers, and its place in the tab order: one stop for the whole tree. */
 interface TreeItem {
@@ -185,6 +186,7 @@ function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, session
 }
 
 function JobRow({ item, bot, entry, active, last }: { item: TreeItem; bot: Bot; entry: OpenJob; active: boolean; last: boolean }) {
+  useMinutes();
   const { job, status, sessions } = entry;
   const state = jobWord(entry);
   const [first] = sessions;

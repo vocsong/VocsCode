@@ -185,6 +185,8 @@ function stem(file: string): string {
 }
 
 const INTERPRETERS = new Set(['node', 'bun', 'deno', 'python', 'python3', 'pythonw', 'ruby', 'perl']);
+/** Windows console hosts: one per console program, gone with it. Tracked, never listed. */
+export const CONSOLE_HOSTS = new Set(['conhost.exe', 'openconsole.exe']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash']);
 const MAX_TITLE = 120;
 
@@ -340,6 +342,59 @@ export function groupProcesses(list: TrackedProcess[], activeSessionId?: string)
 export function rootsOf(rows: ProcessRow[]): TrackedProcess[] {
   return rows.filter((row) => row.depth === 0).map((row) => row.process);
 }
+
+/**
+ * What each session's own commands run right now, with everything they started: not its harness, not its MCP
+ * servers, and not what the user runs in a terminal tab. Wider than `classifySessionOngoingProcesses`, which picks
+ * what is worth a line on screen: the shell Claude Code starts for a command loads a file from its `.claude`
+ * folder and so passes for a harness there, and here a missed command would make a busy session look quiet.
+ */
+export function sessionCommands(list: readonly TrackedProcess[]): Map<string, TrackedProcess[]> {
+  const bySession = new Map<string, TrackedProcess[]>();
+  for (const p of list) {
+    const id = p.owner.sessionId;
+    if (id && !p.previousRun && !p.owner.terminalId && !CONSOLE_HOSTS.has(p.name.toLowerCase())) bySession.set(id, [...bySession.get(id) ?? [], p]);
+  }
+  const out = new Map<string, TrackedProcess[]>();
+  for (const [sessionId, own] of bySession) {
+    const found: TrackedProcess[] = [];
+    const seen = new Set<TrackedProcess>();
+    const startedBy = (parent: TrackedProcess) => own.filter((p) => p !== parent && p.ppid === parent.pid && p.startedAt >= parent.startedAt);
+    /** `command`: it is part of a command already, so whatever it is called, it counts. */
+    const walk = (p: TrackedProcess, command: boolean) => {
+      if (seen.has(p)) return;
+      seen.add(p);
+      const runs = command || runsCommand(p);
+      if (!runs && isMcpInfrastructure(p)) return;
+      if (runs || !isHarnessRuntime(p)) found.push(p);
+      for (const child of startedBy(p)) walk(child, runs);
+    };
+    for (const root of own) {
+      if (own.some((p) => p !== root && p.pid === root.ppid && p.startedAt <= root.startedAt)) continue;
+      if (root.orphaned || isShellWithCommand(root)) walk(root, false);
+      // Its harness, whatever that is called.
+      else if (!isMcpInfrastructure(root)) for (const child of startedBy(root)) walk(child, false);
+    }
+    if (found.length) out.set(sessionId, found);
+  }
+  return out;
+}
+
+/**
+ * Whether what these commands do can be seen at all. Programs that belong to Git Bash itself, such as `sleep`, or
+ * the `sh` that runs `npm`, leave the process tree on Windows, so a shell with nothing under it may well be at work.
+ */
+export const canSeeInto = (commands: readonly TrackedProcess[]): boolean =>
+  !commands.some((p) => /^(?:ba|da|z)?sh\.exe$/i.test(p.name) && !commands.some((child) => child !== p && child.ppid === p.pid));
+
+/**
+ * A shell that was started for one command, whatever that is about: a build of an MCP server is work too. On Windows
+ * a server itself is started with `cmd /c`, so that one says nothing.
+ */
+const runsCommand = (p: TrackedProcess): boolean => {
+  const exe = stem(p.name).toLowerCase();
+  return SHELLS.has(exe) && /\s-\w*c\s/.test(p.command ?? '') || (exe === 'powershell' || exe === 'pwsh') && /\s-(?:c|command|file|encodedcommand|enc)\b/i.test(p.command ?? '');
+};
 
 const HARNESS_BINARIES = new Set(['claude', 'codex', 'agy', 'dsh', 'gemini', 'cursor-agent', 'vh']);
 const HARNESS_SCRIPT_PATTERN = /(?:pi-coding-agent|@anthropic-ai\/claude-agent-sdk|@cursor\/sdk|@deepseek-ai\/dsh)/i;

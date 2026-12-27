@@ -2,6 +2,7 @@
  * Vocs Bots: named teammates above sessions. A bot has one conversation and owns jobs; a job owns
  * the sessions, worktree, branch and pull request behind one outcome. Shared by main and renderer.
  */
+import { background, backgroundLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
 import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits';
 import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 import type { OngoingItem } from './ongoing';
@@ -162,6 +163,10 @@ export interface BotJob {
   paused?: JobPause;
   /** Added to a snapshot while a usage limit keeps it waiting. Never saved. */
   limit?: BotLimit;
+  /** Someone stopped it, and nobody has carried it on since. Unlike `halted` it stays once the stop is on file. */
+  stopped?: boolean;
+  /** What the app has told its bot about it standing still since its last turn began or ended, each once. `key`: what kind, and in which session. */
+  stalls?: { key: string; at: number }[];
   /** What each of its sessions has running in the background right now, saved so that a restart can tell what was cut off. */
   background?: Record<string, { id: string; label: string }[]>;
   /** Its sessions that were at work when the app closed and have not worked since, each with what it had running in the background. */
@@ -183,6 +188,8 @@ export interface BotJob {
   cleanup?: { state: 'pending' | 'blocked' | 'done'; reason?: string; at: number };
   /** Who confirmed the merge, for the bot's track record. */
   mergedBy?: 'you' | 'bot';
+  /** Added to every snapshot, and never saved. */
+  live?: BotJobLive;
 }
 
 export interface BotSuggestion {
@@ -208,7 +215,7 @@ export interface BotsSnapshot {
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export type BotJobStatus = 'queued' | 'working' | 'paused' | 'deciding' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
+export type BotJobStatus = 'queued' | 'working' | 'background' | 'paused' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 
@@ -234,18 +241,22 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   }
   if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
   if (!job.sessionIds.length) return 'queued';
-  if (sessions.some((session) => isWorking(session))) return 'working';
+  if (sessions.some(inTurn)) return 'working';
   if (isPaused(job)) return job.limit?.needsYou && !job.limit.off ? 'needs-you' : 'paused';
+  const behind = background(sessions).length > 0;
+  if (sessions.some((session) => isWorking(session))) return 'background';
   if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
-  return job.pr?.state === 'open' ? 'review' : 'deciding';
+  if (behind) return 'background';
+  if (job.pr?.state === 'open') return 'review';
+  return job.live?.next ? 'idle' : 'deciding';
 }
 
 /** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
 export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');
 
 /** One line for a job card: what is happening, or what is wanted from the user. `merges`: see mergesItself. */
-export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false): string {
+export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false, now = Date.now()): string {
   if (job.ended) {
     if (job.cleanup?.state === 'blocked') return job.cleanup.reason ?? 'Cleanup needs you';
     if (status === 'cleaning') return 'Cleaning up';
@@ -254,26 +265,29 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   }
   if (job.attention) return job.attention.text;
   if (sessions.some((session) => session.status === 'awaiting')) return 'Waiting for your answer in its session';
-  if (isPaused(job) && status !== 'working') return limitText(job.limit);
   const pr = job.pr ? `PR ${job.pr.number}` : '';
-  if (status === 'needs-you') return `Ready to merge · ${pr}`;
+  const running = backgroundLine(background(sessions), now);
+  if (isPaused(job) && status !== 'working') return line(limitText(job.limit, now), running);
+  if (status === 'needs-you') return line('Ready to merge', pr, running);
   const then = merges ? 'merges when ready' : '';
-  const line = (...parts: string[]) => parts.filter(Boolean).join(' · ');
   switch (status) {
-    case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, undefined, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', then);
-    case 'working': return line('Working', pr, then);
+    case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, undefined, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
+    case 'working': return line('Working', pr, then, lastActivity(job, now));
+    case 'background': return line(running, lastActivity(job, now), pr, job.pr?.state === 'open' && (job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), then);
+    case 'idle': return line(idleLine(job), leftLine(job.live), lastActivity(job, now), then);
     case 'review': {
       if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
       // The bot called it ready, so only its checks are missing.
       if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
       return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
     }
-    default: return line('Waiting for the bot', then);
+    default: return line('The bot decides what comes next', leftLine(job.live), lastActivity(job, now), then);
   }
 }
 
 /** A more exact word than the status itself, where a list has room for one word only. Follows `jobDetail`. */
-export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = []): string | undefined {
+export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], now = Date.now()): string | undefined {
+  if (status === 'working' || status === 'background') return livePhase(job, status, sessions, now);
   if (status === 'needs-you') return job.ended || job.attention || isPaused(job) || sessions.some((session) => session.status === 'awaiting') ? undefined : 'Ready to merge';
   if (status !== 'review') return undefined;
   if (job.pr?.checks === 'failed') return 'Checks failed';

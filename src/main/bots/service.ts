@@ -51,8 +51,8 @@ export class BotService implements SessionBots {
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
     this.limits = new BotLimits(this.ctx, () => this.goOn());
-    this.wakes = new BotWakes(this.ctx, this.limits);
-    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), this.limits);
+    this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
+    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
@@ -144,7 +144,10 @@ export class BotService implements SessionBots {
   snapshot(): BotsSnapshot {
     if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
     const { bots, jobs, suggestions, restore } = this.ctx.state;
-    return structuredClone({ bots: bots.map((bot) => this.limits.shownBot(bot)), jobs: jobs.map((job) => this.limits.shown(job)), suggestions, restore });
+    return structuredClone({
+      bots: bots.map((bot) => this.limits.shownBot(bot)),
+      jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
+    });
   }
 
   // ---- what the session manager asks ----------------------------------------------------------
@@ -276,6 +279,7 @@ export class BotService implements SessionBots {
   }
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
+    this.jobs.onEvent(sessionId, event);
     if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
     const meta = this.deps.sessions.get(sessionId);
     const owner = meta?.bot;
@@ -287,15 +291,16 @@ export class BotService implements SessionBots {
     }
     if (event.type === 'status') {
       if (event.status !== 'running') return;
-      if (!this.turning.has(sessionId)) this.limits.began(sessionId);
-      const turn = this.turning.get(sessionId) ?? { stopped: false };
+      const known = this.turning.get(sessionId);
+      if (!known) this.limits.began(sessionId);
+      const turn = known ?? { stopped: false };
       this.turning.set(sessionId, turn);
       const answered = turn.asks;
       turn.asks = false;
       // Stopping takes the question back, and the turn that asked it runs for another moment. That is no new one.
       if (answered && turn.stopped) return;
       this.ctx.wentOn(sessionId);
-      if (owner.role === 'job') this.jobs.began(owner.jobId, sessionId);
+      if (owner.role === 'job') this.jobs.began(owner.jobId, sessionId, !known);
       return;
     }
     const { item } = event;
@@ -340,6 +345,8 @@ export class BotService implements SessionBots {
     this.jobs.onSessionsChanged();
     this.endCutTurns();
     this.wakes.retryAll();
+    // Before the window gets the sessions, so a job never looks forgotten between its turn and its report.
+    this.jobs.showLive();
   }
 
   windowFocused(focused: boolean): void { this.wakes.windowFocused(focused); }

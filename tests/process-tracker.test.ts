@@ -526,6 +526,66 @@ describe('process tracker', () => {
     }
   });
 
+  it('tells when a session’s own commands last did something, and when it can’t tell', async () => {
+    const t = tracker({ registryFile: undefined });
+    t.claim(2000, { sessionId: 's_a' });
+    expect(t.lastSign('s_a'), 'not looked yet').toBeUndefined();
+    const claude = proc(2000, APP, T0 - 30_000, 'claude.exe', { cpuMs: 9_000 });
+    const [shell, build] = [proc(2002, 2000, T0 - 20_000, 'cmd.exe'), proc(2003, 2002, T0 - 19_000, 'node.exe')];
+    source.commands.set(2000, 'claude.exe --print').set(2002, 'cmd.exe /c npm run build').set(2003, 'node build.js');
+    const sample = async (at: number, ...rows: RawProcess[]) => { source.table = [proc(APP, 900, T0 - 60_000, 'Vocs Code.exe'), ...rows]; clock = at; await t.refresh(); return t.lastSign('s_a')?.at; };
+    expect(await sample(T0, claude), 'an agent alone is no command').toBe(0);
+    expect(await sample(T0 + 10_000, claude, shell, build)).toBe(T0 + 10_000);
+    expect(await sample(T0 + 20_000, { ...claude, cpuMs: 60_000 }, shell, { ...build, cpuMs: 40 }), 'neither the agent nor a few milliseconds count').toBe(T0 + 10_000);
+    expect(await sample(T0 + 30_000, claude, shell, { ...build, cpuMs: 120 }), 'but they add up').toBe(T0 + 30_000);
+    expect(await sample(T0 + 40_000, claude, shell, { ...build, cpuMs: 130 }, proc(2004, 2003, T0 + 35_000, 'esbuild.exe')), 'a new process, however deep').toBe(T0 + 40_000);
+    expect(await sample(T0 + 50_000, claude), 'and that they ended').toBe(T0 + 50_000);
+    expect(t.lastSign('s_other')).toEqual({ at: 0, clear: true });
+    clock += 61_000;
+    expect(t.lastSign('s_a')?.at, 'nothing is looked at while nothing is left to look at').toBe(T0 + 50_000);
+    await t.close();
+  });
+
+  it('counts a command as Claude Code really starts it, and no MCP server', async () => {
+    const t = tracker({ registryFile: undefined });
+    t.claim(2000, { sessionId: 's_a' });
+    const script = 'bash.exe -c "source /c/Users/me/.claude/shell-snapshots/snapshot-bash-1.sh && eval \'cd /g/mcp-hub && for n in 1 2 3; do sleep 5; done\'"';
+    source.commands.set(2000, 'claude.exe --print').set(2002, script).set(2003, script).set(2004, 'cmd.exe /c npx some-mcp-server').set(2005, 'node some-mcp-server.js');
+    const at = (cpu: number, mcp: number) => [
+      proc(APP, 900, T0 - 60_000, 'Vocs Code.exe'), proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'bash.exe'), proc(2003, 2002, T0 - 19_000, 'bash.exe', { cpuMs: cpu }),
+      proc(2010, 2000, T0 - 20_000, 'conhost.exe', { cpuMs: mcp }), proc(2011, 2003, T0 - 19_000, 'conhost.exe'),
+      proc(2004, 2000, T0 - 20_000, 'cmd.exe'), proc(2005, 2004, T0 - 19_000, 'node.exe', { cpuMs: mcp })];
+    const sample = async (now: number, rows: RawProcess[]) => { source.table = rows; clock = now; await t.refresh(); return t.lastSign('s_a')?.at; };
+    t.start();
+    expect(await sample(T0, at(0, 0))).toBe(T0);
+    expect(await sample(T0 + 10_000, at(150, 0)), 'the loop itself works').toBe(T0 + 10_000);
+    expect(await sample(T0 + 20_000, at(150, 9_000)), 'a busy MCP server is no work').toBe(T0 + 10_000);
+    source.commands.set(2020, 'bash -lc "npm --workspace packages/mcp-server run build"').set(2021, 'node build.js');
+    const build = [proc(2020, 2000, T0 - 20_000, 'bash.exe'), proc(2021, 2020, T0 - 19_000, 'node.exe', { cpuMs: 9_000 })];
+    expect(await sample(T0 + 21_000, [...at(150, 9_000), ...build]), 'building one is').toBe(T0 + 21_000);
+    await sample(T0 + 22_000, at(150, 9_000));
+    expect(t.lastSign('s_a')?.clear, 'its sleep has left the tree').toBe(false);
+    source.commands.set(2006, 'node build.js');
+    await sample(T0 + 30_000, [...at(150, 9_000), proc(2006, 2003, T0 + 25_000, 'node.exe')]);
+    expect(t.lastSign('s_a')).toEqual({ at: T0 + 30_000, clear: true });
+    clock += 61_000;
+    expect(t.lastSign('s_a'), 'too long ago to say').toBeUndefined();
+    await t.close();
+  });
+
+  it('names what a session left running, once it has looked after the turn', async () => {
+    const t = tracker({ registryFile: undefined });
+    t.claim(2000, { sessionId: 's_a' });
+    source.commands.set(2000, 'claude.exe --print').set(2002, 'node server.js');
+    source.table = [proc(APP, 900, T0 - 60_000, 'Vocs Code.exe'), proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe')];
+    clock = T0;
+    await t.refresh();
+    expect(t.leftRunning('s_a', T0 - 1)).toHaveLength(1);
+    expect(t.leftRunning('s_a', T0), 'that may have been part of the turn').toEqual([]);
+    expect(t.leftRunning('s_other', 0)).toEqual([]);
+    await t.close();
+  });
+
   it('still samples once at startup and once more before closing an active reader', async () => {
     vi.useFakeTimers();
     const snapshot = vi.spyOn(source, 'snapshot');

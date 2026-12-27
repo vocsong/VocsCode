@@ -474,6 +474,46 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     gates.job();
   }, 120_000);
 
+  it('B-33: says on the card, above the composer and in the sidebar that a job’s command runs on in the background', async () => {
+    const title = 'Draw the picture sheets';
+    const { win, shot } = await open({
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 820 } },
+      answer: (turn) => {
+        if (!isBot(turn)) {
+          if (!turn.prompt.includes('Draw all of them')) return { text: 'Title' };
+          return turn.step ? { text: 'The drawing is under way.' } : { calls: [{ tool: 'Bash', args: { description: 'Draw 80 picture sheets', command: `node -e "setTimeout(process.exit, 300000); setInterval(() => { const end = Date.now() + 300; while (Date.now() < end); }, 3000)"`, run_in_background: true } }] };
+        }
+        if (!turn.prompt.endsWith('Draw them')) return { text: 'OK.' };
+        return turn.step ? { text: 'It is drawing.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title, brief: 'Draw all of them.' } }] };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    await say(win, 'Draw them');
+    const places = [win.locator('.transcript').getByTestId('bot-job'), win.getByTestId('ongoing-job'), win.getByTestId('bot-job-row')];
+    for (const place of places) await place.and(win.locator('[data-status="background"]')).waitFor(soon);
+    const [card, strip, row] = places as [typeof places[0], typeof places[0], typeof places[0]];
+    // It says nothing, but it uses the processor, and that is activity.
+    const activeAt = async () => (await jobs())[0]?.live?.activeAt ?? 0;
+    const quiet = await activeAt();
+    await expect.poll(activeAt, { timeout: 90_000, interval: 1000 }).toBeGreaterThan(quiet + 15_000);
+    // The next minute draws itself: nothing in the app changes meanwhile.
+    for (const place of places) await place.getByText(/^In background · [12]m$/).waitFor({ timeout: 80_000 });
+    const detail = /Working in the background · [12]m · Draw 80 picture sheets.* · last activity (?:just now|\dm ago)/;
+    expect(await card.textContent()).toMatch(detail);
+    expect(await strip.textContent()).toMatch(detail);
+    expect(await row.getAttribute('title')).toMatch(detail);
+    for (const theme of ['light', 'dark'] as const) {
+      await world!.invoke('settings:update', { theme });
+      await win.locator('.composer-box').hover();
+      await shot(`background-${theme}`);
+    }
+    await strip.getByRole('button', { name: 'Stop', exact: true }).click();
+    for (const place of places) await place.getByText('Waits for you', { exact: true }).waitFor(soon);
+    expect(await strip.textContent()).toContain('Stopped. Write to the bot to carry on.');
+    await shot('background-stopped');
+  }, 240_000);
+
   it('B-37: waits out a usage limit across a restart, then the job goes on where it was and the bot hears once', async () => {
     let limited = false;
     const reset = new Date(Date.now() + 2 * 3_600_000).toLocaleTimeString('en-US', { timeZone: 'Asia/Singapore', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
@@ -588,7 +628,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
 
     await send(desktop, `Start: ${flicker} | ${risky}`);
     await says(flicker, 'Ready to merge');
-    await says(risky, 'With the bot');
+    await says(risky, 'Waits for you');
     await world!.invoke('bots:job', { id: (await called(risky))!.id, action: 'drop' });
     await row(risky).waitFor({ state: 'detached', timeout: soon.timeout });
     await world!.setGithub((state) => { state.checking = true; });

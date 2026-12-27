@@ -60,6 +60,10 @@ export interface BotsDeps {
   trash?: (dir: string) => Promise<void>;
   /** Ends what these sessions started and left running, such as a dev server. */
   endProcesses?: (sessionIds: readonly string[]) => Promise<void>;
+  /** When a session's own commands last did something, 0 if never. `clear`: they can be seen, so otherwise they are quiet. Undefined if nothing can be told right now. */
+  lastSign?: (sessionId: string) => { at: number; clear: boolean } | undefined;
+  /** What a session left running, as of a look after `since`, whether or not its harness knows. */
+  leftRunning?: (sessionId: string, since: number) => string[];
   /** Profiles of other copies of the app: their sessions use worktrees of the same repositories. */
   otherProfiles?: readonly string[];
   notify: (sessionId: string, title: string, body: string, sound?: NotificationSoundEvent) => void;
