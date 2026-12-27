@@ -101,6 +101,23 @@ describe('starting work', () => {
     expect(git(world.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
   });
 
+  it('B-06: gives a job its brief once, even if its turn is over before that is noted down', async () => {
+    const world = await makeWorld();
+    const jobs = Reflect.get(world.service, 'jobs') as { briefed(id: string, sessionId: string): Promise<unknown> };
+    const { briefed } = jobs;
+    let save = () => {};
+    const saving = new Promise<void>((resolve) => { save = resolve; });
+    vi.spyOn(jobs, 'briefed').mockImplementation(async (...args) => { await saving; return briefed.apply(jobs, args); });
+    await withJob(world);
+    await eventually(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1));
+    // Its place is free for others now, so the app looks for what waits for one.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(world.jobTurns).toEqual(['Brief for Fix the flicker']);
+    save();
+    await eventually(() => expect(world.jobOf('Fix the flicker').briefs ?? {}).toEqual({}));
+    expect(world.jobTurns).toHaveLength(1);
+  });
+
   it('B-06: queues past three, starts the next when one frees, and holds a job behind another', async () => {
     const world = await makeWorld();
     const waiting: (() => void)[] = [];
