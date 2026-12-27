@@ -122,7 +122,19 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(session).toMatchObject({ bot: { role: 'job', jobId: job!.id }, config: { effort: 'high', permissionMode: 'full-auto', harness: pi ? 'pi' : 'claude' }, cwd: job!.worktree!.path });
     expect(await there(job!.worktree!.path)).toBe(true);
     expect(worktrees()).toBe(2);
+    // The bot has said its piece and is idle; its job still shows right above the composer, and opens from there.
+    await win.getByText('I’ll come back when there’s something to look at.').waitFor(soon);
+    await expect.poll(async () => (await world!.invoke('sessions:list', undefined)).find((entry) => entry.bot?.role === 'chat')?.status, soon).toBe('idle');
+    const strip = win.getByTestId('ongoing-job');
+    await strip.and(win.locator('[data-status="working"]')).waitFor();
+    const [line, composer] = [await strip.boundingBox(), await win.locator('.composer').boundingBox()];
+    expect(line!.y + line!.height, 'in view, not scrolled under the composer').toBeLessThanOrEqual(composer!.y);
     await shot('working');
+    await strip.focus();
+    await win.keyboard.press('Enter');
+    await win.getByTitle('Back to Desktop Dev').waitFor();
+    expect(await strip.count(), 'the session of a job shows no jobs').toBe(0);
+    await win.getByTitle('Back to Desktop Dev').click();
     await tab(win, 'Recent').click();
     await win.getByText('No sessions yet. Create one to start.').waitFor();
     await tab(win, 'Projects').click();
@@ -134,6 +146,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const merge = win.getByRole('button', { name: 'Confirm squash and merge' });
     await merge.waitFor(soon);
     await card.and(win.locator('[data-status="needs-you"]')).waitFor(soon);
+    await strip.and(win.locator('[data-status="needs-you"]')).getByText('Ready to merge').waitFor();
     expect(world!.model.turns.some((turn) => !isBot(turn) && JSON.stringify(turn.body).includes('PROJECT-RULES'))).toBe(true);
     await win.getByText('It needs your go-ahead to merge.').waitFor(soon);
     await win.getByTestId('bot-row').getByText('Needs you: Stop the sidebar flicker').waitFor();
@@ -149,6 +162,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await merge.click();
     await card.and(win.locator('[data-status="done"]')).waitFor(soon);
     await win.getByText('Merged and cleaned up.', { exact: true }).waitFor(soon);
+    await strip.waitFor({ state: 'detached' });
     expect((await world!.github()).prs).toMatchObject([{ state: 'MERGED' }]);
     expect(await there(job!.worktree!.path)).toBe(false);
     expect(worktrees()).toBe(1);

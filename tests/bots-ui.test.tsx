@@ -17,6 +17,7 @@ const { answers, invoke, pushes } = vi.hoisted(() => {
 
 import { Composer } from '../src/renderer/src/components/Composer';
 import { Header } from '../src/renderer/src/components/Header';
+import { OngoingActivityStrip } from '../src/renderer/src/components/OngoingActivityStrip';
 import { RightPanel } from '../src/renderer/src/components/RightPanel';
 import { SessionControls } from '../src/renderer/src/components/SessionControls';
 import { Sidebar } from '../src/renderer/src/components/Sidebar';
@@ -254,6 +255,61 @@ it('folds what the app told a bot into one line, and marks what a bot told its j
   rerender(<Item item={said({ text: 'Fix it.', bot: { name: 'Desktop Dev', kind: 'brief' } })} sessionId="s_job" canEdit showThinking onImageExpand={() => undefined} />);
   expect(screen.getByText('From Desktop Dev')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Edit and rerun message' })).toBeNull();
+});
+
+describe('the jobs above a bot’s composer', () => {
+  const rows = () => screen.queryAllByTestId('ongoing-job').map((row) => `${row.dataset.status}: ${row.querySelector('.ongoing-desc')?.textContent}`);
+
+  it('shows an open job while the bot itself is idle, follows it live, and lets it go once it is over', () => {
+    const { container } = render(<OngoingActivityStrip session={chat} />);
+    expect(chat.status).toBe('idle');
+    expect(rows()).toEqual(['working: Stop the flicker']);
+    expect(screen.getByTestId('ongoing-job').textContent).toContain('Working');
+    act(() => { useStore.setState({ sessions: [chat, { ...work, status: 'awaiting' }] }); });
+    expect(rows()).toEqual(['needs-you: Stop the flicker']);
+    expect(screen.getByTestId('ongoing-job').textContent).toContain('Waiting for your answer in its session');
+    act(() => { useBots.setState({ jobs: [job({ ended: { outcome: 'landed', summary: '', at: 1 }, cleanup: { state: 'pending', at: 1 } })] }); });
+    expect(rows()).toEqual(['cleaning: Stop the flicker']);
+    act(() => { useBots.setState({ jobs: [job({ ended: { outcome: 'landed', summary: '', at: 1 }, cleanup: { state: 'done', at: 1 } })] }); });
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('puts what needs you first, leaves out other bots, and folds many jobs without hiding that one needs you', () => {
+    const attention = { kind: 'limit', text: 'It has gone back and forth ten times.', at: 1 } as const;
+    world({ jobs: [
+      job({ createdAt: 30 }), job({ id: 'job_b', title: 'Waits its turn', sessionIds: [], createdAt: 40 }), job({ id: 'job_c', title: 'Asks you', attention, createdAt: 10 }),
+      job({ id: 'job_d', botId: 'other', title: 'Not this bot’s' })
+    ] });
+    render(<OngoingActivityStrip session={chat} />);
+    expect(rows()).toEqual(['needs-you: Asks you', 'working: Stop the flicker', 'queued: Waits its turn']);
+    const toggle = screen.getByTestId('ongoing-jobs-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(toggle);
+    expect(rows()).toEqual([]);
+    expect(toggle.textContent).toBe('3 open jobs1 needs you');
+  });
+
+  it('opens the session of a job, and offers nothing to open before it has one', async () => {
+    world({ jobs: [job(), job({ id: 'job_b', title: 'Waits its turn', sessionIds: [], createdAt: 1 })] });
+    render(<OngoingActivityStrip session={chat} />);
+    expect(screen.queryByRole('button', { name: /Waits its turn/ })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Stop the flicker/ })); });
+    expect(useStore.getState().activeId).toBe('s_job');
+  });
+
+  it('keeps the bot’s own background work beside its jobs', () => {
+    render(<OngoingActivityStrip session={{ ...chat, ongoing: [{ id: 'a', kind: 'subagent', agent: 'Explore', runId: 'a', label: 'Read the code', startedAt: 1 }] }} />);
+    expect(screen.getByTestId('ongoing-autonomous').textContent).toContain('Background Explore running');
+    expect(rows()).toEqual(['working: Stop the flicker']);
+  });
+
+  it('adds nothing to other sessions, the session of a job, or a conversation that was put away', () => {
+    for (const other of [session('s_plain'), work, { ...chat, archived: true }]) {
+      const { container, unmount } = render(<OngoingActivityStrip session={other} />);
+      expect(container.innerHTML, other.id).toBe('');
+      unmount();
+    }
+  });
 });
 
 describe('a bot’s own pages', () => {

@@ -4,7 +4,7 @@ import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';
-import { openJobPullRequest } from '../store/bots';
+import { openJobPullRequest, useOpenJobCount } from '../store/bots';
 import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
 import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
@@ -136,6 +136,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   }
   prevItemsRef.current = items;
   const sessionProcesses = useStore((s) => s.processSummary?.bySession?.[session.id] ?? EMPTY);
+  const openJobs = useOpenJobCount(session);
   const loaded = useStore((s) => s.loaded[session.id]);
   const transcriptError = useStore((s) => s.transcriptErrors[session.id]);
   const loadTranscript = useStore((s) => s.loadTranscript);
@@ -356,7 +357,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
   useEffect(() => {
     if (stick && !findOpen && !jumpHere && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [items, session.ongoing, sessionProcesses, pullRequest, stick, findOpen, jumpHere, measureVersion]);
+  }, [items, session.ongoing, sessionProcesses, openJobs, pullRequest, stick, findOpen, jumpHere, measureVersion]);
 
   // Prepending older items must not move what the reader is looking at: restore the distance from
   // the bottom captured before the prepend. Only runs `some` when the head actually changed.

@@ -626,6 +626,7 @@
   background: color-mix(in srgb, var(--blue-soft) 55%, var(--bg-elev));
 }
 .ongoing-strip.ongoing-processes,
+.ongoing-strip.ongoing-jobs,
 .ongoing-strip.pull-request-status {
   background: var(--bg-elev);
 }
@@ -722,6 +723,47 @@
 .ongoing-row > .icon {
   color: var(--fg-muted);
   flex-shrink: 0;
+}
+/* A bot's jobs: one line each, and past five the list scrolls instead of growing. */
+.ongoing-jobs[data-needs] {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--border));
+}
+.ongoing-jobs [data-status='needs-you'] > .icon,
+.ongoing-needs {
+  color: var(--amber);
+}
+.ongoing-needs {
+  font-weight: 600;
+}
+.ongoing-jobs .ongoing-list {
+  gap: 0;
+  padding: 4px 0;
+  max-height: 149px;
+  overflow-y: auto;
+}
+.ongoing-job {
+  min-height: 28px;
+  padding: 3px 10px;
+}
+.ongoing-job > :is(.icon, .spinner) {
+  flex-shrink: 0;
+}
+.ongoing-job > .ongoing-desc {
+  font-weight: 600;
+}
+/* The title keeps its room longest. */
+.ongoing-job > .ongoing-meta {
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+button.ongoing-job:hover {
+  background: var(--bg-hover);
+}
+button.ongoing-job:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .jump-bottom {
   position: absolute;

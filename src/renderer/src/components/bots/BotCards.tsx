@@ -8,7 +8,7 @@ import { openJobPullRequest, sessionsOf, useBots } from '../../store/bots';
 import { askConfirm, Button } from '../ui';
 import './bots.css';
 
-const LABELS: Record<BotJobStatus, string> = {
+export const JOB_LABELS: Record<BotJobStatus, string> = {
   queued: 'Queued', working: 'Working', deciding: 'With the bot', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', done: 'Done', dropped: 'Dropped'
 };
 
@@ -48,7 +48,7 @@ export function JobCard({ job }: { job: BotJob }) {
     <article className="bot-card" data-testid="bot-job" data-job-id={job.id} data-status={status} aria-label={`Job: ${job.title}`}>
       <div className="bot-card-head">
         <span className="bot-card-title" title={job.title}>{job.title}</span>
-        <span className="bot-pill" data-status={status}>{LABELS[status]}</span>
+        <span className="bot-pill" data-status={status}>{JOB_LABELS[status]}</span>
       </div>
       <div className="bot-card-detail">{basename(job.projectRoot)} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}` : jobDetail(job, status, own, merges)}</div>
       <div className="bot-card-actions">
