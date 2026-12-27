@@ -96,6 +96,7 @@ Known limits:
 - On Windows, programs of Git Bash itself, among them the `sh` that runs `npm`, leave the process tree. A command that is only waiting for one of those can't be seen into, so it is never called quiet, and after five minutes its last activity is no longer shown. Programs such as `node` or `python` started directly are seen.
 - Signs are counted for a session, not for each command. One that hangs beside a busy one is not noticed until the busy one is over.
 - A turn or command that goes quiet a second time in the same turn is shown, but not told again.
+- With two sessions in one job, a note that waits for a busy bot can get lost or arrive late if you stop or answer the other session just then. The job itself still shows the right state.
 - A job with a server running is not called idle, however long the bot leaves it.
 - An MCP server that was started through `bash -c` or PowerShell can't be told from a command, so it counts as one.
 - A command that hangs while it uses the processor, such as an endless loop, looks alive.
