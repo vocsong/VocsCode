@@ -103,8 +103,8 @@ export function plainProblem(text: string, harness: string): string {
   return starting ? `${harness} couldn’t start. Check its setup in Settings.` : `Something went wrong. ${bare ? 'Show details has the full error' : 'Try again'}.`;
 }
 
-/** A turn a usage limit refused went wrong in no way: it is made up for once that is over. */
-const PAUSED = 'Usage limit reached. This is picked up again after the reset.';
+/** A turn a usage limit refused went wrong in no way. Whether and when it is picked up again is said above the composer. */
+const PAUSED = 'The usage limit was reached, so this was not finished.';
 
 const ended = (sentence: string): string => /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
 

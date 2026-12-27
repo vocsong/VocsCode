@@ -299,7 +299,8 @@ export class BotService implements SessionBots {
       return;
     }
     const { item } = event;
-    if (item.kind === 'tool' || item.kind === 'turn' && item.status === 'completed') this.limits.worked(meta);
+    // A command such as /context completes a turn without asking the model anything.
+    if (item.kind === 'tool' || item.kind === 'turn' && item.status === 'completed' && item.usage?.outputTokens !== 0) this.limits.worked(meta);
     if (item.kind === 'turn') {
       const turn = this.turning.get(sessionId);
       // A harness that is cleared away after a crash can still close a turn that was counted as over already.
@@ -497,7 +498,7 @@ export class BotService implements SessionBots {
   async keepRoutine(sessionId: string, routine: { id: string; name: string; prompt: string }): Promise<boolean> {
     const tag = this.deps.sessions.get(sessionId)?.bot;
     const bot = tag?.role === 'chat' ? this.ctx.state.bots.find(({ id }) => id === tag.botId) : undefined;
-    if (!bot || !this.limits.blocksChat(bot)) return false;
+    if (!bot || !bot.held && !this.limits.blocksChat(bot)) return false;
     await this.wakes.oweRoutine(bot.id, routine, routine.prompt);
     return true;
   }

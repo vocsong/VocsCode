@@ -743,7 +743,7 @@ describe('a usage limit', () => {
     for (const [entry, text, offers] of [
       [stopped({ triesAt }), `reset time unknown, tries again at ${at}`, ['Continue now', 'Don’t continue']],
       [stopped({ resetsAt, off: true }), 'won’t continue by itself', ['Continue now']],
-      [stopped({ triesAt, needsYou: 'credits' }), 'Out of usage credits.', ['Continue now', 'Don’t continue']],
+      [stopped({ triesAt, needsYou: 'credits' }), 'Out of paid usage.', ['Continue now', 'Don’t continue']],
       [job({ sessionIds: [], limit: { resetsAt } }), `Queued · usage limit · starts at ${at}`, ['Start now']]
     ] as const) {
       world({ jobs: [entry] }, quiet);

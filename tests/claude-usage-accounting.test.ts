@@ -648,6 +648,14 @@ describe('Claude subscription observation', () => {
       expect(await ends(event, refusal, failed('Something in other words'))).toEqual(limit);
     });
 
+    it.each([
+      'You\'ve reached your Fable limit. Run /usage-credits to continue or switch models with /model.', 'You\'re out of usage credits. /model to switch models.',
+      'You\'ve hit your monthly spend limit. /model to switch models.', 'You\'ve hit your team\'s shared budget. /model to switch models.'
+    ])('keeps the limit that is for Fable alone to Fable, with its reset: %s', async (text) => {
+      expect(await ends(rejected({ rateLimitType: 'seven_day_overage_included', resetsAt: at + 50 * HOUR }), refusal, failed(text)))
+        .toEqual({ window: 'weekly', model: 'fable', resetsAt: T0 + 50 * HOUR * 1000 });
+    });
+
     it('goes by what it reported when the text rounds the time, and by the text when they are about different limits', async () => {
       const text = 'You\'ve hit your weekly limit · resets Jan 1, 3pm (UTC)';
       expect(await ends(rejected(), refusal, failed('You\'ve hit your session limit · resets 12am (UTC)'))).toMatchObject({ resetsAt: T0 + 2 * HOUR * 1000 });

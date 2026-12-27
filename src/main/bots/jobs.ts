@@ -20,7 +20,7 @@ import { isWithin, samePath } from '../util/paths';
 import { Lanes, newId, type BotContext, type NewEvent } from './context';
 import type { BotLimits } from './limits';
 import { mergeCommand, refusedJobs } from './merge-words';
-import { jobLine, LIMIT_OVER, LIMITED_JOB, lookFirst } from './prompts';
+import { jobLine, LIMIT_OVER, limitedJob, lookFirst } from './prompts';
 import { Steps, Stuck } from './steps';
 import type { BotEvent, BotState } from './store';
 import {
@@ -50,6 +50,9 @@ const WAITS = 'It is at work, so it gets your message once this turn is over. Yo
 const NEVER_TOLD = 'It was stopped before it was told what to do.';
 const LIMITED = 'It waits for a usage limit to reset, so it gets your message when it continues. You’ll be told when it reports.';
 const GONE = 'Its session is gone. Drop the job, or start a new one.';
+const BUSY = 'It is still working. Wait for its update.';
+const PARTWAY = 'A usage limit stopped it partway, so it can’t be merged or finished before it has gone on.';
+const HELD = 'A usage limit stopped it, and the user said it should not continue by itself. Ask them.';
 
 export interface JobInput {
   projectRoot: string;
@@ -153,12 +156,12 @@ function lastTurn(job: BotJob, sessionId: string, items: readonly TranscriptItem
 }
 
 /** What the agent said to finish each turn since the one its bot last heard of. */
-export function repliesSince(items: readonly TranscriptItem[], seen: string | undefined): string[] {
+export function repliesSince(items: readonly TranscriptItem[], seen: string | undefined, isReply = (_text: string): boolean => true): string[] {
   const replies = [''];
   for (const item of since(items, seen)) {
     if (item.kind === 'turn') replies.push('');
     // Whatever the user wrote meanwhile waits for the next turn, so it takes nothing away from this one.
-    else if (item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim()) replies.splice(-1, 1, item.text.trim());
+    else if (item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim() && isReply(item.text.trim())) replies.splice(-1, 1, item.text.trim());
   }
   return replies.filter(Boolean);
 }
@@ -228,6 +231,8 @@ export class BotJobs {
   private readonly hurried = new Set<string>();
   /** Sessions that were just refused at a usage limit, until that is saved. */
   private readonly refusing = new Set<string>();
+  /** Sessions where saving that failed. */
+  private readonly unsaved = new Set<string>();
   /** Until the jobs of the last run are looked at, what was saved with them stands. */
   private recovering = true;
   private endingAt = 0;
@@ -301,7 +306,7 @@ export class BotJobs {
   private unbriefed(job: BotJob): SessionMeta[] { return this.ctx.sessionsOf(job).filter((meta) => job.briefs?.[meta.id] !== undefined); }
 
   /** At work, or about to be: something for it is on its way, or waits for a place. */
-  private hasWork(job: BotJob): boolean { return this.isWorking(job) || !this.isStuck(job) && this.continues(job) || !!job.outbox?.length || !this.isStuck(job) && !!this.unbriefed(job).length; }
+  private hasWork(job: BotJob): boolean { return this.isWorking(job) || isPaused(job) || !!job.outbox?.length || !this.isStuck(job) && !!this.unbriefed(job).length; }
 
   /** Nothing is sent to it until the user has settled something. One the app closed on can go on right away. */
   private isStuck(job: BotJob): boolean { return !!job.attention && job.attention.kind !== 'closed'; }
@@ -389,6 +394,8 @@ export class BotJobs {
       await this.ctx.deps.store.flush();
     } catch (error) {
       if (error instanceof AtWork) this.pause(id);
+      // Stopped by the user just then, which needs nothing from them.
+      else if (this.halts.has(id) || this.ctx.findJob(id)?.halted) return;
       else await this.refuse(id, `It could not be told to carry on: ${errorMessage(error)}`);
     }
   }
@@ -397,11 +404,19 @@ export class BotJobs {
   async limited(id: string, meta: SessionMeta, limit: UsageLimit, at?: number): Promise<void> {
     this.hurried.delete(id);
     this.refusing.add(meta.id);
-    await this.limits.hit(meta, limit, (draft) => {
-      const job = draft.jobs.find((entry) => entry.id === id);
-      if (!job || job.ended || job.halted) return;
-      job.paused = { at: this.ctx.now(), sessions: [...new Set([...(job.paused?.sessions ?? []), meta.id])] };
-    }, at).finally(() => { this.refusing.delete(meta.id); });
+    try {
+      await this.limits.hit(meta, limit, (draft) => {
+        const job = draft.jobs.find((entry) => entry.id === id);
+        if (!job || job.ended || job.halted) return;
+        job.paused = { at: this.ctx.now(), sessions: [...new Set([...(job.paused?.sessions ?? []), meta.id])] };
+      }, at);
+      this.unsaved.delete(meta.id);
+    } catch (error) {
+      this.unsaved.add(meta.id);
+      throw error;
+    } finally {
+      this.refusing.delete(meta.id);
+    }
   }
 
   /** The user wants it tried right now, whatever is known about the limit. */
@@ -559,6 +574,7 @@ export class BotJobs {
     await this.lanes.run(id, async () => {
       const job = this.ctx.job(id);
       if (job.ended || !job.sessionIds.length) throw new Error('That job is not open.');
+      if (job.paused?.off && !byUser) throw new Error(HELD);
       if (this.continues(job) || this.limits.blocksJob(job)) throw new Error('A usage limit is reached, so nothing new starts there until it resets.');
       if (this.mustWait(job)) throw new Error('Other jobs are already working. Try again when one of them has reported.');
       await this.spend(job, byUser);
@@ -596,7 +612,7 @@ export class BotJobs {
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
     if (this.stuck.has(id)) throw new Error('Its last clean-up has not let go of its folder yet. Restart Vocs Code first.');
     if (!this.ctx.sessionsOf(job).length) throw new Error('It has not started yet.');
-    if (job.paused?.off && !byUser) throw new Error('A usage limit stopped it, and the user said it should not continue by itself. Ask them.');
+    if (job.paused?.off && !byUser) throw new Error(HELD);
     this.touch(id);
     await this.spend(job, byUser);
     // Kept with the job until its turn is over: what waits in a session is gone when the app closes.
@@ -736,6 +752,7 @@ export class BotJobs {
   /** One of its sessions is at work again. */
   began(id: string, sessionId: string): void {
     this.refused.delete(id);
+    this.unsaved.delete(sessionId);
     this.unfiled.delete(sessionId);
     this.letGo.delete(sessionId);
     this.looked.add(id);
@@ -923,19 +940,23 @@ export class BotJobs {
     }
     const current = this.ctx.findJob(id);
     if (!current || current.ended) { await this.ctx.update(heard); return; }
+    // Its report is what makes this turn count as dealt with, so it has to be paused by then. Failing that, all of this comes again.
+    if (turn.limit && this.unsaved.has(meta.id)) await this.limited(id, meta, turn.limit);
     const written = writtenSince(items, job.seenTurns[meta.id], this.lost);
-    const replies = repliesSince(items, job.seenTurns[meta.id]);
+    // Claude Code also writes a refusal down as if the agent had said it.
+    const isReply = (text: string): boolean => !turn.limit || text.length > 400 || !turn.error?.includes(text) && !readUsageLimit(text, this.ctx.now());
+    const replies = repliesSince(items, job.seenTurns[meta.id], isReply);
     const which = meta.id === current.sessionIds[0] ? 'its session' : `session ${current.sessionIds.indexOf(meta.id) + 1}`;
     // It goes on by itself, so its bot hears how this went when it is really over. What was said until now is not lost.
     if (turn.limit) {
-      const said = replies.filter((reply) => reply.length > 400 || !readUsageLimit(reply, this.ctx.now()));
-      await this.tell(said.length || written.length || lost.length || asked ? {
+      const { paused } = this.ctx.findJob(id) ?? {};
+      await this.tell(replies.length || written.length || lost.length || asked ? {
         botId: job.botId, jobId: id, key: `turn:${turn.id}`, title: `${id} · ${job.title}`, quiet: true,
         text: [
-          `${LIMITED_JOB}${asked ? ' What you asked to merge was taken back; ask again when it has reported.' : ''}`,
+          `${limitedJob(!!paused && !paused.off)}${asked ? ' What you asked to merge was taken back; ask again when it has reported.' : ''}`,
           ...(lost.length ? [closedOn(lost)] : []),
           ...(written.length ? [`The user wrote to it themselves:\n${joined(written, 3000)}`] : []),
-          ...(said.length ? [`What it said until then:\n${joined(said, 6000)}`] : [])
+          ...(replies.length ? [`What it said until then:\n${joined(replies, 6000)}`] : [])
         ].join('\n')
       } : [], heard);
       this.launchNext();
@@ -1198,7 +1219,7 @@ export class BotJobs {
       if (job.ended) return `It already ended: ${job.ended.summary}`;
       if (this.asOf(id) !== asOf) return CHANGED;
       const go = this.isTold(job, allowed);
-      const notReady = this.hasWork(job) ? 'It is still working. Wait for its update.' : this.reports(job) ? 'It has just finished a turn. Wait for its update.'
+      const notReady = isPaused(job) && !this.isWorking(job) ? PARTWAY : this.hasWork(job) ? BUSY : this.reports(job) ? 'It has just finished a turn. Wait for its update.'
         : !current && !pr ? 'GitHub could not be asked. Try again in a moment.' : pr?.state !== 'open' || !pr.head || !pr.base ? 'It has no open pull request.' : undefined;
       if (notReady && !go) throw new Error(notReady);
       const failed = !notReady && pr?.checks === 'failed';
@@ -1376,6 +1397,7 @@ export class BotJobs {
     if (before) return before;
     const said = await this.lanes.run(id, async () => {
       if (outcome === 'dropped') return over(this.ctx.job(id)) ?? this.drop(id, summary, byUser);
+      if (isPaused(this.ctx.job(id)) && !this.isWorking(this.ctx.job(id))) throw new Error(PARTWAY);
       if (this.hasWork(this.ctx.job(id))) throw new Error('It is still working. Wait for its update, or stop it.');
       await this.syncPr(id);
       const job = this.ctx.job(id);

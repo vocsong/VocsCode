@@ -415,7 +415,7 @@ describe('errors', () => {
     const refusal = 'You\'ve hit your 5-hour limit · resets 1:50am (Asia/Singapore)';
     const refused = () => [says(refusal), over('failed', `success: ${refusal}`)];
     show([you('Go'), ...refused(), update(), ...refused(), update(), says('One of two is done.'), ...refused(), you('Hello?'), ...refused(), update(), says('Here I am.'), over()]);
-    const paused = 'paused: Usage limit reached. This is picked up again after the reset.';
+    const paused = 'paused: The usage limit was reached, so this was not finished.';
     expect(rows()).toEqual(['you: Go', paused, 'bot: One of two is done.', paused, 'you: Hello?', paused, 'bot: Here I am.']);
   });
 

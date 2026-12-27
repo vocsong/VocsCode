@@ -149,8 +149,57 @@ describe('a job at a usage limit', () => {
     world.job = () => { throw new Error('success: You\'re out of usage credits. /model to switch models.'); };
     await withJob(world, 'Fix it');
     await eventually(() => expect(status(world, 'Fix it')).toBe('needs-you'));
-    expect(jobDetail(shown(world, 'Fix it'), 'needs-you')).toMatch(/^Out of usage credits\. Add some or switch account/);
+    expect(jobDetail(shown(world, 'Fix it'), 'needs-you')).toMatch(/^Out of paid usage\. Add credits, raise the limit or switch account/);
     expect(isPaused(shown(world, 'Fix it'))).toBe(true);
+  });
+
+  it('tells its bot in the end what it said before the limit, also when the refusal came as a message of its own', async () => {
+    const world = await makeWorld();
+    world.job = ({ say }) => {
+      if (world.jobTurns.length > 1) { say('All finished.'); return; }
+      say('Half of it is done.');
+      const refusal = limit(world, HOUR);
+      say(refusal.message.replace('success: ', ''));
+      throw refusal;
+    };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    past(world, HOUR);
+    await later(world, () => expect(world.chatTurns).toHaveLength(2));
+    expect(world.chatTurns[1]).toContain('Half of it is done.');
+    expect(world.chatTurns[1]).toContain('All finished.');
+    expect(world.chatTurns[1]).not.toContain('hit your');
+  });
+
+  it('is still paused when saving that failed once', async () => {
+    const world = await makeWorld();
+    const { ctx } = world.service as unknown as { ctx: { deps: { store: { update(): Promise<unknown> } } } };
+    world.job = async ({ say }) => {
+      if (world.jobTurns.length > 1) { say('Done.'); return; }
+      await aWhile();
+      vi.spyOn(ctx.deps.store, 'update').mockRejectedValueOnce(new Error('EBUSY'));
+      throw limit(world, HOUR);
+    };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    past(world, HOUR);
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+  });
+
+  it('is not tried later because the user tried in between', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw UNKNOWN(); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    const [{ nextAt } = {}] = world.state().pauses;
+    for (let turn = 2; turn < 5; turn++) {
+      world.clock.now += MINUTE;
+      await world.manager.send(shown(world, 'Fix it').sessionIds[0]!, { text: 'Try again.' });
+      await eventually(() => expect(world.jobTurns).toHaveLength(turn));
+      await paused(world, 'Fix it');
+    }
+    await aWhile();
+    expect(world.state().pauses).toMatchObject([{ nextAt, tries: 0 }]);
   });
 
   it('waits for the new time when it is refused again right away, and that counts for nothing', async () => {
@@ -408,6 +457,50 @@ describe('the user during a pause', () => {
     await expect(world.service.jobAction(id, 'hold')).rejects.toThrow('not waiting');
   });
 
+  it('“Don’t continue” also counts for its bot: that merges nothing, ends nothing and starts nothing there', async () => {
+    const world = await makeWorld();
+    const { chat } = await withJob(world, 'Fix it', { merge: 'auto' });
+    await eventually(() => expect(world.chatTurns).toHaveLength(2));
+    const job = shown(world, 'Fix it');
+    await world.commit(job.worktree!.path, 'a.txt', 'a');
+    world.openPr(job);
+    world.job = () => { throw limit(world, HOUR); };
+    await world.manager.send(job.sessionIds[0]!, { text: 'One more thing.' });
+    await paused(world, 'Fix it');
+    await world.service.jobAction(job.id, 'hold');
+    past(world, HOUR);
+    await takeTurns(world);
+    const answers: { ok: boolean; text: string }[] = [];
+    world.chat = async ({ call }) => {
+      for (const tool of ['request_merge', 'request_merge', 'finish_job']) answers.push(await call(tool, { job: job.id, summary: 's', ...(tool === 'finish_job' ? { outcome: 'done' } : {}) }));
+    };
+    await world.manager.send(chat, { text: 'Status?' });
+    await eventually(() => expect(answers).toHaveLength(3));
+    for (const answer of answers) expect(answer).toMatchObject({ ok: false, text: expect.stringContaining('usage limit stopped it partway') as string });
+    const { jobs } = world.service as unknown as { jobs: { addSession(id: string, brief: string, by: { byUser: boolean }): Promise<void> } };
+    await expect(jobs.addSession(job.id, 'Review it.', { byUser: false })).rejects.toThrow('the user said it should not continue');
+    expect(world.github.merge).not.toHaveBeenCalled();
+    expect(world.jobTurns).toHaveLength(2);
+    expect(status(world, 'Fix it')).toBe('paused');
+  });
+
+  it('is not proof of anything when they only used a command that asks no model', async () => {
+    const world = await makeWorld();
+    const { chat } = await withJob(world, 'Fix it');
+    await eventually(() => expect(world.chatTurns).toHaveLength(2));
+    world.chat = () => { throw limit(world, HOUR); };
+    await world.manager.send(chat, { text: 'Hello?' });
+    await eventually(() => expect(world.state().pauses).toHaveLength(1));
+    world.chat = ({ ctx }) => {
+      ctx.emit({ type: 'item.upsert', item: { id: 't_context', kind: 'turn', ts: Date.now(), status: 'completed', usage: { inputTokens: 0, outputTokens: 0 } } });
+      return new Promise(() => undefined);
+    };
+    await world.manager.send(chat, { text: '/context' });
+    await eventually(() => expect(world.chatTurns).toHaveLength(4));
+    await aWhile();
+    expect(world.state().pauses).toHaveLength(1);
+  });
+
   it('holds the bot’s own news back until they write', async () => {
     const world = await makeWorld();
     const { botId, chat } = await withJob(world, 'Fix it');
@@ -421,6 +514,10 @@ describe('the user during a pause', () => {
     await takeTurns(world);
     expect(world.chatTurns).toHaveLength(3);
     expect(world.service.snapshot().bots[0]?.limit?.off).toBe(true);
+    // A routine is one of the things that wait.
+    expect(await world.service.keepRoutine(chat, { id: 'rt_aaaaaaaaaaaaaaa', name: 'Morning look', prompt: 'Look around.' })).toBe(true);
+    await takeTurns(world);
+    expect(world.chatTurns).toHaveLength(3);
     await world.manager.send(chat, { text: 'Now then.' });
     await eventually(() => expect(world.chatTurns).toHaveLength(4));
     expect(world.chatTurns[3]).toContain('Hello?');
@@ -455,6 +552,31 @@ describe('what never goes on by itself', () => {
     past(world, HOUR);
     await takeTurns(world);
     expect(world.jobTurns).toHaveLength(1);
+  });
+
+  it('a job stopped just as it was refused or carried on, which says so and asks for nothing', async () => {
+    const world = await makeWorld();
+    world.job = async ({ say }) => { say('Half of it is done.'); throw limit(world, HOUR); };
+    await withJob(world, 'Fix it');
+    await eventually(() => expect(world.state().pauses).toHaveLength(1));
+    await world.service.jobAction(shown(world, 'Fix it').id, 'stop');
+    await eventually(() => expect(world.state().events).toHaveLength(1));
+    expect(world.state().events[0]?.text).toContain('usage limit stopped it partway');
+    expect(world.state().events[0]?.text).not.toMatch(/continues it by itself/);
+    // And while it is being told to carry on.
+    const { jobs } = world.service as unknown as { jobs: { send(): Promise<void> } };
+    world.job = () => { throw limit(world, HOUR); };
+    await world.manager.send(shown(world, 'Fix it').sessionIds[0]!, { text: 'Go on.' });
+    await paused(world, 'Fix it');
+    vi.spyOn(jobs, 'send').mockImplementation(async () => {
+      await world.service.jobAction(shown(world, 'Fix it').id, 'stop');
+      throw new Error('Session stopped before the message could be sent.');
+    });
+    past(world, HOUR);
+    await eventually(() => expect(jobs.send).toHaveBeenCalled());
+    await takeTurns(world);
+    expect(shown(world, 'Fix it').attention).toBeUndefined();
+    expect(world.jobTurns).toHaveLength(2);
   });
 
   it('a job that waits for an answer', async () => {
@@ -502,7 +624,7 @@ describe('what never goes on by itself', () => {
     world.chat = async ({ call }) => { answer ??= await call('request_merge', { job: job.id, summary: 's' }); };
     // The model answers the bot, so the job would go on at once. Not before this is over.
     await world.manager.send(chat, { text: 'Status?' });
-    await eventually(() => expect(answer).toMatchObject({ ok: false, text: expect.stringContaining('still working') as string }));
+    await eventually(() => expect(answer).toMatchObject({ ok: false, text: expect.stringMatching(/still working|stopped it partway/) as string }));
     await aWhile();
     expect(world.github.merge).not.toHaveBeenCalled();
   });

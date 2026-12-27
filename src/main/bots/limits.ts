@@ -159,6 +159,8 @@ export class BotLimits {
     const stated = resetsAt !== undefined && resetsAt > at ? resetsAt : undefined;
     const reset = stated === undefined ? known : fresh ? stated : Math.max(stated, known ?? 0);
     if (reset !== undefined) return { since, at, resetsAt: reset, nextAt: reset + between(LIMIT_MARGIN), tries: 0 };
+    // The user can try in between. That is no reason to wait longer than was planned.
+    if (before?.resetsAt === undefined && before?.nextAt !== undefined && before.nextAt > at) return { since, at, nextAt: before.nextAt, tries: before.tries, ...(credits ? { credits } : {}) };
     const tries = !before || before.resetsAt !== undefined ? 0 : fresh ? before.tries + 1 : before.tries;
     const wait = LIMIT_RETRIES[Math.min(tries, LIMIT_RETRIES.length - 1)] ?? 0;
     return { since, at, tries, ...(credits ? { credits } : {}), ...(at - since < LIMIT_GIVE_UP ? { nextAt: at + wait + between(LIMIT_GAP) } : {}) };

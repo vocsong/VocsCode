@@ -11,7 +11,7 @@ export interface UsageLimit {
   window?: 'session' | 'weekly';
   /** Only models with this in their id are refused, such as `opus`. Absent: everything on the account is. */
   model?: string;
-  /** Paid credits ran out and no reset was named, so it may take the user to go on. */
+  /** Paid use ran out, or reached what someone allowed for it, and no reset was named. So it may take the user to go on. */
   credits?: boolean;
 }
 
@@ -28,10 +28,12 @@ export const isResetTime = (value: number, at: number): boolean => Number.isFini
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const FAMILY = /\b(opus|sonnet|haiku|fable)\b/i;
-/** "You've hit your 5-hour limit", "You've hit your limit", "You've hit your Opus limit". */
-const HIT = /\byou(?:['’]ve| have) (?:hit|reached) your ((?:[\w'’-]+ ){0,4})limit\b/i;
+/** "You've hit your 5-hour limit", "You've hit your limit", "You've hit your Opus limit", "You've hit your team's shared budget". */
+const HIT = /\byou(?:['’]ve| have) (?:hit|reached) your ((?:[\w'’-]+ ){0,4})(limit|budget)\b/i;
 const REACHED = /\busage limit (?:has been |is )?reached\b(?:\|(\d{10})\b)?/i;
-const NO_CREDITS = /\bout of (?:usage credits|extra usage)\b/i;
+const NO_CREDITS = /\bout of (?:extra )?usage\b/i;
+/** What someone set for paid use, and can raise. */
+const SPENDING = /\b(?:spend|spending|monthly)\b/;
 /** Claude Code: `resets 1:50am (Asia/Singapore)`, a day ahead `resets Nov 5, 3pm (…)`, next year `resets Jan 2, 2027, 3pm (…)`. */
 const RESETS = /\bresets (?:([A-Z][a-z]{2}) (\d{1,2}),(?: (\d{4}),)? (?:at )?)?(\d{1,2})(?::(\d{2}))? ?([ap]m) \(([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*)\)/i;
 /** Pi, about a ChatGPT plan. */
@@ -86,8 +88,8 @@ export function readUsageLimit(text: string | undefined, at: number): UsageLimit
   if (!text) return undefined;
   const hit = HIT.exec(text);
   const reached = REACHED.exec(text);
-  const broke = NO_CREDITS.test(text);
   const label = hit?.[1]?.trim().toLowerCase() ?? '';
+  const broke = NO_CREDITS.test(text) || SPENDING.test(label) || hit?.[2]?.toLowerCase() === 'budget';
   // Fast mode, a context window or a rate has a limit of its own, which is not about how much was used.
   if (!reached && !broke && (!hit || /\b(?:fast|context|rate|token|request)\b/.test(label))) return undefined;
   const model = FAMILY.exec(label)?.[1]?.toLowerCase();

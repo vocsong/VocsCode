@@ -5,7 +5,8 @@ import { isResetTime, readUsageLimit, type UsageLimit } from '../../shared/usage
 const WINDOWS: Partial<Record<NonNullable<SDKRateLimitInfo['rateLimitType']>, Pick<UsageLimit, 'window' | 'model'>>> = {
   five_hour: { window: 'session' },
   seven_day: { window: 'weekly' },
-  seven_day_overage_included: { window: 'weekly' },
+  // Claude Code's own name for this one is "Fable limit".
+  seven_day_overage_included: { window: 'weekly', model: 'fable' },
   seven_day_opus: { window: 'weekly', model: 'opus' },
   seven_day_sonnet: { window: 'weekly', model: 'sonnet' }
 };

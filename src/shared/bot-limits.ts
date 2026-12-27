@@ -33,7 +33,7 @@ export interface BotLimit {
   resetsAt?: number;
   /** Set while no reset is known: when the app tries again. */
   triesAt?: number;
-  /** It may take the user to go on: paid credits ran out without a reset, or it has lasted too long. */
+  /** It may take the user to go on: paid use ran out without a reset, or it has lasted too long. */
   needsYou?: 'credits' | 'lasting';
   off?: boolean;
 }
@@ -59,7 +59,7 @@ export function limitWhen({ resetsAt, triesAt, needsYou }: BotLimit, now = Date.
 /** One line, the same on a job's card, in the strip and in the chat. */
 export function limitText(limit: BotLimit | undefined, now = Date.now()): string {
   if (limit?.off) return 'Paused: usage limit · won’t continue by itself';
-  if (limit?.needsYou === 'credits') return `Out of usage credits. Add some or switch account, then choose “Continue now”.${limit.triesAt !== undefined && limit.triesAt > now ? ` Tries again at ${clockTime(limit.triesAt, now)}.` : ''}`;
+  if (limit?.needsYou === 'credits') return `Out of paid usage. Add credits, raise the limit or switch account, then choose “Continue now”.${limit.triesAt !== undefined && limit.triesAt > now ? ` Tries again at ${clockTime(limit.triesAt, now)}.` : ''}`;
   if (limit?.needsYou) return 'The usage limit has lasted for over a week. Check your account, then choose “Continue now”.';
   return `Paused: usage limit · ${limitWhen(limit ?? {}, now)}`;
 }
@@ -67,7 +67,7 @@ export function limitText(limit: BotLimit | undefined, now = Date.now()): string
 /** For the sidebar, which cuts a line short: the time comes first. */
 export function limitShort(limit: BotLimit, now = Date.now()): string {
   if (limit.off) return 'Paused by you · usage limit';
-  if (limit.needsYou) return limit.needsYou === 'credits' ? 'Out of usage credits' : 'Usage limit needs you';
+  if (limit.needsYou) return limit.needsYou === 'credits' ? 'Out of paid usage' : 'Usage limit needs you';
   if (limit.resetsAt !== undefined && limit.resetsAt > now) return `Paused until ${clockTime(limit.resetsAt, now)} · usage limit`;
   return limit.triesAt !== undefined && limit.triesAt > now ? `Paused, tries at ${clockTime(limit.triesAt, now)} · usage limit` : 'Continues in a moment · usage limit';
 }

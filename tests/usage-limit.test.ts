@@ -14,6 +14,7 @@ describe('readUsageLimit', () => {
     ['a weekly limit with its date', 'You\'ve hit your weekly limit · resets Dec 31, 3pm (Asia/Singapore)', at, { window: 'weekly', resetsAt: utc('2026-12-31T07:00:00') }],
     ['a weekly limit in the next year', 'You\'ve hit your weekly limit · resets Jan 2, 2027, 9:30am (Asia/Singapore)', at, { window: 'weekly', resetsAt: utc('2027-01-02T01:30:00') }],
     ['one model only', 'You\'ve hit your Opus limit · resets Dec 30, 8am (UTC)', at, { window: 'weekly', model: 'opus', resetsAt: utc('2026-12-30T08:00:00') }],
+    ['a spend limit with the plan’s own reset', 'You\'ve hit your monthly spend limit · your session limit resets 11pm (Asia/Singapore)', at, { resetsAt: utc('2026-12-27T15:00:00') }],
     ['noon and midnight', 'You\'ve hit your limit · resets 12am (UTC)', at, { resetsAt: utc('2026-12-28T00:00:00') }],
     ['a moment that has just passed, not the same time tomorrow', 'You\'ve hit your session limit · resets 10:04pm (Asia/Singapore)', at, { window: 'session', resetsAt: utc('2026-12-27T14:04:00') }],
     ['the hour that comes twice when clocks go back: the later one', 'You\'ve hit your limit · resets 1:30am (America/New_York)', utc('2026-11-01T04:00:00'), { resetsAt: utc('2026-11-01T06:30:00') }],
@@ -32,7 +33,12 @@ describe('readUsageLimit', () => {
     ['a session limit that would last longer than a session', 'You\'ve hit your session limit · resets 9am (Asia/Singapore)', { window: 'session' }],
     ['a date long gone', 'You\'ve hit your weekly limit · resets Mar 3, 9am (UTC)', { window: 'weekly' }],
     ['a Codex message', 'Codex error: The usage limit has been reached', {}],
-    ['credits that ran out, which may need the user', 'You\'re out of usage credits. /model to switch models.', { credits: true }]
+    ['credits that ran out, which may need the user', 'You\'re out of usage credits. /model to switch models.', { credits: true }],
+    ['a monthly spend limit, which the user can raise', 'You\'ve hit your monthly spend limit · raise it at claude.ai/settings/usage', { credits: true }],
+    ['the spend limit of an organisation', 'You\'ve hit your org\'s monthly spend limit · ask your admin to raise it at claude.ai/admin-settings/usage', { credits: true }],
+    ['a shared budget', 'You\'ve hit your team\'s shared budget. /model to switch models.', { credits: true }],
+    ['an organisation without funds', 'Your org is out of usage · contact your admin', { credits: true }],
+    ['a limit on Fable alone', 'You\'ve reached your Fable limit. Run /usage-credits to continue or switch models with /model.', { window: 'weekly', model: 'fable' }]
   ])('leaves the time unknown for %s', (_what, text, limit) => {
     expect(readUsageLimit(text, at)).toEqual(limit);
   });
