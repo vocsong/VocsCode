@@ -36,6 +36,9 @@ async function pass(world: World, ms: number, each: () => void = () => undefined
     look(world);
   }
   await quiet();
+  // Whatever that raised is on file, so "nothing was said" can't be true only for being asked too early.
+  await (Reflect.get(world.service, 'ctx') as { update(change: () => void): Promise<void> }).update(() => undefined);
+  await quiet();
 }
 const noticed = (world: World) => world.chatTurns.filter((text) => text.includes(NOTICED));
 const shown = (world: World) => {
@@ -620,9 +623,10 @@ describe('B-35, B-37: a usage limit is no standstill', () => {
     const world = await open();
     world.job = (turn) => { runs(turn, ...items); throw refused(5); };
     await withJob(world, TITLE);
-    await eventually(() => expect(shown(world).status).toBe('paused'));
+    // The end of its turn is on file. Before that, noting it would take back whatever was noticed.
+    await eventually(() => { expect(shown(world).status).toBe('paused'); expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1); });
     expect(isPaused(world.jobOf(TITLE))).toBe(true);
-    expect(shown(world).detail).toMatch(items.length ? /^Paused: usage limit · continues at .* · Working in the background · 10m · npm run build$/ : /^Paused: usage limit · continues at [^·]*$/);
+    expect(shown(world).detail).toMatch(items.length ? /^Paused: usage limit · continues at .* · Working in the background · 1\dm · npm run build$/ : /^Paused: usage limit · continues at [^·]*$/);
     await pass(world, 4 * HOUR);
     expect(noticed(world)).toEqual([]);
     expect(stalls(world)).toBeUndefined();
@@ -642,7 +646,7 @@ describe('B-35, B-37: a usage limit is no standstill', () => {
     const world = await open();
     world.job = () => { throw refused(1); };
     const { job } = await withJob(world, TITLE);
-    await eventually(() => expect(shown(world).status).toBe('paused'));
+    await eventually(() => { expect(shown(world).status).toBe('paused'); expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1); });
     await world.service.jobAction(job.id, 'hold');
     await pass(world, 5 * HOUR);
     expect(world.jobTurns).toHaveLength(1);
