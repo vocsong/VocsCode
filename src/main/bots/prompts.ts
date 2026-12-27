@@ -58,9 +58,8 @@ export const lookFirst = (cutOff: readonly string[]): string =>
 /** For the agent of a job a usage limit stopped, in front of whatever it is told next. */
 export const LIMIT_OVER = 'Your last turn was cut off because the model’s usage limit was reached. That is over now, and you can carry on. First check what is already done: files, commits, pushes, pull requests, and commands that may still be running. Then continue where you left off, and repeat nothing that is done.';
 
-/** For its bot, instead of an error. */
-export const limitedJob = (goesOn: boolean): string =>
-  `The model’s usage limit stopped it partway. That is no failure${goesOn ? ', and the app continues it by itself once the limit is over, so there is nothing for you to do about it' : '. It does not go on by itself, because the user stopped it or put it on hold'}.`;
+/** For its bot, instead of an error. It can be read much later, so it says nothing that changes until then. */
+export const LIMITED_JOB = 'The model’s usage limit stopped it partway. That is no failure, and nothing you have to repair. The app looks after that, and list_jobs says where the job stands now.';
 
 export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot, stopped?: string): string {
   const status = jobStatus(job, sessions);

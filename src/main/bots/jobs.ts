@@ -20,7 +20,7 @@ import { isWithin, samePath } from '../util/paths';
 import { Lanes, newId, type BotContext, type NewEvent } from './context';
 import type { BotLimits } from './limits';
 import { mergeCommand, refusedJobs } from './merge-words';
-import { jobLine, LIMIT_OVER, limitedJob, lookFirst } from './prompts';
+import { jobLine, LIMIT_OVER, LIMITED_JOB, lookFirst } from './prompts';
 import { Steps, Stuck } from './steps';
 import type { BotEvent, BotState } from './store';
 import {
@@ -965,11 +965,10 @@ export class BotJobs {
     const which = meta.id === current.sessionIds[0] ? 'its session' : `session ${current.sessionIds.indexOf(meta.id) + 1}`;
     // It goes on by itself, so its bot hears how this went when it is really over. What was said until now is not lost.
     if (turn.limit) {
-      const { paused } = this.ctx.findJob(id) ?? {};
       await this.tell(replies.length || written.length || lost.length || asked ? {
         botId: job.botId, jobId: id, key: `turn:${turn.id}`, title: `${id} · ${job.title}`, quiet: true,
         text: [
-          `${limitedJob(!!paused && !paused.off)}${asked ? ' What you asked to merge was taken back; ask again when it has reported.' : ''}`,
+          `${LIMITED_JOB}${asked ? ' What you asked to merge was taken back; ask again when it has reported.' : ''}`,
           ...(lost.length ? [closedOn(lost)] : []),
           ...(written.length ? [`The user wrote to it themselves:\n${joined(written, 3000)}`] : []),
           ...(replies.length ? [`What it said until then:\n${joined(replies, 6000)}`] : [])

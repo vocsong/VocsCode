@@ -597,15 +597,15 @@ describe('what never goes on by itself', () => {
     expect(world.jobTurns).toHaveLength(1);
   });
 
-  it('a job stopped just as it was refused or carried on, which says so and asks for nothing', async () => {
+  it('a job stopped after it was refused or as it is carried on, which asks for nothing', async () => {
     const world = await makeWorld();
     world.job = async ({ say }) => { say('Half of it is done.'); throw limit(world, HOUR); };
     await withJob(world, 'Fix it');
-    await eventually(() => expect(world.state().pauses).toHaveLength(1));
-    await world.service.jobAction(shown(world, 'Fix it').id, 'stop');
+    // Its bot reads this much later, so it must not say anything the user can still change.
     await eventually(() => expect(world.state().events).toHaveLength(1));
+    await world.service.jobAction(shown(world, 'Fix it').id, 'stop');
     expect(world.state().events[0]?.text).toContain('usage limit stopped it partway');
-    expect(world.state().events[0]?.text).not.toMatch(/continues it by itself/);
+    expect(world.state().events[0]?.text).not.toMatch(/the app continues it|put it on hold/);
     // And while it is being told to carry on.
     const { jobs } = world.service as unknown as { jobs: { send(): Promise<void> } };
     world.job = () => { throw limit(world, HOUR); };
