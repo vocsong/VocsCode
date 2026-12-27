@@ -164,7 +164,17 @@ export class JobWatch {
    * nowhere else, such as a pause until a usage limit resets. A job on hold is never stalled, and its clock stands still.
    */
   private isOnHold(job: BotJob): boolean {
-    return !!job.stopped || !!job.attention || job.sessionIds.some((id) => this.jobs.isStopped(id) || this.ctx.deps.sessions.get(id)?.status === 'awaiting');
+    const sessions = this.ctx.sessionsOf(job);
+    if (job.attention || sessions.some((meta) => meta.status === 'awaiting')) return true;
+    const isStopped = (meta: SessionMeta) => this.jobs.isStopped(meta.id);
+    // One of its sessions can be stopped while another works on.
+    return (!!job.stopped || sessions.some(isStopped)) && !sessions.some((meta) => inTurn(meta) && !isStopped(meta));
+  }
+
+  /** News of a standstill waits while the job is on hold. It is taken back if the job goes on after that. */
+  holdsBack(event: Pick<NewEvent, 'key' | 'jobId'>): boolean {
+    const job = isStallNews(event) && event.jobId ? this.ctx.findJob(event.jobId) : undefined;
+    return !!job && this.isOnHold(job);
   }
 
   /** This much time went by that says nothing about it. */

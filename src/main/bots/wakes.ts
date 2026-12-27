@@ -49,7 +49,11 @@ export class BotWakes {
   private focused = false;
   private awaySince: number;
 
-  constructor(private readonly ctx: BotContext) {
+  constructor(
+    private readonly ctx: BotContext,
+    /** Not to be told yet. */
+    private readonly holdsBack: (event: BotEvent) => boolean
+  ) {
     this.awaySince = ctx.now();
   }
 
@@ -120,7 +124,7 @@ export class BotWakes {
   /** What the bot has not been given yet. */
   pending(botId: string): BotEvent[] {
     const given = new Set(this.handed.get(botId)?.flatMap((batch) => [...batch.events]));
-    return this.ctx.state.events.filter((event) => event.botId === botId && !given.has(event.id) && !this.heard.has(event.id));
+    return this.ctx.state.events.filter((event) => event.botId === botId && !given.has(event.id) && !this.heard.has(event.id) && !this.holdsBack(event));
   }
 
   private hasNews(botId: string): boolean { return this.pending(botId).some((event) => !event.quiet); }

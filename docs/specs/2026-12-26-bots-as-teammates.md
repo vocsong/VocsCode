@@ -89,7 +89,7 @@ The limits are in `STALL` in `src/main/bots/watch.ts`. A needless wake costs a t
 
 A sign of life is an event of the session, or one of its own commands using a tenth of a second of processor time, starting or ending. The harness, its MCP servers and your terminal tabs don't count, because they are busy without any work going on.
 
-A job you stopped, or that waits for you, is on hold: it is never stalled, and that time counts for nothing. The reasons are in one place, `isOnHold` in the same file. A pause until a usage limit resets belongs there too.
+A job you stopped, or that waits for you, is on hold: it is never stalled, news of a standstill waits, and that time counts for nothing, give or take the minute between two looks. A job with one session stopped and another at work is not on hold. The reasons are in one place, `isOnHold` in the same file. A pause until a usage limit resets belongs there too.
 
 Known limits:
 

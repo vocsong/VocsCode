@@ -353,28 +353,62 @@ describe('B-35: what is no standstill', () => {
     expect(noticed(world)).toEqual([]);
   });
 
-  it('counts no time in which the job waits for you, and calls nothing of it stuck meanwhile', async () => {
+  /** A job with two sessions, both in the middle of a turn that never ends. */
+  async function twoAtWork() {
     const world = await open();
     const turns: Turn[] = [];
     world.job = (now) => { turns.push(now); now.say('Looking.'); return new Promise<void>(() => undefined); };
-    world.chat = async ({ text, call }) => { if (text.endsWith('Get it reviewed')) await call('add_session', { job: world.jobOf(TITLE).id, brief: 'Review it' }); };
+    let free = () => {};
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Get it reviewed')) await call('add_session', { job: world.jobOf(TITLE).id, brief: 'Review it' });
+      if (text.endsWith('Think')) await new Promise<void>((resolve) => { free = resolve; });
+    };
     const { chat } = await withJob(world);
     await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
     await world.manager.send(chat, { text: 'Get it reviewed' });
     await eventually(() => { expect(turns).toHaveLength(2); expect(world.manager.get(chat)?.status).toBe('idle'); });
-    const asks = (status: 'awaiting' | 'running') => turns[1]!.ctx.emit({ type: 'status', status });
+    return { world, chat, free: () => free(), second: (status: 'awaiting' | 'running') => turns[1]!.ctx.emit({ type: 'status', status }) };
+  }
+
+  it('counts no time in which the job waits for you, and calls nothing of it stuck meanwhile', async () => {
+    const { world, second } = await twoAtWork();
     await pass(world, STALL.turnMs - 10 * MINUTE);
-    asks('awaiting');
+    second('awaiting');
     await pass(world, 3 * STALL.turnMs);
-    asks('running');
+    second('running');
     await pass(world, 5 * MINUTE);
     expect(noticed(world), 'the first session has been quiet for 25 minutes that count').toEqual([]);
     await pass(world, 10 * MINUTE);
     await eventually(() => expect(noticed(world)).toHaveLength(1));
     expect(noticed(world)[0]).toContain('Session 1 has been');
     expect(world.jobOf(TITLE).live?.stuck).toBe(true);
-    asks('awaiting');
+    second('awaiting');
     expect(world.jobOf(TITLE).live?.stuck).toBeFalsy();
+  });
+
+  it('keeps what its bot has not heard yet to itself while the job waits for you', async () => {
+    const { world, chat, free, second } = await twoAtWork();
+    await world.manager.send(chat, { text: 'Think' });
+    await eventually(() => expect(world.chatTurns.at(-1)).toMatch(/Think$/));
+    await pass(world, STALL.turnMs + MINUTE);
+    await eventually(() => expect(world.state().events.length).toBeGreaterThan(0));
+    second('awaiting');
+    free();
+    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+    await quiet();
+    expect(noticed(world)).toEqual([]);
+    second('running');
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    expect(noticed(world)[0]).toContain('Session 1 has been');
+  });
+
+  it('still watches a session that works on after you stopped the other', async () => {
+    const { world } = await twoAtWork();
+    await world.manager.stop(world.jobOf(TITLE).sessionIds[1]!);
+    await eventually(() => expect(world.jobOf(TITLE).stopped).toBe(true));
+    await pass(world, STALL.turnMs + 5 * MINUTE);
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    expect(noticed(world)[0]).toContain('Session 1 has been');
   });
 
   it('never takes a dev server for a command that hangs', async () => {

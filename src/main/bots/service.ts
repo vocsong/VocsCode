@@ -47,7 +47,7 @@ export class BotService implements SessionBots {
 
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
-    this.wakes = new BotWakes(this.ctx);
+    this.wakes = new BotWakes(this.ctx, (event) => this.jobs.holdsBack(event));
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
     this.spare = new Leftovers({

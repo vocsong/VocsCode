@@ -333,6 +333,8 @@ export class BotJobs {
     if (this.ctx.deps.sessions.get(sessionId)?.bot?.role === 'job') this.watch.onEvent(sessionId, event);
   }
 
+  holdsBack(event: BotEvent): boolean { return this.watch.holdsBack(event); }
+
   live(job: BotJob, unread = this.ctx.state.events.some((event) => event.jobId === job.id && !event.quiet)): BotJobLive {
     const activeAt = this.watch.activeAt(job);
     const chat = this.ctx.state.bots.find((bot) => bot.id === job.botId)?.chatSessionId;
