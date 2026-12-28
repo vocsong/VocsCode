@@ -16,7 +16,7 @@ import { isWithin, pathKey, samePath } from '../util/paths';
 import { alone, removeAll, type RemoveTreeOptions } from '../util/remove-tree';
 
 /** Something already gone reads as nothing; any other failure is still a failure. */
-function absent(error: NodeJS.ErrnoException): undefined {
+export function absent(error: NodeJS.ErrnoException): undefined {
   if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
   throw error;
 }

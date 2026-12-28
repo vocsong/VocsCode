@@ -11,6 +11,7 @@ import type { SessionBots } from '../session-types';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
+import { holdsWork } from './cleanup';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
@@ -425,7 +426,8 @@ export class BotService implements SessionBots {
   /** Forgets the bot, its memory and its conversation. Job sessions stay in the archive. */
   async remove(botId: string): Promise<void> {
     if (this.ctx.state.jobs.some((job) => job.botId === botId && !isOverJob(job))) throw new Error('Finish or drop its open jobs first.');
-    if (this.ctx.state.jobs.some((job) => job.botId === botId && isOpenJob(job))) throw new Error('Some of its ended jobs still hold work. Remove that first, under Ended in its Jobs panel.');
+    const holds = this.ctx.state.jobs.find((job) => job.botId === botId && isOpenJob(job));
+    if (holds) throw new Error(holdsWork(holds.cleanup?.why) ? `Its ended job “${holds.title}” still holds work. Remove that first, under Ended in its Jobs panel.` : `The folder of its ended job “${holds.title}” is still in use. Try again once that is over.`);
     for (const meta of this.deps.sessions.list().filter((entry) => entry.bot?.botId === botId && entry.bot.role === 'chat')) await this.deps.sessions.deleteForBot(meta.id);
     await this.ctx.update((draft) => {
       const other = (entry: { botId: string }) => entry.botId !== botId;

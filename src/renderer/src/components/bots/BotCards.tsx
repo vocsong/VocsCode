@@ -107,6 +107,8 @@ export function JobCardBody({ job }: { job: BotJob }) {
   };
   // A calm one that holds no work goes by itself, and one that is kept already needs no second yes.
   const held = job.cleanup?.state === 'blocked' ? HELD_ACTIONS[job.cleanup.why ?? 'other'].filter((action) => !job.cleanup?.calm || action === 'remove') : [];
+  // What the user wanted removed can still be kept while something is in the way.
+  const keeps = held.includes('keep') || held.includes('clean') && (job.discard || job.ended?.outcome === 'dropped' && !job.keep);
   const pr = job.pr;
   const last = lastActivity(job);
   return (
@@ -120,7 +122,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
         {!job.ended && !job.plain && !job.mergeRequest?.cardId && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(merges ? 'ask' : 'merge')}
           title={merges ? 'Shows you a card to decide on instead' : 'Merges without asking you, once the bot calls it ready and its checks pass'}>{merges ? 'Ask me first' : 'Merge when ready'}</Button>}
         {!job.ended && job.attention?.kind === 'start' && <Button size="sm" disabled={busy} onClick={() => void run('start')}>Try again</Button>}
-        {held.includes('keep') && <Button size="sm" disabled={busy} title="Leaves everything where it is and stops asking" onClick={() => void run('keep')}>Keep work</Button>}
+        {keeps && <Button size="sm" disabled={busy} title="Leaves everything where it is and stops asking" onClick={() => void run('keep')}>Keep work</Button>}
         {held.includes('clean') && <Button size="sm" disabled={busy} onClick={() => void run('clean')}>Clean up again</Button>}
         {held.includes('remove') && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void removeWork(e.currentTarget)}>{status === 'kept' ? 'Remove kept work' : 'Remove work'}</Button>}
         {!job.ended && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}

@@ -24,6 +24,8 @@ export const discards = ({ discard, keep, ended }: Pick<BotJob, 'discard' | 'kee
 
 interface Unmerged {
   commits: number;
+  /** How many of them are on its own branch, not on one that its agents made. */
+  own: number;
   files: number;
   names: string;
   /** The branch it was to land on. */
@@ -36,15 +38,19 @@ interface Unmerged {
  * Commits alone are mostly a choice, such as a build to play with, and the bot is told of them. Files nobody committed
  * are mostly forgotten, and so is what came after a merge or was let through by the user. Those are asked about.
  */
-export function unmerged(job: Pick<BotJob, 'keep' | 'pr' | 'mayMerge'>, { commits, files, names, base, branchOnly }: Unmerged): Say {
+export function unmerged(job: Pick<BotJob, 'keep' | 'pr' | 'mayMerge'>, { commits, own, files, names, base, branchOnly }: Unmerged): Say {
   const why = files ? 'files' : 'commits';
   const them = (n: number) => n === 1 ? 'it' : 'them';
   if (!job.keep && files) return { why, reason: `${count(files, 'file')} ${files === 1 ? 'was' : 'were'} never committed: ${names}. Choose whether to keep or remove ${them(files)}.` };
-  if (!job.keep && job.pr?.state === 'merged') return { why, reason: `${count(commits, 'commit')} came after the merge and ${commits === 1 ? 'is' : 'are'} not in ${base}. Choose whether to keep or remove ${them(commits)}.` };
-  if (!job.keep && job.mayMerge) return { why, reason: `This was to be merged, but ${count(commits, 'commit')} ${commits === 1 ? 'is' : 'are'} not in ${base}. Ask the bot to merge ${them(commits)}, or choose to keep or remove ${them(commits)}.` };
+  if (!job.keep && own && job.pr?.state === 'merged') return { why, reason: `${count(own, 'commit')} came after the merge and ${own === 1 ? 'is' : 'are'} not in ${base}. Choose whether to keep or remove ${them(own)}.` };
+  if (!job.keep && own && job.mayMerge) return { why, reason: `This was to be merged, but ${count(own, 'commit')} ${own === 1 ? 'is' : 'are'} not in ${base}. Ask the bot to merge ${them(own)}, or choose to keep or remove ${them(own)}.` };
+  if (!commits && !files) return { why: 'files', calm: true, reason: 'Its folder is kept, with files that Git leaves out, such as a build.' };
   const what = [...(commits ? [count(commits, 'commit')] : []), ...(files ? [count(files, 'uncommitted file')] : [])].join(' and ');
   return { why, calm: true, reason: `Not merged: ${what} ${commits + files === 1 ? 'is' : 'are'} kept in its ${branchOnly ? 'branch' : commits ? 'folder and branch' : 'folder'}.` };
 }
+
+/** The user agreed to remove what was there then, not what came later. */
+export const ADDED: Say = { why: 'files', reason: 'Something was added after you chose to remove this. Choose again whether to keep or remove it.' };
 
 const AGAIN = 'then choose “Clean up again”.';
 
@@ -68,7 +74,7 @@ export function explain(error: unknown, job: Pick<BotJob, 'discard' | 'keep' | '
     case 'submodules': return { why, reason: `It holds other Git projects, so the app can’t delete ${file ?? 'its folder'}. Delete that folder yourself, ${AGAIN}` };
     case 'large': return { why, reason: `Its uncommitted files are too big for a restore point. Move or delete the big ones, ${AGAIN}` };
     case 'repo': return { why, reason: `Another Git project lies inside its folder. Move it out, ${AGAIN}` };
-    case 'git': return { why, reason: `The app can’t read its folder. Check that its drive is connected, ${AGAIN}` };
+    case 'git': return { why, reason: `The app can’t read its project or folder. Check that both are there and the drive is connected, ${AGAIN}` };
     case 'changed': return { why, reason: `Its folder keeps changing. Close what still works in it, ${AGAIN}` };
     case 'commits': case 'files': case 'other': {
       const said = errorMessage(error).trim();
@@ -85,8 +91,8 @@ export function explainOld(job: BotJob): void {
   const [, commits, base] = /^(\d+) commits? on .+ never landed on (.+)\.$/s.exec(said) ?? [];
   const [, files, names] = /^(\d+) uncommitted files? in .+?: (.+)\.$/s.exec(said) ?? [];
   // What else there was is looked at again as soon as the app runs.
-  const now: Pick<BotJobCleanup, 'why' | 'calm' | 'reason'> = commits && base ? unmerged(job, { commits: Number(commits), files: 0, names: '', base })
-    : files && names ? unmerged(job, { commits: 0, files: Number(files), names, base: '' })
+  const now: Pick<BotJobCleanup, 'why' | 'calm' | 'reason'> = commits && base ? unmerged(job, { commits: Number(commits), own: Number(commits), files: 0, names: '', base })
+    : files && names ? unmerged(job, { commits: 0, own: 0, files: Number(files), names, base: '' })
       : said.startsWith('A rebase or merge is unfinished') ? explain(new Held('unfinished', said), job) : { why: 'other' };
   Object.assign(cleanup, now);
   if (now.why === 'commits' && ended.outcome === 'landed' && job.pr?.state !== 'merged') ended.outcome = 'finished';

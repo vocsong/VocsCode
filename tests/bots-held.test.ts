@@ -27,8 +27,8 @@ const card = (world: World, title = TITLE) => {
 interface Ended { world: World; job: BotJob; chat: string; answers: string[]; finish(args?: object): Promise<string> }
 
 /** A job that did `work`, which its bot then ends with these words. */
-async function ended(work: (cwd: string, world: World) => Promise<void>, args: object | null = {}): Promise<Ended> {
-  const world = await makeWorld();
+async function ended(work: (cwd: string, world: World) => Promise<void>, args: object | null = {}, over: Parameters<typeof makeWorld>[0] = {}): Promise<Ended> {
+  const world = await makeWorld(over);
   const answers: string[] = [];
   let next: object | undefined;
   world.job = async ({ meta, say }) => { await work(meta.cwd, world); say('Built.'); };
@@ -181,6 +181,123 @@ describe('what the app settles by itself', () => {
     await world.service.jobAction(job.id, 'clean');
     expect(card(world).status).toBe('done');
   });
+
+  it('asks again when something was added after the user chose to remove the work, also across a restart', async () => {
+    const { world, job } = await ended(commits(1));
+    world.endProcesses.mockImplementation(() => Promise.reject(new Error('The disk is busy')));
+    await world.service.jobAction(job.id, 'remove');
+    await eventually(() => expect(world.jobOf(TITLE).cleanup?.state).toBe('blocked'));
+    expect(card(world).text).toContain('The disk is busy');
+    await draft(job.worktree!.path);
+    const again = await world.restart();
+    await eventually(() => expect(card(again)).toMatchObject({ status: 'needs-you', text: 'Something was added after you chose to remove this. Choose again whether to keep or remove it.' }));
+    expect(await fs.readFile(path.join(job.worktree!.path, 'notes.md'), 'utf8')).toBe('draft\n');
+    await again.service.jobAction(job.id, 'keep');
+    expect(card(again)).toMatchObject({ status: 'kept', text: 'Finished · Not merged: 1 commit and 1 uncommitted file are kept in its folder and branch.' });
+    expect(await again.service.jobAction(job.id, 'remove')).toBe('Removed. What it had is kept for 30 days.');
+  });
+
+  it('finishes a removal by itself after a restart when nothing was added', async () => {
+    const { world, job } = await ended(async (cwd, w) => { await commits(1)(cwd, w); await draft(cwd); });
+    world.endProcesses.mockImplementation(() => Promise.reject(new Error('The disk is busy')));
+    await world.service.jobAction(job.id, 'remove');
+    await eventually(() => expect(world.jobOf(TITLE).cleanup?.state).toBe('blocked'));
+    const again = await world.restart();
+    await eventually(() => expect(again.jobOf(TITLE).cleanup?.state).toBe('done'));
+    expect(again.service.snapshot().restore).toHaveLength(1);
+  });
+
+  it('never cuts short a session of the job that the user carried on in', async () => {
+    const { world, job, finish } = await ended(async () => undefined, null);
+    const guest = await world.manager.create({ title: 'My own look', config: { harness: 'claude', projectRoot: world.repo, permissionMode: 'ask' }, checkoutBranch: job.worktree!.branch });
+    await finish();
+    let done: () => void = () => undefined;
+    world.job = ({ say }) => new Promise<void>((resolve) => { done = () => { say('Looked.'); resolve(); }; });
+    await world.manager.send(job.sessionIds[0]!, { text: 'Look once more' });
+    await eventually(() => expect(world.jobTurns.at(-1)).toBe('Look once more'));
+    await world.manager.setArchived(guest.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(world.manager.get(job.sessionIds[0]!)).toMatchObject({ status: 'running' });
+    expect(await there(job.worktree!.path)).toBe(true);
+    done();
+    await eventually(() => expect(world.jobOf(TITLE).cleanup?.state).toBe('done'));
+  });
+
+  it('never takes a folder of the user’s that has the job’s branch open', async () => {
+    const { world, job } = await ended(commits(1), null);
+    const mine = path.join(world.dir, 'mine');
+    git(job.worktree!.path, 'switch', '-q', '--detach');
+    git(world.repo, 'worktree', 'add', '-q', mine, job.worktree!.branch);
+    await draft(mine);
+    for (const action of ['drop', 'clean', 'clean'] as const) {
+      await world.service.jobAction(job.id, action);
+      await eventually(() => expect(world.jobOf(TITLE).cleanup?.state).toBe('blocked'));
+    }
+    expect(card(world).text).toContain('Its branch is open in another folder. Switch that folder to another branch');
+    expect(await fs.readFile(path.join(mine, 'notes.md'), 'utf8')).toBe('draft\n');
+  });
+
+  it('tells the bot how a second try went when it was promised that', async () => {
+    const { world, job, finish } = await ended(draft, {}, { waits: { answerMs: 400 } });
+    await eventually(() => expect(card(world).status).toBe('needs-you'));
+    await fs.rm(path.join(job.worktree!.path, 'notes.md'));
+    let release: () => void = () => undefined;
+    world.endProcesses.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    expect(await finish()).toContain('is reported once it is over');
+    const told = () => world.chatTurns.filter((text) => text.includes('are cleaned up')).length;
+    expect(told()).toBe(0);
+    release();
+    await eventually(() => expect(told()).toBe(1));
+  });
+
+  it('never calls a job cleaned up while its project cannot be read', async () => {
+    const { world, job } = await ended(draft);
+    const [git1, away] = [path.join(world.repo, '.git'), path.join(world.repo, 'git-away')];
+    await fs.rename(git1, away);
+    await world.service.jobAction(job.id, 'keep');
+    await eventually(() => expect(card(world)).toMatchObject({ status: 'needs-you', text: expect.stringContaining('The app can’t read its project or folder.') }));
+    await expect(world.service.jobWork(job.id)).rejects.toThrow('Git could not find this project');
+    await fs.rename(away, git1);
+    await world.service.jobAction(job.id, 'clean');
+    expect(card(world)).toMatchObject({ status: 'kept', text: 'Finished · Not merged: 1 uncommitted file is kept in its folder.' });
+  });
+});
+
+describe('work that is easy to overlook', () => {
+  const ignoredBuild = async (cwd: string, world: World) => {
+    await fs.appendFile(path.join(world.repo, '.git', 'info', 'exclude'), 'dist/\n');
+    await fs.mkdir(path.join(cwd, 'dist'));
+    await fs.writeFile(path.join(cwd, 'dist', 'game.exe'), 'play me');
+  };
+
+  it('a build that Git ignores stays when the bot says so', async () => {
+    const { world, job } = await ended(ignoredBuild, { keep: true });
+    expect(card(world)).toMatchObject({ status: 'kept', over: true, text: 'Finished · Its folder is kept, with files that Git leaves out, such as a build.' });
+    expect(await there(path.join(job.worktree!.path, 'dist', 'game.exe'))).toBe(true);
+    await world.service.jobAction(job.id, 'remove');
+    expect(await there(job.worktree!.path)).toBe(false);
+  });
+
+  it('commits in a worktree its agent made are kept, unless the job’s own branch has them', async () => {
+    const side = (merge: boolean) => async (_cwd: string, world: World) => {
+      const mine = path.join(world.repo, '.vocs-code', 'worktrees', 'builder');
+      git(world.repo, 'worktree', 'add', '-q', '-b', 'builder/x', mine);
+      await world.commit(mine, 'side.txt', 'side\n');
+      if (merge) { git(_cwd, 'cherry-pick', 'builder/x'); git(world.repo, 'merge', '-q', '--squash', git(_cwd, 'branch', '--show-current')); git(world.repo, 'commit', '-qm', 'Squashed'); }
+    };
+    for (const merge of [false, true]) {
+      const { world, job, finish } = await ended(side(merge), null);
+      const mine = path.join(world.repo, '.vocs-code', 'worktrees', 'builder');
+      await world.service.jobAction(job.id, 'merge');
+      world.job = ({ ran, say }) => { ran(`git worktree add -b builder/x ${mine}`); say('Made one.'); };
+      await world.manager.send(job.sessionIds[0]!, { text: 'Name it' });
+      await eventually(() => expect(world.jobOf(TITLE).extras).toHaveLength(1));
+      await eventually(() => expect(world.manager.get(job.sessionIds[0]!)?.status).toBe('idle'));
+      await finish();
+      expect(card(world).status, String(merge)).toBe(merge ? 'done' : 'kept');
+      expect(await there(mine)).toBe(!merge);
+    }
+  });
 });
 
 it('gives jobs that an earlier version saved the new words, and loses nothing of them', async () => {
@@ -231,7 +348,7 @@ describe('every reason says what to do', () => {
     submodules: `It holds other Git projects, so the app can’t delete X. Delete that folder yourself, ${again}`,
     large: `Its uncommitted files are too big for a restore point. Move or delete the big ones, ${again}`,
     repo: `Another Git project lies inside its folder. Move it out, ${again}`,
-    git: `The app can’t read its folder. Check that its drive is connected, ${again}`,
+    git: `The app can’t read its project or folder. Check that both are there and the drive is connected, ${again}`,
     changed: `Its folder keeps changing. Close what still works in it, ${again}`,
     other: 'It could not be cleaned up: Raw. Choose “Clean up again”, or ask the bot.'
   };

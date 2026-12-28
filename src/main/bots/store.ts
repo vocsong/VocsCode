@@ -87,7 +87,7 @@ const job = z.object({
   ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
   // A reason that this version does not know reads as none, and the sentence saved with it still says what it was.
   cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), why: z.enum(BOT_HELD).optional().catch(undefined), calm: z.boolean().optional(), reason: z.string().optional(), at: time }).optional(),
-  keep: z.boolean().optional(), discard: z.boolean().optional(),
+  keep: z.boolean().optional(), discard: z.boolean().optional(), agreed: z.array(z.string()).optional(),
   mergedBy: z.enum(['you', 'bot']).optional()
 });
 const stateSchema = z.object({

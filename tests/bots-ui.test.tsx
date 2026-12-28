@@ -530,6 +530,7 @@ describe('the jobs above a bot’s composer', () => {
       [{ sessionIds: [], attention: { kind: 'start', text: 'No worktree.', at: 1 } }, 'idle', ['Merge when ready', 'Try again', 'Drop']],
       [{ ended, cleanup: { state: 'blocked', reason: 'A file is open.', at: 1 } }, 'idle', ['Open session', 'Clean up again']],
       [{ ended, cleanup: { state: 'blocked', why: 'stuck', reason: 'Restart Vocs Code.', at: 1 } }, 'idle', ['Open session']],
+      [{ ended, discard: true, cleanup: { state: 'blocked', why: 'open', reason: 'A program has it open.', at: 1 } }, 'idle', ['Open session', 'Keep work', 'Clean up again']],
       [{ ended, cleanup: { state: 'blocked', why: 'large', reason: 'Too big.', at: 1 } }, 'idle', ['Open session', 'Keep work', 'Clean up again']]
     ];
     for (const [over, status, expected] of states) {

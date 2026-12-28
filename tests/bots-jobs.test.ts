@@ -2435,7 +2435,11 @@ describe('ending a job', () => {
     expect(world.service.snapshot().restore).toHaveLength(1);
     git(world.repo, 'worktree', 'remove', inner);
     const later = await world.commit(folder, 'later.txt', 'later\n');
+    // Nobody agreed to lose that one yet.
     await world.service.jobAction(job.id, 'clean');
+    expect(world.jobOf('Fix the flicker').cleanup).toMatchObject({ state: 'blocked', reason: expect.stringContaining('Something was added after you chose to remove this') });
+    expect(await there(folder)).toBe(true);
+    await world.service.jobAction(job.id, 'remove');
     expect(world.jobOf('Fix the flicker').cleanup?.state).toBe('done');
     const point = world.service.snapshot().restore.find((entry) => entry.sha === later);
     expect(point, 'the newest commit has a restore point').toBeDefined();

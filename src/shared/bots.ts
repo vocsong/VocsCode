@@ -219,6 +219,8 @@ export interface BotJob {
   keep?: boolean;
   /** The user wants that removed. It gets a restore point first. */
   discard?: boolean;
+  /** What it had when the user said so: only that is removed. A line for each branch tip and each folder's uncommitted files. */
+  agreed?: string[];
   /** Who confirmed the merge, for the bot's track record. */
   mergedBy?: 'you' | 'bot';
   /** Added to every snapshot, and never saved. */
