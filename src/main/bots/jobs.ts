@@ -745,8 +745,7 @@ export class BotJobs {
     if (brief !== undefined) await this.briefed(job.id, meta.id);
   }
 
-  /** Everything that waited, as one message. */
-  /** Says whether it was sent, or needs no other try. */
+  /** Everything that waited, as one message. Says whether it was sent, or needs no other try. */
   private async sendOutbox(id: string): Promise<boolean> {
     const job = this.ctx.findJob(id);
     const waiting = job?.outbox ?? [];
