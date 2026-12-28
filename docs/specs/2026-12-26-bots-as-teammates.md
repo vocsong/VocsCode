@@ -58,9 +58,9 @@ Defaults:
 | B-13 | A merge is waiting, or being prepared, that needs no click from you | You stop the job, press **Ask me first**, write "don't merge" (to the bot or in the job's session), dismiss its card, stop the bot, change its role, memory or settings, or write anything else, to it or to the job; or a review (in the conversation, as a summary or on a line), commits the job didn't report or more work on the job come in | The first four make the job ask from then on, even with the switch on. Everything else puts the merge on hold: it goes ahead only if the bot, having read it, asks again. So does a restart, after which the bot also hears what you wrote that hadn't reached it. All of this counts until the moment GitHub gets the merge, and the app says so if you come too late. The bot has no way to claim that you allowed a merge |
 | B-14 | PR merged, nothing extra locally | — | Sessions archived, worktree and local branch removed, without anyone asking. The bot hears that it merged right away, and how the clean-up went once that is over. Commits that landed as a squash stay restorable under Leftovers for 30 days, since the squash is a different commit |
 | B-15 | Job dropped, or its PR closed | — | Every branch and uncommitted file it had, staged versions included, is kept for 30 days, then the worktree and branches go; **Restore** brings each back. In a plain folder its changes stay |
-| B-16 | Uncommitted files, commits that never landed, or another session in the job's folder | The job ends | Nothing is removed; the job shows why, and the bot settles it or asks you |
-| B-17 | Cleanup is interrupted at any step | Restart | It resumes from the recorded step and never repeats or guesses at a finished one. One that goes three minutes without getting anywhere stops as **Needs you** with the reason, and holds up no other job; however long it takes, one that still gets somewhere is left to finish |
-| B-18 | An agent made its own worktree during a job | The job ends | It is cleaned with the job if that job's transcript shows that it made it. One it only listed or mentioned is left for review |
+| B-16 | Uncommitted files, commits that never landed, or another session in the job's folder | The job ends | Nothing is removed. The job says what is kept, and whether you have to do anything about it: see [When a job needs you](#when-a-job-needs-you). The bot hears the same sentence, and settles it or asks you |
+| B-17 | Cleanup is interrupted at any step | Restart | It resumes from the recorded step and never repeats or guesses at a finished one. One that goes three minutes without getting anywhere stops, holds up no other job, and is tried again a few times before it asks for you; however long it takes, one that still gets somewhere is left to finish |
+| B-18 | An agent made its own worktree during a job | The job ends | It is cleaned with the job if that job's transcript shows that it made it. Work in it that is neither merged nor in the job's own branch keeps the job like its own does (B-40), and asks for nothing. One it only listed or mentioned is left for review |
 | B-19 | You return after 30 minutes away, or a job lands | Facts changed since the last check-in | One read-only check-in, at most every 4 hours and inside the bot's hours; it may suggest one thing |
 | B-20 | Same, but nothing changed | — | No model runs |
 | B-21 | A suggestion is shown | Start / Not now / Don't suggest this | Starts it as your request / hides it / hides it and adds an editable memory |
@@ -82,6 +82,40 @@ Defaults:
 | B-37 | A job or a bot is refused because the model's usage limit is reached | The limit resets, also while the app is closed or the PC sleeps | Until then the card, the strip and the bot's chat say "Paused: usage limit · continues at 1:50 AM" in your time, and the sidebar "Paused until 1:50 AM". It is no error, no **Needs you**, and no news. Then each interrupted job goes on in its own session and worktree, told what happened and to check what is done first. The bot gets what waited once, in one go. Refused again, it waits for the new time, and none of it counts against the job. A job you stopped or dropped, or one that waits for your answer, stays where it is, and nothing of a paused job is merged |
 | B-38 | An account is paused | You write to a bot or a job; press **Continue now**; press **Don't continue**; a new job or a routine comes due | Your message is always tried, and if the model answers, everything on the account goes on. The job, or everything the bot has waiting, is tried at once. It stays paused after the reset until you continue it, and until then its bot can't merge it, call it done or give it another session by itself. A new job waits as "Queued · usage limit", and a routine is kept and done once |
 | B-39 | Paid credits ran out or a spend limit is reached and no reset is known, or a limit has lasted 8 days | Look at the job | It shows **Needs you** and what to do. The app buys nothing and never switches model or account |
+| B-40 | A job ended with commits that aren't merged, such as a build to play with | Look at the bot | The job stands under **Ended** as **Work kept** and says how many commits are kept, and where. It counts nowhere as needing you, isn't above the composer, and is listed before the other ended jobs, so it is never cut off. The bot can say with `keep` that uncommitted files, or a build that Git ignores, stay on purpose too. Without that it is told what was left, and decides whether to ask you |
+| B-41 | A job holds work | **Remove kept work**, or **Remove work** | You are told exactly which folders, branches, commits and uncommitted files go, and that a restore point keeps the commits and files for 30 days. Only then are they removed, and **Restore** brings them back. If something is in the way, you can still keep it, and a commit or file added or changed since you chose is never removed: you are asked again. The one thing the app can't notice is a change inside a folder that Git ignored before, such as `node_modules`. A bot can't remove any of this, also when you ask it to: it points you to the card, which names what goes |
+| B-42 | A job was forgotten with uncommitted files | **Keep work** | It becomes **Work kept**, and nothing is asked about it again |
+| B-43 | A clean-up saved by an earlier version as needing you | The app starts | It gets the state and words above. No file is migrated, and an earlier version can still read what this one saves |
+
+### When a job needs you
+
+**Needs you** means that you have something to decide or do, and the card says what in a sentence. Everything else is calm: it isn't counted in the strip, the sidebar or the Bots tab, has no warning colour, and stands with the ended jobs. The sentences are in `src/main/bots/cleanup.ts` and `jobDetail` in `src/shared/bots.ts`; the card and the bot get the same one.
+
+A job that has ended:
+
+| What is in the way | You have to act | What the card says |
+| --- | --- | --- |
+| Commits that aren't merged | No | Work kept: "Not merged: 11 commits are kept in its folder and branch." |
+| The same, but the job was merged before, or you had approved its merge | Yes, unless the bot or you said to keep it | "2 commits came after the merge and are not in main. Choose whether to keep or remove them." / "This was to be merged, but 2 commits are not in main. Ask the bot to merge them, or choose to keep or remove them." |
+| Only files that Git ignores, such as a build, and the bot or you said to keep them | No | "Its folder is kept, with files that Git leaves out, such as a build." |
+| Something was added after you chose to remove the work | Yes | "Something was added after you chose to remove this. Choose again whether to keep or remove it." |
+| Files that were never committed | Yes, unless the bot or you said to keep them | "2 files were never committed: a, b. Choose whether to keep or remove them." |
+| Another session uses its folder, or its branch is open in another folder | No: the app cleans up once that is over. Yes if you had asked to remove the work, since what is there may have changed by then | "“My look” still uses its folder. It is cleaned up once that session is archived." / "… Archive that session, then choose “Clean up again”." |
+| A program has a file open; the folder keeps changing; the project, its folder or the drive can't be read; anything unforeseen | Only after the app tried again by itself after 10 seconds, 1 minute and 5 minutes | "A program still has app.exe open. Close that program, then choose “Clean up again”." |
+| The folder doesn't respond | The same | "Its folder doesn’t respond. Restart Vocs Code to finish the clean-up." |
+| A merge or rebase is half done | Yes | "… Ask the bot to finish or cancel it." |
+| The work is to be removed, but the folder is locked; another copy of the project, another Git project or submodules lie inside; its uncommitted files are too big for a restore point | Yes, trying again changes nothing | What to unlock, move or delete |
+
+A job that has not:
+
+| What happened | You have to act | What the card says |
+| --- | --- | --- |
+| A session asks a question or for permission | Yes | "It has a question. Open its session and answer it." |
+| The bot asks to merge | Yes | "Ready to merge · PR 12 · confirm or dismiss it on its card in the chat" |
+| It could not start | Yes. No if you stopped it before it began | What went wrong, and "Choose “Try again”, or drop the job." |
+| The same check failed three times, or ten follow-ups passed without you | Yes | What happened, and "Tell the bot how to go on." |
+| The app closed on it and updates are off (B-30) | Yes | "… Write to the bot to carry on." |
+| A usage limit without a known reset (B-39) | Yes | As in B-39 |
 
 ### When a job stands still
 
@@ -115,13 +149,13 @@ Owner of every row: the lead. Live provider behaviour is the owner's acceptance 
 
 ## Test seams
 
-- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-39, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-43, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
 - **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, a corrupt file, and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
 - **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life.
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37). L2. The same suite runs its first journey and B-37 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42). L2. The same suite runs its first journey and B-37 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 

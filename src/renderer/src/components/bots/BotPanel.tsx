@@ -1,10 +1,10 @@
 /** A bot's side panel: its jobs, and what it remembers. */
 import { useState } from 'react';
-import { BOT_LIMITS, isOpenJob, jobStatus, type Bot, type BotMemory } from '../../../../shared/bots';
+import { BOT_LIMITS, isOverJob, jobStatus, type Bot, type BotMemory } from '../../../../shared/bots';
 import { invoke } from '../../api';
 import { basename } from '../../format';
 import { toastError, useStore } from '../../store';
-import { ENDED_JOBS_SHOWN, reviewLeftovers, sessionsOf, useBots } from '../../store/bots';
+import { endedJobs, reviewLeftovers, sessionsOf, useBots } from '../../store/bots';
 import { askConfirm, Button } from '../ui';
 import { JobCard } from './BotCards';
 import './bots.css';
@@ -14,9 +14,8 @@ export function BotJobsTab({ bot }: { bot: Bot }) {
   const sessions = useStore((s) => s.sessions);
   const folders = useStore((s) => s.settings?.folders);
   const jobs = all.filter((job) => job.botId === bot.id).sort((a, b) => b.createdAt - a.createdAt);
-  const open = jobs.filter(isOpenJob);
+  const open = jobs.filter((job) => !isOverJob(job));
   const waiting = open.filter((job) => jobStatus(job, sessionsOf(job, sessions)) === 'needs-you');
-  const ended = jobs.filter((job) => !isOpenJob(job));
   const projects = bot.projects === 'all' ? folders ?? [] : bot.projects;
   const merged = jobs.filter((job) => job.mergedBy);
   const sentBack = jobs.reduce((sum, job) => sum + job.sentBack, 0);
@@ -26,7 +25,7 @@ export function BotJobsTab({ bot }: { bot: Bot }) {
       {!jobs.length && <p className="muted small">No jobs yet. Ask {bot.name} for something in the chat.</p>}
       {group('Needs you', waiting)}
       {group('Open', open.filter((job) => !waiting.includes(job)))}
-      {group('Ended', ended.slice(0, ENDED_JOBS_SHOWN))}
+      {group('Ended', endedJobs(jobs))}
       {(merged.length > 0 || sentBack > 0) && <p className="muted small">Merged {merged.length} · by itself {merged.filter((job) => job.mergedBy === 'bot').length} · sent back {sentBack}</p>}
       {projects.length > 0 && <section aria-label="Leftovers">
         <h3>Leftovers</h3>

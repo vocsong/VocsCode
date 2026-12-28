@@ -134,7 +134,7 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
         const count = row.group.ended.length;
         const toggle = () => useBots.setState({ showEnded: row.open ? showEnded.filter((id) => id !== bot.id) : [...showEnded, bot.id] });
         return (
-          <div key={row.key} {...item} className={`bot-job-row ended${last ? ' last' : ''}`} data-testid="bot-ended" aria-expanded={row.open} aria-label={`Ended jobs, ${count}`} title={count === ENDED_JOBS_SHOWN ? `The last ${count} ended jobs` : undefined} data-fold onClick={toggle}>
+          <div key={row.key} {...item} className={`bot-job-row ended${last ? ' last' : ''}`} data-testid="bot-ended" aria-expanded={row.open} aria-label={`Ended jobs, ${count}`} title={count >= ENDED_JOBS_SHOWN ? `The last ${count} ended jobs` : undefined} data-fold onClick={toggle}>
             <span className="bot-job-mark" aria-hidden><Icon name={row.open ? 'chevron' : 'chevronRight'} size={12} /></span>
             <span className="bot-job-title">Ended</span>
             <span className="bot-job-state">{count}</span>

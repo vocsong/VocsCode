@@ -43,17 +43,18 @@ describe('a clean-up that hangs', () => {
     const alsoDropped = world.service.jobAction(other.id, 'drop');
     const third = withJob(world, 'Third');
     await vi.waitFor(() => expect(world.jobOf('First').cleanup?.state).toBe('blocked'), soon);
-    expect(world.jobOf('First').cleanup?.reason).toMatch(/stuck while deleting its worktree/);
-    expect(await dropped).toContain('not cleaned up');
+    // It was tried again by itself first, and none of those touched the folder the first one still has its hand on.
+    expect(world.jobOf('First').cleanup).toMatchObject({ why: 'stuck', reason: 'Its folder doesn’t respond. Restart Vocs Code to finish the clean-up.' });
+    expect(await dropped).toBe('Dropped. Its clean-up is still going.');
     expect(world.log).toHaveBeenCalledWith('warn', expect.stringMatching(new RegExp(`${job.id} was not cleaned up: .*stuck`)));
     expect(await alsoDropped).toContain('Dropped and cleaned up');
     expect(await there(other.worktree!.path)).toBe(false);
     await third;
 
-    // The first try still has its hand on the folder, so a second one stays away from it.
+    // Neither does one the user asks for.
     const before = asked.length;
     await world.service.jobAction(job.id, 'clean');
-    expect(world.jobOf('First').cleanup).toMatchObject({ state: 'blocked', reason: expect.stringContaining('has not let go of its folder') });
+    await vi.waitFor(() => expect(world.jobOf('First').cleanup).toMatchObject({ state: 'blocked', why: 'stuck' }), soon);
     expect(asked).toHaveLength(before);
     let answer = '';
     world.chat = async ({ text, call }) => { if (text.endsWith('Go on')) answer = (await call('message_job', { job: job.id, text: 'One more' })).text; };
@@ -61,10 +62,8 @@ describe('a clean-up that hangs', () => {
     await vi.waitFor(() => expect(answer).toContain('has not let go of its folder'), soon);
     expect(world.jobOf('First').ended?.outcome).toBe('dropped');
     free();
-    await vi.waitFor(async () => {
-      if (world.jobOf('First').cleanup?.state === 'blocked') await world.service.jobAction(job.id, 'clean');
-      expect(world.jobOf('First').cleanup?.state).toBe('done');
-    }, soon);
+    // Once it lets go, the app finishes this without being asked.
+    await vi.waitFor(() => expect(world.jobOf('First').cleanup?.state).toBe('done'), soon);
     expect((await fs.readdir(path.dirname(job.worktree!.path))).filter((name) => name.startsWith('.vocs-removing-'))).toEqual([]);
     expect(git(world.repo, 'branch', '--format=%(refname:short)').split('\n')).toEqual(['main', world.jobOf('Third').worktree!.branch]);
   });

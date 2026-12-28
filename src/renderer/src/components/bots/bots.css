@@ -67,6 +67,10 @@
   .bot-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .bot-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .bot-card-detail { color: var(--fg-muted); font-size: 12.5px; overflow-wrap: anywhere; }
+  .bot-removes { font-size: 13px; line-height: 1.5; }
+  .bot-removes > :is(p, ul) { margin: 0 0 8px; }
+  .bot-removes > ul { padding-left: 18px; }
+  .bot-removes .mono { overflow-wrap: anywhere; }
   .bot-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
   .bot-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 5px; background: var(--bg-hover); color: var(--fg-muted); font-size: 11px; font-weight: 600; }
   .bot-pill:is([data-status='working'], [data-status='background']) { background: var(--blue-soft); color: var(--blue); }

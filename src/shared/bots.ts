@@ -126,6 +126,37 @@ export interface BotJobWorktree {
 
 export type BotJobOutcome = 'landed' | 'finished' | 'dropped';
 
+/**
+ * Why an ended job still has its folder or branch. `commits`: they are not on the target branch. `files`: they were never committed.
+ * `shared`, `branch`: somebody else uses its folder or branch. The rest is what stood in the way of removing it.
+ */
+export const BOT_HELD = ['commits', 'files', 'unfinished', 'shared', 'branch', 'open', 'stuck', 'locked', 'nested', 'submodules', 'large', 'repo', 'git', 'changed', 'other'] as const;
+export type BotHeld = (typeof BOT_HELD)[number];
+
+export interface BotJobCleanup {
+  /** `pending` also while the app waits to try again by itself. */
+  state: 'pending' | 'blocked' | 'done';
+  /** While `pending`: what the last try ran into, if there was one. */
+  why?: BotHeld;
+  /** Nobody has to do anything about it. Without it, a blocked one needs the user. */
+  calm?: boolean;
+  /** One sentence, the same for the user and the bot. It says what to do, unless it is calm. */
+  reason?: string;
+  at: number;
+}
+
+/** What an ended job still holds, and so what removing it takes away. */
+export interface BotJobWork {
+  folders: string[];
+  branches: string[];
+  /** Not on the target branch. */
+  commits: number;
+  /** Never committed. */
+  files: string[];
+  /** All of it, as `agreed` on a job. Whoever removes it hands this back, so nothing goes that was not shown. */
+  agreed: string[];
+}
+
 export interface BotJob {
   id: string;
   botId: string;
@@ -185,7 +216,15 @@ export interface BotJob {
   /** The last thing in each session's transcript that the bot has been told about: the end of a turn, or where one was cut off. */
   seenTurns: Record<string, string>;
   ended?: { outcome: BotJobOutcome; summary: string; at: number };
-  cleanup?: { state: 'pending' | 'blocked' | 'done'; reason?: string; at: number };
+  cleanup?: BotJobCleanup;
+  /** What it has that is not merged or committed stays on purpose. Its bot or the user said so. */
+  keep?: boolean;
+  /** The same from before it was carried on, so a build that Git leaves out is not lost with its next end. */
+  kept?: boolean;
+  /** The user wants that removed. It gets a restore point first. */
+  discard?: boolean;
+  /** What it had when the user said so: only that is removed. A line for each branch tip and each file that is uncommitted or ignored. */
+  agreed?: string[];
   /** Who confirmed the merge, for the bot's track record. */
   mergedBy?: 'you' | 'bot';
   /** Added to every snapshot, and never saved. */
@@ -215,7 +254,7 @@ export interface BotsSnapshot {
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export type BotJobStatus = 'queued' | 'working' | 'background' | 'paused' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
+export type BotJobStatus = 'queued' | 'working' | 'background' | 'paused' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'kept' | 'done' | 'dropped';
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 
@@ -235,18 +274,21 @@ export const isPaused = (job: Pick<BotJob, 'paused' | 'ended'>): boolean => !!jo
 
 export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJobStatus {
   if (job.ended) {
-    if (job.cleanup?.state === 'blocked') return 'needs-you';
+    if (job.cleanup?.state === 'blocked') return job.cleanup.calm ? 'kept' : 'needs-you';
     if (job.cleanup?.state === 'pending') return 'cleaning';
     return job.ended.outcome === 'dropped' ? 'dropped' : 'done';
   }
-  if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
-  if (!job.sessionIds.length) return 'queued';
+  // Whoever stopped it before it began knows that, and it asks for nothing.
+  const stopped = job.stopped && job.attention?.kind === 'start';
+  if (job.attention && !stopped || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
+  if (!job.sessionIds.length) return stopped ? 'idle' : 'queued';
   if (sessions.some(inTurn)) return 'working';
   if (isPaused(job) && job.limit?.needsYou && !job.limit.off) return 'needs-you';
   const behind = background(sessions).length > 0;
   if (sessions.some((session) => isWorking(session))) return 'background';
   // What nobody waits for, such as a server, is only named beside it.
   if (isPaused(job)) return 'paused';
+  if (stopped) return 'idle';
   if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   if (behind) return 'background';
@@ -257,20 +299,27 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
 /** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
 export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');
 
+const TO_DO = { limit: 'Tell the bot how to go on.', start: 'Choose “Try again”, or drop the job.', closed: 'Write to the bot to carry on.', merge: '', cleanup: '' } as const;
+/** What happened, and what the user can do about it. */
+export function attentionText({ kind, text }: NonNullable<BotJob['attention']>): string {
+  const said = text.trim();
+  return `${said}${/[.!?…]$/.test(said) ? '' : '.'} ${TO_DO[kind]}`.trim();
+}
+
 /** One line for a job card: what is happening, or what is wanted from the user. `merges`: see mergesItself. */
 export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false, now = Date.now()): string {
   if (job.ended) {
-    if (job.cleanup?.state === 'blocked') return job.cleanup.reason ?? 'Cleanup needs you';
-    if (status === 'cleaning') return 'Cleaning up';
     const end = job.ended.outcome === 'landed' ? 'Landed' : job.ended.outcome === 'dropped' ? 'Dropped' : 'Finished';
+    if (job.cleanup?.state === 'blocked') return line(status === 'kept' && end, job.cleanup.reason ?? 'It could not be cleaned up. Choose “Clean up again”, or ask the bot.');
+    if (status === 'cleaning') return 'Cleaning up';
     return `${end} · cleaned up`;
   }
-  if (job.attention) return job.attention.text;
-  if (sessions.some((session) => session.status === 'awaiting')) return 'Waiting for your answer in its session';
+  if (job.attention) return attentionText(job.attention);
+  if (sessions.some((session) => session.status === 'awaiting')) return 'It has a question. Open its session and answer it.';
   const pr = job.pr ? `PR ${job.pr.number}` : '';
   const running = backgroundLine(background(sessions), now);
   if (isPaused(job) && status !== 'working') return line(limitText(job.limit, now, sessions.some((session) => isWorking(session, now))), running);
-  if (status === 'needs-you') return line('Ready to merge', pr, running);
+  if (status === 'needs-you') return line('Ready to merge', pr, running, 'confirm or dismiss it on its card in the chat');
   const then = merges ? 'merges when ready' : '';
   switch (status) {
     case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, undefined, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
@@ -290,13 +339,18 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
 /** A more exact word than the status itself, where a list has room for one word only. Follows `jobDetail`. */
 export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], now = Date.now()): string | undefined {
   if (status === 'working' || status === 'background') return livePhase(job, status, sessions, now);
+  if (status === 'kept') return job.cleanup?.why === 'shared' || job.cleanup?.why === 'branch' ? 'Still in use' : undefined;
   if (status === 'needs-you') return job.ended || job.attention || isPaused(job) || sessions.some((session) => session.status === 'awaiting') ? undefined : 'Ready to merge';
   if (status !== 'review') return undefined;
   if (job.pr?.checks === 'failed') return 'Checks failed';
   return job.pr?.checks === 'running' ? 'Checks running' : undefined;
 }
 
+/** It is under way, or still has a folder or branch that nobody else may clear. */
 export const isOpenJob = (job: BotJob): boolean => !job.ended || job.cleanup?.state !== 'done';
+
+/** It ended and nobody has to do anything more about it, even if it still holds work. The lists of what is going on leave it out. */
+export const isOverJob = (job: BotJob): boolean => !!job.ended && (job.cleanup?.state === 'done' || job.cleanup?.state === 'blocked' && !!job.cleanup.calm);
 
 /** Whether a bot may work in this folder. `folders` is the sidebar's project list. */
 export function botProjects(bot: Pick<BotProfile, 'projects'>, folders: readonly string[]): readonly string[] {

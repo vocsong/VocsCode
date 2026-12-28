@@ -6,6 +6,7 @@ import { ROUTINE_ID } from '../../shared/routines';
 import type { EffortLevel } from '../../shared/types';
 import { git, gitFolderBranch } from '../git/exec';
 import { errorMessage } from '../util/async';
+import { onDisk } from '../util/disk-fs';
 import { samePath } from '../util/paths';
 import { newId, type BotContext } from './context';
 import { commentText, shorten, type BotJobs, type Said } from './jobs';
@@ -26,7 +27,7 @@ const schemas = {
   message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief), effort }),
   stop_job: z.strictObject({ job: jobId }),
   request_merge: z.strictObject({ job: jobId, summary: line(1000) }),
-  finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000) }),
+  finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000), keep: z.boolean().optional() }).refine((input) => !input.keep || input.outcome === 'done', 'keep goes with done: a dropped job is removed.'),
   project_status: z.strictObject({ project: line(500) }),
   remember: z.strictObject({ text: line(BOT_LIMITS.memory) }),
   forget: z.strictObject({ memory: z.string() }),
@@ -125,7 +126,7 @@ export class BotTools {
       return await this.jobs.stop(id) ? 'Stopped. It won’t be merged without asking the user. Its work is still there.' : 'Stopped. Its work is still there.';
     },
     request_merge: async (bot, { job, summary }) => this.jobs.requestMerge(this.own(bot, job).id, summary, this.said(bot)),
-    finish_job: async (bot, { job, outcome, summary }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.byUser(bot)),
+    finish_job: async (bot, { job, outcome, summary, keep }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.byUser(bot), keep),
     project_status: async (bot, { project }) => {
       const root = this.project(bot, project);
       const { github } = this.ctx.deps;
@@ -225,7 +226,7 @@ export class BotTools {
       const replies = items.flatMap((item) => item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim() ? [item.text] : []).slice(-3);
       if (replies.length) parts.push(`Latest replies${job.sessionIds.length > 1 ? ` from session ${job.sessionIds.indexOf(sessionId) + 1}` : ''}:\n${replies.map((reply) => shorten(reply, 4000)).join('\n---\n')}`);
     }
-    if (job.worktree && !job.ended) {
+    if (job.worktree && (!job.ended || job.cleanup?.state === 'blocked' && await onDisk(job.worktree.path))) {
       const { path: cwd, base } = job.worktree;
       const [stat, state] = await Promise.all([base ? git(cwd, ['diff', '--stat', `${base}...HEAD`]) : undefined, checkoutState(cwd)]);
       if (stat?.code === 0) parts.push(`Committed changes:\n${shorten(stat.stdout, 3000) || 'none'}`);
