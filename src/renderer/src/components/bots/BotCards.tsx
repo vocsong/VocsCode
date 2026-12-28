@@ -44,7 +44,7 @@ function RemovedWork({ work: { folders, branches, commits, files } }: { work: Bo
 /** What can be done about work an ended job still holds. Trying to clean up again is only offered where something can have changed. */
 const HELD_ACTIONS: Record<BotHeld, readonly ('keep' | 'remove' | 'clean')[]> = {
   commits: ['keep', 'remove'], files: ['keep', 'remove'], large: ['keep', 'clean'], repo: ['keep', 'clean'],
-  unfinished: ['clean'], shared: ['clean'], branch: ['clean'], open: ['clean'], locked: ['clean'], nested: ['clean'], submodules: ['clean'], git: ['clean'], changed: ['clean'], other: ['clean'],
+  unfinished: ['clean'], shared: ['clean'], branch: ['clean'], open: ['clean'], locked: ['clean'], nested: ['clean'], submodules: ['clean'], git: ['keep', 'clean'], changed: ['clean'], other: ['clean'],
   // Nothing gives before the app is started again, and then it goes on by itself.
   stuck: []
 };

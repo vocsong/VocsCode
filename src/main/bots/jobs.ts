@@ -3,7 +3,6 @@
  * landed or safe to remove is decided here, from sessions, Git and GitHub.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { inTurn, type BotJobLive } from '../../shared/bot-activity';
 import {
@@ -17,9 +16,9 @@ import { git, gitFolderBranch, gitRoot } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
 import { errorMessage } from '../util/async';
-import { onDisk } from '../util/disk-fs';
+import { diskFs, onDisk } from '../util/disk-fs';
 import { isWithin, samePath } from '../util/paths';
-import { ADDED, count, discards, explain, holdsWork, mayPass, some, unmerged } from './cleanup';
+import { ADDED, count, discards, explain, holdsWork, LEFT_ALONE, mayPass, some, unmerged } from './cleanup';
 import { Lanes, newId, type BotContext, type NewEvent } from './context';
 import type { BotLimits } from './limits';
 import { mergeCommand, refusedJobs } from './merge-words';
@@ -96,8 +95,8 @@ interface CleanupStep {
   own: boolean;
   /** A rebase or merge is unfinished in it. */
   midOperation: boolean;
-  /** It has files that Git leaves out, such as a build. */
-  ignored: boolean;
+  /** Files and folders that Git leaves out, such as a build. */
+  ignored: string[];
 }
 
 /** Everything a job still has, before any of it is touched. */
@@ -1554,9 +1553,20 @@ export class BotJobs {
     return !!tip && tip !== job.worktree.base;
   }
 
+  /** Something of a job is nowhere else, or was to stay. Also when nobody can say. */
+  private async wouldLose(job: BotJob): Promise<boolean> {
+    try {
+      const look = await this.look(job);
+      return !!look?.plan.some((step) => step.changed.length || step.keep.some((tip) => tip.unmerged) || job.keep && step.ignored.length);
+    } catch (error) {
+      if (error instanceof Held) return true;
+      throw error;
+    }
+  }
+
   private async drop(id: string, summary: string, byUser: boolean): Promise<Cleaning> {
     const job = this.ctx.job(id);
-    if (!byUser && (job.pr || await this.changedAnything(job) || job.worktree && (await checkoutState(job.worktree.path)).changed?.length)) {
+    if (!byUser && (job.pr || await this.changedAnything(job) || await this.wouldLose(job))) {
       throw new Error('It has work in it, so only the user can drop it. Ask them.');
     }
     await this.stop(id);
@@ -1634,7 +1644,10 @@ export class BotJobs {
     this.retries.delete(id);
     // Once its bot has heard why something was left, it is no news that this is so still, or is over.
     const quiet = !this.promised.delete(id) && before !== undefined && (cleanup.state === 'done' || before === cleanup.why);
-    await this.tell({ botId: job.botId, jobId: id, key: `end:${id}`, title: `${id} · ${job.title}`, text: message, ...(quiet ? { quiet } : {}) }, this.ctx.jobChange(id, (draft) => { draft.cleanup = cleanup; }));
+    await this.tell({ botId: job.botId, jobId: id, key: `end:${id}`, title: `${id} · ${job.title}`, text: message, ...(quiet ? { quiet } : {}) }, this.ctx.jobChange(id, (draft) => {
+      draft.cleanup = cleanup;
+      if (cleanup.state === 'done') delete draft.agreed;
+    }));
     if (this.ctx.findJob(id)?.ended?.outcome === 'landed') this.onLanded(job.botId);
     this.launchNext();
     return message;
@@ -1711,7 +1724,9 @@ export class BotJobs {
 
   /** What an ended job still holds, for whoever is about to remove it. Changes nothing. */
   async work(id: string): Promise<BotJobWork> {
-    const look = await this.look(this.ctx.job(id));
+    // Whether it is to stay is what the user is about to change.
+    const { keep: _, ...job } = this.ctx.job(id);
+    const look = await this.look(job);
     if (!look) return { folders: [], branches: [], commits: 0, files: [] };
     const { plan } = look;
     return {
@@ -1761,6 +1776,7 @@ export class BotJobs {
     const root = await gitRoot(job.projectRoot);
     if (!root) {
       // A project that was deleted has nothing left. One on a drive that isn't there still has everything.
+      if (job.keep) throw new Held('git', 'Git could not find this project.');
       const left = await Promise.all([path.parse(job.projectRoot).root, job.worktree.path, ...job.extras.map((extra) => extra.path), ...job.moved ?? []].map(onDisk));
       if (!left[0] || left.slice(1).some(Boolean)) throw new Held('git', 'Git could not find this project.');
       return undefined;
@@ -1819,7 +1835,7 @@ export class BotJobs {
         // The same content, but not the same commits: those would be gone for good.
         else if (!base || !await isAncestor(root, tip.head, base.sha)) keep.push({ ...tip, landed: true });
       }
-      plan.push({ ...(entry ? { path: entry.path } : {}), head, changed, branches, keep, own, midOperation: !!state?.midOperation, ignored: !!state?.ignored.length });
+      plan.push({ ...(entry ? { path: entry.path } : {}), head, changed, branches, keep, own, midOperation: !!state?.midOperation, ignored: state?.ignored ?? [] });
       if (own) ownHead = head;
     }
     return { root, base, plan, folders: places.flatMap(({ entry }) => entry ? [entry.path] : []) };
@@ -1828,14 +1844,15 @@ export class BotJobs {
   /** What would go, in lines that differ once a commit or a change to a file is added. */
   private async contents(plan: readonly CleanupStep[]): Promise<string[]> {
     const lines = plan.flatMap((step) => [step.head, ...step.branches.map(({ head }) => head)]);
-    for (const { path: folder, changed } of plan) {
-      if (!folder || !changed.length) continue;
-      const hash = createHash('sha256');
+    const line = (...parts: unknown[]) => createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 16);
+    for (const [index, { path: folder, changed, ignored }] of plan.entries()) {
+      // What Git leaves out can be huge, so of that only what is new counts.
+      lines.push(...ignored.map((name) => line(index, name)));
+      if (!folder) continue;
       for (const name of changed) {
-        const stat = await fs.lstat(path.join(folder, name)).catch(absent);
-        hash.update(`${name}\0${stat ? `${stat.size} ${stat.mtimeMs}` : 'gone'}\0`);
+        const stat = await diskFs.lstat(path.join(folder, name)).catch(absent);
+        if (stat) lines.push(line(index, name, stat.size, stat.mtimeMs));
       }
-      lines.push(hash.digest('hex'));
     }
     return [...new Set(lines)];
   }
@@ -1843,6 +1860,16 @@ export class BotJobs {
   /** Removes everything a job has, or says what it left because it would be lost. */
   private async tidy(job: BotJob, steps: Steps): Promise<ReturnType<typeof unmerged> | undefined> {
     const { deps } = this.ctx;
+    if (job.keep) {
+      // What stays needs nobody to be stopped.
+      let look: Look | undefined;
+      try { look = await this.look(job, steps); } catch (error) {
+        if (error instanceof Held && error.why === 'git') return LEFT_ALONE;
+        throw error;
+      }
+      const stays = look && await this.leaves(job, look);
+      if (stays) return stays;
+    }
     const sessions = this.ctx.sessionsOf(job).filter((meta) => !meta.archived);
     for (const meta of sessions) {
       steps.next('stopping its sessions');
@@ -1856,20 +1883,9 @@ export class BotJobs {
     };
     const look = await this.look(job, steps);
     if (!look) { await archive(); return undefined; }
-    const { root, base, plan, folders } = look;
-    if (plan.some((step) => step.midOperation)) throw new Held('unfinished', 'A rebase or merge is unfinished in its worktree.');
-    if (discards(job)) {
-      const now = await this.contents(plan);
-      const { agreed } = job;
-      if (!agreed) await this.ctx.editJob(job.id, (draft) => { draft.agreed = now; });
-      else if (now.some((line) => !agreed.includes(line))) return ADDED;
-    } else {
-      const files = plan.flatMap((step) => step.changed);
-      const [commits, own] = [await this.ahead(look, plan), await this.ahead(look, plan.filter((step) => step.own))];
-      // It changed something, but that never got to where it was to go.
-      if (own && job.pr?.state !== 'merged') await this.ctx.editJob(job.id, (draft) => { if (draft.ended?.outcome === 'landed') draft.ended.outcome = 'finished'; });
-      if (files.length || commits || job.keep && plan.some((step) => step.ignored)) return unmerged(job, { commits, own, files: files.length, names: some(files), base: base?.name ?? 'the project', branchOnly: !folders.length });
-    }
+    const stays = await this.leaves(job, look);
+    if (stays) return stays;
+    const { root, plan, folders } = look;
     await this.assertUnshared(job, folders);
     await archive();
     steps.next('ending what its sessions left running');
@@ -1881,6 +1897,25 @@ export class BotJobs {
       steps.resume();
       return steps.guard(this.takeDown(job, root, plan, folders, steps));
     });
+    return undefined;
+  }
+
+  /** What is not removed because nobody said that it may go, in the words for it. */
+  private async leaves(job: BotJob, look: Look): Promise<ReturnType<typeof unmerged> | undefined> {
+    const { base, plan, folders } = look;
+    if (plan.some((step) => step.midOperation)) throw new Held('unfinished', 'A rebase or merge is unfinished in its worktree.');
+    if (discards(job)) {
+      const now = await this.contents(plan);
+      const { agreed } = job;
+      if (!agreed) await this.ctx.editJob(job.id, (draft) => { draft.agreed = now; });
+      else if (now.some((line) => !agreed.includes(line))) return ADDED;
+    } else {
+      const files = plan.flatMap((step) => step.changed);
+      const [commits, own] = [await this.ahead(look, plan), await this.ahead(look, plan.filter((step) => step.own))];
+      // It changed something, but that never got to where it was to go.
+      if (own && job.pr?.state !== 'merged') await this.ctx.editJob(job.id, (draft) => { if (draft.ended?.outcome === 'landed') draft.ended.outcome = 'finished'; });
+      if (files.length || commits || job.keep && plan.some((step) => step.ignored.length)) return unmerged(job, { commits, own, files: files.length, names: some(files), base: base?.name ?? 'the project', branchOnly: !folders.length });
+    }
     return undefined;
   }
 

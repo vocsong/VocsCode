@@ -52,6 +52,9 @@ export function unmerged(job: Pick<BotJob, 'keep' | 'pr' | 'mayMerge'>, { commit
 /** The user agreed to remove what was there then, not what came later. */
 export const ADDED: Say = { why: 'files', reason: 'Something was added after you chose to remove this. Choose again whether to keep or remove it.' };
 
+/** The app looks no further into what the user or its bot said should stay. */
+export const LEFT_ALONE: Say = { why: 'files', calm: true, reason: 'Its folder is left as it is. The app can’t read its project right now.' };
+
 const AGAIN = 'then choose “Clean up again”.';
 
 /** What stood in the way, and what to do about it. */

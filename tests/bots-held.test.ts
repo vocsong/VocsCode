@@ -246,6 +246,7 @@ describe('what the app settles by itself', () => {
     expect(await finish()).toContain('is reported once it is over');
     const told = () => world.chatTurns.filter((text) => text.includes('are cleaned up')).length;
     expect(told()).toBe(0);
+    await eventually(() => expect(world.endProcesses).toHaveBeenCalled());
     release();
     await eventually(() => expect(told()).toBe(1));
   });
@@ -254,12 +255,17 @@ describe('what the app settles by itself', () => {
     const { world, job } = await ended(draft);
     const [git1, away] = [path.join(world.repo, '.git'), path.join(world.repo, 'git-away')];
     await fs.rename(git1, away);
-    await world.service.jobAction(job.id, 'keep');
+    await world.service.jobAction(job.id, 'clean');
     await eventually(() => expect(card(world)).toMatchObject({ status: 'needs-you', text: expect.stringContaining('The app can’t read its project or folder.') }));
     await expect(world.service.jobWork(job.id)).rejects.toThrow('Git could not find this project');
+    // It may never come back, so the user can put an end to the question.
+    await world.service.jobAction(job.id, 'keep');
+    expect(card(world)).toMatchObject({ status: 'kept', text: 'Finished · Its folder is left as it is. The app can’t read its project right now.' });
     await fs.rename(away, git1);
-    await world.service.jobAction(job.id, 'clean');
-    expect(card(world)).toMatchObject({ status: 'kept', text: 'Finished · Not merged: 1 uncommitted file is kept in its folder.' });
+    expect(await world.service.jobWork(job.id)).toMatchObject({ files: ['notes.md'] });
+    await world.service.jobAction(job.id, 'remove');
+    expect(card(world).status).toBe('done');
+    expect(world.jobOf(TITLE).agreed).toBeUndefined();
   });
 });
 
@@ -276,6 +282,52 @@ describe('work that is easy to overlook', () => {
     expect(await there(path.join(job.worktree!.path, 'dist', 'game.exe'))).toBe(true);
     await world.service.jobAction(job.id, 'remove');
     expect(await there(job.worktree!.path)).toBe(false);
+  });
+
+  it('a bot never drops any of it in a turn that the user did not start', async () => {
+    const other = async (cwd: string, world: World) => { git(cwd, 'switch', '-q', '-c', 'side'); await world.commit(cwd, 'side.txt', 'side\n'); };
+    for (const [work, keep] of [[ignoredBuild, true], [other, false], [draft, true]] as const) {
+      const { world, job, chat } = await ended(work, { keep });
+      const said: string[] = [];
+      world.chat = async ({ text, call }) => {
+        if (text.endsWith('Start another')) await call('start_job', { project: 'repo', title: 'Another', brief: 'Do it.' });
+        else said.push((await call('finish_job', { job: job.id, outcome: 'dropped', summary: 'Gone.' })).text);
+      };
+      // The news of another job starts a turn, as any news does.
+      world.job = ({ say }) => { say('Done.'); };
+      await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+      await world.manager.send(chat, { text: 'Start another' });
+      await eventually(() => expect(said.length).toBeGreaterThan(0));
+      expect(said[0]).toContain('only the user can drop it');
+      expect(await there(job.worktree!.path)).toBe(true);
+    }
+  });
+
+  it('is asked about again when a build came after the user’s choice, but not when something went away', async () => {
+    const both = async (cwd: string) => { await draft(cwd); await fs.writeFile(path.join(cwd, 'big.bin'), 'big'); };
+    for (const add of [true, false]) {
+      const { world, job } = await ended(both);
+      world.endProcesses.mockImplementation(() => Promise.reject(new Error('The disk is busy')));
+      await world.service.jobAction(job.id, 'remove');
+      await eventually(() => expect(world.jobOf(TITLE).cleanup?.state).toBe('blocked'));
+      world.endProcesses.mockImplementation(() => Promise.resolve());
+      if (add) await ignoredBuild(job.worktree!.path, world);
+      else await fs.rm(path.join(job.worktree!.path, 'big.bin'));
+      await world.service.jobAction(job.id, 'clean');
+      expect(card(world)).toMatchObject(add ? { status: 'needs-you', text: expect.stringContaining('Something was added') } : { status: 'done' });
+    }
+  });
+
+  it('stays without stopping whoever works in it', async () => {
+    const { world, job } = await ended(draft);
+    let done: () => void = () => undefined;
+    world.job = ({ say }) => new Promise<void>((resolve) => { done = () => { say('Looked.'); resolve(); }; });
+    await world.manager.send(job.sessionIds[0]!, { text: 'Look once more' });
+    await eventually(() => expect(world.jobTurns.at(-1)).toBe('Look once more'));
+    await world.service.jobAction(job.id, 'keep');
+    expect(card(world).status).toBe('kept');
+    expect(world.manager.get(job.sessionIds[0]!)).toMatchObject({ status: 'running' });
+    done();
   });
 
   it('commits in a worktree its agent made are kept, unless the job’s own branch has them', async () => {
