@@ -383,10 +383,11 @@ describe('cards', () => {
     expect(shown({ sessionIds: ['s_gone'] }), 'nobody can tell any more').toBeUndefined();
   });
 
-  it('B-46: names no effort where the model takes none', () => {
+  // As Claude's catalog says it, and as Pi's does.
+  it.each([{ supportedEfforts: [] }, { supportsReasoning: false }])('B-46: names no effort where the model takes none: %o', (takes) => {
     const model = { provider: 'anthropic', model: 'claude-haiku' };
     world({ bots: [bot({ effort: 'medium', model })] });
-    useStore.setState({ modelCatalog: { claude: { models: [{ provider: 'anthropic', id: 'claude-haiku', displayName: 'Haiku', supportedEfforts: [] }], loading: false } } } as never);
+    useStore.setState({ modelCatalog: { claude: { models: [{ provider: 'anthropic', id: 'claude-haiku', displayName: 'Haiku', ...takes }], loading: false } } } as never);
     render(<JobCard job={job({ sessionIds: [] })} />);
     expect(screen.queryByTestId('bot-effort')).toBeNull();
   });

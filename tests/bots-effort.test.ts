@@ -36,7 +36,7 @@ async function onReport(profile: Partial<BotProfile>, act: (call: (tool: string,
 }
 
 describe('B-44: a job runs at its bot’s own effort', () => {
-  it('without a level, for a new job, another session and a message', async () => {
+  it('without a level, for a new job and another session', async () => {
     const { world } = await onReport({ effort: 'low' }, async (call, job) => {
       expect(await call('add_session', { job, brief: 'Review it' })).toMatchObject({ ok: true });
     });
@@ -91,6 +91,8 @@ describe('B-44: a job runs at its bot’s own effort', () => {
     await world.manager.send(bot.chatSessionId!, { text: 'Do both, the second on high' });
     await eventually(() => expect(seen).toEqual({ Plain: 'low', Asked: 'high' }));
     await idle(world, bot.chatSessionId!);
+    world.settings.defaultEffort = 'max';
+    expect([level(world, 'Plain'), level(world, 'Asked')]).toEqual(['low', 'high']);
     const again = await world.restart();
     expect(again.jobOf('Asked').effort).toBe('high');
     expect(level(again, 'Asked')).toBe('high');
@@ -123,7 +125,7 @@ describe('B-45: a level above the bot’s own', () => {
       answers.push(await call('message_job', { job, text: 'Same', effort: 'medium' }), await call('message_job', { job, text: 'Lower', effort: 'low' }));
     });
     expect(answers.map(({ ok }) => ok)).toEqual([false, false, true, true]);
-    expect(answers[0]!.text).toMatch(/high is above your own effort, medium.*does not answer the user.*ask them/);
+    expect(answers[0]!.text).toMatch(/high is above your own effort, medium.*does not answer the user.*end your turn with the reason/);
     await eventually(() => expect(world.jobTurns.at(-1)).toBe('Lower'));
     expect(world.jobTurns.join('\n')).not.toContain('Raised');
     expect(world.jobOf('Fix it').sessionIds).toHaveLength(1);
@@ -164,7 +166,7 @@ it('B-46: the instructions and every tool say the same about effort', async () =
     expect(text).not.toMatch(/mechanical changes|hard or risky/);
     expect(text).toMatch(/Leave (it|effort) out/);
     expect(text).toMatch(/higher or lower, for (this|that) job or as a lasting rule/);
-    expect(text).toContain('in a turn that does not answer the user');
+    expect(text).toContain('in a turn that does not answer something the user wrote');
   }
   expect(source.match(/effort: effort\('/g)).toHaveLength(3);
 });

@@ -107,7 +107,7 @@ export class BotTools {
     if (!wanted) return {};
     const own = botEffort(bot, this.ctx.deps.settings().defaultEffort);
     if (!this.byUser(bot) && (!own || EFFORT_LEVELS.indexOf(wanted) > EFFORT_LEVELS.indexOf(own))) {
-      throw new Error(`Not done: ${own ? `${wanted} is above your own effort, ${own}` : `you have no effort of your own to compare ${wanted} with`}, and this turn does not answer the user. Leave effort out to go on without it. If the work needs more, tell the user why and ask them.`);
+      throw new Error(`Not done: ${own ? `${wanted} is above your own effort, ${own}` : `you have no effort of your own to compare ${wanted} with`}, and this turn does not answer the user. Leave effort out to go on without it. If the work needs more, end your turn with the reason and the question; their written answer is what allows it.`);
     }
     return { effort: wanted };
   }

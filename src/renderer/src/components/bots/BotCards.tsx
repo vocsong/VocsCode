@@ -64,7 +64,7 @@ function JobEffort({ job }: { job: BotJob }) {
     : [{ harness: bot.harness, runtime: undefined, model: bot.model ?? settings?.defaultModelByHarness[bot.harness], effort: job.effort ?? own }];
   const levels = [...new Set(runs.flatMap(({ harness, runtime, model, effort }) => {
     const info = catalog[modelCatalogKey(harness, runtime)]?.models.find((entry) => entry.id === model?.model && entry.provider === model.provider);
-    return effort && effortOptionsFor(HARNESS_BY_ID[harness], info).length ? [effort] : [];
+    return effort && (info?.supportedEfforts || info?.supportsReasoning !== false) && effortOptionsFor(HARNESS_BY_ID[harness], info).length ? [effort] : [];
   }))];
   if (!levels.length) return null;
   const differs = levels.some((level) => level !== own);

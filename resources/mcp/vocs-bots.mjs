@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 
 const text = (description, maxLength) => ({ type: 'string', description, ...(maxLength ? { maxLength } : {}) });
 const job = text('Job id, such as job_ab12cd.');
-const effort = (without) => ({ type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: `Thinking effort. Leave it out: ${without}. Give one only if the user asked for that level, higher or lower, for this job or as a lasting rule. If the work seems to need more, say why and ask them. Above your own level is refused in a turn that does not answer the user.` });
+const effort = (without) => ({ type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: `Thinking effort. Leave it out: ${without}. Give one only if the user asked for that level, higher or lower, for this job or as a lasting rule. If the work seems to need more, end your turn with the reason and the question. Above your own level is refused in a turn that does not answer something the user wrote.` });
 /** Always in the prompt: Claude Code otherwise keeps MCP tools behind a search, and a bot can't use what it doesn't see. */
 const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', additionalProperties: false, properties, required }, _meta: { 'anthropic/alwaysLoad': true } });
 
