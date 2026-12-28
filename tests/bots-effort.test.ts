@@ -115,7 +115,8 @@ describe('B-45: a level above the bot’s own', () => {
     await world.manager.send(chat, { text: 'And then' });
     await eventually(() => expect(world.jobTurns.at(-1)).toBe('One more thing'));
     expect(level(world, 'Fix it')).toBe('high');
-    expect(answers.map(({ ok }) => ok)).toEqual([true, true]);
+    // The job can have it before the call that sent it returns.
+    await eventually(() => expect(answers.map(({ ok }) => ok)).toEqual([true, true]));
   });
 
   it('is refused in an update, before anything is sent or opened; the bot’s own level and lower ones are not', async () => {
