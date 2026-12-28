@@ -668,7 +668,7 @@ describe('B-35, B-37: a usage limit is no standstill', () => {
     const world = await open();
     world.job = (turn) => { runs(turn, helper()); throw refused(5); };
     const { job } = await withJob(world, TITLE);
-    await eventually(() => expect(shown(world).status).toBe('background'));
+    await eventually(() => { expect(isPaused(world.jobOf(TITLE))).toBe(true); expect(shown(world).status).toBe('background'); });
     await pass(world, 4 * HOUR + 55 * MINUTE);
     expect(stalls(world)).toBeUndefined();
     await pass(world, 10 * MINUTE);
