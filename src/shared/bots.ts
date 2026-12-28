@@ -153,6 +153,8 @@ export interface BotJobWork {
   commits: number;
   /** Never committed. */
   files: string[];
+  /** All of it, as `agreed` on a job. Whoever removes it hands this back, so nothing goes that was not shown. */
+  agreed: string[];
 }
 
 export interface BotJob {
@@ -217,6 +219,8 @@ export interface BotJob {
   cleanup?: BotJobCleanup;
   /** What it has that is not merged or committed stays on purpose. Its bot or the user said so. */
   keep?: boolean;
+  /** The same from before it was carried on, so a build that Git leaves out is not lost with its next end. */
+  kept?: boolean;
   /** The user wants that removed. It gets a restore point first. */
   discard?: boolean;
   /** What it had when the user said so: only that is removed. A line for each branch tip and each file that is uncommitted or ignored. */

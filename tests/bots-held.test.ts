@@ -76,7 +76,7 @@ describe('work that was never merged', () => {
   it('goes with everything once the user says so, and can be brought back', async () => {
     const { world, job } = await ended(async (cwd, w) => { await commits(2)(cwd, w); await draft(cwd); }, { keep: true });
     expect(card(world)).toMatchObject({ status: 'kept', text: 'Finished · Not merged: 2 commits and 1 uncommitted file are kept in its folder and branch.' });
-    expect(await world.service.jobWork(job.id)).toEqual({ folders: [job.worktree!.path], branches: [job.worktree!.branch], commits: 2, files: ['notes.md'] });
+    expect(await world.service.jobWork(job.id)).toEqual({ folders: [job.worktree!.path], branches: [job.worktree!.branch], commits: 2, files: ['notes.md'], agreed: expect.any(Array) });
     expect(await there(job.worktree!.path), 'looking removes nothing').toBe(true);
 
     expect(await world.service.jobAction(job.id, 'remove')).toBe('Removed. What it had is kept for 30 days.');
@@ -107,7 +107,7 @@ describe('work that was never merged', () => {
     other.prs.set(pr!.url, { ...pr!, state: 'merged' });
     other.clock.now += 10 * 60_000;
     await eventually(() => expect(other.jobOf(TITLE).cleanup?.state).toBe('blocked'));
-    expect(card(other)).toMatchObject({ status: 'needs-you', text: expect.stringMatching(/came after the merge and (?:is|are) not in main\. Choose whether to keep or remove/) });
+    expect(card(other)).toMatchObject({ status: 'needs-you', text: '1 commit came after the merge and is not in main. Choose whether to keep or remove it.' });
   });
 });
 
@@ -257,7 +257,7 @@ describe('what the app settles by itself', () => {
     await fs.rename(git1, away);
     await world.service.jobAction(job.id, 'clean');
     await eventually(() => expect(card(world)).toMatchObject({ status: 'needs-you', text: expect.stringContaining('The app can’t read its project or folder.') }));
-    await expect(world.service.jobWork(job.id)).rejects.toThrow('Git could not find this project');
+    await expect(world.service.jobWork(job.id)).rejects.toThrow('delete the job’s folder yourself');
     // It may never come back, so the user can put an end to the question.
     await world.service.jobAction(job.id, 'keep');
     expect(card(world)).toMatchObject({ status: 'kept', text: 'Finished · Its folder is left as it is. The app can’t read its project right now.' });
@@ -298,7 +298,7 @@ describe('work that is easy to overlook', () => {
       await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
       await world.manager.send(chat, { text: 'Start another' });
       await eventually(() => expect(said.length).toBeGreaterThan(0));
-      expect(said[0]).toContain('only the user can drop it');
+      expect(said[0]).toContain('only the user can remove that');
       expect(await there(job.worktree!.path)).toBe(true);
     }
   });
@@ -316,6 +316,48 @@ describe('work that is easy to overlook', () => {
       await world.service.jobAction(job.id, 'clean');
       expect(card(world)).toMatchObject(add ? { status: 'needs-you', text: expect.stringContaining('Something was added') } : { status: 'done' });
     }
+  });
+
+  it('goes only as far as the user was shown', async () => {
+    const { world, job } = await ended(commits(1));
+    const { agreed } = await world.service.jobWork(job.id);
+    await draft(job.worktree!.path);
+    expect(await world.service.jobAction(job.id, 'remove', agreed)).toContain('Something was added after you chose to remove this');
+    expect(await there(path.join(job.worktree!.path, 'notes.md'))).toBe(true);
+  });
+
+  it('a kept build survives a job that is carried on and ended by its bot, however it ends it', async () => {
+    for (const outcome of ['dropped', 'done']) {
+      const { world, job, chat } = await ended(ignoredBuild, { keep: true });
+      const said: string[] = [];
+      let sent = false;
+      world.job = ({ say }) => { say('Nothing more to do.'); };
+      world.chat = async ({ text, call }) => {
+        if (text.endsWith('Start another')) await call('start_job', { project: 'repo', title: 'Another', brief: 'Do it.' });
+        else if (!sent) { sent = true; await call('message_job', { job: job.id, text: 'Look once more' }); }
+        else if (text.includes(`${job.id} ·`) || text.includes(TITLE)) said.push((await call('finish_job', { job: job.id, outcome, summary: 'Over.' })).text);
+      };
+      await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+      await world.manager.send(chat, { text: 'Start another' });
+      await eventually(() => expect(said.length).toBeGreaterThan(0));
+      expect(await there(path.join(job.worktree!.path, 'dist', 'game.exe')), outcome).toBe(true);
+    }
+  });
+
+  it('a bot points to the card when the user asks it to drop an ended job with work in it', async () => {
+    const { finish, job } = await ended(commits(1));
+    expect(await finish({ outcome: 'dropped' })).toContain('“Remove kept work” on its card');
+    expect(await there(job.worktree!.path)).toBe(true);
+  });
+
+  it('stays calmly in a folder that is locked or half way through a merge', async () => {
+    const { world, job, finish } = await ended(commits(1), null);
+    git(world.repo, 'worktree', 'lock', job.worktree!.path);
+    await finish();
+    expect(card(world).status).toBe('kept');
+    expect(await world.service.jobAction(job.id, 'remove')).toBe('Its folder is locked against removal. Ask the bot to unlock it.');
+    await world.service.jobAction(job.id, 'keep');
+    expect(card(world).status).toBe('kept');
   });
 
   it('stays without stopping whoever works in it', async () => {

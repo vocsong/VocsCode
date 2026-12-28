@@ -88,7 +88,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
       setBusy(false);
     }
   };
-  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'keep' | 'remove' | LimitAction) => act(async () => (await invoke('bots:job', { id: job.id, action })).message);
+  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'keep' | 'remove' | LimitAction, agreed?: string[]) => act(async () => (await invoke('bots:job', { id: job.id, action, ...(agreed ? { agreed } : {}) })).message);
   const drop = async (anchor: HTMLElement) => {
     if (!await askConfirm({
       title: `Drop “${job.title}”?`, anchor, danger: true, confirmLabel: 'Drop job',
@@ -103,7 +103,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
     // As it is now: somebody may have worked in it since the job ended.
     try { work = await invoke('bots:jobWork', { id: job.id }); } catch (error) { toastError(error); return; } finally { setBusy(false); }
     if (!await askConfirm({ title: `Remove the work of “${job.title}”?`, anchor, danger: true, confirmLabel: 'Remove work', body: <RemovedWork work={work} /> })) return;
-    await run('remove');
+    await run('remove', work.agreed);
   };
   // A calm one that holds no work goes by itself, and one that is kept already needs no second yes.
   const held = job.cleanup?.state === 'blocked' ? HELD_ACTIONS[job.cleanup.why ?? 'other'].filter((action) => !job.cleanup?.calm || action === 'remove') : [];

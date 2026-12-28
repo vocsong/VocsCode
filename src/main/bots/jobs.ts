@@ -85,6 +85,9 @@ interface Tip {
 
 /** One checkout and its branches, looked at and cleared to go. */
 interface CleanupStep {
+  /** Where it was made, wherever it is now. */
+  place: string;
+  locked: boolean;
   path?: string;
   head: string;
   changed: string[];
@@ -103,6 +106,8 @@ interface CleanupStep {
 interface Look {
   root: string;
   base: { name: string; sha: string } | null;
+  /** What its pull request merged. A squash leaves those commits off the target branch. */
+  merged?: string;
   plan: CleanupStep[];
   folders: string[];
 }
@@ -111,6 +116,9 @@ interface Look {
 interface Cleaning {
   cleaning: Promise<string>;
 }
+
+/** Said to whoever wants to remove the work, too. */
+const UNREADABLE = 'The app can’t read this project, so it can’t tell what would go. If the project is gone for good, delete the job’s folder yourself and try again.';
 
 /** Nobody knows what became of it: a process of its own can outlive the app. */
 const closedOn = (running: readonly string[]): string =>
@@ -725,6 +733,7 @@ export class BotJobs {
         await this.ctx.editJob(id, (draft) => {
           delete draft.ended;
           delete draft.cleanup;
+          if (draft.keep) draft.kept = true;
           delete draft.keep;
           delete draft.discard;
           delete draft.agreed;
@@ -750,8 +759,8 @@ export class BotJobs {
           this.pause(id);
           return WAITS;
         }
-        const { ended, cleanup, attention, paused, keep, discard } = job;
-        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(attention ? { attention } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); });
+        const { ended, cleanup, attention, paused, keep, discard, agreed } = job;
+        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(agreed ? { agreed } : {}), ...(attention ? { attention } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); });
         throw error;
       }
     };
@@ -1525,7 +1534,14 @@ export class BotJobs {
     const before = over(this.ctx.job(id));
     if (before) return before;
     const said = await this.lanes.run(id, async () => {
-      if (outcome === 'dropped') return over(this.ctx.job(id)) ?? this.drop(id, summary, byUser);
+      if (outcome === 'dropped') {
+        const ending = this.ctx.job(id);
+        const already = over(ending);
+        if (already) return already;
+        // Its card names everything that goes, and a sentence to the bot does not.
+        if (ending.ended && await this.wouldLose(ending)) throw new Error('It ended with work in it, so only the user can remove that, with “Remove work” or “Remove kept work” on its card. Tell them.');
+        return this.drop(id, summary, byUser);
+      }
       if (isPaused(this.ctx.job(id)) && !this.isWorking(this.ctx.job(id))) throw new Error(PARTWAY);
       if (this.hasWork(this.ctx.job(id))) throw new Error('It is still working. Wait for its update, or stop it.');
       await this.syncPr(id);
@@ -1557,7 +1573,7 @@ export class BotJobs {
   private async wouldLose(job: BotJob): Promise<boolean> {
     try {
       const look = await this.look(job);
-      return !!look?.plan.some((step) => step.changed.length || step.keep.some((tip) => tip.unmerged) || job.keep && step.ignored.length);
+      return !!look?.plan.some((step) => step.changed.length || step.keep.some((tip) => tip.unmerged) || (job.keep || job.kept) && step.ignored.length);
     } catch (error) {
       if (error instanceof Held) return true;
       throw error;
@@ -1582,7 +1598,10 @@ export class BotJobs {
       // Its bot has heard what the last try ran into, and need not be woken for the same again.
       draft.cleanup = { state: 'pending', ...(draft.cleanup?.why ? { why: draft.cleanup.why } : {}), at };
       if (keep) draft.keep = true;
-      else if (outcome === 'dropped') delete draft.keep;
+      else if (outcome === 'dropped') {
+        delete draft.keep;
+        delete draft.kept;
+      }
       delete draft.discard;
       delete draft.agreed;
       delete draft.attention;
@@ -1705,7 +1724,7 @@ export class BotJobs {
   }
 
   /** The user wants another try. `keep`: what it holds stays for good. `discard`: that goes too, behind a restore point. */
-  async retryCleanup(id: string, decision?: 'keep' | 'discard'): Promise<string> {
+  async retryCleanup(id: string, decision?: 'keep' | 'discard', agreed?: string[]): Promise<string> {
     const nothing = () => new Error('Nothing is waiting to be cleaned up.');
     if (this.ctx.job(id).cleanup?.state !== 'blocked') throw nothing();
     return this.answer(id, await this.lanes.run(id, async () => {
@@ -1714,8 +1733,10 @@ export class BotJobs {
         if (!decision) return;
         delete draft.keep;
         delete draft.discard;
+        delete draft.kept;
         delete draft.agreed;
         draft[decision] = true;
+        if (agreed && decision === 'discard') draft.agreed = agreed;
       });
       if (!open) throw nothing();
       return this.clean(id);
@@ -1727,19 +1748,19 @@ export class BotJobs {
     // Whether it is to stay is what the user is about to change.
     const { keep: _, ...job } = this.ctx.job(id);
     const look = await this.look(job);
-    if (!look) return { folders: [], branches: [], commits: 0, files: [] };
+    if (!look) return { folders: [], branches: [], commits: 0, files: [], agreed: [] };
     const { plan } = look;
     return {
       folders: plan.flatMap((step) => step.path ?? []), branches: [...new Set(plan.flatMap((step) => step.branches.map(({ name }) => name)))],
-      commits: await this.ahead(look, plan), files: plan.flatMap((step) => step.changed)
+      commits: await this.ahead(look, plan), files: plan.flatMap((step) => step.changed), agreed: await this.contents(plan)
     };
   }
 
   /** How many commits in these are not on the target branch, each counted once. */
-  private async ahead({ root, base }: Look, steps: readonly CleanupStep[]): Promise<number> {
+  private async ahead({ root, base, merged }: Look, steps: readonly CleanupStep[]): Promise<number> {
     const heads = steps.flatMap((step) => step.keep.flatMap((tip) => tip.unmerged ? tip.head : []));
     if (!heads.length || !base) return 0;
-    return Number((await git(root, ['rev-list', '--count', ...new Set(heads), `^${base.sha}`])).stdout.trim()) || 1;
+    return Number((await git(root, ['rev-list', '--count', ...new Set(heads), `^${base.sha}`, ...(merged ? [`^${merged}`] : [])])).stdout.trim()) || 1;
   }
 
   /** Someone else working in a job's folder, such as a session the user forked from it. */
@@ -1763,7 +1784,8 @@ export class BotJobs {
       if (!root || !entries) return;
       if (job.cleanup?.why === 'shared' && await this.guestIn(job, [...own.map((place) => place.path), ...job.moved ?? []])) return;
       if (job.cleanup?.why === 'branch') {
-        const open = [(await gitFolderBranch(root)).branch, ...entries.map((entry) => entry.branch)];
+        const mine = [...own.map((place) => place.path), ...job.moved ?? []];
+        const open = [(await gitFolderBranch(root)).branch, ...entries.filter((entry) => !mine.some((place) => samePath(place, entry.path))).map((entry) => entry.branch)];
         if (own.some(({ branch }) => branch && open.includes(branch))) return;
       }
       this.cleanAgain(job.id);
@@ -1776,9 +1798,9 @@ export class BotJobs {
     const root = await gitRoot(job.projectRoot);
     if (!root) {
       // A project that was deleted has nothing left. One on a drive that isn't there still has everything.
-      if (job.keep) throw new Held('git', 'Git could not find this project.');
+      if (job.keep) throw new Held('git', UNREADABLE);
       const left = await Promise.all([path.parse(job.projectRoot).root, job.worktree.path, ...job.extras.map((extra) => extra.path), ...job.moved ?? []].map(onDisk));
-      if (!left[0] || left.slice(1).some(Boolean)) throw new Held('git', 'Git could not find this project.');
+      if (!left[0] || left.slice(1).some(Boolean)) throw new Held('git', UNREADABLE);
       return undefined;
     }
     steps?.next('asking Git about the project');
@@ -1812,7 +1834,6 @@ export class BotJobs {
     let ownHead: string | undefined;
     for (const { path: place, branch, entry, own } of places) {
       steps?.next('looking for work that is not saved elsewhere');
-      if (entry?.locked) throw new Held('locked', 'The worktree is locked.');
       const names = [...new Set([branch, entry?.branch ?? ''])].filter(Boolean);
       const branches = (await Promise.all(names.map(async (name): Promise<Tip> => ({ name, head: await tipOf(name) })))).filter(({ head }) => head);
       const head = entry?.head || branches[0]?.head;
@@ -1835,23 +1856,24 @@ export class BotJobs {
         // The same content, but not the same commits: those would be gone for good.
         else if (!base || !await isAncestor(root, tip.head, base.sha)) keep.push({ ...tip, landed: true });
       }
-      plan.push({ ...(entry ? { path: entry.path } : {}), head, changed, branches, keep, own, midOperation: !!state?.midOperation, ignored: state?.ignored ?? [] });
+      plan.push({ ...(entry ? { path: entry.path } : {}), place: own ? worktree.path : place ?? '', locked: !!entry?.locked, head, changed, branches, keep, own, midOperation: !!state?.midOperation, ignored: state?.ignored ?? [] });
       if (own) ownHead = head;
     }
-    return { root, base, plan, folders: places.flatMap(({ entry }) => entry ? [entry.path] : []) };
+    const merged = job.pr?.state === 'merged' && job.pr.head && (await git(root, ['cat-file', '-e', `${job.pr.head}^{commit}`])).code === 0 ? job.pr.head : undefined;
+    return { root, base, ...(merged ? { merged } : {}), plan, folders: places.flatMap(({ entry }) => entry ? [entry.path] : []) };
   }
 
   /** What would go, in lines that differ once a commit or a change to a file is added. */
   private async contents(plan: readonly CleanupStep[]): Promise<string[]> {
     const lines = plan.flatMap((step) => [step.head, ...step.branches.map(({ head }) => head)]);
     const line = (...parts: unknown[]) => createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 16);
-    for (const [index, { path: folder, changed, ignored }] of plan.entries()) {
+    for (const { place, path: folder, changed, ignored } of plan) {
       // What Git leaves out can be huge, so of that only what is new counts.
-      lines.push(...ignored.map((name) => line(index, name)));
+      lines.push(...ignored.map((name) => line(place, name)));
       if (!folder) continue;
       for (const name of changed) {
         const stat = await diskFs.lstat(path.join(folder, name)).catch(absent);
-        if (stat) lines.push(line(index, name, stat.size, stat.mtimeMs));
+        if (stat) lines.push(line(place, name, stat.size, stat.mtimeMs));
       }
     }
     return [...new Set(lines)];
@@ -1903,7 +1925,9 @@ export class BotJobs {
   /** What is not removed because nobody said that it may go, in the words for it. */
   private async leaves(job: BotJob, look: Look): Promise<ReturnType<typeof unmerged> | undefined> {
     const { base, plan, folders } = look;
-    if (plan.some((step) => step.midOperation)) throw new Held('unfinished', 'A rebase or merge is unfinished in its worktree.');
+    const midway = plan.some((step) => step.midOperation);
+    // Nothing is taken from one that is half done, but it can be left as it is.
+    if (midway && !job.keep) throw new Held('unfinished', 'A rebase or merge is unfinished in its worktree.');
     if (discards(job)) {
       const now = await this.contents(plan);
       const { agreed } = job;
@@ -1914,8 +1938,10 @@ export class BotJobs {
       const [commits, own] = [await this.ahead(look, plan), await this.ahead(look, plan.filter((step) => step.own))];
       // It changed something, but that never got to where it was to go.
       if (own && job.pr?.state !== 'merged') await this.ctx.editJob(job.id, (draft) => { if (draft.ended?.outcome === 'landed') draft.ended.outcome = 'finished'; });
-      if (files.length || commits || job.keep && plan.some((step) => step.ignored.length)) return unmerged(job, { commits, own, files: files.length, names: some(files), base: base?.name ?? 'the project', branchOnly: !folders.length });
+      if (files.length || commits || (job.keep || job.kept) && plan.some((step) => step.ignored.length)) return unmerged(job, { commits, own, files: files.length, names: some(files), base: base?.name ?? 'the project', branchOnly: !folders.length });
     }
+    if (midway) throw new Held('unfinished', 'A rebase or merge is unfinished in its worktree.');
+    if (plan.some((step) => step.locked)) throw new Held('locked', 'The worktree is locked.');
     return undefined;
   }
 
@@ -2021,6 +2047,8 @@ export class BotJobs {
         if (job.cleanup?.state === 'pending') this.clean(job.id);
         // What was in the way may be gone with the last run, and the user need not click for that.
         else if (job.cleanup?.state === 'blocked' && mayPass(job.cleanup.why) && (!discards(job) || job.agreed)) this.cleanAgain(job.id);
+        // Restarting was what it asked for, and only the user can say that it still goes.
+        else if (job.cleanup?.state === 'blocked' && job.cleanup.why === 'stuck') void this.ctx.editJob(job.id, (draft) => { draft.cleanup = { state: 'blocked', why: 'other', reason: 'Its folder didn’t respond last time. Choose “Clean up again”.', at: this.ctx.now() }; });
         continue;
       }
       this.recoverJob(job.id);

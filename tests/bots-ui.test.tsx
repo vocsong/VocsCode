@@ -865,7 +865,7 @@ describe('an ended job that keeps its work', () => {
 
   it('is removed only after saying exactly what goes and what is kept', async () => {
     world({ jobs: [kept()] }, [chat, idle]);
-    answers['bots:jobWork'] = () => ({ folders: ['C:/work/app/.vocs-code/worktrees/flicker'], branches: ['vocscode/flicker'], commits: 11, files: ['notes.md', 'plan.md'] });
+    answers['bots:jobWork'] = () => ({ folders: ['C:/work/app/.vocs-code/worktrees/flicker'], branches: ['vocscode/flicker'], commits: 11, files: ['notes.md', 'plan.md'], agreed: ['seen'] });
     answers['bots:job'] = () => ({ message: 'Removed. What it had is kept for 30 days.' });
     render(<><JobCard job={kept()} /><ConfirmHost /></>);
     expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Open session', 'Remove kept work']);
@@ -878,7 +878,7 @@ describe('an ended job that keeps its work', () => {
     expect(calls('bots:job')).toEqual([]);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove kept work' })); });
     await act(async () => { confirm('Remove work'); });
-    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'remove' }]);
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'remove', agreed: ['seen'] }]);
     expect(useStore.getState().toasts.at(-1)?.text).toBe('Removed. What it had is kept for 30 days.');
   });
 });

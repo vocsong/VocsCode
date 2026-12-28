@@ -455,7 +455,7 @@ export class BotService implements SessionBots {
     }));
   }
 
-  async jobAction(jobId: string, action: JobAction): Promise<string> {
+  async jobAction(jobId: string, action: JobAction, agreed?: string[]): Promise<string> {
     this.ctx.job(jobId);
     switch (action) {
       case 'stop': {
@@ -487,7 +487,7 @@ export class BotService implements SessionBots {
         await this.jobs.retryCleanup(jobId, 'keep');
         return this.cleaned(jobId, 'There was nothing left to keep, so it is cleaned up.');
       case 'remove':
-        await this.jobs.retryCleanup(jobId, 'discard');
+        await this.jobs.retryCleanup(jobId, 'discard', agreed);
         return this.cleaned(jobId, 'Removed.');
       case 'start':
         await this.jobs.retryStart(jobId);
