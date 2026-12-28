@@ -344,6 +344,33 @@ describe('work that is easy to overlook', () => {
     }
   });
 
+  it('goes in one try when a worktree its agent made has the job’s own branch open', async () => {
+    const mine = (world: World) => path.join(world.repo, '.vocs-code', 'worktrees', 'builder');
+    const { world, job } = await ended(async () => undefined, null);
+    git(world.repo, 'worktree', 'add', '-q', '-b', 'builder/x', mine(world));
+    world.job = ({ ran, say }) => { ran(`git worktree add -b builder/x ${mine(world)}`); say('Made one.'); };
+    await world.manager.send(job.sessionIds[0]!, { text: 'Name it' });
+    await eventually(() => expect(world.jobOf(TITLE).extras).toHaveLength(1));
+    await eventually(() => expect(world.manager.get(job.sessionIds[0]!)?.status).toBe('idle'));
+    git(job.worktree!.path, 'switch', '-q', '--detach');
+    git(mine(world), 'switch', '-q', job.worktree!.branch);
+    expect(await world.service.jobAction(job.id, 'drop')).toContain('cleaned up');
+    expect(world.jobOf(TITLE).cleanup?.state).toBe('done');
+    expect([await there(job.worktree!.path), await there(mine(world))]).toEqual([false, false]);
+    expect(git(world.repo, 'branch', '--format=%(refname:short)')).toBe('main');
+  });
+
+  it('a bot is told to settle a half-done merge before it drops the job', async () => {
+    const { finish, world } = await ended(async (cwd, w) => {
+      await w.commit(cwd, 'same.txt', 'one\n');
+      git(cwd, 'switch', '-q', '-c', 'other', 'HEAD~1');
+      await w.commit(cwd, 'same.txt', 'two\n');
+      try { git(cwd, 'merge', '-q', '-'); } catch { /* It conflicts, which is the point. */ }
+    });
+    expect(card(world)).toMatchObject({ status: 'needs-you', text: 'A merge or rebase was left half done in its folder. Ask the bot to finish or cancel it.' });
+    expect(await finish({ outcome: 'dropped' })).toContain('finish or cancel that with message_job first');
+  });
+
   it('a bot points to the card when the user asks it to drop an ended job with work in it', async () => {
     const { finish, job } = await ended(commits(1));
     expect(await finish({ outcome: 'dropped' })).toContain('“Remove kept work” on its card');

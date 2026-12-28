@@ -1539,6 +1539,7 @@ export class BotJobs {
         const already = over(ending);
         if (already) return already;
         // Its card names everything that goes, and a sentence to the bot does not.
+        if (ending.cleanup?.why === 'unfinished') throw new Error('A merge or rebase is half done in it. Have the job finish or cancel that with message_job first.');
         if (ending.ended && await this.wouldLose(ending)) throw new Error('It ended with work in it, so only the user can remove that, with “Remove work” or “Remove kept work” on its card. Tell them.');
         return this.drop(id, summary, byUser);
       }
@@ -1959,6 +1960,9 @@ export class BotJobs {
       if (step.path) await removeCheckout(root, step.path, {
         ...watched, head: step.head, ...(tree ? { tree } : {}), moving: (dir) => this.ctx.editJob(job.id, (draft) => { draft.moved = [...draft.moved ?? [], dir]; })
       });
+    }
+    // Only now: one of its folders may have the branch of another open.
+    for (const step of plan) {
       for (const { name, head } of step.branches) {
         steps.next('deleting its branch');
         await deleteBranch(root, name, head);
