@@ -11,7 +11,7 @@ import {
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
 import type { EffortLevel, GitMergeRequest, MergeCard, SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
-import { readUsageLimit, usageLimitOf, type UsageLimit } from '../../shared/usage-limit';
+import { readUsageLimit, usageLimitOf, type LimitedTurn, type UsageLimit } from '../../shared/usage-limit';
 import { git, gitRoot } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
@@ -164,15 +164,26 @@ function lastTurn(job: BotJob, sessionId: string, items: readonly TranscriptItem
   return { seen, end, turn, open, cut };
 }
 
-/** What the agent said to finish each turn since the one its bot last heard of. */
-export function repliesSince(items: readonly TranscriptItem[], seen: string | undefined, isReply = (_text: string): boolean => true): string[] {
-  const replies = [''];
+/** What the agent said to finish each turn since the one its bot last heard of. A usage limit's own words are no answer, though Claude Code also writes them down as one. */
+export function repliesSince(items: readonly TranscriptItem[], seen: string | undefined, now = Date.now()): string[] {
+  const replies: string[] = [];
+  let said: string[] = [];
+  let last: LimitedTurn | undefined;
+  const close = () => {
+    const turn = last && usageLimitOf(last) ? last : undefined;
+    const own = said.filter((text) => !turn || text.length > 400 || !turn.error?.includes(text) && !readUsageLimit(text, now));
+    replies.push(...own.slice(-1));
+    said = [];
+  };
   for (const item of since(items, seen)) {
-    if (item.kind === 'turn') replies.push('');
+    if (item.kind === 'turn') {
+      last = item;
+      close();
     // Whatever the user wrote meanwhile waits for the next turn, so it takes nothing away from this one.
-    else if (item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim() && isReply(item.text.trim())) replies.splice(-1, 1, item.text.trim());
+    } else if (item.kind === 'assistant' && item.phase !== 'commentary' && item.text.trim()) said.push(item.text.trim());
   }
-  return replies.filter(Boolean);
+  close();
+  return replies;
 }
 
 /** What the user wrote to a job themselves, past its bot. */
@@ -446,7 +457,7 @@ export class BotJobs {
         if (!now || !this.continues(now) || this.isStuck(now) || this.halted.get(id) !== halted || !now.paused?.sessions.includes(meta.id)) continue;
         if (hurried ? inTurn(meta) || meta.status === 'awaiting' : !this.ctx.settled(meta) || this.limits.blocksSession(meta)) continue;
         // What its bot wrote meanwhile goes with it.
-        if (job.outbox?.length && meta.id === this.ctx.sessionsOf(job)[0]?.id) await this.sendOutbox(id);
+        if (job.outbox?.length && meta.id === this.ctx.sessionsOf(job)[0]?.id) { if (!await this.sendOutbox(id) && hurried) this.hurried.add(id); }
         else await this.send(job, meta, [this.lookFirst(id), LIMIT_OVER].filter((part) => part !== undefined).join('\n\n'), 'message');
       }
       // Its session took it off the list as it began, and until that is saved it looks as if it still waits.
@@ -510,7 +521,7 @@ export class BotJobs {
     return 'It stays paused until you continue it';
   }
 
-  private begin(id: string, what: string, step: () => Promise<void>): void {
+  private begin(id: string, what: string, step: () => Promise<unknown>): void {
     // Not after an error: a job whose trouble can't even be saved would start over at once, again and again.
     void this.holding(id, () => this.lanes.run(id, async () => { if (!this.closed) await step(); })).then(() => this.passOn(id)).catch(this.warn(`${id} ${what}`));
   }
@@ -735,10 +746,11 @@ export class BotJobs {
   }
 
   /** Everything that waited, as one message. */
-  private async sendOutbox(id: string): Promise<void> {
+  /** Says whether it was sent, or needs no other try. */
+  private async sendOutbox(id: string): Promise<boolean> {
     const job = this.ctx.findJob(id);
     const waiting = job?.outbox ?? [];
-    if (!job || !waiting.length || job.ended) return;
+    if (!job || !waiting.length || job.ended) return true;
     const effort = waiting.findLast((entry) => entry.effort)?.effort;
     const halted = this.halted.get(id);
     try {
@@ -749,8 +761,10 @@ export class BotJobs {
         if (rest.length) draft.outbox = rest;
         else delete draft.outbox;
       });
+      return true;
     } catch (error) {
       await this.notTold(id, error, halted);
+      return !(error instanceof AtWork);
     }
   }
 
@@ -1041,9 +1055,7 @@ export class BotJobs {
     // Its report is what makes this turn count as dealt with, so it has to be paused by then. Failing that, all of this comes again.
     if (turn.limit && this.unsaved.has(meta.id)) await this.limited(id, meta, turn.limit);
     const written = writtenSince(items, job.seenTurns[meta.id], this.lost);
-    // Claude Code also writes a refusal down as if the agent had said it.
-    const isReply = (text: string): boolean => !turn.limit || text.length > 400 || !turn.error?.includes(text) && !readUsageLimit(text, this.ctx.now());
-    const replies = repliesSince(items, job.seenTurns[meta.id], isReply);
+    const replies = repliesSince(items, job.seenTurns[meta.id], this.ctx.now());
     const which = meta.id === current.sessionIds[0] ? 'its session' : `session ${current.sessionIds.indexOf(meta.id) + 1}`;
     // It goes on by itself, so its bot hears how this went when it is really over. What was said until now is not lost.
     if (turn.limit) {

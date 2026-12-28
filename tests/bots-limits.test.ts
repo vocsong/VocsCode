@@ -183,6 +183,47 @@ describe('a job at a usage limit', () => {
     expect(world.chatTurns[1]).not.toContain('hit your');
   });
 
+  it('keeps the two apart when the user carries it on before that turn is told', async () => {
+    const world = await makeWorld();
+    const review = { id: 'subagent:1', kind: 'subagent' as const, label: 'Review the diff', startedAt: Date.now() };
+    world.job = ({ ctx, say }) => {
+      if (world.jobTurns.length > 1) { ctx.emit({ type: 'ongoing', source: 'tasks', items: [] }); say('All finished.'); return; }
+      ctx.emit({ type: 'ongoing', source: 'tasks', items: [review] });
+      say('Half of it is done.');
+      const refusal = limit(world, HOUR);
+      say(refusal.message.replace('success: ', ''));
+      throw refusal;
+    };
+    const { job } = await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    // Its helper still runs, so nothing of that turn is on file yet.
+    expect(world.jobOf('Fix it').seenTurns).toEqual({});
+    await world.service.jobAction(job.id, 'continue');
+    await later(world, () => expect(world.chatTurns).toHaveLength(2));
+    expect(world.jobTurns).toHaveLength(2);
+    expect(world.chatTurns[1]).toContain('Half of it is done.');
+    expect(world.chatTurns[1]).toContain('All finished.');
+    expect(world.chatTurns[1]).not.toContain('hit your');
+  });
+
+  it('is still tried at once when its session was busy for a moment and a message waits', async () => {
+    const world = await makeWorld();
+    const { job } = await withJob(world, 'Fix it');
+    await eventually(() => expect(world.chatTurns).toHaveLength(2));
+    const [session = ''] = job.sessionIds;
+    world.job = () => { throw limit(world, 5 * HOUR); };
+    await world.manager.send(session, { text: 'Go on.' });
+    await paused(world, 'Fix it');
+    const { jobs } = world.service as unknown as { jobs: { message(id: string, text: string, by: { byUser: boolean }): Promise<string> } };
+    await jobs.message(job.id, 'One more thing', { byUser: true });
+    expect(world.jobOf('Fix it').outbox).toHaveLength(1);
+    world.job = ({ say }) => { say('Done.'); };
+    const state = vi.spyOn(world.manager, 'routineState').mockImplementationOnce(() => 'busy');
+    await world.service.jobAction(job.id, 'continue');
+    await eventually(() => expect(world.jobTurns.at(-1)).toContain('One more thing'));
+    state.mockRestore();
+  });
+
   it('is still paused when saving that failed once', async () => {
     const world = await makeWorld();
     const { ctx } = world.service as unknown as { ctx: { deps: { store: { update(): Promise<unknown> } } } };
