@@ -723,9 +723,12 @@ describe('what never goes on by itself', () => {
       await world.manager.send(first!, { text: 'Go on.' });
       await eventually(() => expect(world.jobTurns).toHaveLength(3));
       await world.manager.stop(first!);
-      // The stop is saved, and then on file. What happens after that is news of its own.
-      await eventually(() => expect(world.state().jobs[0]?.halted).toBe(true));
-      await eventually(() => expect(world.state().jobs[0]?.halted).toBeUndefined());
+      // The stop is saved, and then on file. What happens after that is news of its own. `halted` can come and go
+      // between two looks; `stopped` is saved with it and stays.
+      await eventually(() => {
+        expect(world.state().jobs[0]?.stopped).toBe(true);
+        expect(world.state().jobs[0]?.halted).toBeUndefined();
+      });
       second.resolve();
       await paused(world, 'Fix it');
       world.job = ({ say }) => say('Done.');

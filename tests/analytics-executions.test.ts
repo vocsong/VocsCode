@@ -6,16 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AnalyticsStore } from '../src/main/analytics';
-import { ExecutionLog, type ExecutionContext, type TurnItem } from '../src/main/analytics-executions';
+import type { ExecutionContext, TurnItem } from '../src/main/analytics-executions';
 import type { ExecutionRecord } from '../src/shared/analytics/records';
 import { OUTCOME_CLASSIFIER_VERSION } from '../src/shared/analytics/taxonomy';
 import type { FileChange, SessionMeta, TranscriptItem, UsageTotals } from '../src/shared/types';
+import { openLog, openStore, removeStoreDirs } from './support/analytics-stores';
 
 const dirs: string[] = [];
-afterAll(async () => {
-  await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
-});
+afterAll(() => removeStoreDirs(dirs));
 function tmpDir(): string {
   const d = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-exec-log-'));
   dirs.push(d);
@@ -49,7 +47,7 @@ function meta(id: string, harness: SessionMeta['config']['harness'], model?: { p
 describe('ExecutionLog', () => {
   it('records each finished call once, persists it and reloads it with the same classification', async () => {
     const dir = tmpDir();
-    const a = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0', arch: 'x64' });
+    const a = openLog(dir, { log, platform: 'win32', release: '10.0', arch: 'x64' });
     await a.load();
     expect(a.recordTool('s1', tool('t1', 'rg foo src', undefined, 'running'), ctx())).toBeNull();
     const r = a.recordTool('s1', tool('t1', 'rg foo src', 'Command exited with code 1'), ctx())!;
@@ -59,7 +57,7 @@ describe('ExecutionLog', () => {
     expect(a.version).toBe(1);
     await a.flush();
 
-    const b = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const b = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await b.load();
     expect(b.all()).toHaveLength(1);
     expect(b.all()[0]).toEqual(r);
@@ -69,7 +67,7 @@ describe('ExecutionLog', () => {
 
   it('measures added lines from the call diff, never crediting a rename and never guessing a missing one', async () => {
     const dir = tmpDir();
-    const a = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const a = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await a.load();
     const change = (file: string, diff: string | undefined, kind: FileChange['kind'] = 'update'): FileChange => ({ path: file, kind, ...(diff === undefined ? {} : { diff }) });
     const record = (id: string, changes: FileChange[]) => a.recordTool('s1', { ...tool(id, 'edit', undefined), name: 'Edit', changes }, ctx())!;
@@ -90,7 +88,7 @@ describe('ExecutionLog', () => {
     expect(a.recordTool('s1', tool('t7', 'ls', undefined), ctx())!.addedLines).toBe(0);
 
     await a.flush();
-    const b = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const b = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await b.load();
     expect(b.all().find((r) => r.id === 's1:t1')?.addedLines).toBe(2);
     expect(b.all().find((r) => r.id === 's1:t5')?.addedLines).toBeUndefined();
@@ -98,7 +96,7 @@ describe('ExecutionLog', () => {
 
   it('stores the turn token facts the harness reported and leaves an unreported turn unmeasured', async () => {
     const dir = tmpDir();
-    const a = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const a = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await a.load();
     const turn = (n: number, item: Partial<TurnItem>) => {
       a.recordUser('s1', { id: `u${n}`, kind: 'user', ts: T0 + n * 1000, text: 'go' }, ctx({ now: T0 + n * 1000 }));
@@ -114,7 +112,7 @@ describe('ExecutionLog', () => {
     expect(turn(4, { costUsd: 0.25 }).usage).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.25 });
 
     await a.flush();
-    const b = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const b = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await b.load();
     expect(b.allTurns().find((t) => t.turn === 1)?.usage?.outputTokens).toBe(20);
     expect(b.allTurns().find((t) => t.turn === 2)?.usage).toBeUndefined();
@@ -126,7 +124,7 @@ describe('ExecutionLog', () => {
     const oldModel = { provider: 'anthropic', model: 'sonnet' };
     const newModel = { provider: 'openai', model: 'gpt-5' };
     const session = meta('s_switch', 'claude', oldModel);
-    const before = new AnalyticsStore(dir, { log });
+    const before = openStore(dir, { log });
     await before.load([session]);
     before.recordUserMessage(session, { id: 'old-user', kind: 'user', ts: now, text: 'start' }, now);
     session.config.harness = 'native';
@@ -134,7 +132,7 @@ describe('ExecutionLog', () => {
     before.touchSession(session);
     await before.flush();
 
-    const after = new AnalyticsStore(dir, { log });
+    const after = openStore(dir, { log });
     await after.load([session]);
     after.recordToolCall(session.id, tool('new-tool', 'ls', undefined, 'done', { ts: now + 1000 }), now + 1000);
     after.recordTurn(session, { id: 'new-turn', kind: 'turn', ts: now + 2000, status: 'completed' }, now + 2000);
@@ -150,7 +148,7 @@ describe('ExecutionLog', () => {
   it('re-derives outcomes from stored facts when the classifier version moves, and rewrites the file', async () => {
     const dir = tmpDir();
     const file = path.join(dir, 'analytics-executions.jsonl');
-    const a = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const a = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await a.load();
     a.recordTool('s1', tool('t1', 'rg foo src', 'Command exited with code 1'), ctx());
     await a.flush();
@@ -161,7 +159,7 @@ describe('ExecutionLog', () => {
     await fs.writeFile(file, `${JSON.stringify(stale)}\n${lines[0]}\n`, 'utf8');
     await fs.writeFile(path.join(dir, 'analytics-executions.meta.json'), JSON.stringify({ version: 2, classifierVersion: 0, backfilled: {} }), 'utf8');
 
-    const b = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const b = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await b.load();
     expect(b.all()).toHaveLength(1);
     expect(b.all()[0].derived).toMatchObject({ outcome: 'informational', category: 'search_no_match', classifier: OUTCOME_CLASSIFIER_VERSION });
@@ -173,13 +171,13 @@ describe('ExecutionLog', () => {
 
   it('applies retention by age and by count on load', async () => {
     const dir = tmpDir();
-    const a = new ExecutionLog(dir, { log, platform: 'linux', release: '6', retention: { maxRecords: 3, maxDays: 30 } });
+    const a = openLog(dir, { log, platform: 'linux', release: '6', retention: { maxRecords: 3, maxDays: 30 } });
     await a.load();
     const now = T0 + 40 * 86_400_000;
     a.recordTool('s1', { ...tool('old', 'ls', undefined), ts: T0 }, ctx({ now: T0 }));
     for (let i = 0; i < 5; i++) a.recordTool('s1', { ...tool(`n${i}`, 'ls', undefined), ts: now - i * 1000 }, ctx({ now }));
     await a.flush();
-    const b = new ExecutionLog(dir, { log, platform: 'linux', release: '6', retention: { maxRecords: 3, maxDays: 30 } });
+    const b = openLog(dir, { log, platform: 'linux', release: '6', retention: { maxRecords: 3, maxDays: 30 } });
     vi.setSystemTime(now);
     await b.load();
     expect(b.all().map((r) => r.id)).toEqual(['s1:n2', 's1:n1', 's1:n0']);
@@ -188,7 +186,7 @@ describe('ExecutionLog', () => {
 
   it('replays a transcript in order so calls land in their turns and legacy items are marked', async () => {
     const dir = tmpDir();
-    const a = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const a = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await a.load();
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T0, text: 'do it' },
@@ -212,7 +210,7 @@ describe('ExecutionLog', () => {
     ]);
     await a.markBackfilled('s1', count);
     expect(a.isBackfilled('s1')).toBe(true);
-    const b = new ExecutionLog(dir, { log, platform: 'win32', release: '10.0' });
+    const b = openLog(dir, { log, platform: 'win32', release: '10.0' });
     await b.load();
     expect(b.isBackfilled('s1')).toBe(true);
     expect(b.allTurns()).toHaveLength(2);
@@ -224,7 +222,7 @@ describe('ExecutionLog', () => {
   });
 
   it('22 · charges a Claude subagent call to the generating model and keeps the parent model', async () => {
-    const a = new ExecutionLog(tmpDir(), { log, platform: 'win32', release: '10.0' });
+    const a = openLog(tmpDir(), { log, platform: 'win32', release: '10.0' });
     await a.load();
     const c = ctx({ harness: 'claude', activeModel: { provider: 'anthropic', model: 'claude-opus-5' }, model: { provider: 'anthropic', model: 'claude-opus-5' } });
     const parent = a.recordTool('s1', { ...tool('p', 'ls', undefined), name: 'Bash', model: 'claude-opus-5' }, c)!;
@@ -246,7 +244,7 @@ describe('ExecutionLog', () => {
     const dir = tmpDir();
     const file = path.join(dir, 'analytics-executions.jsonl');
     const warnings: string[] = [];
-    const a = new ExecutionLog(dir, { log: (level, m) => level === 'warn' && warnings.push(m), platform: 'linux', release: '6' });
+    const a = openLog(dir, { log: (level, m) => level === 'warn' && warnings.push(m), platform: 'linux', release: '6' });
     await a.load();
     // A directory in the file's place makes the append fail.
     await fs.mkdir(file);
@@ -261,7 +259,7 @@ describe('ExecutionLog', () => {
   });
 
   it('queries by id, signature and session, most recent first, bounded', async () => {
-    const a = new ExecutionLog(tmpDir(), { log, platform: 'win32', release: '10.0' });
+    const a = openLog(tmpDir(), { log, platform: 'win32', release: '10.0' });
     await a.load();
     a.recordTool('s1', { ...tool('a', 'foo', '/usr/bin/bash: line 1: foo: command not found\n\nCommand exited with code 127'), ts: T0 }, ctx());
     a.recordTool('s2', { ...tool('b', 'foo', '/usr/bin/bash: line 1: foo: command not found\n\nCommand exited with code 127'), ts: T0 + 1000 }, ctx());
@@ -277,12 +275,12 @@ describe('ExecutionLog', () => {
     const dir = tmpDir();
     const now = Date.now();
     const terminal: TurnItem = { id: 'prior-turn', kind: 'turn', ts: now, status: 'completed', durationMs: 100 };
-    const before = new ExecutionLog(dir, { log });
+    const before = openLog(dir, { log });
     await before.load();
     before.recordTurn('s1', terminal, ctx({ now: now + 50 }));
     await before.flush();
 
-    const after = new ExecutionLog(dir, { log });
+    const after = openLog(dir, { log });
     await after.load();
     const replay = { harness: 'native', projectRoot: '/repo' };
     const rows = [tool('recovered', 'ls', undefined, 'done', { ts: now - 25 }), terminal];
@@ -301,7 +299,7 @@ describe('ExecutionLog', () => {
     expect(after.backfillTranscript('s1', rows, replay)).toBe(0);
     await after.markBackfilled('s1', 1);
 
-    const reloaded = new ExecutionLog(dir, { log });
+    const reloaded = openLog(dir, { log });
     await reloaded.load();
     expect(reloaded.isBackfilled('s1')).toBe(true);
     expect(reloaded.allTurns().map(({ turn, harness }) => [turn, harness])).toEqual([[1, 'pi']]);
@@ -317,7 +315,7 @@ describe('ExecutionLog', () => {
     const abandoned = { id: 'abandoned', kind: 'user', ts: now + 200, text: 'second' } as const;
     const newUser = { id: 'new-user', kind: 'user', ts: now + 300, text: 'third', queuedAs: 'now' } as const;
     const newEnd: TurnItem = { id: 'new-end', kind: 'turn', ts: now + 500, status: 'completed' };
-    const before = new ExecutionLog(dir, { log });
+    const before = openLog(dir, { log });
     await before.load();
     before.recordUser('s1', oldUser, claude);
     before.recordUser('s1', abandoned, claude);
@@ -328,7 +326,7 @@ describe('ExecutionLog', () => {
     }
     await before.flush();
 
-    const after = new ExecutionLog(dir, { log });
+    const after = openLog(dir, { log });
     await after.load();
     after.backfillTranscript('s1', [
       oldUser, { id: 'old-end', kind: 'turn', ts: now + 100, status: 'completed' }, abandoned,
@@ -347,14 +345,14 @@ describe('ExecutionLog', () => {
     const start = { id: 'start', kind: 'user', ts: now, text: 'start' } as const;
     const during = { id: 'during', kind: 'user', ts: now + 100, text: 'follow up', queuedAs: 'now' } as const;
     const terminal: TurnItem = { id: 'end', kind: 'turn', ts: now + 200, status: 'completed' };
-    const before = new ExecutionLog(dir, { log });
+    const before = openLog(dir, { log });
     await before.load();
     before.recordUser('s1', start, ctx());
     expect(before.recordUser('s1', during, ctx())).toBeNull();
     before.recordTurn('s1', terminal, ctx({ now: now + 201 }));
     await before.flush();
 
-    const after = new ExecutionLog(dir, { log });
+    const after = openLog(dir, { log });
     await after.load();
     after.backfillTranscript('s1', [start, during, terminal], ctx());
     expect(after.allTurns().map(({ turn, status }) => [turn, status])).toEqual([[1, 'completed']]);
@@ -362,7 +360,7 @@ describe('ExecutionLog', () => {
   });
 
   it('leaves a matched live turn open when startup replay encounters its transcript completion', async () => {
-    const a = new ExecutionLog(tmpDir(), { log });
+    const a = openLog(tmpDir(), { log });
     await a.load();
     const start = { id: 'live-start', kind: 'user', ts: T0, text: 'go' } as const;
     const terminal: TurnItem = { id: 'live-end', kind: 'turn', ts: T0 + 200, status: 'completed' };
@@ -380,7 +378,7 @@ describe('AnalyticsStore with the execution log', () => {
     const dir = tmpDir();
     const now = Date.now();
     const session = meta('s_replay', 'native', { provider: 'openai', model: 'gpt-5' });
-    const before = new AnalyticsStore(dir, { log });
+    const before = openStore(dir, { log });
     await before.load([session]);
     // A retained record written by an older app has timestamps but no transcript item IDs.
     await fs.writeFile(path.join(dir, 'analytics-executions.jsonl'), JSON.stringify({
@@ -394,7 +392,7 @@ describe('AnalyticsStore with the execution log', () => {
       { id: 'old-turn', kind: 'turn', ts: now + 500, status: 'completed' }
     ];
     if (mode === 'now') transcript.splice(1, 0, { id: 'old-steer', kind: 'user', ts: now, text: 'steer the same turn', queuedAs: 'steer' });
-    const after = new AnalyticsStore(dir, { log });
+    const after = openStore(dir, { log });
     await after.load([session], async () => transcript);
     await after.whenBackfilled();
 
@@ -409,10 +407,10 @@ describe('AnalyticsStore with the execution log', () => {
     const dir = tmpDir();
     const now = Date.now();
     const session = meta('s_race', 'native', { provider: 'openai', model: 'gpt-5' });
-    const before = new AnalyticsStore(dir, { log });
+    const before = openStore(dir, { log });
     await before.load([session]);
     const read = Promise.withResolvers<TranscriptItem[]>();
-    const after = new AnalyticsStore(dir, { log });
+    const after = openStore(dir, { log });
     await after.load([session], () => read.promise);
     after.recordUserMessage(session, { id: 'live-user', kind: 'user', ts: now + 1000, text: 'new' });
     read.resolve([{ id: 'historical-user', kind: 'user', ts: now, text: 'old' }]);
@@ -429,7 +427,7 @@ describe('AnalyticsStore with the execution log', () => {
 
   it('files live tool calls, user turns and subagent runs into the log and exposes the reliability report', async () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
+    const store = openStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
     const m = meta('s1', 'pi', { provider: 'p', model: 'm' });
     await store.load([m]);
     store.noteHarnessVersion('pi', '0.85.1');
@@ -458,7 +456,7 @@ describe('AnalyticsStore with the execution log', () => {
     expect(store.queryExecutions({ signature: 'bash | command_not_found | foo' }).map((r) => r.id)).toEqual(['s1:b']);
 
     // A restart with the same directory keeps everything and does not replay the transcript twice.
-    const again = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
+    const again = openStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
     await again.load([m], async () => [tool('a', 'rg x src', 'Command exited with code 1')]);
     await again.whenBackfilled();
     expect(again.executions.all()).toHaveLength(3);
@@ -474,7 +472,7 @@ describe('AnalyticsStore with the execution log', () => {
       { id: 'turn1', kind: 'turn', ts: T0 + 3000, status: 'completed' }
     ];
     const reads: string[] = [];
-    const store = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
+    const store = openStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
     await store.load([meta('s1', 'claude', { provider: 'anthropic', model: 'opus' })], async (id) => {
       reads.push(id);
       return transcript;
@@ -486,7 +484,7 @@ describe('AnalyticsStore with the execution log', () => {
     ]);
     expect(store.summary(0, T0 + 4000).reliability.coverage).toMatchObject({ backfilled: 2, executions: 2 });
     await store.flush();
-    const second = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
+    const second = openStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
     await second.load([meta('s1', 'claude', { provider: 'anthropic', model: 'opus' })], async (id) => {
       reads.push(id);
       return transcript;
