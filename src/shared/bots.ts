@@ -41,7 +41,7 @@ export interface BotProfile {
   harness: BotHarness;
   /** Absent: the harness's own default model. */
   model?: ModelRef;
-  /** Absent: the app-wide default effort. A job can still ask for another. */
+  /** For its chat and its jobs; see `botEffort`. */
   effort?: EffortLevel;
   /** Project folders it may work in; `all` follows the sidebar's folder list. */
   projects: 'all' | string[];
@@ -163,6 +163,7 @@ export interface BotJob {
   title: string;
   brief: string;
   projectRoot: string;
+  /** A level asked for in this job alone. Absent, a session opened for it takes the bot's own at that moment. */
   effort?: EffortLevel;
   createdAt: number;
   updatedAt: number;
@@ -295,6 +296,9 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   if (job.pr?.state === 'open') return 'review';
   return job.live?.next ? 'idle' : 'deciding';
 }
+
+/** The level a bot's jobs run at when none was asked for. Undefined: neither it nor the app has one, so the harness decides. */
+export const botEffort = (bot: Pick<BotProfile, 'effort'>, appDefault: EffortLevel | undefined): EffortLevel | undefined => bot.effort ?? appDefault;
 
 /** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
 export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');

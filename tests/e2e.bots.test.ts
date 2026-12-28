@@ -162,6 +162,13 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const [line, composer] = [await strip.boundingBox(), await win.locator('.composer').boundingBox()];
     expect(line!.y + line!.height, 'in view, not scrolled under the composer').toBeLessThanOrEqual(composer!.y);
     await shot('working');
+    // You asked for more than the bot's own level, so the card names both.
+    await card.getByText('high (bot: medium)', { exact: true }).waitFor();
+    for (const theme of ['light', 'dark'] as const) {
+      await world!.invoke('settings:update', { theme });
+      await win.locator(`html[data-theme="${theme}"]`).waitFor();
+      await shot(`effort-${theme}`);
+    }
     await strip.getByText('desktop · Started just now').waitFor();
     expect(await strip.getByRole('button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
     await strip.getByRole('button', { name: 'Open session' }).focus();
@@ -286,6 +293,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const panel = win.getByTestId('bot-jobs');
     const third = panel.getByRole('article', { name: `Job: ${ideas.third!.title}` });
     await third.getByText('merges when its checks pass').waitFor(soon);
+    await third.getByText('medium', { exact: true }).waitFor();
     await shot('waiting');
     await third.getByRole('button', { name: 'Ask me first' }).click();
     await third.getByText('asks you when its checks pass').waitFor(soon);

@@ -103,6 +103,7 @@ Coverage these areas must retain:
   click, your go-ahead for that job or the bot's switch, only at the reviewed commit, and never over something you wrote since; an update survives a failed turn or a closed app
   and is told once; a queued message never changes whose turn is running; cleanup never removes work that didn't land without a
   restore point, or a folder another session works in; its chat shows only the conversation, and never hides an answer, a card, a question or an error;
+  jobs run at the bot's own effort, and only a turn that answers you can go above it;
   what still runs in the background is shown on the job and holds nothing up; a job that stands still wakes its bot once, and a quiet one that works never does; a usage
   limit makes everything on that account wait and go on by itself, a job you stopped never does, and one that waits for a limit is never called stuck; a finished job that
   keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point. `tests/e2e.bots.test.ts` runs real

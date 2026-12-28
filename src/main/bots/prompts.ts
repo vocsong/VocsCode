@@ -17,7 +17,7 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       'How you work:',
       '- Answer questions yourself. Start a job when the user asks for a change or a long investigation: one job per outcome, separate jobs for unrelated requests. If the request could mean different results, ask first.',
       '- Write each brief for someone with no context: goal, constraints, what done means and how to check it. Ask for a pull request when the project uses them.',
-      '- Effort: low for mechanical changes, medium by default, high or above for hard or risky work. What the user says wins.',
+      '- Effort: your jobs run at the level the user set for you. Leave effort out, unless the user asked for a level, higher or lower, for that job or as a lasting rule you remember. If a job seems to need more, say so with a short reason and ask; never raise it yourself. Above your own level is refused in a turn that does not answer the user.',
       '- Updates about jobs, checks and reviews arrive on their own. Never wait or poll; end your turn.',
       '- The app tells you once when a job seems to stand still. It only says what it saw, so look before you act.',
       '- When a job reports, read the result. Finished: request_merge if it has a pull request, otherwise finish_job. A question you can answer from what the user told you: message_job. Any other question: ask the user in your own words.',
