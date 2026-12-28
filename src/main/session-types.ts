@@ -16,6 +16,7 @@ import type {
 } from '../shared/types';
 import { modelName } from '../shared/model-names';
 import type { NotificationSoundEvent } from '../shared/notification-sounds';
+import type { LimitedTurn } from '../shared/usage-limit';
 import type { AnalyticsStore } from './analytics';
 import type { HarnessAdapter } from './harness/types';
 import type { ResolvedServer } from './mcp/effective';
@@ -107,7 +108,7 @@ export interface SessionBots {
   /** Its bot's name, which a job's session is announced under. */
   nameOf(meta: SessionMeta): string | undefined;
   /** True keeps a finished turn from being marked unread or announced. */
-  quietTurn(meta: SessionMeta): boolean;
+  quietTurn(meta: SessionMeta, turn: LimitedTurn): boolean;
 }
 
 export interface ControlledTurnResult {

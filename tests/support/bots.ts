@@ -239,7 +239,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines,
-    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id) => left.get(id) ?? [], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, ...over.waits }
+    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id) => left.get(id) ?? [], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, limitMs: 10, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();

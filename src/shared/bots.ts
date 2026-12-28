@@ -3,6 +3,7 @@
  * the sessions, worktree, branch and pull request behind one outcome. Shared by main and renderer.
  */
 import { background, backgroundLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
+import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits';
 import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
@@ -67,6 +68,10 @@ export interface Bot extends BotProfile {
   /** Its conversation; null until one is opened, and again after "Start fresh". */
   chatSessionId: string | null;
   memory: BotMemory[];
+  /** A usage limit stopped it, and the user wants to write before it goes on. */
+  held?: boolean;
+  /** Added to a snapshot while a usage limit keeps it waiting. Never saved. */
+  limit?: BotLimit;
 }
 
 export interface BotJobPr {
@@ -154,6 +159,10 @@ export interface BotJob {
   mayMerge?: boolean;
   /** Someone stopped it, and nothing of it has worked since. */
   halted?: boolean;
+  /** A usage limit stopped it. Ask `isPaused`. */
+  paused?: JobPause;
+  /** Added to a snapshot while a usage limit keeps it waiting. Never saved. */
+  limit?: BotLimit;
   /** Someone stopped it, and nobody has carried it on since. Unlike `halted` it stays once the stop is on file. */
   stopped?: boolean;
   /** What the app has told its bot about it standing still since its last turn began or ended, each once. `key`: what kind, and in which session. */
@@ -206,7 +215,7 @@ export interface BotsSnapshot {
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export type BotJobStatus = 'queued' | 'working' | 'background' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
+export type BotJobStatus = 'queued' | 'working' | 'background' | 'paused' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'done' | 'dropped';
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 
@@ -221,6 +230,9 @@ export const leftRunning = (session: SessionState, now = Date.now()): string[] =
 export const isWorking = (session: SessionState, now = Date.now()): boolean =>
   session.status === 'running' || session.status === 'starting' || !!session.queued || !!session.ongoing?.some((item) => !isServer(item, now));
 
+/** A usage limit stopped it, and it stands still until that is over or the user carries it on. It is neither stuck nor done. */
+export const isPaused = (job: Pick<BotJob, 'paused' | 'ended'>): boolean => !!job.paused && !job.ended;
+
 export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJobStatus {
   if (job.ended) {
     if (job.cleanup?.state === 'blocked') return 'needs-you';
@@ -229,8 +241,12 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   }
   if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
   if (!job.sessionIds.length) return 'queued';
-  const behind = !sessions.some(inTurn) && background(sessions).length > 0;
-  if (sessions.some((session) => isWorking(session))) return behind ? 'background' : 'working';
+  if (sessions.some(inTurn)) return 'working';
+  if (isPaused(job) && job.limit?.needsYou && !job.limit.off) return 'needs-you';
+  const behind = background(sessions).length > 0;
+  if (sessions.some((session) => isWorking(session))) return 'background';
+  // What nobody waits for, such as a server, is only named beside it.
+  if (isPaused(job)) return 'paused';
   if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   if (behind) return 'background';
@@ -253,10 +269,11 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
   if (sessions.some((session) => session.status === 'awaiting')) return 'Waiting for your answer in its session';
   const pr = job.pr ? `PR ${job.pr.number}` : '';
   const running = backgroundLine(background(sessions), now);
+  if (isPaused(job) && status !== 'working') return line(limitText(job.limit, now, sessions.some((session) => isWorking(session, now))), running);
   if (status === 'needs-you') return line('Ready to merge', pr, running);
   const then = merges ? 'merges when ready' : '';
   switch (status) {
-    case 'queued': return line(job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
+    case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, undefined, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
     case 'working': return line('Working', pr, then, lastActivity(job, now));
     case 'background': return line(running, lastActivity(job, now), pr, job.pr?.state === 'open' && (job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), then);
     case 'idle': return line(idleLine(job), leftLine(job.live), lastActivity(job, now), then);
@@ -273,7 +290,7 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
 /** A more exact word than the status itself, where a list has room for one word only. Follows `jobDetail`. */
 export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], now = Date.now()): string | undefined {
   if (status === 'working' || status === 'background') return livePhase(job, status, sessions, now);
-  if (status === 'needs-you') return job.ended || job.attention || sessions.some((session) => session.status === 'awaiting') ? undefined : 'Ready to merge';
+  if (status === 'needs-you') return job.ended || job.attention || isPaused(job) || sessions.some((session) => session.status === 'awaiting') ? undefined : 'Ready to merge';
   if (status !== 'review') return undefined;
   if (job.pr?.checks === 'failed') return 'Checks failed';
   return job.pr?.checks === 'running' ? 'Checks running' : undefined;

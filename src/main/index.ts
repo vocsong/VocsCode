@@ -431,6 +431,7 @@ async function main(): Promise<void> {
     state: (id) => sessions?.routineState(id) ?? 'missing',
     deliver: async (id, routine, mode, delivery) => {
       if (!sessions) throw new Error('Sessions are unavailable.');
+      if (await bots?.keepRoutine(id, routine)) return;
       await sessions.deliverRoutine(id, routine, mode, delivery);
     }
   }, logTo);

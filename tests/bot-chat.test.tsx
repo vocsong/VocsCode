@@ -411,6 +411,14 @@ describe('errors', () => {
     }
   });
 
+  it('B-37: a turn a usage limit refused is no problem, and a run of them is said once', () => {
+    const refusal = 'You\'ve hit your 5-hour limit · resets 1:50am (Asia/Singapore)';
+    const refused = () => [says(refusal), over('failed', `success: ${refusal}`)];
+    show([you('Go'), ...refused(), update(), ...refused(), update(), says('One of two is done.'), ...refused(), you('Hello?'), ...refused(), update(), says('Here I am.'), over()]);
+    const paused = 'paused: The usage limit was reached, so this was not finished.';
+    expect(rows()).toEqual(['you: Go', paused, 'bot: One of two is done.', paused, 'you: Hello?', paused, 'bot: Here I am.']);
+  });
+
   it('puts an error in plain words, and keeps a sentence that is plain already', () => {
     expect(plainProblem('error_during_execution: Not logged in · Please run /login', 'Pi')).toBe('Pi couldn’t sign in. Check its sign-in or key, then try again.');
     expect(plainProblem('success: You’ve hit your limit · resets 3pm (Asia/Singapore)', 'Pi')).toBe('You’ve hit your limit · resets 3pm (Asia/Singapore).');

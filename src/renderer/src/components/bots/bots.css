@@ -88,10 +88,18 @@
   .bot-reply > div + div:not(.msg-foot) { margin-top: 8px; }
   .bot-note { display: flex; align-items: flex-start; gap: 6px; padding: 0 0 12px; color: var(--fg-faint); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
   .bot-note > .icon { flex: none; margin-top: 2.5px; color: var(--red); }
+  .bot-note[data-tone='paused'] > .icon { color: var(--fg-faint); }
   .bot-note[data-tone='problem'] { color: var(--fg-muted); font-size: 13px; }
   .bot-status { position: relative; min-height: 20px; color: var(--fg-muted); font-size: 12.5px; line-height: 20px; }
   .bot-status-line { display: flex; align-items: center; gap: 8px; }
   .bot-status-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  .bot-limit .ongoing-head { flex-wrap: wrap; gap: 4px 8px; }
+  .bot-limit .ongoing-head > .icon { flex: none; color: var(--fg-muted); }
+  .bot-limit-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+  .bot-limit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .bot-limit[data-needs] { border-color: color-mix(in srgb, var(--amber) 55%, var(--border)); }
+  .bot-limit[data-needs] .ongoing-head > .icon { color: var(--amber); }
 
   .bot-panel { display: flex; flex-direction: column; gap: 14px; padding: 14px; }
   .bot-panel section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }

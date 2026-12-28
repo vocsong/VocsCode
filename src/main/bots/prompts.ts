@@ -57,6 +57,12 @@ export function jobInstructions(bot: Bot, job: BotJob): string {
 export const lookFirst = (cutOff: readonly string[]): string =>
   `Vocs Code closed while this was still running in the background: ${cutOff.join(', ')}. It may have finished, stopped halfway or still be running on its own. Before you start any of it again, check what is already done and whether it is still running.`;
 
+/** For the agent of a job a usage limit stopped, in front of whatever it is told next. */
+export const LIMIT_OVER = 'Your last turn was cut off because the model’s usage limit was reached. That is over now, and you can carry on. First check what is already done: files, commits, pushes, pull requests, and commands that may still be running. Then continue where you left off, and repeat nothing that is done.';
+
+/** For its bot, instead of an error. It can be read much later, so it says nothing that changes until then. */
+export const LIMITED_JOB = 'The model’s usage limit stopped it partway. That is no failure, and nothing you have to repair. The app looks after that, and list_jobs says where the job stands now.';
+
 export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot, stopped?: string): string {
   const status = jobStatus(job, sessions);
   const waits = status === 'deciding' || status === 'idle';

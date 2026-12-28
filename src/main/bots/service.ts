@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, lateNote, type Bot, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
+import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ResolvedServer } from '../mcp/effective';
 import { SessionEndpoints } from '../mcp/session-endpoints';
 import { which } from '../runtime';
@@ -13,6 +14,7 @@ import { removeTree } from '../util/remove-tree';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
+import { BotLimits } from './limits';
 import { chatInstructions, jobInstructions, stateText } from './prompts';
 import { newBotId, type BotState } from './store';
 import { BotTools } from './tools';
@@ -23,10 +25,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a finished job stays listed. */
 const KEEP_ENDED_MS = 90 * DAY_MS;
 
-export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask';
+export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold';
 
 export class BotService implements SessionBots {
   private readonly ctx: BotContext;
+  private readonly limits: BotLimits;
   private readonly wakes: BotWakes;
   private readonly jobs: BotJobs;
   private readonly tool: BotTools;
@@ -47,8 +50,9 @@ export class BotService implements SessionBots {
 
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
-    this.wakes = new BotWakes(this.ctx, (event) => this.jobs.holdsBack(event));
-    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId));
+    this.limits = new BotLimits(this.ctx, () => this.goOn());
+    this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
+    this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
@@ -74,7 +78,14 @@ export class BotService implements SessionBots {
       this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
       this.pruneTimer.unref?.();
       this.wakes.retryAll();
+      this.limits.arm();
     })();
+  }
+
+  /** Whatever waited for a usage limit may be able to go on. */
+  private goOn(): void {
+    for (const bot of this.ctx.state.bots) this.jobs.launchReady(bot.id);
+    this.wakes.retryAll();
   }
 
   /**
@@ -99,6 +110,7 @@ export class BotService implements SessionBots {
   /** Starts nothing new, and resolves once what the user just typed or clicked is saved. */
   close(): Promise<void> {
     clearInterval(this.pruneTimer);
+    this.limits.close();
     this.wakes.close();
     this.jobs.close();
     return this.deps.store.flush();
@@ -132,7 +144,10 @@ export class BotService implements SessionBots {
   snapshot(): BotsSnapshot {
     if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
     const { bots, jobs, suggestions, restore } = this.ctx.state;
-    return structuredClone({ bots, jobs: jobs.map((job) => job.ended ? job : { ...job, live: this.jobs.live(job) }), suggestions, restore });
+    return structuredClone({
+      bots: bots.map((bot) => this.limits.shownBot(bot)),
+      jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
+    });
   }
 
   // ---- what the session manager asks ----------------------------------------------------------
@@ -235,6 +250,7 @@ export class BotService implements SessionBots {
     this.settle(bot.botId, item);
     if (bot.role === 'job') { this.jobs.userWroteTo(bot.jobId, item, true); return; }
     this.wakes.delivered(bot.botId, item);
+    if (this.ctx.state.bots.find(({ id }) => id === bot.botId)?.held) void this.setHeld(bot.botId, false).catch(this.warn(`${bot.botId} message`));
     // Editing an earlier message takes away everything after it.
     this.jobs.restoreCards(bot.botId);
   }
@@ -257,15 +273,16 @@ export class BotService implements SessionBots {
 
   nameOf(meta: SessionMeta): string | undefined { return this.botOf(meta)?.name; }
 
-  /** A job reports through its bot, and a bot with nothing to say stays quiet. */
-  quietTurn(meta: SessionMeta): boolean {
-    return meta.bot?.role === 'job' || !!meta.bot && this.wakes.isSilent(meta.bot.botId);
+  /** A job reports through its bot, and a bot with nothing to say stays quiet. So does one that only has to wait for a usage limit. */
+  quietTurn(meta: SessionMeta, turn: Parameters<SessionBots['quietTurn']>[1]): boolean {
+    return meta.bot?.role === 'job' || !!usageLimitOf(turn) || !!meta.bot && this.wakes.isSilent(meta.bot.botId);
   }
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
     this.jobs.onEvent(sessionId, event);
     if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
-    const owner = this.deps.sessions.get(sessionId)?.bot;
+    const meta = this.deps.sessions.get(sessionId);
+    const owner = meta?.bot;
     if (!owner) return;
     if (event.type === 'approval.request') {
       const turn = this.turning.get(sessionId);
@@ -275,6 +292,7 @@ export class BotService implements SessionBots {
     if (event.type === 'status') {
       if (event.status !== 'running') return;
       const known = this.turning.get(sessionId);
+      if (!known) this.limits.began(sessionId);
       const turn = known ?? { stopped: false };
       this.turning.set(sessionId, turn);
       const answered = turn.asks;
@@ -286,23 +304,28 @@ export class BotService implements SessionBots {
       return;
     }
     const { item } = event;
+    // A command such as /context completes a turn without asking the model anything.
+    if (item.kind === 'tool' || item.kind === 'turn' && item.status === 'completed' && item.usage?.outputTokens !== 0) this.limits.worked(meta);
     if (item.kind === 'turn') {
       const turn = this.turning.get(sessionId);
       // A harness that is cleared away after a crash can still close a turn that was counted as over already.
       if (item.status === 'interrupted' && !turn) return;
       // Whether someone stopped it is known better here: to a harness its own crash can be an interruption, and a stop an error.
       const status = item.status === 'completed' ? 'completed' : turn?.stopped ? 'interrupted' : 'failed';
-      this.turnOver(sessionId, owner, { id: item.id, status, ...(status === 'failed' && item.error ? { error: item.error } : {}) });
+      const limit = status === 'failed' ? usageLimitOf(item, this.ctx.now()) : undefined;
+      this.turnOver(meta, owner, { id: item.id, status, ...(status === 'failed' && item.error ? { error: item.error } : {}), ...(limit ? { limit } : {}) });
     }
     else if (owner.role === 'job') return;
-    else if (item.kind === 'user' && item.routine) this.wakes.routineFired(owner.botId, item.routine.id);
+    else if (item.kind === 'user' && item.routine) this.wakes.routineFired(owner.botId, item.routine.id, item.id);
     else if (item.kind === 'info' && item.mergeRequest?.outcome) this.jobs.onMergeCard(item.id, item.mergeRequest);
   }
 
-  private turnOver(sessionId: string, { botId, role }: BotSessionTag, turn: TurnEnd): void {
-    this.turning.delete(sessionId);
-    if (role === 'job') this.jobs.onTurn(sessionId, turn);
-    else void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id).catch(this.warn(`${botId} turn`));
+  private turnOver(meta: SessionMeta, owner: BotSessionTag, turn: TurnEnd): void {
+    const { botId } = owner;
+    this.turning.delete(meta.id);
+    if (turn.limit) void (owner.role === 'job' ? this.jobs.limited(owner.jobId, meta, turn.limit) : this.limits.hit(meta, turn.limit, () => undefined)).catch(this.warn(`${botId} limit`));
+    if (owner.role === 'job') this.jobs.onTurn(meta.id, turn);
+    else void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id, !!turn.limit).catch(this.warn(`${botId} turn`));
   }
 
   /** Not every harness ends a turn it is stopped in, crashes in, or began for a message it then refused. */
@@ -311,7 +334,9 @@ export class BotService implements SessionBots {
       const meta = this.deps.sessions.get(sessionId);
       if (!meta?.bot) this.turning.delete(sessionId);
       else if (this.ctx.settled(meta)) {
-        this.turnOver(sessionId, meta.bot, { id: newId('ev'), status: stopped ? 'interrupted' : 'failed', ...(!stopped && meta.statusDetail ? { error: meta.statusDetail } : {}), cut: 'stopped' });
+        const error = stopped ? undefined : meta.statusDetail;
+        const limit = readUsageLimit(error, this.ctx.now());
+        this.turnOver(meta, meta.bot, { id: newId('ev'), status: stopped ? 'interrupted' : 'failed', ...(error ? { error } : {}), ...(limit ? { limit } : {}), cut: 'stopped' });
       }
     }
   }
@@ -457,7 +482,32 @@ export class BotService implements SessionBots {
       case 'start':
         await this.jobs.retryStart(jobId);
         return 'Starting';
+      case 'continue': return this.jobs.continueNow(jobId);
+      case 'hold': return this.jobs.hold(jobId);
     }
+  }
+
+  private setHeld(botId: string, held: boolean): Promise<void> {
+    return this.ctx.editBot(botId, (draft) => { if (held) draft.held = true; else delete draft.held; });
+  }
+
+  /** What the user decides about a bot that waits for a usage limit. Its jobs are decided on one by one. */
+  async limitAction(botId: string, action: 'continue' | 'hold'): Promise<string> {
+    const bot = this.ctx.bot(botId);
+    if (!this.limits.shownBot(bot).limit) throw new Error('It is not waiting for a usage limit any more.');
+    await this.setHeld(botId, action === 'hold');
+    if (action === 'hold') return `${bot.name} waits until you write`;
+    await this.limits.tryNow(bot);
+    return 'Trying again now';
+  }
+
+  /** Keeps what a routine of a paused bot asks for until the bot can do it. Says whether it did. */
+  async keepRoutine(sessionId: string, routine: { id: string; name: string; prompt: string }): Promise<boolean> {
+    const tag = this.deps.sessions.get(sessionId)?.bot;
+    const bot = tag?.role === 'chat' ? this.ctx.state.bots.find(({ id }) => id === tag.botId) : undefined;
+    if (!bot || !bot.held && !this.limits.blocksChat(bot)) return false;
+    await this.wakes.oweRoutine(bot.id, routine, routine.prompt);
+    return true;
   }
 
   async answerSuggestion(id: string, answer: 'started' | 'later' | 'never'): Promise<void> {

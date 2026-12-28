@@ -1,9 +1,11 @@
 /** Decides when a bot hears about something: batched, once, when it is idle, and only if its level allows. */
 import path from 'node:path';
-import { botProjects, jobStatus, type Bot } from '../../shared/bots';
+import { BOT_LIMITS, botProjects, jobStatus, type Bot } from '../../shared/bots';
 import { gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { newId, type BotContext, type NewEvent } from './context';
+import type { BotLimits } from './limits';
+import { shorten } from './jobs';
 import { updateText } from './prompts';
 import type { BotEvent, BotState } from './store';
 import { listWorktrees, worktreeKey } from './worktrees';
@@ -41,6 +43,8 @@ export class BotWakes {
   private readonly origins = new Map<string, TurnOrigin>();
   /** The user's message each bot's turn answers. */
   private readonly answers = new Map<string, string>();
+  /** The message from the user or a routine each bot's turn is about. */
+  private readonly subjects = new Map<string, string>();
   private readonly silent = new Set<string>();
   private readonly checking = new Set<string>();
   /** Bots to look in on once they have dealt with the news they are getting now. */
@@ -51,6 +55,7 @@ export class BotWakes {
 
   constructor(
     private readonly ctx: BotContext,
+    private readonly limits: BotLimits,
     /** Not to be told yet. */
     private readonly holdsBack: (event: BotEvent) => boolean
   ) {
@@ -82,11 +87,13 @@ export class BotWakes {
   delivered(botId: string, item: string): void {
     this.origins.set(botId, 'user');
     this.answers.set(botId, item);
+    this.subjects.set(botId, item);
     this.silent.delete(botId);
     this.trouble.delete(botId);
   }
 
-  routineFired(botId: string, routineId: string): void {
+  routineFired(botId: string, routineId: string, item: string): void {
+    this.subjects.set(botId, item);
     this.origins.set(botId, this.ctx.state.schedules.includes(routineId) ? 'schedule' : 'update');
     this.silent.delete(botId);
   }
@@ -144,13 +151,22 @@ export class BotWakes {
     this.handed.set(botId, (this.handed.get(botId) ?? []).filter((batch) => batch.item !== item));
   }
 
-  /** A turn that failed is told again later; one that finished, or that the user stopped, has been heard. */
-  async turnEnded(botId: string, status: 'completed' | 'failed' | 'interrupted', turnId?: string): Promise<void> {
+  /**
+   * A turn that failed is told again later; one that finished, or that the user stopped, has been heard. `limited`: a
+   * usage limit refused it, so what it was about stays unread until that is over, and says nothing about the bot itself.
+   */
+  async turnEnded(botId: string, status: 'completed' | 'failed' | 'interrupted', turnId?: string, limited = false): Promise<void> {
     if (turnId) this.lastTurn.set(botId, turnId);
     // The app is closing and cut the turn off; the next start tells it again.
     if (this.stopping.signal.aborted) return;
     const over = this.handed.get(botId) ?? [];
     this.handed.delete(botId);
+    const subject = this.subjects.get(botId);
+    this.subjects.delete(botId);
+    if (limited) {
+      if (subject) await this.owe(botId, subject);
+      return;
+    }
     if (status === 'failed') {
       if (over.some((batch) => batch.events.size || batch.done)) this.retryLater(botId);
       return;
@@ -161,6 +177,21 @@ export class BotWakes {
     if (read.size) await this.ctx.update((draft) => { draft.events = draft.events.filter((event) => !read.has(event.id)); });
     for (const id of read) this.heard.delete(id);
     for (const batch of over) await batch.done?.();
+  }
+
+  /** The bot could not deal with something the user or a routine wrote, so it gets that once the usage limit is over. */
+  private async owe(botId: string, subject: string): Promise<void> {
+    const { chatSessionId } = this.ctx.bot(botId);
+    const item = chatSessionId ? (await this.ctx.deps.sessions.transcript(chatSessionId)).findLast(({ id }) => id === subject) : undefined;
+    if (item?.kind !== 'user') return;
+    const text = shorten(item.text, BOT_LIMITS.brief) || '(something without words)';
+    if (item.routine) await this.oweRoutine(botId, item.routine, text);
+    else await this.tell({ botId, key: `limited:${subject}`, owed: true, title: 'A message from the user', text: `The user wrote this to you, and the model’s usage limit cut your turn off:\n${text}\nAnswer it now. You may have started on it already, so check first and repeat nothing. If it asks for something only the user can allow, check with them first.` });
+  }
+
+  /** However often a routine comes due meanwhile, its bot does it once. */
+  async oweRoutine(botId: string, { id, name }: { id: string; name: string }, text: string): Promise<void> {
+    await this.tell({ botId, key: `routine:${id}`, owed: true, title: `Routine “${name}”`, text: `This came due while the model’s usage limit was reached:\n${text}\nDo it now, unless it is too late to be of use. You may have started on it already. Starting new work needs the user’s word.` });
   }
 
   /** After a restart: what a finished turn was given has been heard, and everything else is unread again. */
@@ -213,11 +244,13 @@ export class BotWakes {
 
   /** Nothing reaches it until the user writes. */
   isDeaf(botId: string): boolean {
-    return this.ctx.state.bots.find((entry) => entry.id === botId)?.proactivity === 'off' || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
+    const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
+    return bot?.proactivity === 'off' || !!bot?.held || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
   }
 
   private reachable(bot: Bot | undefined): bot is Bot & { chatSessionId: string } {
-    if (!bot || bot.archived || bot.proactivity === 'off' || !bot.chatSessionId || this.delivering.has(bot.id)) return false;
+    if (!bot || bot.archived || bot.held || !bot.chatSessionId || this.delivering.has(bot.id) || this.limits.blocksChat(bot)) return false;
+    if (bot.proactivity === 'off' && !this.pending(bot.id).some((event) => event.owed)) return false;
     if ((this.trouble.get(bot.id) ?? 0) > RETRY_STEPS.length) return false;
     const state = this.ctx.deps.sessions.routineState(bot.chatSessionId);
     return state === 'idle' || state === 'stopped';
@@ -234,6 +267,8 @@ export class BotWakes {
       if (this.afterNews.delete(botId)) this.checkInSoon(botId);
       return;
     }
+    // What waited for a usage limit goes one after the other, and is looked at again until it is its turn.
+    if (!this.limits.takeChat(bot)) return;
     const events = this.pending(botId);
     const titles = [...new Set(events.filter((event) => !event.quiet).map((event) => event.title.replace(/^\S+ · /, '')))];
     await this.deliver(bot, updateText(events, false), 'update', titles.length > 1 ? `${titles[0]} and ${titles.length - 1} more` : titles[0], { events: new Set(events.map((event) => event.id)) });

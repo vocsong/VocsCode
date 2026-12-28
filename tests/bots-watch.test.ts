@@ -1,7 +1,7 @@
 /** What the app shows of a job that runs on in the background, and when it tells a bot that one stands still (B-33 to B-36). */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { background, span } from '../src/shared/bot-activity';
-import { jobDetail, jobPhase, jobStatus, MAX_AUTO_TURNS, type BotJob, type BotProfile } from '../src/shared/bots';
+import { isPaused, jobDetail, jobPhase, jobStatus, MAX_AUTO_TURNS, type BotJob, type BotProfile } from '../src/shared/bots';
 import type { OngoingItem } from '../src/shared/ongoing';
 import { STALL } from '../src/main/bots/watch';
 import { closeWorlds, eventually, makeWorld, withJob, type Turn, type World } from './support/bots';
@@ -35,6 +35,9 @@ async function pass(world: World, ms: number, each: () => void = () => undefined
     each();
     look(world);
   }
+  await quiet();
+  // Whatever that raised is on file, so "nothing was said" can't be true only for being asked too early.
+  await (Reflect.get(world.service, 'ctx') as { update(change: () => void): Promise<void> }).update(() => undefined);
   await quiet();
 }
 const noticed = (world: World) => world.chatTurns.filter((text) => text.includes(NOTICED));
@@ -608,6 +611,153 @@ describe('B-35: what is no standstill', () => {
       await pass(again, 3 * STALL.idleMs);
       expect(again.chatTurns).toEqual([]);
     }
+  });
+});
+
+describe('B-35, B-37: a usage limit is no standstill', () => {
+  const HOUR = 60 * MINUTE;
+  const refused = (hours: number) => new Error(`You have hit your ChatGPT usage limit (plus plan). Try again in ~${hours * 60} min.`);
+  const stalls = (world: World) => world.state().jobs[0]?.stalls;
+
+  it.each([
+    ['with nothing running', [], [], 'paused', /^Paused: usage limit · continues at [^·]*$/],
+    ['with a command that went quiet', [command('npm run build')], [command('npm run build')], 'paused', /^Paused: usage limit · continues at .* · Working in the background · 1\dm · npm run build$/],
+    ['with a helper that went quiet', [helper()], [helper()], 'background', /^Paused: usage limit · continues at .* · Working in the background · \dm · Review the diff$/],
+    ['whose command is over', [command('npm run build')], [], 'paused', /^Paused: usage limit · continues at [^·]*$/]
+  ] as const)('never reports a paused job, %s, and watches it again once it goes on', async (_what, items, later, status, detail) => {
+    const world = await open();
+    let first: Turn | undefined;
+    world.job = (turn) => { first = turn; runs(turn, ...items); throw refused(5); };
+    await withJob(world, TITLE);
+    await eventually(() => expect(isPaused(world.jobOf(TITLE))).toBe(true));
+    runs(first!, ...later);
+    // The end of its turn is on file once nothing it waits for runs. Before that, noting it would take back whatever was noticed.
+    if (status === 'paused') await eventually(() => expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1));
+    const card = () => { const job = world.service.snapshot().jobs[0]!; const sessions = job.sessionIds.map((id) => world.manager.get(id)!); const now = jobStatus(job, sessions); return { status: now, word: jobPhase(job, now, sessions), detail: jobDetail(job, now, sessions) }; };
+    await eventually(() => expect(card()).toMatchObject({ status, detail: expect.stringMatching(detail) }));
+    await pass(world, 4 * HOUR);
+    expect(noticed(world)).toEqual([]);
+    expect(stalls(world)).toBeUndefined();
+    expect(world.service.snapshot().jobs[0]?.live?.stuck).toBeUndefined();
+    expect(card()).toMatchObject({ status, detail: expect.stringMatching(detail) });
+    expect(card().word ?? '').not.toContain('stuck');
+    if (status === 'background') runs(first!);
+    // It hangs after that, which is another matter.
+    world.job = (turn) => { runs(turn); turn.say('Going on.'); return new Promise<void>(() => undefined); };
+    await pass(world, HOUR + 4 * MINUTE);
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+    await pass(world, STALL.turnMs - 5 * MINUTE);
+    expect(noticed(world)).toEqual([]);
+    await pass(world, 6 * MINUTE);
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+  });
+
+  it('stays quiet about a job on hold, too', async () => {
+    const world = await open();
+    world.job = () => { throw refused(1); };
+    const { job } = await withJob(world, TITLE);
+    await eventually(() => { expect(shown(world).status).toBe('paused'); expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1); });
+    await world.service.jobAction(job.id, 'hold');
+    await pass(world, 5 * HOUR);
+    expect(world.jobTurns).toHaveLength(1);
+    expect(noticed(world)).toEqual([]);
+    expect(stalls(world)).toBeUndefined();
+  });
+
+  it('lets its own work in the background end first, says so, and reports that work once it hangs after the reset', async () => {
+    const world = await open();
+    world.job = (turn) => { runs(turn, helper()); throw refused(5); };
+    const { job } = await withJob(world, TITLE);
+    await eventually(() => { expect(isPaused(world.jobOf(TITLE))).toBe(true); expect(shown(world).status).toBe('background'); });
+    await pass(world, 4 * HOUR + 55 * MINUTE);
+    expect(stalls(world)).toBeUndefined();
+    await pass(world, 10 * MINUTE);
+    const card = () => { const now = world.service.snapshot().jobs.find(({ id }) => id === job.id)!; return jobDetail(now, 'paused', job.sessionIds.map((id) => world.manager.get(id)!), false, world.clock.now); };
+    expect(card()).toMatch(/^Paused: usage limit · continues once its background work is done · Working in the background · /);
+    expect(world.jobTurns).toHaveLength(1);
+    await pass(world, 40 * MINUTE);
+    expect(stalls(world)).toBeUndefined();
+    await pass(world, 25 * MINUTE);
+    expect(stalls(world)).toMatchObject([{ key: `background:${job.sessionIds[0]}` }]);
+    await eventually(() => expect(noticed(world)).toHaveLength(1));
+    // The user need not wait for it.
+    world.job = ({ say }) => { say('Going on.'); };
+    // That it is paused and that it was reported go together, so a crash in between leaves neither half behind.
+    const { ctx } = world.service as unknown as { ctx: { update(change: (draft: unknown) => unknown): Promise<unknown> } };
+    const update = ctx.update.bind(ctx);
+    const saved: string[] = [];
+    ctx.update = async (change) => { const done = await update(change); const now = world.jobOf(TITLE); saved.push(`${isPaused(now) ? 'paused' : 'on'}${now.stalls ? ', reported' : ''}`); return done; };
+    expect(await world.service.jobAction(job.id, 'continue')).toBe('Continuing');
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+    await eventually(() => expect(isPaused(world.jobOf(TITLE))).toBe(false));
+    expect(saved).toContain('on');
+    expect(saved).not.toContain('on, reported');
+  });
+
+  it('does not judge the session that waits while the other one is in a turn', async () => {
+    const world = await open();
+    const { chat, job } = await withJob(world, TITLE);
+    await heard(world, chat);
+    const { jobs } = world.service as unknown as { jobs: { addSession(id: string, brief: string, by: { byUser: boolean }): Promise<void> } };
+    let build: Turn | undefined;
+    world.job = (turn) => {
+      if (turn.text === 'Review it.') return new Promise<void>(() => undefined);
+      build = turn;
+      runs(turn, command('npm run build'));
+      throw refused(1);
+    };
+    await jobs.addSession(job.id, 'Review it.', { byUser: true });
+    const [first = ''] = job.sessionIds;
+    await world.manager.send(first, { text: 'Go on.' });
+    await eventually(() => expect(world.jobOf(TITLE).paused?.sessions).toEqual([first]));
+    await eventually(() => expect(world.manager.get(first)?.status).not.toBe('running'));
+    await world.service.jobAction(job.id, 'hold');
+    // The limit is over. Its build ends, and nobody goes on from there, as the user wanted.
+    world.state().pauses.splice(0);
+    runs(build!);
+    await pass(world, 25 * MINUTE);
+    expect(stalls(world)).toBeUndefined();
+    // The other one hangs, and that is still said.
+    await pass(world, 10 * MINUTE);
+    expect(stalls(world)).toMatchObject([{ key: `turn:${world.jobOf(TITLE).sessionIds[1]}` }]);
+  });
+
+  it('leaves a bot alone that the user keeps from going on, also after the reset', async () => {
+    const world = await open();
+    const { chat } = await withJob(world, TITLE);
+    await heard(world, chat);
+    world.chat = () => { throw refused(1); };
+    await world.manager.send(chat, { text: 'What next?' });
+    await eventually(() => expect(world.state().pauses).toHaveLength(1));
+    await world.service.limitAction(world.state().bots[0]!.id, 'hold');
+    await pass(world, 4 * HOUR);
+    expect(stalls(world)).toBeUndefined();
+    expect(world.state().events.map(({ title }) => title)).toEqual(['A message from the user']);
+  });
+
+  it('calls no job idle whose bot is the one that waits', async () => {
+    const world = await open();
+    const { chat } = await withJob(world, TITLE);
+    await heard(world, chat);
+    world.chat = () => { throw refused(5); };
+    await world.manager.send(chat, { text: 'What next?' });
+    await eventually(() => expect(world.state().pauses).toHaveLength(1));
+    await pass(world, 4 * HOUR);
+    expect(stalls(world)).toBeUndefined();
+    expect(world.state().events.filter(({ key }) => key.startsWith('stall:'))).toEqual([]);
+  });
+
+  it('still watches a session in the middle of a turn while the other waits for the limit', async () => {
+    const { world, job } = await hanging();
+    const { jobs } = world.service as unknown as { jobs: { addSession(id: string, brief: string, by: { byUser: boolean }): Promise<void> } };
+    world.job = () => { throw refused(5); };
+    // Its first session hangs, so a second one takes another place.
+    await jobs.addSession(job.id, 'Review it.', { byUser: true });
+    await eventually(() => expect(world.state().jobs[0]?.paused?.sessions).toHaveLength(1));
+    expect(shown(world).status).toBe('working');
+    world.state().pauses.splice(0);
+    await pass(world, STALL.turnMs + 5 * MINUTE);
+    expect(stalls(world)).toMatchObject([{ key: `turn:${job.sessionIds[0]}` }]);
   });
 });
 

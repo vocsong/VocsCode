@@ -6,6 +6,7 @@ import type { OngoingItem, SessionEvent, SessionMeta, TranscriptItem } from '../
 import type { NotificationSoundEvent } from '../shared/notification-sounds';
 import { hasOngoingWork, sameOngoingItems } from '../shared/ongoing';
 import { subagentSupport } from '../shared/subagents';
+import type { LimitedTurn } from '../shared/usage-limit';
 import type { ActiveSession } from './session-types';
 
 /**
@@ -25,7 +26,7 @@ export interface SessionStreamHost {
   isControlled(id: string): boolean;
   isViewing(id: string): boolean;
   /** A finished turn here is not announced or marked unread. */
-  isQuiet(meta: SessionMeta): boolean;
+  isQuiet(meta: SessionMeta, turn: LimitedTurn): boolean;
   appendTranscript(sessionId: string, item: TranscriptItem): void;
   writeTranscriptItem(sessionId: string, item: TranscriptItem): Promise<void>;
   publish(sessionId: string, event: SessionEvent): void;
@@ -224,7 +225,7 @@ export class SessionStreamController {
     if (!meta || hasOngoingWork(meta) || !['idle', 'pr', 'merged'].includes(meta.status) || active.adapter.busy) return;
     const notice = active.deferredTurnNotice;
     active.deferredTurnNotice = null;
-    if (notice && !this.host.isQuiet(meta)) {
+    if (notice && !this.host.isQuiet(meta, notice)) {
       if (!meta.archived && !this.host.isViewing(meta.id)) {
         meta.unseenAt = Date.now();
         if (notice.status === 'failed') meta.unseenFailed = true;

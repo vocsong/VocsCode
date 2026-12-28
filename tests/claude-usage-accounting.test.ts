@@ -622,6 +622,86 @@ describe('Claude subscription observation', () => {
     }
   });
 
+  describe('a turn a usage limit refused', () => {
+    const HOUR = 3_600;
+    const at = T0 / 1_000;
+    const refusal = { type: 'assistant', session_id: 'sdk1', error: 'rate_limit', message: { content: [{ type: 'text', text: 'Refused.' }], model: '<synthetic>' } };
+    const failed = (result: string, over: object = {}) => ({ type: 'result', subtype: 'success', is_error: true, duration_ms: 1, total_cost_usd: 0, result, ...over });
+    /** The limit on the last turn, after these messages. */
+    async function ends(...messages: object[]) {
+      const { adapter, emit, events } = await open();
+      try {
+        for (const message of [init, turnStarted, ...messages]) await emit(message);
+        const turn = events.flatMap((event) => event.type === 'item.upsert' && event.item.kind === 'turn' ? [event.item] : []).at(-1);
+        expect(turn).toBeDefined();
+        return turn?.limit;
+      } finally { await adapter.dispose(); }
+    }
+    const rejected = (over: object = {}) => sample({ status: 'rejected', resetsAt: at + 2 * HOUR, ...over });
+
+    it.each([
+      ['a 5-hour limit', rejected(), { window: 'session', resetsAt: T0 + 2 * HOUR * 1000 }],
+      ['a weekly limit', rejected({ rateLimitType: 'seven_day', resetsAt: at + 50 * HOUR }), { window: 'weekly', resetsAt: T0 + 50 * HOUR * 1000 }],
+      ['a limit on one model', rejected({ rateLimitType: 'seven_day_opus', resetsAt: at + 50 * HOUR }), { window: 'weekly', model: 'opus', resetsAt: T0 + 50 * HOUR * 1000 }],
+      ['a limit with paid credits used up as well, which still resets', rejected({ overageStatus: 'rejected', overageDisabledReason: 'out_of_credits' }), { window: 'session', resetsAt: T0 + 2 * HOUR * 1000 }]
+    ])('reads %s from what Claude Code reports, whatever it writes', async (_name, event, limit) => {
+      expect(await ends(event, refusal, failed('Something in other words'))).toEqual(limit);
+    });
+
+    it.each([
+      'You\'ve reached your Fable limit. Run /usage-credits to continue or switch models with /model.', 'You\'re out of usage credits. /model to switch models.',
+      'You\'ve hit your monthly spend limit. /model to switch models.', 'You\'ve hit your team\'s shared budget. /model to switch models.'
+    ])('keeps the limit that is for Fable alone to Fable, with its reset: %s', async (text) => {
+      expect(await ends(rejected({ rateLimitType: 'seven_day_overage_included', resetsAt: at + 50 * HOUR }), refusal, failed(text)))
+        .toEqual({ window: 'weekly', model: 'fable', resetsAt: T0 + 50 * HOUR * 1000 });
+    });
+
+    it('knows that only Fable needs paid credits, whatever window was reported with that', async () => {
+      const text = 'You\'re out of usage credits. Run /usage-credits to keep using Fable 5.1 or /model to switch models.';
+      for (const rateLimitType of [undefined, 'five_hour', 'seven_day']) {
+        expect(await ends(rejected({ rateLimitType, errorCode: 'credits_required' }), refusal, failed(text))).toEqual({ model: 'fable', credits: true });
+      }
+      // That is about the size of a request, and waiting changes nothing.
+      expect(await ends(rejected({ errorCode: 'credits_required' }), refusal, failed('API Error: Usage credits required for 1M context · turn on usage credits'))).toBeUndefined();
+    });
+
+    it('goes by what it reported when the text rounds the time, and by the text when they are about different limits', async () => {
+      const text = 'You\'ve hit your weekly limit · resets Jan 1, 3pm (UTC)';
+      expect(await ends(rejected(), refusal, failed('You\'ve hit your session limit · resets 12am (UTC)'))).toMatchObject({ resetsAt: T0 + 2 * HOUR * 1000 });
+      const other = await ends(rejected(), refusal, failed(text));
+      expect(other?.window).toBe('weekly');
+      expect(other?.resetsAt).not.toBe(T0 + 2 * HOUR * 1000);
+    });
+
+    it('remembers the report for the next refusal, which comes without one, until requests are allowed again', async () => {
+      const { adapter, emit, events } = await open();
+      const last = () => events.flatMap((event) => event.type === 'item.upsert' && event.item.kind === 'turn' ? [event.item] : []).at(-1)?.limit;
+      try {
+        for (const message of [init, turnStarted, rejected(), refusal, failed('x'), refusal, failed('x')]) await emit(message);
+        expect(last()?.resetsAt).toBe(T0 + 2 * HOUR * 1000);
+        for (const message of [sample(), refusal, failed('Too many requests')]) await emit(message);
+        expect(last()).toBeUndefined();
+      } finally { await adapter.dispose(); }
+    });
+
+    it('never makes up a time', async () => {
+      expect(await ends(rejected({ resetsAt: undefined }), refusal, failed('x'))).toEqual({ window: 'session' });
+      expect(await ends(rejected({ resetsAt: at - HOUR }), refusal, failed('x'))).toEqual({ window: 'session' });
+      expect(await ends(rejected({ resetsAt: at + 5_000 * HOUR }), refusal, failed('x'))).toEqual({ window: 'session' });
+      expect(await ends(rejected({ rateLimitType: 'overage', errorCode: 'credits_required' }), refusal, failed('You\'re out of usage credits.'))).toEqual({ model: 'fable', credits: true });
+    });
+
+    it('is not every failed turn', async () => {
+      const overloaded = { ...refusal, error: 'overloaded' };
+      expect(await ends(rejected(), overloaded, failed('API Error: 529 Overloaded'))).toBeUndefined();
+      expect(await ends(refusal, failed('API Error: 429 Too many requests'))).toBeUndefined();
+      // Paid usage took over, so the plan's own limit refused nothing.
+      expect(await ends(rejected({ overageStatus: 'allowed', isUsingOverage: true }), refusal, failed('API Error: 429'))).toBeUndefined();
+      expect(await ends(rejected(), refusal, failed('x', { terminal_reason: 'aborted_streaming' }))).toBeUndefined();
+      expect(await ends(rejected(), { type: 'result', subtype: 'success', duration_ms: 1 })).toBeUndefined();
+    });
+  });
+
   it.each([
     { name: 'configured gateway', providers: [{ ...ANTHROPIC, baseUrl: 'https://gateway.example.test' }] },
     { name: 'app key route', useProviderKey: true },

@@ -44,6 +44,8 @@ export interface BotWaits {
   stuckMs: number;
   /** How long whoever asked for a clean-up waits to hear how it went. A bot’s tool has to answer within two minutes. */
   answerMs: number;
+  /** How often the clock is looked at while something waits for a usage limit to reset. */
+  limitMs: number;
 }
 
 export interface BotsDeps {
@@ -96,7 +98,7 @@ export class BotContext {
   private readonly background = new Map<string, { ids: readonly string[]; over?: number | undefined }>();
 
   constructor(readonly deps: BotsDeps) {
-    this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000, pauseMs: 5000, readMs: 1000, stuckMs: 180_000, answerMs: 20_000 };
+    this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000, pauseMs: 5000, readMs: 1000, stuckMs: 180_000, answerMs: 20_000, limitMs: 10_000 };
   }
 
   now(): number { return this.deps.now?.() ?? Date.now(); }

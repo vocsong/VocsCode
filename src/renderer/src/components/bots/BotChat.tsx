@@ -41,6 +41,7 @@ export function BotNote({ chunk }: { chunk: Extract<RenderChunk, { kind: 'note' 
   return (
     <div className="bot-note" data-item-id={chunk.id} data-tone={chunk.tone} data-testid={`bot-${chunk.tone}`}>
       {chunk.tone === 'problem' && <Icon name="alert" size={13} />}
+      {chunk.tone === 'paused' && <Icon name="pause" size={12} />}
       <span>{chunk.tone === 'problem' ? plainProblem(chunk.text, harness) : chunk.text}</span>
     </div>
   );

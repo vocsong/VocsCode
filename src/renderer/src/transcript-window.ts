@@ -23,7 +23,7 @@ export type RenderChunk =
   /** Only in a bot's chat: what it said in one go, however many steps lay between the parts. */
   | { kind: 'reply'; id: string; parts: Extract<TranscriptItem, { kind: 'assistant' }>[] }
   /** Only in a bot's chat: one short line about how something went. */
-  | { kind: 'note'; id: string; tone: 'stopped' | 'problem' | 'decided'; text: string };
+  | { kind: 'note'; id: string; tone: 'stopped' | 'problem' | 'paused' | 'decided'; text: string };
 
 /** Stable row key: group and work chunks keep the id of their first entry. */
 export function chunkKey(chunk: RenderChunk): string {

@@ -4,7 +4,7 @@
  * for it. It says what was seen, never that something is dead, and in doubt it says nothing.
  */
 import { background, span } from '../../shared/bot-activity';
-import { isOpenJob, type BotJob } from '../../shared/bots';
+import { isOpenJob, isPaused, isWorking, type BotJob } from '../../shared/bots';
 import type { OngoingItem } from '../../shared/ongoing';
 import type { SessionEvent, SessionMeta } from '../../shared/types';
 import { errorMessage } from '../util/async';
@@ -72,6 +72,8 @@ type Kind = 'turn' | 'background' | 'ended' | 'idle';
 export interface WatchedJobs {
   /** It is being started, written to or reported on, so more is coming. */
   isExpected: (job: BotJob) => boolean;
+  /** A usage limit stopped it, and that is over now. */
+  mayContinue: (job: BotJob) => boolean;
   /** The user stopped this session, maybe a moment before that is saved. */
   isStopped: (sessionId: string) => boolean;
   tell: (news: NewEvent, change: (draft: BotState) => void) => Promise<void>;
@@ -155,18 +157,27 @@ export class JobWatch {
       const [kind, sessionId = ''] = key.split(':');
       const meta = this.ctx.deps.sessions.get(sessionId);
       const quiet = this.ctx.now() - (this.seen.get(sessionId)?.since ?? Infinity);
-      return !!meta && (kind === 'turn' ? inTurn(meta) && quiet >= STALL.turnMs : kind === 'background' && background([meta]).length > 0 && quiet >= STALL.backgroundMs);
+      return !!meta && !this.isWaiting(job, meta) && (kind === 'turn' ? inTurn(meta) && quiet >= STALL.turnMs : kind === 'background' && background([meta]).length > 0 && quiet >= STALL.backgroundMs);
     });
   }
 
   /**
-   * It stands still on purpose: the user stopped it, or it waits for them. Any other such reason belongs here and
-   * nowhere else, such as a pause until a usage limit resets. A job on hold is never stalled, and its clock stands still.
+   * It stands still on purpose: the user stopped it, or it waits for them or for a usage limit to reset. Any other such reason belongs here and
+   * nowhere else. A job on hold is never stalled, and its clock stands still.
    */
   private isOnHold(job: BotJob): boolean {
     const sessions = this.ctx.sessionsOf(job);
     if (job.attention || sessions.some((meta) => meta.status === 'awaiting')) return true;
+    if (isPaused(job) && sessions.every((meta) => this.isWaiting(job, meta))) return true;
     return (!!job.stopped || sessions.some((meta) => this.jobs.isStopped(meta.id))) && !this.worksOn(job);
+  }
+
+  /**
+   * This session of a paused job waits, whatever another one is doing. Not in a turn, and not once the limit is over and the job
+   * goes on only when this session's work in the background is done: if that hangs, nothing else would ever say so.
+   */
+  private isWaiting(job: BotJob, meta: SessionMeta): boolean {
+    return isPaused(job) && !inTurn(meta) && !(this.jobs.mayContinue(job) && isWorking(meta));
   }
 
   /** One of its sessions was not stopped and is still at work, whatever became of the others. */
@@ -177,7 +188,7 @@ export class JobWatch {
   /** News of a standstill waits while the job is on hold. It is taken back if the job goes on after that. */
   holdsBack(event: Pick<NewEvent, 'key' | 'jobId'>): boolean {
     const job = isStallNews(event) && event.jobId ? this.ctx.findJob(event.jobId) : undefined;
-    return !!job && this.isOnHold(job);
+    return !!job && (this.isOnHold(job) || this.ctx.sessionsOf(job).some((meta) => event.key.endsWith(`:${meta.id}`) && this.isWaiting(job, meta)));
   }
 
   /** This much time went by that says nothing about it. */
@@ -219,6 +230,10 @@ export class JobWatch {
     }
     for (const meta of sessions) {
       const seen = this.of(meta.id);
+      if (this.isWaiting(job, meta)) {
+        this.skip(seen, passed, now);
+        continue;
+      }
       const quiet = now - seen.since;
       const which = sessions.length > 1 ? `Session ${job.sessionIds.indexOf(meta.id) + 1}` : 'Its session';
       if (inTurn(meta)) {

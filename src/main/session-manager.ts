@@ -45,6 +45,7 @@ import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
 import { finalizeTranscriptPage, resolvePageBounds, type ByteSpan } from './transcript-index';
 import type { TranscriptPage } from '../shared/transcript-page';
+import type { LimitedTurn } from '../shared/usage-limit';
 import { generateBranchName, generateSessionTitle, titleFromPrompt } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { representsChatImport } from './chat-import-identity';
@@ -209,7 +210,7 @@ export class SessionManager {
       getSession: (id) => this.get(id),
       isControlled: (id) => this.controlled.has(id),
       isViewing: (id) => this.deps.isViewing?.(id) ?? false,
-      isQuiet: (meta) => this.isQuiet(meta),
+      isQuiet: (meta, turn) => this.isQuiet(meta, turn),
       appendTranscript: (sessionId, item) => this.appendTranscript(sessionId, item),
       writeTranscriptItem: (sessionId, item) => this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)),
       publish: (sessionId, event) => this.publish(sessionId, event),
@@ -2849,8 +2850,8 @@ export class SessionManager {
       });
   }
 
-  private isQuiet(meta: SessionMeta): boolean {
-    return !!meta.bot && this.deps.bots?.quietTurn(meta) === true;
+  private isQuiet(meta: SessionMeta, turn: LimitedTurn): boolean {
+    return !!meta.bot && this.deps.bots?.quietTurn(meta, turn) === true;
   }
 
   private finishTurnNotice(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>, active: ActiveSession | undefined,
@@ -2864,7 +2865,7 @@ export class SessionManager {
     } else {
       // A turn that ends with nobody looking stays "done · not viewed" until the session is viewed.
       // An interrupt is the user's own doing, and a bot speaks for its jobs itself.
-      const quiet = this.isQuiet(meta);
+      const quiet = this.isQuiet(meta, turn);
       if (turn.status !== 'interrupted' && !quiet && !meta.archived && !this.deps.isViewing?.(meta.id)) {
         meta.unseenAt = turn.ts;
         if (turn.status === 'failed') meta.unseenFailed = true;

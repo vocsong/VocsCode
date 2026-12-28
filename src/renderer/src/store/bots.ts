@@ -1,5 +1,6 @@
 /** Bots, their jobs and suggestions, mirrored from the main process, and which bot dialog is open. */
 import { create } from 'zustand';
+import { limitShort } from '../../../shared/bot-limits';
 import { EMPTY_BOTS, isOpenJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot } from '../../../shared/bots';
 import type { SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke, on } from '../api';
@@ -119,7 +120,8 @@ export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly 
   const asks = chat?.status === 'awaiting' ? 1 : 0;
   const working = having('working').length;
   const behind = having('background').length;
-  const needs = waiting.length + asks;
+  const alone = !waiting.length && !!bot.limit?.needsYou && !bot.limit.off ? 1 : 0;
+  const needs = waiting.length + asks + alone;
   const failed = chat?.status === 'error' || chat?.unseenFailed === true;
   const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const says = (line: string): BotSummary => ({ needs, working: working + behind, failed, line });
@@ -127,8 +129,11 @@ export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly 
   const [first] = waiting;
   if (first) return says(`Needs you: ${first.job.title}`);
   if (chat?.status === 'running' || chat?.status === 'starting') return says('Thinking…');
+  if (bot.limit) return says(limitShort(bot.limit));
   if (failed) return says('Couldn’t answer. Open it to see why.');
   if (working) return says(`${many(working, 'job')} working`);
   if (behind) return says(`${many(behind, 'job')} working in the background`);
+  const [paused] = having('paused');
+  if (paused) return says(limitShort(paused.job.limit ?? {}));
   return says(open.length ? many(open.length, 'open job') : 'Idle');
 }

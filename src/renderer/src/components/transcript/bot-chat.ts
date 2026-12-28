@@ -5,6 +5,7 @@
  */
 import { isLateNote } from '../../../../shared/bots';
 import type { TranscriptItem } from '../../../../shared/types';
+import { readUsageLimit, usageLimitOf } from '../../../../shared/usage-limit';
 import { findCachedTranscriptAncestor } from '../../transcript-delta';
 import type { RenderChunk } from '../../transcript-window';
 import { isThinkingOnly, linkChunks, type ToolItem } from './grouping';
@@ -102,6 +103,9 @@ export function plainProblem(text: string, harness: string): string {
   return starting ? `${harness} couldn’t start. Check its setup in Settings.` : `Something went wrong. ${bare ? 'Show details has the full error' : 'Try again'}.`;
 }
 
+/** A turn a usage limit refused went wrong in no way. Whether and when it is picked up again is said above the composer. */
+const PAUSED = 'The usage limit was reached, so this was not finished.';
+
 const ended = (sentence: string): string => /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
 
 /** The error that says most: one we can put in plain words, else the last. */
@@ -142,6 +146,7 @@ function showStretch(items: readonly TranscriptItem[], { end, over, live, out }:
   const silent = quiet && items.some((item) => item.kind === 'tool' && item.status === 'done' && shortName(item) === 'nothing_to_report');
   const command = !!opener && !isAppWritten(opener) && opener.text.trimStart().startsWith('/');
   const failure = end?.status === 'failed' && !stoppedByHand(end.error ?? '', end.status) ? end.error ?? '' : undefined;
+  const limit = failure === undefined || !end ? undefined : usageLimitOf(end);
   const isRemark = (item: Assistant, at: number): boolean => {
     if (item.phase === 'commentary') return true;
     if (item.phase === 'plan' || !announces(item)) return false;
@@ -156,7 +161,7 @@ function showStretch(items: readonly TranscriptItem[], { end, over, live, out }:
     const item = items[at];
     if (!isProse(item) || silent) continue;
     // Claude Code also writes the error down as if the bot had said it.
-    if (failure !== undefined && item.text.trim().length > 12 && failure.includes(item.text.trim())) continue;
+    if (failure !== undefined && item.text.trim().length > 12 && (failure.includes(item.text.trim()) || limit && item.text.length < 400 && readUsageLimit(item.text, item.ts))) continue;
     const remark = isRemark(item, at);
     if (remark && (answered || live)) continue;
     // The first words can't tell yet whether this is a remark.
@@ -198,7 +203,11 @@ function showStretch(items: readonly TranscriptItem[], { end, over, live, out }:
     reply = undefined;
     out.push(chunk);
   }
-  if (end && failure !== undefined) addProblem(end.id, pickProblem([...errors.map((error) => error.text), failure]));
+  if (end && limit) {
+    problem = true;
+    const before = out.at(-1);
+    if (before?.kind !== 'note' || before.tone !== 'paused') out.push({ kind: 'note', id: end.id, tone: 'paused', text: PAUSED });
+  } else if (end && failure !== undefined) addProblem(end.id, pickProblem([...errors.map((error) => error.text), failure]));
   return { replied: answered, problem };
 }
 

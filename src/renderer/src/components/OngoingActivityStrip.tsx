@@ -19,8 +19,9 @@ import { isBuilderSupervisor, type SessionOngoingProcess } from '../../../shared
 import { canInvoke, invoke } from '../api';
 import { fmtDuration } from '../format';
 import { useStore } from '../store';
-import { useOpenJobs } from '../store/bots';
+import { useBots, useOpenJobs } from '../store/bots';
 import { BotJobsStrip } from './bots/BotJobsStrip';
+import { BotLimitStrip } from './bots/BotLimit';
 import { PullRequestStatus } from './PullRequestStatus';
 import { Button, Icon, Spinner } from './ui';
 
@@ -67,6 +68,8 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
   const hasAutonomous = autonomous.length > 0;
   const hasProcesses = processes.length > 0;
   const jobs = useOpenJobs(session);
+  // While it is at work it isn't paused, whatever the account is.
+  const limited = useBots((s) => session.bot?.role === 'chat' && session.status !== 'running' && session.status !== 'starting' && s.bots.some((bot) => bot.id === session.bot?.botId && !!bot.limit));
 
   const [expanded, setExpanded] = useState(true);
   const [procsExpanded, setProcsExpanded] = useState(false);
@@ -82,7 +85,7 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
     return () => clearInterval(timer);
   }, [hasAutonomous, hasProcesses]);
 
-  if (!hasAutonomous && !hasProcesses && !jobs.length && !pullRequest) return null;
+  if (!hasAutonomous && !hasProcesses && !jobs.length && !limited && !pullRequest) return null;
 
   const stopSubagent = async (runId: string) => {
     setStopping((prev) => new Set(prev).add(runId));
@@ -309,6 +312,7 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
           )}
         </div>
       )}
+      {limited && <BotLimitStrip session={session} />}
       {jobs.length > 0 && <BotJobsStrip key={session.id} jobs={jobs} onHeight={onJobsHeight} />}
       {pullRequest && <PullRequestStatus pullRequest={pullRequest} />}
     </div>
