@@ -121,7 +121,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           </div>
           <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : 'Used for the chat and every job.'}</span>
         </div>
-        <Field label="Effort" hint="For its chat, and for jobs unless the work or you ask for more or less.">
+        <Field label="Effort" hint="For its chat and its jobs. A job gets another level only if you ask for it.">
           <select value={profile.effort ?? ''} onChange={(e) => { const { effort: _old, ...rest } = profile; setProfile(e.target.value ? { ...rest, effort: e.target.value as EffortLevel } : rest); }}>
             <option value="">App default</option>
             {efforts.map((level) => <option key={level} value={level}>{level}</option>)}

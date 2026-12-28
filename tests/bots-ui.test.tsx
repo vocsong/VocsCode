@@ -362,6 +362,36 @@ describe('cards', () => {
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
   });
 
+  it('B-46: names the effort of a job, and the bot’s own beside it where the two differ', () => {
+    const shown = (jobOver: Partial<BotJob>, over: Partial<SessionMeta> = {}, botOver: Partial<Bot> = { effort: 'medium' }) => {
+      world({ bots: [bot(botOver)], jobs: [job(jobOver)] }, [chat, { ...work, ...over }, session('s_two', { config: { ...work.config, effort: 'high' } })]);
+      const { unmount } = render(<><JobCard job={job(jobOver)} /><OngoingActivityStrip session={chat} /></>);
+      expect(screen.getByTestId('ongoing-job').textContent, 'the strip has no room for it').not.toContain('medium');
+      const text = screen.queryByTestId('bot-effort')?.textContent;
+      unmount();
+      return text;
+    };
+    const at = (effort: 'medium' | 'high' | null) => ({ config: { ...work.config, effort } });
+    expect(shown({}, at('medium'))).toBe('medium');
+    expect(shown({}, at('high'))).toBe('high (bot: medium)');
+    expect(shown({ effort: 'high' }, { ...at('high'), activeEffort: 'medium' }), 'what it runs at now, not what it began with').toBe('medium');
+    expect(shown({ sessionIds: ['s_job', 's_two'] }, at('medium'))).toBe('medium, high (bot: medium)');
+    expect(shown({ sessionIds: [] })).toBe('medium');
+    expect(shown({ sessionIds: [], effort: 'high' })).toBe('high (bot: medium)');
+    expect(shown({}, at('high'), {})).toBe('high (bot: default)');
+    expect(shown({}, {}, {}), 'the harness decides').toBeUndefined();
+    expect(shown({ sessionIds: ['s_gone'] }), 'nobody can tell any more').toBeUndefined();
+  });
+
+  // As Claude's catalog says it, and as Pi's does.
+  it.each([{ supportedEfforts: [] }, { supportsReasoning: false }])('B-46: names no effort where the model takes none: %o', (takes) => {
+    const model = { provider: 'anthropic', model: 'claude-haiku' };
+    world({ bots: [bot({ effort: 'medium', model })] });
+    useStore.setState({ modelCatalog: { claude: { models: [{ provider: 'anthropic', id: 'claude-haiku', displayName: 'Haiku', ...takes }], loading: false } } } as never);
+    render(<JobCard job={job({ sessionIds: [] })} />);
+    expect(screen.queryByTestId('bot-effort')).toBeNull();
+  });
+
   it('B-12: says whether a job merges by itself or asks you, and switches between the two', async () => {
     const pr = { url: 'https://github.com/o/r/pull/12', number: 12, state: 'open' as const, head: 'a', base: 'main', checks: 'running' as const, merge: 'ready' as const };
     const mergeRequest = { head: 'a', base: 'main', summary: 'x', at: 1 };
@@ -688,6 +718,13 @@ describe('making and changing a bot', () => {
     expect(calls('bots:create')).toMatchObject([{ name: 'Site Keeper', projects: ['C:/work/site'], harness: 'pi', merge: 'ask', proactivity: 'suggest', permissionMode: 'full-auto', effort: 'medium', hours: { from: 8, to: 20 } }]);
     await waitFor(() => expect(calls('bots:open')).toEqual([{ id: 'dev' }]));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('B-46: says that jobs follow its effort unless you ask', async () => {
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog', { name: 'Desktop Dev settings' });
+    expect(dialog.textContent).toContain('For its chat and its jobs. A job gets another level only if you ask for it.');
   });
 
   it('leaves out an effort the chosen model does not have', async () => {

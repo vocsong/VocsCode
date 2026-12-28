@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { inTurn, type BotJobLive } from '../../shared/bot-activity';
 import {
-  attentionText, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint
+  attentionText, botEffort, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
@@ -620,7 +620,8 @@ export class BotJobs {
 
   private config(bot: Bot, job: BotJob) {
     const settings = this.ctx.deps.settings();
-    const effort = job.effort ?? bot.effort;
+    // Saved with the session, so that a default changed later leaves one that runs alone.
+    const effort = job.effort ?? botEffort(bot, settings.defaultEffort);
     return {
       harness: bot.harness, ...(bot.model ? { model: bot.model } : {}), ...(effort ? { effort } : {}), projectRoot: job.projectRoot,
       permissionMode: closestPermissionMode(bot.harness, bot.permissionMode), branchPrefix: resolveNewSessionDefaults(settings, job.projectRoot).branchPrefix

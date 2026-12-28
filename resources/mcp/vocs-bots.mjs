@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 
 const text = (description, maxLength) => ({ type: 'string', description, ...(maxLength ? { maxLength } : {}) });
 const job = text('Job id, such as job_ab12cd.');
-const effort = { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Thinking effort: low for mechanical changes, medium by default, high or above for hard or risky work, or what the user asked for.' };
+const effort = (without) => ({ type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: `Thinking effort. Leave it out: ${without}. Give one only if the user asked for that level, higher or lower, for this job or as a lasting rule. If the work seems to need more, end your turn with the reason and the question. Above your own level is refused in a turn that does not answer something the user wrote.` });
 /** Always in the prompt: Claude Code otherwise keeps MCP tools behind a search, and a bot can't use what it doesn't see. */
 const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', additionalProperties: false, properties, required }, _meta: { 'anthropic/alwaysLoad': true } });
 
@@ -15,14 +15,14 @@ export const TOOLS = [
     project: text('Project name or path from your list.'),
     title: text('Short name for the outcome.', 120),
     brief: text('Everything someone with no context needs: goal, constraints, what done means and how to check it.', 16000),
-    effort,
+    effort: effort('the job runs at the level the user set for you'),
     after: text('Optional. Job id this one waits for; it starts when that job is done.'),
     base: text('Optional. Branch to start from instead of the project default.')
   }, ['project', 'title', 'brief']),
-  tool('add_session', 'Open another session in an existing job\'s worktree, for example a fresh reviewer.', { job, brief: text('What this session should do.', 16000), effort }, ['job', 'brief']),
+  tool('add_session', 'Open another session in an existing job\'s worktree, for example a fresh reviewer.', { job, brief: text('What this session should do.', 16000), effort: effort('the session runs at the level the user set for you, or asked for when this job started') }, ['job', 'brief']),
   tool('list_jobs', 'Every open job and where it stands, plus the last few that ended.'),
   tool('read_job', 'One job in detail: its latest replies, changed files and pull request.', { job }, ['job']),
-  tool('message_job', 'Send a follow-up to a job\'s session: an answer, a correction or the next step. A job at work gets it once that turn is over.', { job, text: text('The message.', 16000), effort }, ['job', 'text']),
+  tool('message_job', 'Send a follow-up to a job\'s session: an answer, a correction or the next step. A job at work gets it once that turn is over.', { job, text: text('The message.', 16000), effort: effort('the session keeps the level it has') }, ['job', 'text']),
   tool('stop_job', 'Stop a job where it is: its sessions, and a merge it is waiting for. After this it only merges once the user says so. The work stays.', { job }, ['job']),
   tool('request_merge', 'The pull request is ready at its current commit. The app waits for its checks, then asks the user, or merges if they let the job through before.', {
     job,

@@ -1,11 +1,13 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
 import { background, lastActivity } from '../../../../shared/bot-activity';
-import { isPaused, jobDetail, jobPhase, jobStatus, mergesItself, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
+import { botEffort, isPaused, jobDetail, jobPhase, jobStatus, mergesItself, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
+import { effortOptionsFor, HARNESS_BY_ID } from '../../../../shared/harness-meta';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
 import { openJobPullRequest, sessionsOf, useBots, type OpenJob } from '../../store/bots';
+import { modelCatalogKey } from '../../store/types';
 import { askConfirm, Button, Icon, Spinner } from '../ui';
 import { LimitButtons, type LimitAction } from './BotLimit';
 import { useMinutes } from './minutes';
@@ -49,6 +51,27 @@ const HELD_ACTIONS: Record<BotHeld, readonly ('keep' | 'remove' | 'clean')[]> = 
   stuck: []
 };
 
+/** How hard its sessions think, or will once it starts. Nothing where the model takes no effort, or nobody can tell. */
+function JobEffort({ job }: { job: BotJob }) {
+  const sessions = sessionsOf(job, useStore((s) => s.sessions));
+  const catalog = useStore((s) => s.modelCatalog);
+  const settings = useStore((s) => s.settings);
+  const bot = useBots((s) => s.bots.find((entry) => entry.id === job.botId));
+  if (!bot) return null;
+  const own = botEffort(bot, settings?.defaultEffort);
+  const runs = job.sessionIds.length
+    ? sessions.map(({ config, activeModel, activeEffort }) => ({ harness: config.harness, runtime: config.piRuntime, model: activeModel ?? config.model, effort: activeEffort ?? (config.effort === null ? undefined : config.effort ?? settings?.defaultEffort) }))
+    : [{ harness: bot.harness, runtime: undefined, model: bot.model ?? settings?.defaultModelByHarness[bot.harness], effort: job.effort ?? own }];
+  const levels = [...new Set(runs.flatMap(({ harness, runtime, model, effort }) => {
+    const info = catalog[modelCatalogKey(harness, runtime)]?.models.find((entry) => entry.id === model?.model && entry.provider === model.provider);
+    return effort && (info?.supportedEfforts || info?.supportsReasoning !== false) && effortOptionsFor(HARNESS_BY_ID[harness], info).length ? [effort] : [];
+  }))];
+  if (!levels.length) return null;
+  const differs = levels.some((level) => level !== own);
+  return <> · <span className="bot-effort" data-testid="bot-effort" data-differs={differs || undefined}
+    title={differs ? `Thinking effort of this job. ${bot.name} is set to ${own ?? 'no level'}.` : `Thinking effort, as set for ${bot.name}`}>{levels.join(', ')}{differs && ` (bot: ${own ?? 'default'})`}</span></>;
+}
+
 export function JobCard({ job }: { job: BotJob }) {
   useMinutes(!job.ended);
   const sessions = sessionsOf(job, useStore((s) => s.sessions));
@@ -59,13 +82,13 @@ export function JobCard({ job }: { job: BotJob }) {
         <span className="bot-card-title" title={job.title}>{job.title}</span>
         <span className="bot-pill" data-status={status}>{status === 'needs-you' ? JOB_LABELS[status] : jobWord({ job, status, sessions })}</span>
       </div>
-      <JobCardBody job={job} />
+      <JobCardBody job={job} effort />
     </article>
   );
 }
 
-/** What a job's card says and offers under its title, on the card and in the strip above the composer. */
-export function JobCardBody({ job }: { job: BotJob }) {
+/** What a job's card says and offers under its title, on the card and in the strip above the composer, which has no room for the effort. */
+export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) {
   useMinutes(!job.ended);
   const sessions = useStore((s) => s.sessions);
   const points = useBots((s) => s.restore);
@@ -113,7 +136,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
   const last = lastActivity(job);
   return (
     <>
-      <div className="bot-card-detail">{basename(job.projectRoot)} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}${last && ` · ${last}`}` : jobDetail(job, status, own, merges)}</div>
+      <div className="bot-card-detail">{basename(job.projectRoot)}{effort && <JobEffort job={job} />} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}${last && ` · ${last}`}` : jobDetail(job, status, own, merges)}</div>
       <div className="bot-card-actions">
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}

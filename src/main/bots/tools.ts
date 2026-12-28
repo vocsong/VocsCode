@@ -1,7 +1,8 @@
 /** What a bot's own tools do. Every call is checked against the bot, its projects and whose turn it is. */
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_LIMITS, botProjects, isOpenJob, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import { BOT_LIMITS, botEffort, botProjects, isOpenJob, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import { EFFORT_LEVELS } from '../../shared/harness-meta';
 import { ROUTINE_ID } from '../../shared/routines';
 import type { EffortLevel } from '../../shared/types';
 import { git, gitFolderBranch } from '../git/exec';
@@ -98,17 +99,31 @@ export class BotTools {
     return job;
   }
 
+  /**
+   * The level a call asks for, if this turn may ask for it. Whether the user really wanted more can't be told here,
+   * only whether the turn answers them. With no level to compare with, any counts as more.
+   */
+  private level(bot: Bot, wanted: EffortLevel | undefined): { effort?: EffortLevel } {
+    if (!wanted) return {};
+    const own = botEffort(bot, this.ctx.deps.settings().defaultEffort);
+    if (!this.byUser(bot) && (!own || EFFORT_LEVELS.indexOf(wanted) > EFFORT_LEVELS.indexOf(own))) {
+      throw new Error(`Not done: ${own ? `${wanted} is above your own effort, ${own}` : `you have no effort of your own to compare ${wanted} with`}, and this turn does not answer the user. Leave effort out to go on without it. If the work needs more, end your turn with the reason and the question; their written answer is what allows it.`);
+    }
+    return { effort: wanted };
+  }
+
   private readonly actions: { [K in ToolName]: (bot: Bot, args: Args<K>) => Promise<string> } = {
-    start_job: async (bot, { project, title, brief, effort: level, after, base }) => {
+    start_job: async (bot, { project, title, brief, effort: wanted, after, base }) => {
+      const level = this.level(bot, wanted);
       const said = (await this.said(bot))?.text ?? '';
       const asksFirst = refusesMerge(said);
-      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...(level ? { effort: level } : {}), ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) });
+      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...level, ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) });
       if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
       const hint = !asksFirst && mentionsMerge(said) && !job.plain && !mergesItself(job, bot) ? ' If they want it merged without being asked again, tell them to press “Merge when ready” on its card.' : '';
       return `${job.id} is on its way. The user sees its card, and you’ll be told when it reports.${hint}`;
     },
-    add_session: async (bot, { job, brief, effort: level }) => {
-      await this.jobs.addSession(this.own(bot, job).id, brief, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
+    add_session: async (bot, { job, brief, effort: wanted }) => {
+      await this.jobs.addSession(this.own(bot, job).id, brief, { ...this.level(bot, wanted), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
       return 'The session is working. You’ll be told when it reports.';
     },
     list_jobs: async (bot) => {
@@ -117,8 +132,8 @@ export class BotTools {
       return shown.map((job) => `- ${this.jobs.line(job, bot)}`).join('\n') || 'No jobs yet.';
     },
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
-    message_job: async (bot, { job, text, effort: level }) => {
-      return this.jobs.message(this.own(bot, job).id, text, { ...(level ? { effort: level } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
+    message_job: async (bot, { job, text, effort: wanted }) => {
+      return this.jobs.message(this.own(bot, job).id, text, { ...this.level(bot, wanted), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
       const job = this.own(bot, id);

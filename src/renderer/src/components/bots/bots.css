@@ -67,6 +67,7 @@
   .bot-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .bot-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .bot-card-detail { color: var(--fg-muted); font-size: 12.5px; overflow-wrap: anywhere; }
+  .bot-effort[data-differs] { color: var(--fg); }
   .bot-removes { font-size: 13px; line-height: 1.5; }
   .bot-removes > :is(p, ul) { margin: 0 0 8px; }
   .bot-removes > ul { padding-left: 18px; }
