@@ -5,16 +5,15 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync, { promises as fs } from 'node:fs';
+import fsSync from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AnalyticsStore } from '../src/main/analytics';
 import { SNAPSHOT_RANGES } from '../src/shared/analytics/snapshot';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
+import { openStore, removeStoreDirs } from './support/analytics-stores';
 
 const dirs: string[] = [];
-afterAll(async () => {
-  await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
-});
+afterAll(() => removeStoreDirs(dirs));
 
 const NOW = Date.UTC(2026, 10, 20, 12);
 const HOUR = 3_600_000;
@@ -43,7 +42,7 @@ function tool(id: string, ts: number, overrides: Partial<Extract<TranscriptItem,
 async function storeWithCalls(): Promise<{ store: AnalyticsStore; meta: SessionMeta }> {
   const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-analytics-cache-'));
   dirs.push(dir);
-  const store = new AnalyticsStore(dir, { log });
+  const store = openStore(dir, { log });
   const meta = session('s1');
   await store.load([meta]);
   // Calls 1 h, 10 d and 40 d old, so the 7, 30 and all-time ranges each see a different count.

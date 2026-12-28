@@ -56,8 +56,10 @@ function issuer(realm: VocsAccountRealm = 'staging', vault: Vault = memoryVault(
   const catalogAccount = { id: 'a'.repeat(64) };
   const enrollment = vi.fn(async (_params: URLSearchParams): Promise<Response> => {
     const deviceId = `dev-${++deviceSerial}`, refresh = token(`e${deviceSerial}`), at = `at-${++serial}`;
-    live.set(refresh, { deviceId, expiresAt: Date.now() + YEAR }); access.add(at);
-    return Response.json({ access_token: at, token_type: 'Bearer', expires_in: 300, scope: 'catalog:read', refresh_token: refresh, device_id: deviceId, device_expires_at: Date.now() + YEAR });
+    // One clock read: a second one can land a millisecond later and give the grant two expiries.
+    const expiresAt = Date.now() + YEAR;
+    live.set(refresh, { deviceId, expiresAt }); access.add(at);
+    return Response.json({ access_token: at, token_type: 'Bearer', expires_in: 300, scope: 'catalog:read', refresh_token: refresh, device_id: deviceId, device_expires_at: expiresAt });
   });
   const refresh = vi.fn(async (params: URLSearchParams): Promise<Response> => {
     const grant = live.get(params.get('refresh_token')!);

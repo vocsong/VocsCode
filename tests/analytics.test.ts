@@ -8,13 +8,12 @@ import { dimensionSeries, emptyDimensions, rollupDays } from '../src/shared/usag
 import type { SessionMeta, TranscriptItem, UsageSessionRecord, UsageTotals } from '../src/shared/types';
 
 import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
+import { openStore, removeStoreDirs } from './support/analytics-stores';
 import { injectDiskFull } from './support/disk-full';
 
 const dirs: string[] = [];
 
-afterAll(async () => {
-  await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
-});
+afterAll(() => removeStoreDirs(dirs));
 
 function tmpDir(): string {
   const d = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-analytics-'));
@@ -48,7 +47,7 @@ const log = () => undefined;
 it('loads a legacy store, persists PRs with their cursor, and recovers from a failed atomic write', async () => {
   const dir = tmpDir();
   await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 3, days: {} }));
-  const store = new AnalyticsStore(dir, { log });
+  const store = openStore(dir, { log });
   await store.load([]);
   expect(store.summary(0).pullRequests.counts.created).toBe(0);
   const repo = 'owner/project';
@@ -70,12 +69,12 @@ it('loads a legacy store, persists PRs with their cursor, and recovers from a fa
   } finally {
     restore();
   }
-  const beforeRetry = new AnalyticsStore(dir, { log });
+  const beforeRetry = openStore(dir, { log });
   await beforeRetry.load([]);
   expect(beforeRetry.pullRequestRecords()).toEqual([open]);
   expect(beforeRetry.pullRequestCursor(repo)).toBe(initialHighWater);
   await store.flush(true);
-  const recovered = new AnalyticsStore(dir, { log });
+  const recovered = openStore(dir, { log });
   await recovered.load([]);
   expect(recovered.pullRequestRecords()).toEqual([merged]);
   expect(recovered.pullRequestCursor(repo)).toBe(nextHighWater);
@@ -85,7 +84,7 @@ it('loads a legacy store, persists PRs with their cursor, and recovers from a fa
 it.each([{}, { accountId: '1', cursors: [], reposByOrigin: 'wrong', records: {} }])('ignores a malformed stored PR section (%j)', async (pullRequests) => {
   const dir = tmpDir();
   await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 3, pullRequests }));
-  const store = new AnalyticsStore(dir, { log });
+  const store = openStore(dir, { log });
   await store.load([]);
   expect(store.summary(30).pullRequests.counts.created).toBe(0);
   expect(store.pullRequestScope('1')).toEqual({});
@@ -104,7 +103,7 @@ it('discards malformed PR records and never resumes from legacy local-clock curs
     records: [null, { ...record, number: '1' }, { ...record, state: 'broken' }, { ...record, updatedAt: 'yesterday' },
       { ...record, closedAt: {} }, { ...record, body: 'discard this extra field' }]
   } }));
-  const store = new AnalyticsStore(dir, { log });
+  const store = openStore(dir, { log });
   await store.load([]);
   expect(store.summary(0).pullRequests.counts.openNow).toBe(1);
   expect(store.pullRequestRecords()).toEqual([record]);
@@ -284,7 +283,7 @@ describe('summarize', () => {
 describe('AnalyticsStore', () => {
   it('records usage deltas into daily buckets and persists them across reloads', async () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const t0 = Date.UTC(2025, 5, 9, 12);
     const m = meta('s1', 'claude', usage({}), { updatedAt: t0 });
     await store.load([m]);
@@ -293,7 +292,7 @@ describe('AnalyticsStore', () => {
     store.recordTurn(m, turn({ durationMs: 4_000 }), t0);
     await store.flush();
 
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     const s = fresh.summary(0, t0);
     expect(s.totals.inputTokens).toBe(150);
@@ -310,11 +309,11 @@ describe('AnalyticsStore', () => {
     const t0 = Date.UTC(2025, 5, 9, 12);
     const bad = meta('s_bad', 'claude', usage({ inputTokens: 80_000, cacheReadTokens: 5_500_000, costUsd: 2, turns: 1, contextTokens: 5_580_000, contextWindow: 1_000_000 }), { updatedAt: t0 });
     const good = meta('s_good', 'claude', usage({ inputTokens: 10_000, cacheReadTokens: 190_000, costUsd: 0.5, turns: 1, contextTokens: 200_000, contextWindow: 1_000_000 }), { updatedAt: t0 });
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([bad, good]);
     await store.flush();
 
-    const reloaded = new AnalyticsStore(dir, { log });
+    const reloaded = openStore(dir, { log });
     await reloaded.load([]);
     const summary = reloaded.summary(0, t0);
     const badRow = summary.sessions.find((s) => s.id === 's_bad')!;
@@ -328,7 +327,7 @@ describe('AnalyticsStore', () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 8, 12);
     const m = meta('old', 'pi', usage({ inputTokens: 200, costUsd: 2, turns: 5 }), { updatedAt: t0 });
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([m]);
     // A second load with the same session must not double-count.
     await store.load([m]);
@@ -349,7 +348,7 @@ describe('AnalyticsStore', () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 9, 12);
     const m = meta('gone', 'native', usage({}), { updatedAt: t0 });
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([m]);
     store.recordUsage(m, usage({ inputTokens: 100, costUsd: 1, turns: 1 }), t0);
     // Harness restarts counters: the delta clamps at zero and history stays intact.
@@ -363,7 +362,7 @@ describe('AnalyticsStore', () => {
 
   it('updates session snapshots when metadata changes', async () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const m = meta('snap', 'claude', usage({}));
     await store.load([m]);
     const renamed = { ...m, title: 'Renamed', activeModel: { provider: 'anthropic', model: 'opus' } };
@@ -388,7 +387,7 @@ describe('output speed', () => {
   it('accumulates paired samples per day and per session and rolls them up', async () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 9, 12);
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const a = meta('a', 'claude', usage({}), { updatedAt: t0, activeModel: { provider: 'anthropic', model: 'opus' } });
     const b = meta('b', 'acp', usage({}), { updatedAt: t0 });
     await store.load([a, b]);
@@ -400,7 +399,7 @@ describe('output speed', () => {
     store.recordTurn(a, turn({ id: 't4', status: 'interrupted', durationMs: 1_000, usage: { outputTokens: 500 } }), t0);
     await store.flush();
 
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     const s = fresh.summary(0, t0);
     expect(s.days[0].usage.durationMs).toBe(15_000);
@@ -427,7 +426,7 @@ describe('output speed', () => {
     delete legacy.speedTokens;
     delete legacy.speedMs;
     await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 1, days: { '2025-06-09': legacy }, recorded: {}, sessions: {}, tools: {}, files: {} }));
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const m = meta('s1', 'native', usage({}), { updatedAt: t0 });
     await store.load([m]);
     store.recordTurn(m, turn({ durationMs: 1_000, usage: { outputTokens: 40 } }), t0);
@@ -456,7 +455,7 @@ describe('per-tool-call tracking', () => {
     const t0 = Date.UTC(2025, 5, 9, 12);
     const activeModel = { provider: 'anthropic', model: 'same-model' };
     const sessions = [meta('claude', 'claude', usage({}), { activeModel }), meta('pi', 'pi', usage({}), { activeModel })];
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load(sessions);
     const calls = [
       ['claude', toolItem('1', { name: 'Read' })],
@@ -472,7 +471,7 @@ describe('per-tool-call tracking', () => {
     }
     store.recordToolCall('pi', toolItem('running', { status: 'running' }), t0);
     await store.flush();
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load(sessions);
     for (const [id, item] of calls) fresh.recordToolCall(id, item, t0 + 86_400_000, activeModel);
     await fresh.flush();
@@ -508,7 +507,7 @@ describe('per-tool-call tracking', () => {
       tools: { Read: { calls: 1, errors: 1, declined: 0, durationMs: 250 } },
       files: {}
     }));
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([m], async () => [old]);
     expect(store.summary(0).harnessTools).toEqual([]);
     expect(rollupDays(store.summary(0).days).harnessTools).toEqual([]);
@@ -516,7 +515,7 @@ describe('per-tool-call tracking', () => {
     store.recordToolCall('old', old, t0);
     store.recordToolCall('old', toolItem('new', { name: 'read', status: 'declined' }), t0 + 86_400_000);
     await store.flush();
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([m]);
     fresh.recordToolCall('old', old, t0);
     await fresh.flush();
@@ -528,7 +527,7 @@ describe('per-tool-call tracking', () => {
   });
 
   it('keeps transcript backfill out of the new harness dimension', async () => {
-    const store = new AnalyticsStore(tmpDir(), { log });
+    const store = openStore(tmpDir(), { log });
     const old = toolItem('old-error', { name: 'Read', status: 'error' });
     await store.load([meta('old', 'claude', usage({}), { activeModel: { provider: 'anthropic', model: 'opus' } })], async () => [old]);
     expect(store.summary(0).toolTotals.calls).toBe(1);
@@ -545,7 +544,7 @@ describe('per-tool-call tracking', () => {
 
   it('bounds the persisted replay window while retaining in-process deduplication', async () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([meta('s', 'pi', usage({}))]);
     const t0 = Date.UTC(2025, 5, 9, 12);
     for (let i = 0; i < 10_001; i++) store.recordToolCall('s', toolItem(String(i)), t0);
@@ -554,7 +553,7 @@ describe('per-tool-call tracking', () => {
     await store.flush();
     const disk = JSON.parse(await fs.readFile(path.join(dir, 'analytics.json'), 'utf8'));
     expect(disk.recordedTools).toHaveLength(10_000);
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     fresh.recordToolCall('s', toolItem('10000'), t0);
     await fresh.flush();
@@ -565,7 +564,7 @@ describe('per-tool-call tracking', () => {
   it('recovers a failed atomic write with counts and replay protection persisted together', async () => {
     const dir = tmpDir();
     const warn = vi.fn();
-    const store = new AnalyticsStore(dir, { log: warn });
+    const store = openStore(dir, { log: warn });
     await store.load([meta('s', 'pi', usage({}))]);
     const item = toolItem('failure', { name: 'read', status: 'error' });
     store.recordToolCall('s', item);
@@ -593,7 +592,7 @@ describe('per-tool-call tracking', () => {
     }
     store.recordToolCall('s', item);
     await store.flush();
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     fresh.recordToolCall('s', item);
     await fresh.flush();
@@ -628,7 +627,7 @@ describe('per-tool-call tracking', () => {
   it('records tool calls once per item id, into the tool/file/day buckets and session record', async () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 9, 12);
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const m = meta('s1', 'native', usage({}), { updatedAt: t0 });
     await store.load([m]);
     const item = toolItem('x1', { name: 'Edit', changes: [{ path: 'src/x.ts', kind: 'update' }] });
@@ -638,7 +637,7 @@ describe('per-tool-call tracking', () => {
     store.recordToolCall('s1', toolItem('x3', { status: 'running' }), t0); // not finished: ignored
     await store.flush();
 
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     const s = fresh.summary(0, t0);
     expect(s.toolTotals.calls).toBe(2);
@@ -652,7 +651,7 @@ describe('per-tool-call tracking', () => {
   it('backfills per-tool stats from existing transcripts', async () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 8, 12);
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const m = meta('old', 'pi', usage({}), { updatedAt: t0 });
     const transcript: TranscriptItem[] = [
       toolItem('a', { name: 'Read' }),
@@ -682,7 +681,7 @@ describe('per-dimension day slices', () => {
   it('attributes usage, turns and tool calls to the harness, model and project active at the time', async () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 9, 12);
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const a = meta('a', 'claude', usage({}), { updatedAt: t0, activeModel: { provider: 'anthropic', model: 'opus' }, config: { harness: 'claude', permissionMode: 'ask', projectRoot: '/repo-a' } });
     const b = meta('b', 'pi', usage({}), { updatedAt: t0, activeModel: { provider: 'openrouter', model: 'glm' }, config: { harness: 'pi', permissionMode: 'ask', projectRoot: '/repo-b' } });
     await store.load([a, b]);
@@ -699,7 +698,7 @@ describe('per-dimension day slices', () => {
     store.recordToolCall('a', { id: 'x3', kind: 'tool', ts: 1, name: 'Bash', status: 'done' }, t0, { provider: 'anthropic', model: 'opus' });
     await store.flush();
 
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     const s = fresh.summary(0, t0);
     const by = s.days[0].usage.by;
@@ -758,7 +757,7 @@ describe('per-dimension day slices', () => {
   it('keeps one model separate per harness while the model-only rollup merges them', async () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 9, 12);
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const claude = meta('claude-s', 'claude', usage({}), { updatedAt: t0, activeModel: { provider: 'anthropic', model: 'opus' } });
     const pi = meta('pi-s', 'pi', usage({}), { updatedAt: t0, activeModel: { provider: 'anthropic', model: 'opus' } });
     await store.load([claude, pi]);
@@ -767,7 +766,7 @@ describe('per-dimension day slices', () => {
     store.recordToolCall('pi-s', { id: 'p2', kind: 'tool', ts: 1, name: 'Bash', status: 'done' }, t0);
     await store.flush();
 
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     const s = fresh.summary(0, t0);
     expect(s.harnessModelTools.map((r) => [r.harness, r.key, r.name, r.calls, r.errors])).toEqual([
@@ -783,7 +782,7 @@ describe('per-dimension day slices', () => {
   it('separates the cache reads of two harnesses running the same model, which the model-only slice merges', async () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 9, 12);
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     // Same model, opposite caching: Claude reads most of its prompt from cache, pi almost none.
     const activeModel = { provider: 'anthropic', model: 'opus' };
     const claude = meta('claude-s', 'claude', usage({ inputTokens: 100, cacheReadTokens: 900, costUsd: 1, turns: 1 }), { updatedAt: t0, activeModel });
@@ -791,7 +790,7 @@ describe('per-dimension day slices', () => {
     await store.load([claude, pi]);
     await store.flush();
 
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([]);
     const s = fresh.summary(0, t0);
     const by = s.days[0].usage.by;
@@ -808,7 +807,7 @@ describe('per-dimension day slices', () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 20, 12);
     const old = meta('old', 'pi', usage({ costUsd: 4, turns: 8 }), { updatedAt: Date.UTC(2025, 5, 10, 12), activeModel: { provider: 'x', model: 'm' } });
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([old]);
     const cur = meta('cur', 'pi', usage({}), { updatedAt: t0 });
     store.touchSession(cur);
@@ -829,7 +828,7 @@ describe('per-dimension day slices', () => {
     const t0 = Date.UTC(2025, 5, 9, 12);
     const legacy = { ...emptyDay(), costUsd: 1, turns: 1, toolCalls: 3 };
     await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 1, days: { '2025-06-08': legacy }, recorded: {}, sessions: {}, tools: {}, files: {} }));
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const m = meta('s1', 'native', usage({}), { updatedAt: t0 });
     await store.load([m]);
     store.recordUsage(m, usage({ costUsd: 2, turns: 1 }), t0);
@@ -878,7 +877,7 @@ describe('legacy day estimation', () => {
       files: { 'x.ts': { adds: 0, updates: 4, deletes: 0, renames: 0 } }
     };
     await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify(file));
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([]);
     const s = store.summary(0, t0);
     const day = s.days.find((d) => d.date === '2025-06-09')!.usage;
@@ -906,7 +905,7 @@ describe('legacy day estimation', () => {
     ]);
 
     // The estimate is persisted and never repeated or doubled on the next load.
-    const again = new AnalyticsStore(dir, { log });
+    const again = openStore(dir, { log });
     await again.load([]);
     const day2 = again.summary(0, t0).days.find((d) => d.date === '2025-06-09')!.usage;
     expect(day2.by?.estimated).toBe(true);
@@ -929,7 +928,7 @@ describe('legacy day estimation', () => {
       harnessModelTools: { 'pi|/glm': { bash: { calls: 1, errors: 0, declined: 0, durationMs: 0 } } }
     };
     await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify(file));
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([]);
 
     const s = store.summary(0, t0);
@@ -975,7 +974,7 @@ describe('harness × model recovery', () => {
       files: {}
     }));
 
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([]);
     const day = store.summary(0, t0).days[0].usage;
     expect(Object.keys(day.by!.harnessModel)).toEqual(['claude|anthropic/opus']);
@@ -984,7 +983,7 @@ describe('harness × model recovery', () => {
 
     // Recovered and persisted once: the next load finds it there rather than deriving it again.
     await store.flush();
-    const again = new AnalyticsStore(dir, { log });
+    const again = openStore(dir, { log });
     await again.load([]);
     const day2 = again.summary(0, t0).days[0].usage;
     expect(Object.keys(day2.by!.harnessModel)).toEqual(['claude|anthropic/opus']);
@@ -994,7 +993,7 @@ describe('harness × model recovery', () => {
 
 describe('subagent accounting', () => {
   it('moves explicitly unknown child cost off both parent slices, retaining all other dimensions', () => {
-    const store = new AnalyticsStore(tmpDir(), { log });
+    const store = openStore(tmpDir(), { log });
     const t0 = Date.UTC(2025, 5, 10, 12);
     const m = meta('s1', 'pi', usage({}), { activeModel: { provider: 'openrouter', model: 'parent' } });
     store.recordUsage(m, usage({ costUsd: 0.3, inputTokens: 100, turns: 1 }), t0, [{ provider: null, model: null, costUsd: 0.2 }]);
@@ -1011,7 +1010,7 @@ describe('subagent accounting', () => {
   });
 
   it('puts a separately reported background run with explicit unknown identity in unknown slices', () => {
-    const store = new AnalyticsStore(tmpDir(), { log });
+    const store = openStore(tmpDir(), { log });
     const t0 = Date.UTC(2025, 5, 10, 12);
     const m = meta('s1', 'pi', usage({}), { activeModel: { provider: 'openrouter', model: 'parent' } });
     store.recordUsage(m, usage({ costUsd: 0.1, turns: 1 }), t0);
@@ -1030,7 +1029,7 @@ describe('subagent accounting', () => {
 
   it('attributes subagent spend to the model the run used, without changing the day total', () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const t0 = Date.UTC(2025, 5, 10, 12);
     const m = meta('s1', 'pi', usage({}), { activeModel: { provider: 'openrouter', model: 'main-model' } });
     // The session totals already include the subagent's $0.20 on top of $0.10 of main-model spend.
@@ -1043,7 +1042,7 @@ describe('subagent accounting', () => {
 
   it('carries subagent spend until the session totals cover it', () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const t0 = Date.UTC(2025, 5, 10, 12);
     const m = meta('s1', 'pi', usage({}), { activeModel: { provider: 'openrouter', model: 'main-model' } });
     // First window: the totals carry only $0.10, but the completion reports $0.20 of subagent spend.
@@ -1061,7 +1060,7 @@ describe('subagent accounting', () => {
 
   it("counts a subagent's internal tool calls, which never enter the parent transcript", () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const t0 = Date.UTC(2025, 5, 10, 12);
     const m = meta('s1', 'pi', usage({}), { activeModel: { provider: 'openrouter', model: 'main-model' } });
     store.recordUsage(m, usage({ turns: 1 }), t0);
@@ -1074,7 +1073,7 @@ describe('subagent accounting', () => {
 
   it('adds a background run\'s spend to the day and to the model that ran it, not the active model', () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     const t0 = Date.UTC(2025, 5, 10, 12);
     const m = meta('s1', 'pi', usage({}), { activeModel: { provider: 'openrouter', model: 'main-model' } });
     store.recordUsage(m, usage({ turns: 1 }), t0);
@@ -1153,7 +1152,7 @@ describe('codex cached-input migration', () => {
     v1Store(dir, { 'deepseek/deepseek-flash': { inputTokens: 150, cacheReadTokens: 140 } });
     const pi = meta('piS', 'pi', usage({ inputTokens: 50, cacheReadTokens: 50 }));
     const codex = meta('s1', 'codex', usage({ inputTokens: 150, cacheReadTokens: 140 }), { activeModel: { provider: 'deepseek', model: 'deepseek-flash' } });
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([codex, pi]);
     const summary = store.summary(0, T);
     // codex carried 140 cached tokens inside both its input and cache reads; the true prompt is 60 + 190.
@@ -1175,7 +1174,7 @@ describe('codex cached-input migration', () => {
     await store.flush();
     const stored = JSON.parse(fsSync.readFileSync(path.join(dir, 'analytics.json'), 'utf8')) as { version: number };
     expect(stored.version).toBe(2);
-    const fresh = new AnalyticsStore(dir, { log });
+    const fresh = openStore(dir, { log });
     await fresh.load([codex, pi]);
     expect(fresh.summary(0, T).days[0].usage.inputTokens).toBe(60);
     expect(fresh.summary(0, T).days[0].usage.cacheReadTokens).toBe(190);
@@ -1187,7 +1186,7 @@ describe('codex cached-input migration', () => {
       'deepseek/deepseek-flash': { inputTokens: 100, cacheReadTokens: 90 },
       'openai/gpt-x': { inputTokens: 50, cacheReadTokens: 50 }
     });
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([
       meta('s1', 'codex', usage({ inputTokens: 100, cacheReadTokens: 90 }), { activeModel: { provider: 'deepseek', model: 'deepseek-flash' } }),
       meta('s2', 'codex', usage({ inputTokens: 50, cacheReadTokens: 50 }), { activeModel: { provider: 'openai', model: 'gpt-x' } })
@@ -1205,7 +1204,7 @@ describe('codex cached-input migration', () => {
     const dir = tmpDir();
     v1Store(dir, { 'deepseek/deepseek-flash': { inputTokens: 150, cacheReadTokens: 140 } });
     const codex = meta('s1', 'codex', usage({ inputTokens: 150, cacheReadTokens: 140 }), { activeModel: { provider: 'deepseek', model: 'deepseek-flash' } });
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([codex]);
     // The fixed adapter now reports cumulative totals without the cached subset: the delta against
     // the repaired baseline (150-140=10) must count only the new uncached tokens.
@@ -1220,7 +1219,7 @@ describe('codex cached-input migration', () => {
 describe('in-place harness switch attribution', () => {
   it('preserves prior harness and model spend across byHarness, byModel, and byHarnessModel before/after new turns and across reload', async () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([]);
     const t0 = Date.UTC(2026, 4, 10, 12, 0, 0);
     const s = meta('s_multi', 'claude', usage({}), { activeModel: { provider: 'anthropic', model: 'claude-sonnet-4-5' } });
@@ -1313,14 +1312,14 @@ describe('in-place harness switch attribution', () => {
     check(store.summary(0, t0 + 3_000));
 
     // Reload from disk and verify the multi-harness and multi-model splits survive restart.
-    const reloaded = new AnalyticsStore(dir, { log });
+    const reloaded = openStore(dir, { log });
     await reloaded.load([s]);
     check(reloaded.summary(0, t0 + 3_000));
   });
 
   it('keeps initial same-harness model discovery attributed, isolates unknown-model spend across harness switches, and closes stale open execution turns', async () => {
     const dir = tmpDir();
-    const store = new AnalyticsStore(dir, { log });
+    const store = openStore(dir, { log });
     await store.load([]);
     const t0 = Date.UTC(2026, 4, 10, 12, 0, 0);
 

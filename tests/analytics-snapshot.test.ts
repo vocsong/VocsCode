@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
-import { AnalyticsStore } from '../src/main/analytics';
 import { buildAnalyticsSnapshot, assembleSnapshot, projectFolderName, redactPaths, SnapshotAssemblyError, type AnalyticsSnapshot, type AnalyticsSnapshotSource, type SnapshotPartRef } from '../src/shared/analytics/snapshot';
 import { ANALYTICS_PART_MAX_BYTES, encodeSnapshot, gunzipText, SnapshotPartTooLargeError } from '../src/shared/analytics/snapshot-codec';
 import { combineSnapshots, summarizeSnapshot } from '../src/shared/analytics/combine';
@@ -12,11 +11,10 @@ import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
 import { emptyCodeOutputReport } from '../src/shared/analytics/code-output';
 import { emptyCounters, emptyDimensions, emptySlice } from '../src/shared/usage-rollup';
 import type { SessionMeta, TranscriptItem, UsageDay, UsageSessionRecord, UsageTotals } from '../src/shared/types';
+import { openStore, removeStoreDirs } from './support/analytics-stores';
 
 const dirs: string[] = [];
-afterAll(async () => {
-  await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
-});
+afterAll(() => removeStoreDirs(dirs));
 
 const ZERO: UsageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 const usage = (p: Partial<UsageTotals>): UsageTotals => ({ ...ZERO, ...p });
@@ -54,7 +52,7 @@ describe('the desktop snapshot leaves paths and receipts behind', () => {
   it('uploads folder names, keeps titles, and drops file paths, roots and replay receipts', async () => {
     const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-snapshot-'));
     dirs.push(dir);
-    const store = new AnalyticsStore(dir, { log: () => undefined });
+    const store = openStore(dir, { log: () => undefined });
     const win = meta('s-win', 'G:\\Work\\funCentral', usage({}));
     const mac = meta('s-mac', '/Users/vocs/code/Vocs-Code/', usage({}));
     await store.load([win, mac]);
@@ -115,7 +113,7 @@ describe('the desktop snapshot leaves paths and receipts behind', () => {
   it('projects exactly the allowed PR fields from the store', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pr-snapshot-'));
     dirs.push(dir);
-    const store = new AnalyticsStore(dir, { log: () => undefined });
+    const store = openStore(dir, { log: () => undefined });
     await store.load([]);
     const allowed = pull(1);
     const privateFields = {
