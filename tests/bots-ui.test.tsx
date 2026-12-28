@@ -744,12 +744,13 @@ describe('a usage limit', () => {
   const buttons = (card: HTMLElement) => within(card).getAllByRole('button').map((button) => button.textContent);
 
   it.each([
-    ['until the reset', { resetsAt }, 'paused', `${line} · Working in the background`, /^Paused until /],
-    ['after it', {}, 'paused', 'Paused: usage limit · continues once its background work is done · Working in the background', /^Continues after its background work/],
-    ['when it needs the user', { needsYou: 'credits' as const }, 'needs-you', 'Out of paid usage.', /^Needs you/]
-  ])('B-33, B-37: names what still runs in a paused job and can stop it, %s', (_when, limit, status, detail, short) => {
-    const helper = { id: 'subagent:1', kind: 'subagent' as const, label: 'Review the diff', startedAt: Date.now() - 600_000 };
-    const sessions = [chat, { ...work, status: 'idle' as const, ongoing: [helper] }];
+    ['a helper, until the reset', { resetsAt }, true, 'background', `${line} · Working in the background`, '1 job working in the background'],
+    ['a helper, after it', {}, true, 'background', 'Paused: usage limit · continues once its background work is done · Working in the background', '1 job working in the background'],
+    ['a command that nobody waits for', { resetsAt }, false, 'paused', `${line} · Working in the background`, `Paused until ${at} · usage limit`],
+    ['a helper, when it needs the user', { needsYou: 'credits' as const }, true, 'needs-you', 'Out of paid usage.', 'Needs you: Stop the flicker']
+  ])('B-33, B-37: names what still runs in a paused job and can stop it: %s', (_what, limit, waits, status, detail, short) => {
+    const item = { id: 'subagent:1', kind: waits ? 'subagent' as const : 'task' as const, ...(waits ? {} : { detail: 'local_bash' }), label: 'Review the diff', startedAt: Date.now() - 600_000 };
+    const sessions = [chat, { ...work, status: 'idle' as const, ongoing: [item] }];
     world({ jobs: [stopped(limit)] }, sessions);
     render(<JobCard job={stopped(limit)} />);
     const card = screen.getByTestId('bot-job');
@@ -757,7 +758,7 @@ describe('a usage limit', () => {
     expect(card.textContent).toContain(detail);
     expect(card.textContent).toContain('Review the diff');
     expect(buttons(card)).toEqual(expect.arrayContaining(['Stop', 'Continue now']));
-    expect(summarize(useBots.getState().bots[0]!, [stopped(limit)], sessions).line).toMatch(short);
+    expect(summarize(useBots.getState().bots[0]!, [stopped(limit)], sessions).line).toBe(short);
   });
 
   it('B-37: shows on the card, in the strip and in the sidebar when a job goes on, and lets the user decide', async () => {

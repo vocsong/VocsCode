@@ -65,9 +65,9 @@ export function limitText(limit: BotLimit | undefined, now = Date.now(), behind 
 }
 
 /** For the sidebar, which cuts a line short: the time comes first. */
-export function limitShort(limit: BotLimit, now = Date.now(), behind = false): string {
+export function limitShort(limit: BotLimit, now = Date.now()): string {
   if (limit.off) return 'Paused by you · usage limit';
   if (limit.needsYou) return limit.needsYou === 'credits' ? 'Out of paid usage' : 'Usage limit needs you';
   if (limit.resetsAt !== undefined && limit.resetsAt > now) return `Paused until ${clockTime(limit.resetsAt, now)} · usage limit`;
-  return limit.triesAt !== undefined && limit.triesAt > now ? `Paused, tries at ${clockTime(limit.triesAt, now)} · usage limit` : behind ? 'Continues after its background work · usage limit' : 'Continues in a moment · usage limit';
+  return limit.triesAt !== undefined && limit.triesAt > now ? `Paused, tries at ${clockTime(limit.triesAt, now)} · usage limit` : 'Continues in a moment · usage limit';
 }

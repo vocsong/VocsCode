@@ -581,6 +581,58 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await world!.win.screenshot({ path: path.join(shots, 'bots-limit-over.png') });
   }, 240_000);
 
+  it('B-35, B-37: a paused job whose command runs on says both, is never called stuck, and goes on after the reset', async () => {
+    const title = 'Draw the picture sheets';
+    const reset = new Date(Date.now() + 2 * 3_600_000).toLocaleTimeString('en-US', { timeZone: 'Asia/Singapore', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
+    let limited = false;
+    const { win, shot } = await open({
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 820 } },
+      answer: async (turn) => {
+        if (!isBot(turn)) {
+          if (!turn.tools.includes('Bash')) return { text: 'Title' };
+          if (JSON.stringify(turn.body.messages).includes('usage limit was reached')) return { text: 'All sheets are drawn.' };
+          if (!turn.step) return { text: 'Starting.', calls: [{ tool: 'Bash', args: { description: 'Draw 80 picture sheets', command: 'node -e "setTimeout(process.exit, 3600000)"', run_in_background: true } }] };
+          limited = true;
+          throw new Error(`You've hit your 5-hour limit · resets ${reset} (Asia/Singapore) · out of usage credits`);
+        }
+        if (!turn.prompt.endsWith('Draw them')) return { text: 'They are drawn.' };
+        return turn.step ? { text: 'It is drawing.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title, brief: 'Draw all of them.' } }] };
+      }
+    });
+    /** The clock of the whole app, not only of the bots. */
+    const forward = async (ms: number) => {
+      await world!.app.evaluate((_electron, by) => { const now = Date.now.bind(Date); Date.now = () => now() + by; }, ms);
+      await win.evaluate((by) => { const now = Date.now.bind(Date); Date.now = () => now() + by; }, ms);
+    };
+    await makeBot(win, 'Ada');
+    await say(win, 'Draw them');
+    const places = [win.locator('.transcript').getByTestId('bot-job'), win.getByTestId('ongoing-job'), win.getByTestId('bot-job-row')];
+    await expect.poll(() => limited, soon).toBe(true);
+    const both = /Paused: usage limit · continues at \d.* · Working in the background.* · Draw 80 picture sheets/;
+    // While its command is young its agent may still wait for that. It says what runs, and that it is paused.
+    for (const place of places) await place.and(win.locator('[data-status="background"]')).waitFor(soon);
+    for (const place of places.slice(0, 2)) await expect.poll(() => place.textContent(), soon).toMatch(both);
+    await forward(4 * 60_000);
+    for (const place of places) await place.and(win.locator('[data-status="paused"]')).waitFor({ timeout: 80_000 });
+    for (const place of places.slice(0, 2)) expect(await place.textContent()).toMatch(both);
+    expect(await places[2]!.getAttribute('title')).toMatch(both);
+    for (const theme of ['light', 'dark'] as const) {
+      await world!.invoke('settings:update', { theme });
+      await win.locator('.composer-box').hover();
+      await shot(`limit-background-${theme}`);
+    }
+    const [before] = await jobs();
+    expect(before).toMatchObject({ paused: { sessions: before!.sessionIds } });
+    expect(before!.live?.stuck).toBeUndefined();
+    await forward(2 * 3_600_000);
+    await expect.poll(async () => (await jobs())[0]?.paused, { timeout: 90_000 }).toBeUndefined();
+    await win.getByText('They are drawn.').waitFor({ timeout: 90_000 });
+    const [after] = await jobs();
+    expect(after).toMatchObject({ sessionIds: before!.sessionIds, worktree: before!.worktree, autoTurns: 0 });
+    expect(await win.getByText(/stuck/i).count()).toBe(0);
+    expect(world!.model.turns.filter((turn) => isBot(turn) && turn.prompt.includes('The app noticed this by itself'))).toEqual([]);
+  }, 300_000);
+
   it('B-29: shows every bot’s jobs under it, opens them, and remembers what is folded', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });

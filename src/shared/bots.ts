@@ -242,9 +242,11 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   if (job.attention || sessions.some((session) => session.status === 'awaiting')) return 'needs-you';
   if (!job.sessionIds.length) return 'queued';
   if (sessions.some(inTurn)) return 'working';
-  if (isPaused(job)) return job.limit?.needsYou && !job.limit.off ? 'needs-you' : 'paused';
+  if (isPaused(job) && job.limit?.needsYou && !job.limit.off) return 'needs-you';
   const behind = background(sessions).length > 0;
   if (sessions.some((session) => isWorking(session))) return 'background';
+  // What nobody waits for, such as a server, is only named beside it.
+  if (isPaused(job)) return 'paused';
   if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   if (behind) return 'background';

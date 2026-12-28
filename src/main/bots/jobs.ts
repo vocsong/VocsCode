@@ -850,17 +850,14 @@ export class BotJobs {
     this.unfiled.delete(sessionId);
     this.letGo.delete(sessionId);
     this.looked.add(id);
-    // Not from what is saved right now: a refusal just before this may still be on its way there.
-    if (this.ctx.findJob(id)?.paused || this.refusing.has(sessionId)) void this.ctx.editJob(id, (draft) => {
-      const sessions = draft.paused?.sessions.filter((other) => other !== sessionId) ?? [];
-      if (draft.paused && sessions.length) draft.paused.sessions = sessions;
-      else delete draft.paused;
-    }).catch(this.warn(`${id} start`));
     this.watch.began(sessionId);
-    const { stalls, stopped } = this.ctx.findJob(id) ?? {};
-    // Also when a stop is still being saved: this comes after it.
-    if (stalls || stopped || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
+    const { paused, stalls, stopped } = this.ctx.findJob(id) ?? {};
+    // Also when a refusal or a stop is still being saved: this comes after it.
+    if (paused || this.refusing.has(sessionId) || stalls || stopped || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
       this.ctx.jobChange(id, (job) => {
+        const refused = job.paused?.sessions.filter((other) => other !== sessionId) ?? [];
+        if (job.paused && refused.length) job.paused.sessions = refused;
+        else delete job.paused;
         if (fresh) goesOn(job, sessionId);
         delete job.stopped;
       })(draft);

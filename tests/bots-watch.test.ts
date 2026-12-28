@@ -619,19 +619,29 @@ describe('B-35, B-37: a usage limit is no standstill', () => {
   const refused = (hours: number) => new Error(`You have hit your ChatGPT usage limit (plus plan). Try again in ~${hours * 60} min.`);
   const stalls = (world: World) => world.state().jobs[0]?.stalls;
 
-  it.each([['with nothing running', []], ['with a command that went quiet', [command('npm run build')]]])('never reports a paused job, %s, and watches it again once it goes on', async (_what, items) => {
+  it.each([
+    ['with nothing running', [], [], 'paused', /^Paused: usage limit · continues at [^·]*$/],
+    ['with a command that went quiet', [command('npm run build')], [command('npm run build')], 'paused', /^Paused: usage limit · continues at .* · Working in the background · 1\dm · npm run build$/],
+    ['with a helper that went quiet', [helper()], [helper()], 'background', /^Paused: usage limit · continues at .* · Working in the background · \dm · Review the diff$/],
+    ['whose command is over', [command('npm run build')], [], 'paused', /^Paused: usage limit · continues at [^·]*$/]
+  ] as const)('never reports a paused job, %s, and watches it again once it goes on', async (_what, items, later, status, detail) => {
     const world = await open();
-    world.job = (turn) => { runs(turn, ...items); throw refused(5); };
+    let first: Turn | undefined;
+    world.job = (turn) => { first = turn; runs(turn, ...items); throw refused(5); };
     await withJob(world, TITLE);
-    // The end of its turn is on file. Before that, noting it would take back whatever was noticed.
-    await eventually(() => { expect(shown(world).status).toBe('paused'); expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1); });
-    expect(isPaused(world.jobOf(TITLE))).toBe(true);
-    expect(shown(world).detail).toMatch(items.length ? /^Paused: usage limit · continues at .* · Working in the background · 1\dm · npm run build$/ : /^Paused: usage limit · continues at [^·]*$/);
+    await eventually(() => expect(isPaused(world.jobOf(TITLE))).toBe(true));
+    runs(first!, ...later);
+    // The end of its turn is on file once nothing it waits for runs. Before that, noting it would take back whatever was noticed.
+    if (status === 'paused') await eventually(() => expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1));
+    const card = () => { const job = world.service.snapshot().jobs[0]!; const sessions = job.sessionIds.map((id) => world.manager.get(id)!); const now = jobStatus(job, sessions); return { status: now, word: jobPhase(job, now, sessions), detail: jobDetail(job, now, sessions) }; };
+    await eventually(() => expect(card()).toMatchObject({ status, detail: expect.stringMatching(detail) }));
     await pass(world, 4 * HOUR);
     expect(noticed(world)).toEqual([]);
     expect(stalls(world)).toBeUndefined();
-    expect(world.jobOf(TITLE).live?.stuck).toBeUndefined();
-    expect(shown(world).status).toBe('paused');
+    expect(world.service.snapshot().jobs[0]?.live?.stuck).toBeUndefined();
+    expect(card()).toMatchObject({ status, detail: expect.stringMatching(detail) });
+    expect(card().word ?? '').not.toContain('stuck');
+    if (status === 'background') runs(first!);
     // It hangs after that, which is another matter.
     world.job = (turn) => { runs(turn); turn.say('Going on.'); return new Promise<void>(() => undefined); };
     await pass(world, HOUR + 4 * MINUTE);
@@ -658,7 +668,7 @@ describe('B-35, B-37: a usage limit is no standstill', () => {
     const world = await open();
     world.job = (turn) => { runs(turn, helper()); throw refused(5); };
     const { job } = await withJob(world, TITLE);
-    await eventually(() => expect(shown(world).status).toBe('paused'));
+    await eventually(() => expect(shown(world).status).toBe('background'));
     await pass(world, 4 * HOUR + 55 * MINUTE);
     expect(stalls(world)).toBeUndefined();
     await pass(world, 10 * MINUTE);
@@ -672,9 +682,16 @@ describe('B-35, B-37: a usage limit is no standstill', () => {
     await eventually(() => expect(noticed(world)).toHaveLength(1));
     // The user need not wait for it.
     world.job = ({ say }) => { say('Going on.'); };
+    // That it is paused and that it was reported go together, so a crash in between leaves neither half behind.
+    const { ctx } = world.service as unknown as { ctx: { update(change: (draft: unknown) => unknown): Promise<unknown> } };
+    const update = ctx.update.bind(ctx);
+    const saved: string[] = [];
+    ctx.update = async (change) => { const done = await update(change); const now = world.jobOf(TITLE); saved.push(`${isPaused(now) ? 'paused' : 'on'}${now.stalls ? ', reported' : ''}`); return done; };
     expect(await world.service.jobAction(job.id, 'continue')).toBe('Continuing');
     await eventually(() => expect(world.jobTurns).toHaveLength(2));
     await eventually(() => expect(isPaused(world.jobOf(TITLE))).toBe(false));
+    expect(saved).toContain('on');
+    expect(saved).not.toContain('on, reported');
   });
 
   it('does not judge the session that waits while the other one is in a turn', async () => {

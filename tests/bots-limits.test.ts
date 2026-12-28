@@ -195,7 +195,7 @@ describe('a job at a usage limit', () => {
       throw refusal;
     };
     const { job } = await withJob(world, 'Fix it');
-    await paused(world, 'Fix it');
+    await eventually(() => expect(isPaused(shown(world, 'Fix it'))).toBe(true));
     // Its helper still runs, so nothing of that turn is on file yet.
     expect(world.jobOf('Fix it').seenTurns).toEqual({});
     await world.service.jobAction(job.id, 'continue');
