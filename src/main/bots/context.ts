@@ -14,7 +14,7 @@ import type { SessionManager } from '../session-manager';
 import type { BotEvent, BotState, BotStore } from './store';
 
 export type BotSessions = Pick<SessionManager,
-  'get' | 'list' | 'transcript' | 'createForBot' | 'deliverBot' | 'archiveForBot' | 'deleteForBot' | 'reconfigureForBot' | 'postCard' | 'resolveMergeCard' | 'stop' | 'setEffort' | 'routineState' | 'isPassing' | 'note'>;
+  'get' | 'list' | 'transcript' | 'createForBot' | 'deliverBot' | 'archiveForBot' | 'deleteForBot' | 'reconfigureForBot' | 'postCard' | 'resolveMergeCard' | 'interrupt' | 'stop' | 'setEffort' | 'routineState' | 'isPassing' | 'note'>;
 
 export interface BotGitHub {
   facts(target: { url: string } | { root: string; branch: string }): Promise<PrFacts | null | undefined>;

@@ -327,7 +327,7 @@ describe('B-30: a bot whose updates are off', () => {
   it('still sends what waited for the job', async () => {
     const world = await makeWorld();
     world.job = (turn) => { runs(turn, command()); turn.say('Half done.'); return new Promise<void>(() => undefined); };
-    world.chat = async ({ text, call }) => { if (text.endsWith('Tell it more')) await call('message_job', { job: world.jobOf(TITLE).id, text: 'One more thing' }); };
+    world.chat = async ({ text, call }) => { if (text.endsWith('Tell it more')) await call('message_job', { job: world.jobOf(TITLE).id, text: 'One more thing', mode: 'queue' }); };
     const { chat } = await withJob(world, TITLE, off);
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     await world.manager.send(chat, { text: 'Tell it more' });

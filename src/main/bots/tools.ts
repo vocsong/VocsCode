@@ -16,6 +16,7 @@ import type { BotWakes, TurnOrigin } from './wakes';
 import { checkoutState } from './worktrees';
 
 const effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly EffortLevel[]).optional();
+const delivery = z.enum(['steer', 'queue']).optional();
 const line = (max: number) => z.string().trim().min(1).max(max);
 const jobId = z.string().regex(/^job_[a-f0-9]{6}$/, 'Use a job id such as job_ab12cd.');
 const branch = z.string().regex(/^[\w][\w./-]*$/, 'That is not a branch name.').optional();
@@ -25,7 +26,7 @@ const schemas = {
   add_session: z.strictObject({ job: jobId, brief: line(BOT_LIMITS.brief), effort }),
   list_jobs: z.strictObject({}),
   read_job: z.strictObject({ job: jobId }),
-  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief), effort }),
+  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief), effort, mode: delivery }),
   stop_job: z.strictObject({ job: jobId }),
   request_merge: z.strictObject({ job: jobId, summary: line(1000) }),
   finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000), keep: z.boolean().optional() }).refine((input) => !input.keep || input.outcome === 'done', 'keep goes with done: a dropped job is removed.'),
@@ -132,8 +133,8 @@ export class BotTools {
       return shown.map((job) => `- ${this.jobs.line(job, bot)}`).join('\n') || 'No jobs yet.';
     },
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
-    message_job: async (bot, { job, text, effort: wanted }) => {
-      return this.jobs.message(this.own(bot, job).id, text, { ...this.level(bot, wanted), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
+    message_job: async (bot, { job, text, effort: wanted, mode }) => {
+      return this.jobs.message(this.own(bot, job).id, text, { ...this.level(bot, wanted), ...(mode ? { mode } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
       const job = this.own(bot, id);
