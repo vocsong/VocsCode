@@ -3,7 +3,7 @@ import type { VocsAccountSignInRequest, VocsAccountState, VocsHubConnectionReque
 import type { ControlGrantInput, ControlOwnerState } from './control';
 import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
-import type { Bot, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
+import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
@@ -259,8 +259,10 @@ export interface IpcContract {
   'bots:remove': [{ id: string }, void];
   /** Without `memoryId` it adds; empty text removes. */
   'bots:memory': [{ id: string; memoryId?: string; text: string }, void];
-  /** `clean` retries a cleanup that was held up; `start` stops waiting and tries again; `continue` and `hold` are about a usage limit. */
-  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' }, { message: string }];
+  /** `clean` retries a cleanup that was held up; `keep` leaves what an ended job still holds for good, and `remove` takes it away behind a restore point; `start` stops waiting and tries again; `continue` and `hold` are about a usage limit. */
+  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove' }, { message: string }];
+  /** What an ended job still holds right now. */
+  'bots:jobWork': [{ id: string }, BotJobWork];
   /** The same two for the bot itself, whose jobs are decided on one by one. */
   'bots:limit': [{ id: string; action: 'continue' | 'hold' }, { message: string }];
   'bots:suggestion': [{ id: string; answer: 'started' | 'later' | 'never' }, void];

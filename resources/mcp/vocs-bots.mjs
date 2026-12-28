@@ -28,8 +28,9 @@ export const TOOLS = [
     job,
     summary: text('One line: what changed and how it was checked.', 1000)
   }, ['job', 'summary']),
-  tool('finish_job', 'End a job. "done": the work landed or needed no change. "dropped": the user no longer wants it. The app then checks and cleans up.', {
-    job, outcome: { type: 'string', enum: ['done', 'dropped'] }, summary: text('One line on how it ended.', 1000)
+  tool('finish_job', 'End a job. "done": the work landed or needed no change. "dropped": the user no longer wants it. The app then checks and cleans up, and never removes unmerged or uncommitted work without the user.', {
+    job, outcome: { type: 'string', enum: ['done', 'dropped'] }, summary: text('One line on how it ended.', 1000),
+    keep: { type: 'boolean', description: 'With done: work that is not merged or committed is meant to stay, such as a local build to try out. Say why in the summary. Leave it out if you are not sure; you are then told what was left.' }
   }, ['job', 'outcome', 'summary']),
   tool('project_status', 'A project\'s branch, open pull requests and open issues.', { project: text('Project name or path from your list.') }, ['project']),
   tool('remember', 'Keep one lasting preference or rule the user gave you. Not project facts, secrets or what happened in one job.', { text: text('The rule, in one or two sentences.', 1000) }, ['text']),

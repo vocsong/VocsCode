@@ -1,0 +1,249 @@
+/** What an ended job still holds: whether the user has to do anything about it, what the card and the bot say, and how it goes. */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { explain } from '../src/main/bots/cleanup';
+import { Stuck } from '../src/main/bots/steps';
+import { Held } from '../src/main/bots/worktrees';
+import { attentionText, BOT_HELD, isOverJob, jobDetail, jobPhase, jobStatus, type BotHeld, type BotJob } from '../src/shared/bots';
+import { closeWorlds, eventually, git, makeWorld, there, withJob, type World } from './support/bots';
+
+vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await closeWorlds();
+});
+
+const TITLE = 'Combine ready work';
+/** What the card says. */
+const card = (world: World, title = TITLE) => {
+  const job = world.jobOf(title);
+  const sessions = job.sessionIds.map((id) => world.manager.get(id)!);
+  const status = jobStatus(job, sessions);
+  return { status, over: isOverJob(job), text: jobDetail(job, status, sessions), word: jobPhase(job, status, sessions) };
+};
+
+interface Ended { world: World; job: BotJob; chat: string; answers: string[]; finish(args?: object): Promise<string> }
+
+/** A job that did `work`, which its bot then ends with these words. */
+async function ended(work: (cwd: string, world: World) => Promise<void>, args: object | null = {}): Promise<Ended> {
+  const world = await makeWorld();
+  const answers: string[] = [];
+  let next: object | undefined;
+  world.job = async ({ meta, say }) => { await work(meta.cwd, world); say('Built.'); };
+  world.chat = async ({ text, call }) => {
+    if (!text.endsWith('End it')) return;
+    answers.push((await call('finish_job', { job: world.jobOf(TITLE).id, outcome: 'done', summary: 'It runs.', ...next })).text);
+  };
+  const { chat, job } = await withJob(world, TITLE);
+  await eventually(() => expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1));
+  const finish = async (more: object = {}) => {
+    next = more;
+    const before = answers.length;
+    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+    await world.manager.send(chat, { text: 'End it' });
+    await eventually(() => expect(answers.length).toBeGreaterThan(before));
+    return answers.at(-1)!;
+  };
+  if (args) await finish(args);
+  return { world, job, chat, answers, finish };
+}
+const commits = (n: number) => async (cwd: string, world: World) => { for (let i = 1; i <= n; i++) await world.commit(cwd, `part${i}.txt`, `${i}\n`); };
+const draft = (cwd: string) => fs.writeFile(path.join(cwd, 'notes.md'), 'draft\n');
+
+describe('work that was never merged', () => {
+  it('is kept without asking for anything, and the bot hears what the card says', async () => {
+    const { world, job, answers, chat } = await ended(commits(11));
+    expect(card(world)).toEqual({ status: 'kept', over: true, text: 'Finished · Not merged: 11 commits are kept in its folder and branch.', word: undefined });
+    expect(answers[0]).toContain('Not merged: 11 commits are kept in its folder and branch. Its card says “Work kept”, and nothing is asked of the user.');
+    expect(answers[0]).toContain('If they expect this to be merged');
+    expect(await there(job.worktree!.path)).toBe(true);
+    expect(git(world.repo, 'rev-list', '--count', `main..${job.worktree!.branch}`)).toBe('11');
+    // It is no open job any more, in what the bot is told with every message either, but the bot still finds it.
+    let list = '';
+    world.chat = async ({ text, call }) => { if (text.endsWith('Which jobs?')) list = (await call('list_jobs')).text; };
+    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
+    await world.manager.send(chat, { text: 'Which jobs?' });
+    await eventually(() => expect(list).toContain('nothing needed from the user: Finished · Not merged: 11 commits'));
+    expect(world.chatTurns.findLast((text) => text.endsWith('Which jobs?'))).not.toContain('Open jobs');
+    // Nothing of that changes with a restart.
+    const again = await world.restart();
+    expect(card(again).status).toBe('kept');
+    expect(await there(job.worktree!.path)).toBe(true);
+  });
+
+  it('goes with everything once the user says so, and can be brought back', async () => {
+    const { world, job } = await ended(async (cwd, w) => { await commits(2)(cwd, w); await draft(cwd); }, { keep: true });
+    expect(card(world)).toMatchObject({ status: 'kept', text: 'Finished · Not merged: 2 commits and 1 uncommitted file are kept in its folder and branch.' });
+    expect(await world.service.jobWork(job.id)).toEqual({ folders: [job.worktree!.path], branches: [job.worktree!.branch], commits: 2, files: ['notes.md'] });
+    expect(await there(job.worktree!.path), 'looking removes nothing').toBe(true);
+
+    expect(await world.service.jobAction(job.id, 'remove')).toBe('Removed. What it had is kept for 30 days.');
+    expect(card(world)).toMatchObject({ status: 'done', text: 'Finished · cleaned up' });
+    expect(await there(job.worktree!.path)).toBe(false);
+    expect(git(world.repo, 'branch', '--format=%(refname:short)')).toBe('main');
+    const [point] = world.service.snapshot().restore;
+    expect(point).toMatchObject({ jobId: job.id, uncommitted: true, expiresAt: world.clock.now + 30 * 24 * 60 * 60_000 });
+    const branch = await world.service.restore(point!.id);
+    expect([git(world.repo, 'show', `${branch}:part2.txt`), git(world.repo, 'show', `${branch}:notes.md`)]).toEqual(['2', 'draft']);
+  });
+
+  it('is asked about when the user had let it merge, or when it came after the merge', async () => {
+    const { world, job, finish } = await ended(commits(1), null);
+    await world.service.jobAction(job.id, 'merge');
+    expect(await finish()).toContain('needs the user');
+    expect(card(world)).toMatchObject({ status: 'needs-you', over: false, text: 'This was to be merged, but 1 commit is not in main. Ask the bot to merge it, or choose to keep or remove it.' });
+    await world.service.jobAction(job.id, 'keep');
+    expect(card(world).status).toBe('kept');
+
+    const other = await makeWorld();
+    other.job = async ({ meta, say }) => { await other.commit(meta.cwd, 'fix.txt', 'fixed\n'); other.openPr(other.jobOf(TITLE)); await other.commit(meta.cwd, 'late.txt', 'late\n'); say('PR is up.'); };
+    await withJob(other, TITLE);
+    await eventually(() => expect(other.jobOf(TITLE).pr?.state).toBe('open'));
+    const [pr] = [...other.prs.values()];
+    git(other.repo, 'merge', '--squash', '-q', pr!.head!);
+    git(other.repo, 'commit', '-qm', 'Squashed');
+    other.prs.set(pr!.url, { ...pr!, state: 'merged' });
+    other.clock.now += 10 * 60_000;
+    await eventually(() => expect(other.jobOf(TITLE).cleanup?.state).toBe('blocked'));
+    expect(card(other)).toMatchObject({ status: 'needs-you', text: expect.stringMatching(/came after the merge and (?:is|are) not in main\. Choose whether to keep or remove/) });
+  });
+});
+
+describe('files nobody committed', () => {
+  it('are asked about by name, until the bot says that they are meant to stay', async () => {
+    const { world, answers, finish, job } = await ended(draft);
+    const said = '1 file was never committed: notes.md. Choose whether to keep or remove it.';
+    expect(card(world)).toMatchObject({ status: 'needs-you', over: false, text: said });
+    expect(answers[0]).toContain(`Its card says: “${said}”`);
+    expect(answers[0]).toContain('call finish_job again with keep');
+    expect(await finish({ keep: true })).toContain('Not merged: 1 uncommitted file is kept in its folder.');
+    expect(card(world)).toMatchObject({ status: 'kept', over: true });
+    expect(await fs.readFile(path.join(job.worktree!.path, 'notes.md'), 'utf8')).toBe('draft\n');
+  });
+
+  it('are cleaned up as ever once there is nothing left to keep', async () => {
+    const { world, job } = await ended(async () => undefined, { keep: true });
+    expect(card(world).status).toBe('done');
+    expect(await there(job.worktree!.path)).toBe(false);
+  });
+
+  it('cannot be kept by a bot that drops the job', async () => {
+    const { finish, world } = await ended(draft, null);
+    expect(await finish({ outcome: 'dropped', keep: true })).toContain('keep goes with done');
+    expect(world.jobOf(TITLE).ended).toBeUndefined();
+  });
+});
+
+describe('what the app settles by itself', () => {
+  it('tries again a few times before it says anything, then asks once', async () => {
+    const { world, finish, job } = await ended(async () => undefined, null);
+    const busy = () => Promise.reject(new Error('The disk is busy'));
+    world.endProcesses.mockImplementationOnce(busy).mockImplementationOnce(busy);
+    expect(await finish()).toContain('the app tries again by itself');
+    await eventually(() => expect(world.jobOf(TITLE).cleanup?.state).toBe('done'));
+    expect(world.endProcesses).toHaveBeenCalledTimes(3);
+    expect(world.chatTurns.join('\n')).not.toContain('needs the user');
+    expect(await there(job.worktree!.path)).toBe(false);
+
+    const second = await ended(async () => undefined, null);
+    second.world.endProcesses.mockImplementation(busy);
+    await second.finish();
+    await eventually(() => expect(second.world.jobOf(TITLE).cleanup?.state).toBe('blocked'));
+    expect(second.world.endProcesses).toHaveBeenCalledTimes(4);
+    expect(card(second.world)).toMatchObject({ status: 'needs-you', text: 'It could not be cleaned up: The disk is busy. Choose “Clean up again”, or ask the bot.' });
+    await eventually(() => expect(second.world.chatTurns.filter((text) => text.includes('needs the user'))).toHaveLength(1));
+    // Whatever was in the way is mostly gone after a restart, and then nobody has to click.
+    const again = await second.world.restart();
+    await eventually(() => expect(again.jobOf(TITLE).cleanup?.state).toBe('done'));
+  });
+
+  it('waits for a session that uses the folder, and cleans up once that is archived', async () => {
+    const { world, job, finish } = await ended(async () => undefined, null);
+    const guest = await world.manager.create({ title: 'My own look', config: { harness: 'claude', projectRoot: world.repo, permissionMode: 'ask' }, checkoutBranch: job.worktree!.branch });
+    await finish();
+    expect(card(world)).toEqual({ status: 'kept', over: true, text: 'Finished · The session “My own look” still uses its folder. It is cleaned up once that session is archived.', word: 'Still in use' });
+    await world.manager.setArchived(guest.id, true);
+    await eventually(() => expect(world.jobOf(TITLE).cleanup?.state).toBe('done'));
+    expect(await there(job.worktree!.path)).toBe(false);
+  });
+
+  it('never takes what was added since the user asked for the removal without another word from them', async () => {
+    const { world, job } = await ended(commits(1));
+    const guest = await world.manager.create({ title: 'My own look', config: { harness: 'claude', projectRoot: world.repo, permissionMode: 'ask' }, checkoutBranch: job.worktree!.branch });
+    expect(await world.service.jobAction(job.id, 'remove')).toBe('The session “My own look” still uses its folder. Archive that session, then choose “Clean up again”.');
+    expect(card(world).status).toBe('needs-you');
+    await world.manager.setArchived(guest.id, true);
+    world.clock.now += 10 * 60_000;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await there(job.worktree!.path)).toBe(true);
+    await world.service.jobAction(job.id, 'clean');
+    expect(card(world).status).toBe('done');
+  });
+});
+
+it('gives jobs that an earlier version saved the new words, and loses nothing of them', async () => {
+  const { world, job } = await ended(commits(2), null);
+  await world.close();
+  const file = path.join(world.dir, 'data', 'bots.json');
+  const save = async (reason: string, more: object = {}) => {
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { jobs: object[] };
+    Object.assign(saved.jobs[0]!, { ended: { outcome: 'landed', summary: 'It runs.', at: 1 }, cleanup: { state: 'blocked', reason, at: 1 }, ...more });
+    await fs.writeFile(file, JSON.stringify(saved));
+  };
+  await save(`11 commits on ${job.worktree!.branch} never landed on main.`);
+  let again = await world.restart();
+  expect(card(again)).toMatchObject({ status: 'kept', over: true, text: 'Finished · Not merged: 11 commits are kept in its folder and branch.' });
+  await again.close();
+  await save('5 uncommitted files in app: a, b, c, d and 1 more.');
+  again = await world.restart();
+  expect(card(again)).toMatchObject({ status: 'needs-you', text: '5 files were never committed: a, b, c, d and 1 more. Choose whether to keep or remove them.' });
+  await again.close();
+  // What was in the way is looked at again, and says what there really is.
+  await save('A program still has a file open in this worktree. Close it and try again.');
+  again = await world.restart();
+  await eventually(() => expect(card(again)).toMatchObject({ status: 'kept', text: 'Finished · Not merged: 2 commits are kept in its folder and branch.' }));
+  expect(await there(job.worktree!.path)).toBe(true);
+});
+
+it('asks nothing about a job somebody stopped before it began', () => {
+  const job = { sessionIds: ['s'], briefs: { s: 'x' }, stopped: true, attention: { kind: 'start', text: 'It was stopped before it was told what to do.', at: 1 }, live: { next: 'you' } } as unknown as BotJob;
+  const idle = [{ status: 'idle' as const }];
+  expect(jobStatus(job, idle)).toBe('idle');
+  expect(jobDetail(job, 'idle', idle)).toBe('It was stopped before it was told what to do. Choose “Try again”, or drop the job.');
+  const { stopped: _stopped, ...failed } = job;
+  expect(jobStatus(failed, idle)).toBe('needs-you');
+});
+
+describe('every reason says what to do', () => {
+  const done = { ended: { outcome: 'finished', summary: '', at: 1 } } as const;
+  const dropped = { ended: { outcome: 'dropped', summary: '', at: 1 } } as const;
+  const again = 'then choose “Clean up again”.';
+  const said: Record<Exclude<BotHeld, 'commits' | 'files'>, string> = {
+    unfinished: 'A merge or rebase was left half done in its folder. Ask the bot to finish or cancel it.',
+    shared: `X still uses its folder. Archive that session, ${again}`,
+    branch: `Its branch is open in another folder. Switch that folder to another branch, ${again}`,
+    open: `A program still has X open. Close that program, ${again}`,
+    stuck: 'Its folder doesn’t respond. Restart Vocs Code to finish the clean-up.',
+    locked: 'Its folder is locked against removal. Ask the bot to unlock it.',
+    nested: `Another copy of the project lies inside its folder. Remove that one first, ${again}`,
+    submodules: `It holds other Git projects, so the app can’t delete X. Delete that folder yourself, ${again}`,
+    large: `Its uncommitted files are too big for a restore point. Move or delete the big ones, ${again}`,
+    repo: `Another Git project lies inside its folder. Move it out, ${again}`,
+    git: `The app can’t read its folder. Check that its drive is connected, ${again}`,
+    changed: `Its folder keeps changing. Close what still works in it, ${again}`,
+    other: 'It could not be cleaned up: Raw. Choose “Clean up again”, or ask the bot.'
+  };
+  it.each(BOT_HELD.filter((why) => why !== 'commits' && why !== 'files'))('%s', (why) => {
+    expect(explain(why === 'stuck' ? new Stuck('Raw') : new Held(why, 'Raw', 'X'), dropped)).toEqual({ why, reason: said[why] });
+    // Only somebody else's use of it is worth waiting for.
+    expect(!!explain(new Held(why, 'Raw', 'X'), done).calm).toBe(why === 'shared' || why === 'branch');
+  });
+
+  it('also before a job has ended', () => {
+    expect(attentionText({ kind: 'limit', text: 'Its checks failed 3 times in a row.', at: 1 })).toBe('Its checks failed 3 times in a row. Tell the bot how to go on.');
+    expect(attentionText({ kind: 'start', text: 'It could not start: spawn failed', at: 1 })).toBe('It could not start: spawn failed. Choose “Try again”, or drop the job.');
+    expect(attentionText({ kind: 'closed', text: 'Vocs Code closed while it was working, so it did not finish.', at: 1 })).toBe('Vocs Code closed while it was working, so it did not finish. Write to the bot to carry on.');
+  });
+});

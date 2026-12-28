@@ -797,6 +797,66 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     }
   }, 240_000);
 
+  it('B-40 to B-42: keeps finished work calmly, asks about forgotten files, and removes what it kept with a restore point', async () => {
+    const work: Record<string, string> = {
+      Combine: 'for i in 1 2 3; do echo $i > part$i.txt; git add -A; git commit -qm "Part $i"; done',
+      Tune: 'echo draft > waves.md && echo draft > towers.md'
+    };
+    const about = (turn: ModelTurn) => turn.prompt.includes('Tune') ? 'Tune' : 'Combine';
+    const { win, shot } = await open({
+      answer: (turn) => {
+        if (!isBot(turn)) return turn.step ? { text: 'The build runs. I left it here to try out.' } : { text: 'On it.', calls: [{ tool: 'Bash', args: { description: 'Work', command: work[about(turn)] } }] };
+        if (told(turn, 'finished a turn') && !turn.step) return { calls: [{ tool: 'finish_job', args: { job: jobIn(turn.prompt), outcome: 'done', summary: 'It is ready.' } }] };
+        if (turn.prompt.includes('Updates from Vocs Code')) return { text: `${about(turn)} is ready.` };
+        return turn.step ? { text: 'Started.' } : { calls: [{ tool: 'start_job', args: { project: path.basename(world!.project), title: `${about(turn)} it`, brief: `${about(turn)} it.` } }] };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Game Dev');
+    const named = async (title: string) => (await jobs()).find((job) => job.title === title);
+    const row = win.getByTestId('bot-row').first();
+
+    // What happened on 28 December: a build that was left to play with looked like a problem.
+    await say(win, 'Combine the ready work');
+    await expect.poll(async () => (await named('Combine it'))?.cleanup, soon).toMatchObject({ state: 'blocked', why: 'commits', calm: true });
+    const ended = win.getByRole('region', { name: 'Ended' }).getByRole('article');
+    await ended.getByText('Not merged: 3 commits are kept in its folder and branch.').waitFor();
+    expect(await ended.getByRole('button').allTextContents()).toEqual(['Open session', 'Remove kept work']);
+    await win.getByText('Combine is ready.').first().waitFor();
+    expect(await win.getByText('Needs you').count()).toBe(0);
+    expect(await win.locator('.segment-dot').count()).toBe(0);
+    expect(await win.getByTestId('ongoing-job').count()).toBe(0);
+    await shot('work-kept');
+
+    await say(win, 'Tune the balance');
+    await expect.poll(async () => (await named('Tune it'))?.cleanup, soon).toMatchObject({ state: 'blocked', why: 'files' });
+    const asks = win.getByRole('region', { name: 'Needs you' }).getByRole('article');
+    await asks.getByText('2 files were never committed: towers.md, waves.md. Choose whether to keep or remove them.').waitFor();
+    await expect.poll(() => row.getAttribute('data-status')).toBe('awaiting');
+    expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
+    await asks.getByRole('button', { name: 'Keep work' }).click();
+    await expect.poll(() => win.getByText('Needs you').count()).toBe(0);
+    expect(await win.locator('.segment-dot').count()).toBe(0);
+    expect(worktrees()).toBe(3);
+
+    const { worktree } = (await named('Combine it'))!;
+    const card = ended.filter({ hasText: 'Combine it' });
+    await card.getByRole('button', { name: 'Remove kept work' }).click();
+    const says = win.getByTestId('bot-removes');
+    await says.waitFor();
+    const lines = await says.locator('li').allTextContents();
+    expect(lines).toHaveLength(3);
+    expect(lines.slice(1)).toEqual([`the branch ${worktree!.branch}`, '3 commits that are not merged']);
+    expect(await says.textContent()).toContain('for 30 days');
+    await win.getByRole('button', { name: 'Remove work', exact: true }).last().click();
+    await expect.poll(async () => (await named('Combine it'))?.cleanup?.state, soon).toBe('done');
+    expect(await there(worktree!.path)).toBe(false);
+    expect(git(world!.project, 'branch', '--list', worktree!.branch)).toBe('');
+    await card.getByRole('button', { name: 'Restore' }).click();
+    await expect.poll(() => git(world!.project, 'branch', '--list', worktree!.branch), soon).toContain(worktree!.branch);
+    expect(git(world!.project, 'show', `${worktree!.branch}:part3.txt`)).toBe('3');
+  }, 180_000);
+
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });
     const old = path.join(world!.project, '.vocs-code', 'worktrees');
@@ -869,7 +929,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       id, botId: saved.bots[0]!.id, title: name, brief: name, projectRoot: project, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {},
       worktree: { path: path.join(trees, name), branch: `vocscode/${name}`, base: git(project, 'rev-parse', 'main') }, ended: { outcome: 'finished', summary: 'Done.', at: 1 }, cleanup: { at: 1, ...cleanup }, ...(place === cut ? { moved: [staged] } : {})
     });
-    saved.jobs = [job('job_aaaaaa', 'whole', whole, { state: 'blocked', reason: 'Not yet.' }), job('job_bbbbbb', 'cut', cut, { state: 'pending' })];
+    saved.jobs = [job('job_aaaaaa', 'whole', whole, { state: 'blocked', why: 'locked', reason: 'Not yet.' }), job('job_bbbbbb', 'cut', cut, { state: 'pending' })];
     await fs.writeFile(file, JSON.stringify(saved));
 
     await world!.relaunch();

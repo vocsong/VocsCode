@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
+import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_LIMITS, BOT_PROACTIVITY, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
 import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
 import { errorMessage } from '../util/async';
 import { writeJson } from '../util/fs';
+import { explainOld } from './cleanup';
 import { BOT_STORE_FILENAME } from './private-files';
 
 /** Something a bot has not been told yet. */
@@ -84,7 +85,9 @@ const job = z.object({
   autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
   reported: z.array(z.string()).optional(), seenReview: z.object({ comments: z.array(z.string()), decision: z.string().optional() }).optional(),
   ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
-  cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), reason: z.string().optional(), at: time }).optional(),
+  // A reason that this version does not know reads as none, and the sentence saved with it still says what it was.
+  cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), why: z.enum(BOT_HELD).optional().catch(undefined), calm: z.boolean().optional(), reason: z.string().optional(), at: time }).optional(),
+  keep: z.boolean().optional(), discard: z.boolean().optional(),
   mergedBy: z.enum(['you', 'bot']).optional()
 });
 const stateSchema = z.object({
@@ -170,6 +173,7 @@ export class BotStore {
       const state = current.success ? current.data : fromPreview(raw);
       // Earlier versions forgot a stop once it was on file. Nobody is to be told that such a job stands still.
       if (state) for (const entry of state.jobs) if (entry.halted) entry.stopped ??= true;
+      if (state) for (const entry of state.jobs) explainOld(entry);
       if (state) this.state = state;
       else this.problem = 'Your saved bots are in a format this version cannot read. They have not been changed.';
     } catch (error) {

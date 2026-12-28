@@ -2394,8 +2394,8 @@ describe('ending a job', () => {
     await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix it').seenTurns)).toHaveLength(1), soon);
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     await world.manager.send(chat, { text: 'Finish it' });
-    await vi.waitFor(() => expect(answers[0]).toContain('nothing was removed: 1 uncommitted file'), soon);
-    expect(answers[0]).toContain('notes.md');
+    await vi.waitFor(() => expect(answers[0]).toContain('Its card says: “1 file was never committed: notes.md. Choose whether to keep or remove it.”'), soon);
+    expect(world.jobOf('Fix it').keep).toBeUndefined();
     await vi.waitFor(() => expect(answers[1]).toContain('cleaned up'), soon);
     expect(await there(job.worktree!.path)).toBe(false);
     expect(world.jobOf('Fix it').ended?.outcome).toBe('landed');
@@ -2428,9 +2428,12 @@ describe('ending a job', () => {
     const { job } = await withJob(world);
     await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
     const folder = job.worktree!.path;
-    git(world.repo, 'worktree', 'lock', folder);
-    expect(await world.service.jobAction(job.id, 'drop')).toContain('not cleaned up');
-    git(world.repo, 'worktree', 'unlock', folder);
+    // The first try gets as far as its restore point.
+    const inner = path.join(folder, 'node_modules', 'inner');
+    git(world.repo, 'worktree', 'add', '-q', '--detach', inner);
+    expect(await world.service.jobAction(job.id, 'drop')).toContain('not cleaned up: Another copy of the project lies inside');
+    expect(world.service.snapshot().restore).toHaveLength(1);
+    git(world.repo, 'worktree', 'remove', inner);
     const later = await world.commit(folder, 'later.txt', 'later\n');
     await world.service.jobAction(job.id, 'clean');
     expect(world.jobOf('Fix the flicker').cleanup?.state).toBe('done');
@@ -2446,9 +2449,11 @@ describe('ending a job', () => {
     world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'first.txt', 'first\n'); say('Done.'); };
     const { job } = await withJob(world);
     await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
-    git(world.repo, 'worktree', 'lock', job.worktree!.path);
+    const inner = path.join(job.worktree!.path, 'node_modules', 'inner');
+    git(world.repo, 'worktree', 'add', '-q', '--detach', inner);
     await world.service.jobAction(job.id, 'drop');
-    git(world.repo, 'worktree', 'unlock', job.worktree!.path);
+    expect(world.service.snapshot().restore).toHaveLength(1);
+    git(world.repo, 'worktree', 'remove', inner);
     const day = 24 * 60 * 60_000;
     world.clock.now += 29 * day;
     expect(await world.service.jobAction(job.id, 'clean')).toContain('kept for 30 days');
@@ -2461,7 +2466,7 @@ describe('ending a job', () => {
     await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
     const mine = await world.manager.create({ title: 'My own look', config: { harness: 'claude', projectRoot: world.repo, permissionMode: 'ask' }, checkoutBranch: job.worktree!.branch });
     expect(mine.cwd).toBe(job.worktree!.path);
-    expect(await world.service.jobAction(job.id, 'drop')).toContain('“My own look”, is using its worktree');
+    expect(await world.service.jobAction(job.id, 'drop')).toContain('“My own look” still uses its folder. Archive that session');
     expect(await there(job.worktree!.path)).toBe(true);
     expect(status(world, 'Fix the flicker')).toBe('needs-you');
     await world.manager.setArchived(mine.id, true);

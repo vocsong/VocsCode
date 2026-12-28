@@ -2,10 +2,10 @@
  * Pure sidebar grouping, ordering, and keyboard-navigation helpers.
  * Keeps rendered folder groups and Ctrl+Arrow / Ctrl+Shift+Arrow navigation on one shared model.
  */
-import { isOpenJob, type Bot, type BotJob } from '../../../../shared/bots';
+import { isOverJob, type Bot, type BotJob } from '../../../../shared/bots';
 import type { AppSettings, SessionMeta } from '../../../../shared/types';
 import { basename } from '../../format';
-import { ENDED_JOBS_SHOWN, sessionsOf, withStatus, type OpenJob } from '../../store/bots';
+import { endedJobs, sessionsOf, withStatus, type OpenJob } from '../../store/bots';
 import { inSidebarView, sidebarViewOf, sortSessionRows } from '../../sessionOrder';
 
 export { inSidebarView, sidebarViewOf, sortSessionRows };
@@ -71,7 +71,7 @@ export interface SidebarBotGroup {
   bot: Bot;
   /** What needs the user first, then newest first. */
   open: OpenJob[];
-  /** Newest first, no more than the panel lists. */
+  /** Those that still hold work, then the newest: what the panel lists. */
   ended: BotJob[];
   /** Its jobs show, and among them its ended ones. */
   expanded: boolean;
@@ -95,13 +95,13 @@ export function groupSidebarBots(
     .sort((a, b) => place(order, a.chatSessionId) - place(order, b.chatSessionId) || b.createdAt - a.createdAt)
     .map((bot) => {
       const own = jobs.filter((job) => job.botId === bot.id).sort((a, b) => b.createdAt - a.createdAt);
-      const open = own.filter(isOpenJob)
+      const open = own.filter((job) => !isOverJob(job))
         .map((job) => withStatus(job, sessions))
         .sort((a, b) => opts.held
           ? place(opts.held, a.job.id) - place(opts.held, b.job.id) || a.job.createdAt - b.job.createdAt
           : Number(b.status === 'needs-you') - Number(a.status === 'needs-you'));
       const expanded = opts.expanded?.[bot.id] ?? open.length > 0;
-      return { bot, open, ended: own.filter((job) => !isOpenJob(job)).slice(0, ENDED_JOBS_SHOWN), expanded, endedShown: expanded && showEnded.includes(bot.id) };
+      return { bot, open, ended: endedJobs(own), expanded, endedShown: expanded && showEnded.includes(bot.id) };
     });
 }
 

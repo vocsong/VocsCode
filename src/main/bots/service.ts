@@ -1,7 +1,7 @@
 /** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, lateNote, type Bot, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
+import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ResolvedServer } from '../mcp/effective';
@@ -25,7 +25,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a finished job stays listed. */
 const KEEP_ENDED_MS = 90 * DAY_MS;
 
-export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold';
+export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove';
 
 export class BotService implements SessionBots {
   private readonly ctx: BotContext;
@@ -241,7 +241,7 @@ export class BotService implements SessionBots {
     const news = this.wakes.userTurn(bot.id, item, withState);
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
-    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && isOpenJob(job)).map((job) => this.jobs.line(job, bot));
+    const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && !isOverJob(job)).map((job) => this.jobs.line(job, bot));
     return stateText(lines, news);
   }
 
@@ -424,7 +424,8 @@ export class BotService implements SessionBots {
 
   /** Forgets the bot, its memory and its conversation. Job sessions stay in the archive. */
   async remove(botId: string): Promise<void> {
-    if (this.ctx.state.jobs.some((job) => job.botId === botId && isOpenJob(job))) throw new Error('Finish or drop its open jobs first.');
+    if (this.ctx.state.jobs.some((job) => job.botId === botId && !isOverJob(job))) throw new Error('Finish or drop its open jobs first.');
+    if (this.ctx.state.jobs.some((job) => job.botId === botId && isOpenJob(job))) throw new Error('Some of its ended jobs still hold work. Remove that first, under Ended in its Jobs panel.');
     for (const meta of this.deps.sessions.list().filter((entry) => entry.bot?.botId === botId && entry.bot.role === 'chat')) await this.deps.sessions.deleteForBot(meta.id);
     await this.ctx.update((draft) => {
       const other = (entry: { botId: string }) => entry.botId !== botId;
@@ -478,7 +479,14 @@ export class BotService implements SessionBots {
         return this.ctx.state.restore.some((point) => point.jobId === jobId) ? 'Dropped and cleaned up. What it had is kept for 30 days.' : 'Dropped and cleaned up.';
       }
       case 'clean':
-        return this.jobs.retryCleanup(jobId);
+        await this.jobs.retryCleanup(jobId);
+        return this.cleaned(jobId, 'Cleaned up.');
+      case 'keep':
+        await this.jobs.retryCleanup(jobId, 'keep');
+        return this.cleaned(jobId, 'There was nothing left to keep, so it is cleaned up.');
+      case 'remove':
+        await this.jobs.retryCleanup(jobId, 'discard');
+        return this.cleaned(jobId, 'Removed.');
       case 'start':
         await this.jobs.retryStart(jobId);
         return 'Starting';
@@ -486,6 +494,16 @@ export class BotService implements SessionBots {
       case 'hold': return this.jobs.hold(jobId);
     }
   }
+
+  /** How a clean-up the user asked for went, in the words of the job's card. */
+  private cleaned(jobId: string, done: string): string {
+    const { cleanup } = this.ctx.job(jobId);
+    if (cleanup?.state === 'blocked') return cleanup.reason ?? 'It could not be cleaned up.';
+    if (cleanup?.state === 'pending') return 'Its clean-up is still going.';
+    return this.ctx.state.restore.some((point) => point.jobId === jobId && !point.landed) ? `${done} What it had is kept for 30 days.` : done;
+  }
+
+  jobWork(jobId: string): Promise<BotJobWork> { return this.jobs.work(jobId); }
 
   private setHeld(botId: string, held: boolean): Promise<void> {
     return this.ctx.editBot(botId, (draft) => { if (held) draft.held = true; else delete draft.held; });

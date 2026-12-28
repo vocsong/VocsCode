@@ -1,7 +1,7 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
 import { background, lastActivity } from '../../../../shared/bot-activity';
-import { isPaused, jobDetail, jobPhase, jobStatus, mergesItself, type BotJob, type BotJobStatus, type BotRestorePoint } from '../../../../shared/bots';
+import { isPaused, jobDetail, jobPhase, jobStatus, mergesItself, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';
@@ -12,16 +12,42 @@ import { useMinutes } from './minutes';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {
-  queued: 'Queued', working: 'Working', background: 'In background', paused: 'Paused', deciding: 'With the bot', idle: 'Waits for you', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', done: 'Done', dropped: 'Dropped'
+  queued: 'Queued', working: 'Working', background: 'In background', paused: 'Paused', deciding: 'With the bot', idle: 'Waits for you', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', kept: 'Work kept', done: 'Done', dropped: 'Dropped'
 };
 
 /** The one short state of a job in a list, the same in the sidebar and above the composer. */
 export const jobWord = ({ job, status, sessions }: OpenJob): string => jobPhase(job, status, sessions) ?? JOB_LABELS[status];
 
-const MARKS = { 'needs-you': 'alert', queued: 'clock', paused: 'pause', review: 'pr', done: 'check', dropped: 'x', background: 'activity', deciding: 'robot', idle: 'clock', cleaning: 'activity' } as const;
+const MARKS = { 'needs-you': 'alert', queued: 'clock', paused: 'pause', review: 'pr', done: 'check', dropped: 'x', background: 'activity', deciding: 'robot', idle: 'clock', cleaning: 'activity', kept: 'archive' } as const;
 
 /** Its mark there. */
 export const JobMark = ({ status }: { status: BotJobStatus }) => (status === 'working' ? <Spinner size={12} /> : <Icon name={MARKS[status]} size={12} />);
+
+const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** Nothing is left out: whoever removes this has to know what goes, and what comes back. */
+function RemovedWork({ work: { folders, branches, commits, files } }: { work: BotJobWork }) {
+  return (
+    <div className="bot-removes" data-testid="bot-removes">
+      <p>This deletes:</p>
+      <ul>
+        {folders.map((folder) => <li key={folder}>the folder <span className="mono">{folder}</span></li>)}
+        {branches.map((branch) => <li key={branch}>the branch <span className="mono">{branch}</span></li>)}
+        {commits > 0 && <li>{many(commits, 'commit')} that {commits === 1 ? 'is' : 'are'} not merged</li>}
+        {files.length > 0 && <li>{many(files.length, 'uncommitted file')}: {files.slice(0, 12).join(', ')}{files.length > 12 ? ` and ${files.length - 12} more` : ''}</li>}
+      </ul>
+      <p>A restore point keeps the commits and uncommitted files for 30 days, and this card can bring them back. Files that Git ignores, such as build output, are not in it.</p>
+    </div>
+  );
+}
+
+/** What can be done about work an ended job still holds. Trying to clean up again is only offered where something can have changed. */
+const HELD_ACTIONS: Record<BotHeld, readonly ('keep' | 'remove' | 'clean')[]> = {
+  commits: ['keep', 'remove'], files: ['keep', 'remove'], large: ['keep', 'clean'], repo: ['keep', 'clean'],
+  unfinished: ['clean'], shared: ['clean'], branch: ['clean'], open: ['clean'], locked: ['clean'], nested: ['clean'], submodules: ['clean'], git: ['clean'], changed: ['clean'], other: ['clean'],
+  // Nothing gives before the app is started again, and then it goes on by itself.
+  stuck: []
+};
 
 export function JobCard({ job }: { job: BotJob }) {
   useMinutes(!job.ended);
@@ -62,7 +88,7 @@ export function JobCardBody({ job }: { job: BotJob }) {
       setBusy(false);
     }
   };
-  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | LimitAction) => act(async () => (await invoke('bots:job', { id: job.id, action })).message);
+  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'keep' | 'remove' | LimitAction) => act(async () => (await invoke('bots:job', { id: job.id, action })).message);
   const drop = async (anchor: HTMLElement) => {
     if (!await askConfirm({
       title: `Drop “${job.title}”?`, anchor, danger: true, confirmLabel: 'Drop job',
@@ -71,6 +97,16 @@ export function JobCardBody({ job }: { job: BotJob }) {
     })) return;
     await run('drop');
   };
+  const removeWork = async (anchor: HTMLElement) => {
+    setBusy(true);
+    let work: BotJobWork;
+    // As it is now: somebody may have worked in it since the job ended.
+    try { work = await invoke('bots:jobWork', { id: job.id }); } catch (error) { toastError(error); return; } finally { setBusy(false); }
+    if (!await askConfirm({ title: `Remove the work of “${job.title}”?`, anchor, danger: true, confirmLabel: 'Remove work', body: <RemovedWork work={work} /> })) return;
+    await run('remove');
+  };
+  // A calm one that holds no work goes by itself, and one that is kept already needs no second yes.
+  const held = job.cleanup?.state === 'blocked' ? HELD_ACTIONS[job.cleanup.why ?? 'other'].filter((action) => !job.cleanup?.calm || action === 'remove') : [];
   const pr = job.pr;
   const last = lastActivity(job);
   return (
@@ -84,8 +120,10 @@ export function JobCardBody({ job }: { job: BotJob }) {
         {!job.ended && !job.plain && !job.mergeRequest?.cardId && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(merges ? 'ask' : 'merge')}
           title={merges ? 'Shows you a card to decide on instead' : 'Merges without asking you, once the bot calls it ready and its checks pass'}>{merges ? 'Ask me first' : 'Merge when ready'}</Button>}
         {!job.ended && job.attention?.kind === 'start' && <Button size="sm" disabled={busy} onClick={() => void run('start')}>Try again</Button>}
-        {job.cleanup?.state === 'blocked' && <Button size="sm" disabled={busy} onClick={() => void run('clean')}>Clean up again</Button>}
-        {(!job.ended || job.cleanup?.state === 'blocked') && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}
+        {held.includes('keep') && <Button size="sm" disabled={busy} title="Leaves everything where it is and stops asking" onClick={() => void run('keep')}>Keep work</Button>}
+        {held.includes('clean') && <Button size="sm" disabled={busy} onClick={() => void run('clean')}>Clean up again</Button>}
+        {held.includes('remove') && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void removeWork(e.currentTarget)}>{status === 'kept' ? 'Remove kept work' : 'Remove work'}</Button>}
+        {!job.ended && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}
         {kept.map((point) => <RestoreButton key={point.id} point={point} named={kept.length > 1} />)}
       </div>
     </>
