@@ -335,20 +335,21 @@ describe('starting work', () => {
     const again = await world.restart();
     await vi.waitFor(() => expect(again.jobTurns).toEqual(['After restart']), soon);
 
-    // Restarting after a silent brief with a pending steer sends the brief and steer together rather than replaying the old brief alone.
+    // Restarting after a silent brief keeps the replayed brief tagged as a brief and delivers queued follow-ups in order once that turn finishes.
     const silent = await makeWorld();
     silent.job = () => new Promise<void>(() => undefined);
-    silent.interrupting = new Promise<void>(() => undefined);
     const { chat: silentChat, job: silentJob } = await withJob(silent);
     const silentAnswers: string[] = [];
     silent.chat = async (turn) => {
-      if (turn.text.endsWith('Redirect now')) silentAnswers.push((await turn.call('message_job', { job: silentJob.id, text: 'Redirect now' })).text);
+      if (turn.text.endsWith('Queue after brief')) silentAnswers.push((await turn.call('message_job', { job: silentJob.id, text: 'Queue after brief', mode: 'queue' })).text);
     };
     await vi.waitFor(() => expect(silent.manager.get(silentChat)?.status).toBe('idle'), soon);
-    await silent.manager.send(silentChat, { text: 'Redirect now' });
-    await vi.waitFor(() => expect(silentAnswers[0]).toMatch(/steering/i), soon);
+    await silent.manager.send(silentChat, { text: 'Queue after brief' });
+    await vi.waitFor(() => expect(silentAnswers[0]).toContain('once this turn is over'), soon);
     const resumed = await silent.restart();
-    await vi.waitFor(() => expect(resumed.jobTurns).toEqual(['Brief for Fix the flicker\n\nRedirect now']), soon);
+    await vi.waitFor(() => expect(resumed.jobTurns).toEqual(['Brief for Fix the flicker', 'Queue after brief']), soon);
+    const resumedTranscript = await resumed.manager.transcript(silentJob.sessionIds[0]!);
+    expect(resumedTranscript.filter((item) => item.kind === 'user' && item.bot?.kind === 'brief').length).toBeGreaterThanOrEqual(2);
   });
 
   it('B-06: steering does not cancel a pending user approval and delivers once the user answers', async () => {
@@ -571,6 +572,7 @@ describe('starting work', () => {
     const world = await makeWorld();
     const { chat, job } = await withJob(world);
     await vi.waitFor(() => { expect(world.chatTurns.join('\n')).toContain('Done.'); expect(world.manager.get(chat)?.status).toBe('idle'); }, soon);
+    const interrupt = vi.spyOn(world.manager, 'interrupt');
     let done: () => void = () => undefined;
     world.compacting = new Promise<void>((resolve) => { done = resolve; });
     void world.manager.compact(job.sessionIds[0]!);
@@ -579,10 +581,53 @@ describe('starting work', () => {
     await world.manager.send(chat, { text: 'Rename it' });
     await vi.waitFor(() => expect(answers[0]).toContain('gets your message'), soon);
     await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(interrupt).not.toHaveBeenCalled();
     expect(world.jobOf('Fix the flicker')).toMatchObject({ outbox: [{ text: 'Rename it' }] });
     expect(world.jobOf('Fix the flicker').attention).toBeUndefined();
     done();
     await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Rename it'), soon);
+  });
+
+  it('B-06: a pending steer still waits through continueMs when background work finishes, and does not interrupt during a usage-limit pause', async () => {
+    const world = await makeWorld({ waits: { continueMs: 250 } });
+    let end: () => void = () => undefined;
+    world.job = ({ text, ctx, say }) => {
+      if (text.startsWith('Brief')) {
+        end = () => ctx.emit({ type: 'ongoing', source: 'tasks', items: [] });
+        ctx.emit({ type: 'ongoing', source: 'tasks', items: [{ id: 'task:build', kind: 'task', label: 'npm run build', detail: 'local_bash', startedAt: Date.now() }] });
+        say('Building.');
+      }
+    };
+    const { chat, job } = await withJob(world);
+    await vi.waitFor(() => { expect(world.sessionOf(job).status).toBe('idle'); expect(world.sessionOf(job).ongoing).toHaveLength(1); expect(world.manager.get(chat)?.status).toBe('idle'); }, soon);
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Redirect after bg')) answers.push((await call('message_job', { job: job.id, text: 'Redirect after bg' })).text);
+      if (text.endsWith('During limit')) answers.push((await call('message_job', { job: job.id, text: 'During limit' })).text);
+    };
+    // Sent while background task is still running (idle turn, ongoing work -> waits with steerAt set).
+    await world.manager.send(chat, { text: 'Redirect after bg' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
+    expect(answers[0]).toContain('once this turn is over');
+    // Background task finishes: onSessionsChanged must run watchBackground before dispatchSteer so continueMs is respected.
+    end();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(world.jobTurns).toHaveLength(1);
+    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Redirect after bg'), soon);
+
+    // Usage-limit pause: a default-steer message does not set steerAt or interrupt a subsequent user turn.
+    const interrupt = vi.spyOn(world.manager, 'interrupt');
+    await (Reflect.get(world.service, 'ctx') as { editJob(id: string, change: (draft: { paused?: { kind: 'limit'; until?: number; text: string; sessions: string[] } }) => void): Promise<void> })
+      .editJob(job.id, (draft) => { draft.paused = { kind: 'limit', until: Date.now() + 60_000, text: 'Usage limit', sessions: [job.sessionIds[0]!] }; });
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.send(chat, { text: 'During limit' });
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    expect(answers[1]).toContain('usage limit');
+    world.job = () => new Promise<void>(() => undefined);
+    await world.manager.send(job.sessionIds[0]!, { text: 'User turn during limit' });
+    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('User turn during limit'), soon);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(interrupt).not.toHaveBeenCalled();
   });
 
   it('B-06: a follow-up that you got ahead of stays with the job until it has it', async () => {

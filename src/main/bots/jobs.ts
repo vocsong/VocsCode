@@ -448,9 +448,8 @@ export class BotJobs {
       if (job.paused || this.isStuck(job) || this.behind.has(job.id) || this.paused.has(job.id) || this.isWorking(job) || this.mustWait(job)) continue;
       const unbriefed = this.unbriefed(job);
       if (!unbriefed.length && !job.outbox?.length || !this.limits.takeJob(job)) continue;
-      const withOutbox = !!job.outbox?.length && (!unbriefed.length || unbriefed.some((meta) => meta.id === job.sessionIds[0]));
-      for (const meta of unbriefed) if (!withOutbox || meta.id !== job.sessionIds[0]) this.brief(job, meta);
-      if (withOutbox) this.begin(job.id, 'follow-up', () => this.sendOutbox(job.id));
+      if (unbriefed.length) for (const meta of unbriefed) this.brief(job, meta);
+      else this.begin(job.id, 'follow-up', () => this.sendOutbox(job.id));
     }
     for (const job of jobs) {
       if (job.sessionIds.length || job.attention || this.behind.has(job.id) || this.isHeld(job.id)) continue;
@@ -736,7 +735,8 @@ export class BotJobs {
   private steer(id: string): void {
     if (this.closed || this.interrupting.has(id)) return;
     const job = this.ctx.findJob(id);
-    if (!job || job.ended || job.paused || this.isStuck(job) || !this.hasPendingSteer(job)) return;
+    if (!job || job.ended || job.paused || this.isStuck(job) || this.behind.has(id) || this.paused.has(id) || this.isHeld(id) || !this.hasPendingSteer(job)) return;
+    if (this.continues(job) || this.limits.blocksJob(job)) return;
     const [meta] = this.ctx.sessionsOf(job);
     if (!meta || meta.status !== 'running' || this.ctx.deps.sessions.routineState(meta.id) !== 'busy') return;
     this.interrupting.add(id);
@@ -797,9 +797,10 @@ export class BotJobs {
           if (!byUser) draft.autoTurns++;
           return draft.outbox?.length ?? 0;
         });
-        if (waits && steer && queued) this.steerAt.set(id, queued);
+        const typing = this.isTyping(id);
+        if (waits && steer && !limited && !typing && queued) this.steerAt.set(id, queued);
         if (waits) {
-          if (steer && working && !full && !limited) {
+          if (steer && working && !full && !limited && !typing) {
             const current = this.ctx.job(id);
             const [meta] = this.ctx.sessionsOf(current);
             if (meta && this.ctx.settled(meta) && !this.isHeld(id)) {
@@ -827,9 +828,9 @@ export class BotJobs {
             draft.outbox = [...draft.outbox ?? [], entry];
             return draft.outbox.length;
           });
-          if (steer && queued) this.steerAt.set(id, queued);
           const [meta] = this.ctx.sessionsOf(this.ctx.job(id));
-          if (steer && meta && meta.status !== 'awaiting' && this.ctx.deps.sessions.routineState(meta.id) === 'busy') {
+          if (steer && !this.isTyping(id) && meta && meta.status !== 'awaiting' && this.ctx.deps.sessions.routineState(meta.id) === 'busy') {
+            if (queued) this.steerAt.set(id, queued);
             this.steer(id);
             return STEERING;
           }
@@ -2093,7 +2094,6 @@ export class BotJobs {
     if (this.finishedTurns.size) this.settleSoon();
     for (const job of this.ctx.state.jobs) {
       if (job.ended) continue;
-      this.dispatchSteer(job.id);
       for (const meta of this.ctx.sessionsOf(job)) {
         this.noteBackground(job, meta);
         this.watch.changed(meta);
@@ -2106,6 +2106,7 @@ export class BotJobs {
         this.prSignatures.set(meta.id, signature);
         if (before !== undefined && before !== signature) this.lane(job.id, 'pull request', () => this.syncPr(job.id));
       }
+      this.dispatchSteer(job.id);
     }
   }
 
