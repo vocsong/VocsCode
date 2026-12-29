@@ -15,7 +15,8 @@ import { createHandlerRegistry, type HandlerDeps } from '../src/main/handlers';
 import type { ApprovalDecision, ApprovalRequest, ApprovalResponse, SessionEventEnvelope, SessionMeta, TranscriptItem } from '../src/shared/types';
 
 const dirs: string[] = [];
-afterEach(async () => { vi.restoreAllMocks(); await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true }))); });
+// An answer is saved after it is delivered, so a save can still land while its folder is being removed.
+afterEach(async () => { vi.restoreAllMocks(); await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }))); });
 
 async function fixture(extra: Partial<ApprovalDraft> = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-question-response-')); dirs.push(dir);
