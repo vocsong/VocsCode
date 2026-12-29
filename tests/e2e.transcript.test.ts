@@ -1021,7 +1021,8 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       '',
       `![Comparison sheet](${uri})`,
       '',
-      '![Lost](scratch/shots/lost.png)'
+      // A deleted screenshot outside the workspace must degrade like a missing project file.
+      `![Lost](<${path.join(tmp, 'lost.png').replace(/\\/g, '/')}>)`
     ].join('\n');
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T, text: 'Rework the starting screen.' },

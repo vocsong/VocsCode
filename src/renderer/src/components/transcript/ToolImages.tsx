@@ -84,7 +84,7 @@ function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
     if (!el) return;
     let live = true;
     const load = async () => {
-      const read = await readLocalImage(sessionId, { path, inside });
+      const read = await readLocalImage(sessionId, { path, inside }, image.at);
       if (!live) return;
       const src = read.src === null ? null : await reduceImage(read.src, THUMB_PIXELS) ?? (fitsRetained(read.src) ? read.src : null);
       if (!live) return;

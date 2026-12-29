@@ -40,7 +40,7 @@ function createScope(): ImageScope {
   return { cache: new Map(), chars: 0, active: true, generation: 0, queue: Promise.resolve() };
 }
 
-export function useMarkdownImages(html: string, sessionId: string, cwd: string | undefined, onImageExpand: (images: LightboxImage[], index: number) => void) {
+export function useMarkdownImages(html: string, messageId: string, sessionId: string, cwd: string | undefined, onImageExpand: (images: LightboxImage[], index: number) => void) {
   const root = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<ImageScope | null>(null);
   useLayoutEffect(() => {
@@ -52,7 +52,7 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
       scope.chars = 0;
       scope.cache.clear();
     };
-  }, [sessionId, cwd]);
+  }, [messageId, sessionId, cwd]);
   useLayoutEffect(() => {
     const body = root.current;
     const scope = scopeRef.current;
@@ -113,7 +113,7 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         pending = scope.queue.then(async (): Promise<Hydrated> => {
           if (!scope.active || scope.generation !== generation) return { src: null, reason: 'missing' };
           if (scope.chars >= MAX_DATA_CHARS) return { src: null, reason: 'limit' };
-          const read = await readLocalImage(sessionId, target);
+          const read = await readLocalImage(sessionId, target, messageId);
           if (read.src === null || !scope.active || scope.generation !== generation) return { src: null, reason: read.src === null ? read.reason : 'missing' };
           const shown = await displayCopy(read.src);
           if (!scope.active || scope.generation !== generation) return { src: null, reason: 'missing' };
@@ -178,6 +178,6 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
       });
     }
     return () => { live = false; };
-  }, [html, sessionId, cwd, onImageExpand]);
+  }, [html, messageId, sessionId, cwd, onImageExpand]);
   return root;
 }

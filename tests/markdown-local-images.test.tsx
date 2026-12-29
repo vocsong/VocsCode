@@ -36,6 +36,24 @@ afterEach(() => {
 });
 
 describe('assistant workspace markdown images', () => {
+  it('backs off missing external previews across transcript remounts but retries after expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const text = '![Lost](G:/external/lost.png)';
+    invoke.mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    const first = mount(text);
+    await screen.findByText(/Lost \(image unavailable\)/);
+    first.unmount();
+    vi.advanceTimersByTime(15_000);
+    const again = mount(text);
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledTimes(1);
+    again.unmount();
+    vi.advanceTimersByTime(46_000);
+    mount(text);
+    await screen.findByAltText('Lost');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps sanitized HTML inert and ordinary markdown policy unchanged', () => {
     const md = '![New Session](tests/artifacts/fast-mode-new-session.png)';
     const html = renderMarkdown(md, { fileLinks: true });
