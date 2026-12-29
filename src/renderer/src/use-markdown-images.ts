@@ -30,6 +30,7 @@ async function displayCopy(src: string): Promise<{ src: string; reduced: boolean
 
 type ImageScope = {
   cache: Map<string, Promise<Hydrated>>;
+  retryAt: Map<string, number>;
   chars: number;
   active: boolean;
   generation: number;
@@ -37,7 +38,7 @@ type ImageScope = {
 };
 
 function createScope(): ImageScope {
-  return { cache: new Map(), chars: 0, active: true, generation: 0, queue: Promise.resolve() };
+  return { cache: new Map(), retryAt: new Map(), chars: 0, active: true, generation: 0, queue: Promise.resolve() };
 }
 
 export function useMarkdownImages(html: string, messageId: string, sessionId: string, cwd: string | undefined, onImageExpand: (images: LightboxImage[], index: number) => void) {
@@ -104,6 +105,12 @@ export function useMarkdownImages(html: string, messageId: string, sessionId: st
       const target = resolveImageLink(cwd, raw);
       if (!target) continue;
       const key = target.path;
+      // A remount during backoff must not pin the fallback for the rest of a stream.
+      const retryAt = scope.retryAt.get(key);
+      if (retryAt && retryAt <= Date.now()) {
+        scope.cache.delete(key);
+        scope.retryAt.delete(key);
+      }
       let pending = scope.cache.get(key);
       if (!pending) {
         if (scope.cache.size >= MAX_IMAGES) { unavailable('limit', key); continue; }
@@ -114,6 +121,7 @@ export function useMarkdownImages(html: string, messageId: string, sessionId: st
           if (!scope.active || scope.generation !== generation) return { src: null, reason: 'missing' };
           if (scope.chars >= MAX_DATA_CHARS) return { src: null, reason: 'limit' };
           const read = await readLocalImage(sessionId, target, messageId);
+          if (read.src === null && read.retryAt) scope.retryAt.set(key, read.retryAt);
           if (read.src === null || !scope.active || scope.generation !== generation) return { src: null, reason: read.src === null ? read.reason : 'missing' };
           const shown = await displayCopy(read.src);
           if (!scope.active || scope.generation !== generation) return { src: null, reason: 'missing' };

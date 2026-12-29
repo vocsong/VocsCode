@@ -18,7 +18,7 @@ export interface LocalImageTarget {
 
 export type LocalImageRead =
   | { src: string; modifiedAt?: number }
-  | { src: null; reason: 'missing' | 'refused' };
+  | { src: null; reason: 'missing' | 'refused'; retryAt?: number };
 
 /** A plain filesystem path, as a tool call reports it. Network, device and URL forms are refused. */
 export function resolveLocalImage(cwd: string, raw: string): LocalImageTarget | null {
@@ -60,7 +60,8 @@ const RETRY_MS = 60_000;
 /** Omit previewEvent for an on-demand read of the original. */
 export async function readLocalImage(sessionId: string, { path, inside }: LocalImageTarget, previewEvent?: string | number): Promise<LocalImageRead> {
   const key = !inside && previewEvent !== undefined ? JSON.stringify([sessionId, previewEvent, path]) : undefined;
-  if (key && (retryAfter.get(key) ?? 0) > Date.now()) return { src: null, reason: 'missing' };
+  const until = key ? retryAfter.get(key) : undefined;
+  if (until && until > Date.now()) return { src: null, reason: 'missing', retryAt: until };
   if (key) retryAfter.delete(key);
   try {
     const image = inside
@@ -77,7 +78,9 @@ export async function readLocalImage(sessionId: string, { path, inside }: LocalI
         const oldest = retryAfter.keys().next().value;
         if (oldest !== undefined) retryAfter.delete(oldest);
       }
-      retryAfter.set(key, Date.now() + RETRY_MS);
+      const retryAt = Date.now() + RETRY_MS;
+      retryAfter.set(key, retryAt);
+      return { src: null, reason: 'missing', retryAt };
     }
     return { src: null, reason: 'missing' };
   }

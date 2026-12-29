@@ -44,13 +44,22 @@ describe('assistant workspace markdown images', () => {
     await screen.findByText(/Lost \(image unavailable\)/);
     first.unmount();
     vi.advanceTimersByTime(15_000);
-    const again = mount(text);
-    await act(async () => {});
-    expect(invoke).toHaveBeenCalledTimes(1);
-    again.unmount();
-    vi.advanceTimersByTime(46_000);
     mount(text);
+    await screen.findByText(/Lost \(image unavailable\)/);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(46_000);
+    update(`${text}\n\nMore text`);
     await screen.findByAltText('Lost');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a new message request a restored external image immediately', async () => {
+    const text = '![Restored](G:/external/restored.png)';
+    invoke.mockRejectedValueOnce(new Error('ENOENT'));
+    mount(text);
+    await screen.findByText(/Restored \(image unavailable\)/);
+    act(() => useStore.setState({ transcripts: { worktree: [{ ...answer(text), id: 'next' }] } }));
+    await screen.findByAltText('Restored');
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
