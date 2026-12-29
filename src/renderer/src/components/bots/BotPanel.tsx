@@ -4,7 +4,7 @@ import { BOT_LIMITS, isOverJob, jobStatus, type Bot, type BotMemory } from '../.
 import { invoke } from '../../api';
 import { basename } from '../../format';
 import { toastError, useStore } from '../../store';
-import { endedJobs, reviewLeftovers, sessionsOf, useBots } from '../../store/bots';
+import { endedJobs, reviewLeftovers, sessionsOf, startFresh, useBots } from '../../store/bots';
 import { askConfirm, Button } from '../ui';
 import { JobCard } from './BotCards';
 import './bots.css';
@@ -43,9 +43,9 @@ export function BotMemoryTab({ bot }: { bot: Bot }) {
     if (!draft.trim()) return;
     try { await save(draft); setDraft(''); } catch (error) { toastError(error); }
   };
-  const startFresh = async (anchor: HTMLElement) => {
+  const askFresh = async (anchor: HTMLElement) => {
     if (!await askConfirm({ title: 'Start a fresh conversation?', body: `${bot.name} keeps its memory and its jobs. The current conversation moves to the archive.`, confirmLabel: 'Start fresh', anchor })) return;
-    try { await useStore.getState().setActive((await invoke('bots:fresh', { id: bot.id })).sessionId); } catch (error) { toastError(error); }
+    try { await startFresh(bot); } catch (error) { toastError(error); }
   };
   return (
     <div className="bot-panel" data-testid="bot-memory">
@@ -61,7 +61,7 @@ export function BotMemoryTab({ bot }: { bot: Bot }) {
       <section aria-label="Conversation">
         <h3>Conversation</h3>
         <p className="muted small">A long conversation costs more and gets less precise. Starting fresh keeps the memory.</p>
-        <div><Button size="sm" onClick={(e) => void startFresh(e.currentTarget)}>Start fresh</Button></div>
+        <div><Button size="sm" onClick={(e) => void askFresh(e.currentTarget)}>Start fresh</Button></div>
       </section>
     </div>
   );

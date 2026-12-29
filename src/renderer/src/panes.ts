@@ -140,6 +140,12 @@ export function openSession(layout: PaneLayout, sessionId: string | null): PaneL
   return pruneFilePreview({ ...layout, panes: layout.panes.map((p) => (p.id === active.id ? { ...p, sessionId } : p)) });
 }
 
+/** Puts one session where another is shown, whichever pane that is, and changes nothing else. */
+export function succeedSession(layout: PaneLayout, from: string, to: string): PaneLayout {
+  if (!paneShowing(layout, from) || paneShowing(layout, to)) return layout;
+  return pruneFilePreview({ ...layout, panes: layout.panes.map((p) => (p.sessionId === from ? { ...p, sessionId: to } : p)) });
+}
+
 /** Makes a session pane active. */
 export function focusPane(layout: PaneLayout, paneId: string): PaneLayout {
   if (layout.activePaneId === paneId || !layout.panes.some((p) => p.id === paneId)) return layout;

@@ -5,6 +5,8 @@
  */
 import type { AppSettings, HarnessId, McpBuiltinInfo, McpProjectInfo, McpProjectState, McpRejectedServer, McpServerDef } from '../../shared/types';
 import { MCP_BUILTIN_IDS } from '../../shared/types';
+import { recipeFor } from '../../shared/connectors';
+import { activeConnectors } from './connector-access';
 import { mcpIdIssues } from '../../shared/mcp-ids';
 import { HARNESS_BY_ID } from '../../shared/harness-meta';
 import { resolveIntelligenceSettings } from '../../shared/intelligence';
@@ -65,6 +67,13 @@ export interface SessionScope {
   sessionId?: string;
   /** Legacy memory cannot enforce a read-only capability. */
   readOnly?: boolean;
+  fullAuto?: boolean;
+}
+
+function sessionSupport(scope: SessionScope) {
+  // Cursor cannot pause a server call for approval. Unknown mode must fail closed too.
+  if (scope.harness === 'cursor' && (!scope.fullAuto || scope.readOnly)) return 'inherit';
+  return HARNESS_BY_ID[scope.harness].capabilities.mcp;
 }
 
 function stateFor(settings: AppSettings, projectRoot: string): McpProjectState {
@@ -203,7 +212,7 @@ async function resolveHub(scope: SessionScope, state: McpProjectState, deps: Mcp
  * stdio commands normalized for the platform.
  */
 export async function resolveForSession(scope: SessionScope, deps: McpHostDeps): Promise<ResolvedServer[]> {
-  const support = HARNESS_BY_ID[scope.harness].capabilities.mcp;
+  const support = sessionSupport(scope);
   if (support !== 'inject' && support !== 'client') return [];
   const state = stateFor(scope.settings, scope.projectRoot);
   const globals = (scope.settings.mcpServers ?? []).filter((d) => !isBuiltinServerId(d.id));
@@ -215,6 +224,13 @@ export async function resolveForSession(scope: SessionScope, deps: McpHostDeps):
   const out: ResolvedServer[] = await resolveBuiltins(scope, state, deps);
   out.push(...await resolveHub(scope, state, deps));
   for (const def of chosen) {
+    // Identity matters: never attach a global account to a repo override with the same name.
+    if (globals.includes(def) && recipeFor(def)?.scope) {
+      const access = activeConnectors.get(def.id);
+      if (access?.valid()) out.push({ def: access.def, missing: [], secretEnvKeys: [], secretHeaderKeys: ['Authorization'] });
+      else deps.log?.('warn', `mcp ${def.id}: reconnect in Connectors`);
+      continue;
+    }
     const resolved = await resolveVars(def, { env: process.env, secret: (name) => deps.getSecret(secretKeyFor(name)) });
     if (resolved.missing.length) deps.log?.('warn', `mcp ${def.id}: no value for ${resolved.missing.join(', ')}`);
     out.push({ ...resolved, def: normalizeStdio(resolved.def, { which: (cmd) => which(cmd) }) });
@@ -225,7 +241,7 @@ export async function resolveForSession(scope: SessionScope, deps: McpHostDeps):
 
 /** Everything the right-panel tab renders for one session. */
 export async function projectInfo(scope: SessionScope): Promise<McpProjectInfo> {
-  const support = HARNESS_BY_ID[scope.harness].capabilities.mcp;
+  const support = sessionSupport(scope);
   const globals = (scope.settings.mcpServers ?? []).filter((d) => !isBuiltinServerId(d.id));
   const repo = await readProjectMcp(scope.cwd);
   const repoDefs = repo.servers.filter((d) => !isBuiltinServerId(d.id));

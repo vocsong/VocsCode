@@ -68,6 +68,7 @@ export interface JobInput {
   from?: string;
   /** The user asked for it and said not to merge it. */
   asksFirst?: boolean;
+  scheduled?: boolean;
 }
 
 /** What the user wrote, when a turn answers them. */
@@ -354,8 +355,11 @@ export class BotJobs {
     if (input.after && this.ctx.findJob(input.after)?.botId !== botId) throw new Error(`There is no job ${input.after} to wait for.`);
     const at = this.ctx.now();
     const { projectRoot, title, brief, effort, after, from, asksFirst } = input;
+    const { jobHarness } = this.ctx.bot(botId);
+    if (jobHarness && input.scheduled) throw new Error('Antigravity jobs require a direct request. Ask the user in chat.');
     const plain = !(await gitRoot(projectRoot));
     const job: BotJob = {
+      ...(jobHarness ? { jobHarness } : {}),
       id: newId('job'), botId, title, brief, projectRoot, ...(effort ? { effort } : {}), ...(after ? { after } : {}), ...(from ? { from } : {}), ...(asksFirst ? { mayMerge: false } : {}), ...(plain ? { plain } : {}),
       createdAt: at, updatedAt: at, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {}
     };
@@ -525,6 +529,8 @@ export class BotJobs {
         if (!job || job.ended || job.halted) return;
         // Another of its sessions may have been refused before, and the user may have put it on hold since.
         job.paused = { ...job.paused, at: this.ctx.now(), sessions: [...new Set([...(job.paused?.sessions ?? []), meta.id])] };
+        // A reset must not generate a fresh Antigravity prompt on its own.
+        if (job.jobHarness === 'antigravity') job.paused.off = true;
       }, at);
       this.unsaved.delete(meta.id);
     } catch (error) {
@@ -634,9 +640,11 @@ export class BotJobs {
     const settings = this.ctx.deps.settings();
     // Saved with the session, so that a default changed later leaves one that runs alone.
     const effort = job.effort ?? botEffort(bot, settings.defaultEffort);
+    const harness = job.jobHarness ?? bot.harness;
+    const model = job.jobHarness ? settings.defaultModelByHarness[harness] : bot.model;
     return {
-      harness: bot.harness, ...(bot.model ? { model: bot.model } : {}), ...(effort ? { effort } : {}), projectRoot: job.projectRoot,
-      permissionMode: closestPermissionMode(bot.harness, bot.permissionMode), branchPrefix: resolveNewSessionDefaults(settings, job.projectRoot).branchPrefix
+      harness, ...(model ? { model } : {}), ...(effort ? { effort } : {}), projectRoot: job.projectRoot,
+      permissionMode: closestPermissionMode(harness, bot.permissionMode), branchPrefix: resolveNewSessionDefaults(settings, job.projectRoot).branchPrefix
     };
   }
 
@@ -675,7 +683,7 @@ export class BotJobs {
 
   private send(job: BotJob, meta: SessionMeta, text: string, kind: 'brief' | 'message'): Promise<void> {
     const { sessions } = this.ctx.deps;
-    const state = sessions.routineState(meta.id);
+    const state = sessions.routineState(meta.id, 'bot');
     if (state === 'missing' || state === 'unsupported') throw new Error(GONE);
     // Never handed over to wait there: a session forgets what waits for it when it stops, or the app closes.
     if (state === 'busy' || state === 'blocked' && sessions.isPassing(meta.id)) throw new AtWork();
@@ -738,7 +746,7 @@ export class BotJobs {
     if (!job || job.ended || job.paused || this.isStuck(job) || this.behind.has(id) || this.paused.has(id) || this.isHeld(id) || !this.hasPendingSteer(job)) return;
     if (this.continues(job) || this.limits.blocksJob(job)) return;
     const [meta] = this.ctx.sessionsOf(job);
-    if (!meta || meta.status !== 'running' || this.ctx.deps.sessions.routineState(meta.id) !== 'busy') return;
+    if (!meta || meta.status !== 'running' || this.ctx.deps.sessions.routineState(meta.id, 'bot') !== 'busy') return;
     this.interrupting.add(id);
     let stop: Promise<void>;
     this.steeringHalt = meta.id;
@@ -771,7 +779,7 @@ export class BotJobs {
     this.touch(id);
     await this.spend(job, byUser);
     // Kept with the job until its turn is over: what waits in a session is gone when the app closes.
-    const steer = mode === 'steer';
+    const steer = mode === 'steer' && this.ctx.sessionsOf(job)[0]?.config.harness !== 'antigravity';
     const working = this.isWorking(job);
     const full = this.mustWait(job);
     // What waits already was said first, so it gets there first.
@@ -807,7 +815,7 @@ export class BotJobs {
               this.dispatchSteer(id);
               return job.outbox?.length ? 'Sent, together with what still waited for it. You’ll be told when it reports.' : 'Sent. You’ll be told when it reports.';
             }
-            const state = meta ? this.ctx.deps.sessions.routineState(meta.id) : undefined;
+            const state = meta ? this.ctx.deps.sessions.routineState(meta.id, 'bot') : undefined;
             if (meta && meta.status !== 'awaiting' && (state === 'busy' || meta.status === 'starting' || this.isHeld(id))) {
               this.steer(id);
               return STEERING;
@@ -829,7 +837,7 @@ export class BotJobs {
             return draft.outbox.length;
           });
           const [meta] = this.ctx.sessionsOf(this.ctx.job(id));
-          if (steer && !this.isTyping(id) && meta && meta.status !== 'awaiting' && this.ctx.deps.sessions.routineState(meta.id) === 'busy') {
+          if (steer && !this.isTyping(id) && meta && meta.status !== 'awaiting' && this.ctx.deps.sessions.routineState(meta.id, 'bot') === 'busy') {
             if (queued) this.steerAt.set(id, queued);
             this.steer(id);
             return STEERING;

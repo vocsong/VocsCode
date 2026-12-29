@@ -1,5 +1,7 @@
 # MCP support
 
+For setup, connector sources, access limits and reconnect behaviour, see [Connectors](CONNECTORS.md).
+
 Design reasons and not-yet-enforced rules for MCP servers in Vocs Code. Behaviour lives in
 `src/main/mcp/` and the suites named in each section. Section numbers are stable because source
 comments cite them; sections 3, 7, 10 and 12 were removed.

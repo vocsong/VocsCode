@@ -303,6 +303,13 @@ describe('Vocs Code repo overlay', () => {
     expect(developChecklist(pr, plan, report)).toEqual({ blocked: [], evidence: ['offline.changed-tests: review 1 skips against base', 'e2e.models'], advisory: ['live.harness'] });
     const unsigned = { ...report, reasons: [...report.reasons, { code: 'UNSIGNED_REPORT' }, { code: 'REVIEW_MISSING', detail: 'reviewer' }, { code: 'APPROVAL_MISSING', detail: 'owner' }] };
     expect(developChecklist(pr, plan, unsigned)).toMatchObject({ blocked: [], evidence: expect.arrayContaining(['reviewer', 'owner']) });
+    const full = { ...offline, id: 'offline.full-1' };
+    const paired = { ...plan, checks: [...checks, full] };
+    const both = { ...unsigned, checks: paired.checks, reasons: [...unsigned.reasons, { code: 'CHECK_FAILED', check: full.id }] };
+    expect(developChecklist(pr, paired, both)).toMatchObject({ blocked: [], evidence: expect.arrayContaining(['offline.full-1: review 1 skips against base', 'reviewer', 'owner']) });
+    for (const change of [{ exitCode: 1 }, { log: { error: 'timeout' } }, { counts: { ...counts, fail: 1 } }]) {
+      expect(developChecklist(pr, paired, { ...both, checks: [...checks, { ...full, ...change }] }).blocked).toContain(full.id);
+    }
     const missing = { ...offline, status: 'NOT_RUN' };
     const gate = { ...report, checks: [missing, e2e, live], reasons: [{ code: 'CHECK_NOT_RUN', check: offline.id }] };
     expect(developChecklist(pr, plan, gate).blocked).toContain(offline.id);
@@ -326,6 +333,38 @@ describe('Vocs Code repo overlay', () => {
       { checks: [offline, live] }, { checks: [offline, e2e, { ...live, status: 'FAIL' }] },
       { binding: { ...binding, taskSha256: 'stale' } }, { reasons: [{ code: 'CANDIDATE_CHANGED' }] }
     ]) expect(developChecklist(pr, plan, { ...report, ...change }).blocked.length).toBeGreaterThan(0);
+  });
+
+  it('targets edited offline tests only alongside full coverage for a literal E2E addition', async () => {
+    const url = pathToFileURL(path.join(overlayDir, 'changed.mjs')).href;
+    const { inventoryTargets } = await import(/* @vite-ignore */ url) as {
+      inventoryTargets(before: string, after: string, paths: string[]): string[];
+    };
+    const before = '{"scripts":{"test:e2e:ci": "node scripts/e2e-guard.mjs tests/e2e.old.test.ts"}}';
+    const suite = 'tests/e2e.new.test.ts';
+    const after = before.replace('tests/', `${suite} tests/`);
+    const paths = ['package.json', suite, 'tests/new.test.ts', 'src/main/new.ts'];
+    expect(inventoryTargets(before, after, paths)).toEqual(['tests/new.test.ts']);
+    for (const other of [before, after + ' ', after.replace('old', 'other'), after.replace(suite, `${suite} && echo`), after.replace('{', '{"dependencies":{},')]) {
+      expect(inventoryTargets(before, other, paths)).toEqual([]);
+    }
+    for (const other of [paths.slice(1), paths.slice(0, 2), [...paths, 'package-lock.json'], [...paths, 'vitest.config.ts']]) {
+      expect(inventoryTargets(before, after, other)).toEqual([]);
+    }
+    const policy = JSON.parse(readFileSync(path.join(overlayDir, 'policy.json'), 'utf8'));
+    const affected = ['offline.changed-tests', 'offline.changed-tests-2'];
+    for (const rule of policy.rules) {
+      if (rule.require.includes(affected[0])) expect(rule.require).toEqual(expect.arrayContaining(affected));
+    }
+    affected.forEach((id, i) => expect(policy.checks).toContainEqual(expect.objectContaining({
+      id, source: 'run', report: 'junit', minTests: 1, argv: expect.arrayContaining([`--shard=${i + 1}/2`])
+    })));
+    const shards = [1, 2, 3, 4, 5].map(i => `offline.full-${i}`);
+    expect(policy.rules).toContainEqual(expect.objectContaining({ paths: expect.arrayContaining(['package.json']), require: expect.arrayContaining(shards) }));
+    expect(policy.fallback.require).toEqual(expect.arrayContaining(shards));
+    shards.forEach((id, i) => expect(policy.checks).toContainEqual(expect.objectContaining({
+      id, source: 'run', report: 'junit', minTests: 1, argv: expect.arrayContaining([`--shard=${i + 1}/5`])
+    })));
   });
 
   it('points at the vstack policy and validates it against the vstack engine', async () => {

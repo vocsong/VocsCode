@@ -62,13 +62,25 @@ export function showBotJobs(botId: string, open: boolean): void {
   void invoke('settings:update', { expandedBots }).catch(toastError);
 }
 
-export async function openBot(id: string): Promise<void> {
-  const { sessionId } = await invoke('bots:open', { id });
-  // The list push that carries a new conversation can arrive after this reply.
+/** A bot's conversation once it is in the list, whose push can arrive after the reply that names a new one. */
+async function conversation(channel: 'bots:open' | 'bots:fresh', id: string): Promise<string> {
+  const { sessionId } = await invoke(channel, { id });
   if (!useStore.getState().sessions.some((session) => session.id === sessionId)) {
     useStore.getState().setSessions(await invoke('sessions:list', undefined));
   }
-  await useStore.getState().setActive(sessionId);
+  return sessionId;
+}
+
+/** Opens a bot's conversation, made on first use: in the active pane, or on the right. */
+export async function openBot(id: string, pane?: 'right'): Promise<void> {
+  await useStore.getState().setActive(await conversation('bots:open', id), pane);
+}
+
+/** Archives a bot's conversation and opens a new one in its place. */
+export async function startFresh(bot: Bot): Promise<void> {
+  const start = () => conversation('bots:fresh', bot.id);
+  if (bot.chatSessionId) await useStore.getState().succeedSession(bot.chatSessionId, start);
+  else await useStore.getState().setActive(await start());
 }
 
 /** A bot's chat has no Git panel, so a pull request opens in the session of the job it belongs to. False when it is no job's. */

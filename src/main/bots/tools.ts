@@ -116,15 +116,18 @@ export class BotTools {
   private readonly actions: { [K in ToolName]: (bot: Bot, args: Args<K>) => Promise<string> } = {
     start_job: async (bot, { project, title, brief, effort: wanted, after, base }) => {
       const level = this.level(bot, wanted);
+      const scheduled = this.wakes.origin(bot.id) === 'schedule';
       const said = (await this.said(bot))?.text ?? '';
       const asksFirst = refusesMerge(said);
-      const job = await this.jobs.start(bot.id, { projectRoot: this.project(bot, project), title, brief, ...level, ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) });
+      const job = await this.jobs.start(bot.id, { scheduled, projectRoot: this.project(bot, project), title, brief, ...level, ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) });
       if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
       const hint = !asksFirst && mentionsMerge(said) && !job.plain && !mergesItself(job, bot) ? ' If they want it merged without being asked again, tell them to press “Merge when ready” on its card.' : '';
       return `${job.id} is on its way. The user sees its card, and you’ll be told when it reports.${hint}`;
     },
     add_session: async (bot, { job, brief, effort: wanted }) => {
-      await this.jobs.addSession(this.own(bot, job).id, brief, { ...this.level(bot, wanted), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
+      const target = this.own(bot, job);
+      if (target.jobHarness && !this.byUser(bot)) throw new Error('Only the user can request another Antigravity session. Ask in chat.');
+      await this.jobs.addSession(target.id, brief, { ...this.level(bot, wanted), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
       return 'The session is working. You’ll be told when it reports.';
     },
     list_jobs: async (bot) => {
@@ -134,7 +137,9 @@ export class BotTools {
     },
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
     message_job: async (bot, { job, text, effort: wanted, mode }) => {
-      return this.jobs.message(this.own(bot, job).id, text, { ...this.level(bot, wanted), ...(mode ? { mode } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
+      const target = this.own(bot, job);
+      if (target.jobHarness && !this.byUser(bot)) throw new Error('Only the user can request an Antigravity follow-up. Ask in chat.');
+      return this.jobs.message(target.id, text, { ...this.level(bot, wanted), ...(mode ? { mode } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
       const job = this.own(bot, id);

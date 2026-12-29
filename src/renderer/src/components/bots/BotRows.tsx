@@ -1,5 +1,5 @@
 /** The sidebar's Bots list: a tree of bots, the most recently used first, with each bot's jobs under it. */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent } from 'react';
 import { jobDetail, mergesItself, type Bot } from '../../../../shared/bots';
 import type { SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
@@ -8,6 +8,7 @@ import { toastError, useStore } from '../../store';
 import { editBot, ENDED_JOBS_SHOWN, openBot, showBotJobs, summarize, useBots, withStatus, type OpenJob } from '../../store/bots';
 import { showContextMenu } from '../ContextMenu';
 import { groupSidebarBots, type SidebarBotGroup } from '../sidebar/nav';
+import { carrySession, clickedPane, openToSide } from '../sidebar/paneRow';
 import { Button, Icon } from '../ui';
 import { BotAvatar } from './BotAvatar';
 import { JOB_LABELS, JobMark, jobWord } from './BotCards';
@@ -29,7 +30,16 @@ type Row = { key: string; level: number; at: number; of: number; group: SidebarB
 const POINTER_RESTS_MS = 3000;
 
 const endedKey = (botId: string): string => `${botId}:ended`;
-const openBotOrSettings = (bot: Bot): void => { if (!bot.archived) void openBot(bot.id).catch(toastError); else editBot(bot.id); };
+const openBotOrSettings = (bot: Bot, pane?: 'right'): void => { if (!bot.archived) void openBot(bot.id, pane).catch(toastError); else editBot(bot.id); };
+
+/** Lets a row be dragged into the workspace, as a session's row is, once there is a session to show. */
+function useSessionDrag(sessionId: string | undefined): { dragging: boolean; drag: HTMLAttributes<HTMLElement> } {
+  const [dragging, setDragging] = useState(false);
+  return {
+    dragging,
+    drag: sessionId ? { draggable: true, onDragStart: (e) => { carrySession(e, sessionId); setDragging(true); }, onDragEnd: () => setDragging(false) } : {}
+  };
+}
 
 /** The rows on screen, in order. */
 function rowsOf(groups: SidebarBotGroup[], sessions: SessionMeta[]): Row[] {
@@ -73,6 +83,7 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
   const sessions = useMemo(() => all.filter((session) => session.bot), [all]);
   const expanded = useStore((s) => s.settings?.expandedBots);
   const activeId = useStore((s) => (s.view === 'chat' ? s.activeId : null));
+  const panes = useStore((s) => (s.view === 'chat' && s.layout.panes.length > 1 ? s.layout.panes : null));
   // While the pointer moves over the list its jobs keep their order, so a click lands on the row it was aimed at.
   const [held, setHeld] = useState<string[] | null>(null);
   const rests = useRef<number | undefined>(undefined);
@@ -81,10 +92,17 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
   const groups = useMemo(() => groupSidebarBots({ bots, jobs, showEnded }, sessions, { archived, expanded, held }), [bots, jobs, showEnded, sessions, archived, expanded, held]);
   const rows = useMemo(() => rowsOf(groups, sessions), [groups, sessions]);
 
-  // The open session is a job's: its row is the selected one, or its bot's while that is folded away.
-  const tag = activeId ? sessions.find((session) => session.id === activeId)?.bot : undefined;
-  const activeJob = tag?.role === 'job' ? tag.jobId : undefined;
-  const activeKey = rows.some((row) => row.key === activeJob) ? activeJob : tag?.botId;
+  const tagOf = (id: string | null) => (id ? sessions.find((session) => session.id === id)?.bot : undefined);
+  /** The row a session belongs to: its job's, or its bot's while that is folded away. */
+  const keyOf = (id: string | null) => {
+    const owner = tagOf(id);
+    const jobId = owner?.role === 'job' ? owner.jobId : undefined;
+    return rows.some((row) => row.key === jobId) ? jobId : owner?.botId;
+  };
+  const tag = tagOf(activeId);
+  const activeKey = keyOf(activeId);
+  // Rows another split pane shows, with a quieter marker than the active one.
+  const inPane = new Set(panes?.flatMap((pane) => (pane.sessionId === activeId ? [] : keyOf(pane.sessionId) ?? [])));
 
   const tree = useRef<HTMLDivElement>(null);
   const focused = useRef<{ key: string; botId: string } | null>(null);
@@ -129,8 +147,8 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
         const item: TreeItem = { role: 'treeitem', tabIndex: row.key === tabStop ? 0 : -1, 'aria-level': row.level, 'aria-posinset': row.at, 'aria-setsize': row.of, 'data-tree-key': row.key };
         const active = row.key === activeKey;
         const last = rows[index + 1]?.kind !== 'job' && rows[index + 1]?.kind !== 'ended';
-        if (row.kind === 'job') return <JobRow key={row.key} item={item} bot={bot} entry={row.entry} active={active} last={last} />;
-        if (row.kind === 'bot') return <BotRow key={row.key} item={item} group={row.group} sessions={sessions} active={active} holdsActive={!active && tag?.botId === bot.id} />;
+        if (row.kind === 'job') return <JobRow key={row.key} item={item} bot={bot} entry={row.entry} active={active} inPane={!active && inPane.has(row.key)} last={last} />;
+        if (row.kind === 'bot') return <BotRow key={row.key} item={item} group={row.group} sessions={sessions} active={active} inPane={!active && inPane.has(row.key)} holdsActive={!active && tag?.botId === bot.id} />;
         const count = row.group.ended.length;
         const toggle = () => useBots.setState({ showEnded: row.open ? showEnded.filter((id) => id !== bot.id) : [...showEnded, bot.id] });
         return (
@@ -145,21 +163,22 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
   );
 }
 
-function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, sessions, active, holdsActive }: { item: TreeItem; group: SidebarBotGroup; sessions: SessionMeta[]; active: boolean; holdsActive: boolean }) {
+function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, sessions, active, inPane, holdsActive }: { item: TreeItem; group: SidebarBotGroup; sessions: SessionMeta[]; active: boolean; inPane: boolean; holdsActive: boolean }) {
   const chat = sessions.find((session) => session.id === bot.chatSessionId);
   const { needs, working, failed, line } = summarize(bot, openJobs.map(({ job }) => job), sessions);
   const foldable = openJobs.length + ended.length > 0;
-  const open = () => openBotOrSettings(bot);
+  const { dragging, drag } = useSessionDrag(bot.archived ? undefined : chat?.id);
+  const open = (pane?: 'right') => openBotOrSettings(bot, pane);
   return (
     <div
-      {...item} data-testid="bot-row" data-session-id={bot.chatSessionId ?? undefined} data-bot-color={bot.color}
+      {...item} {...drag} data-testid="bot-row" data-session-id={bot.chatSessionId ?? undefined} data-bot-color={bot.color}
       data-status={needs ? 'awaiting' : working || chat?.status === 'running' ? 'running' : failed ? 'error' : 'idle'}
-      className={`session-row bot-row${active ? ' active' : ''}${holdsActive ? ' holds-active' : ''}${chat?.unseenAt !== undefined ? ' unseen' : ''}`}
+      className={`session-row bot-row${active ? ' active' : ''}${inPane ? ' in-pane' : ''}${holdsActive ? ' holds-active' : ''}${dragging ? ' dragging' : ''}${chat?.unseenAt !== undefined ? ' unseen' : ''}`}
       aria-current={active ? 'true' : undefined} aria-selected={active} aria-expanded={foldable ? expanded : undefined}
       aria-label={[bot.name, line, ...(needs > 1 ? [`${needs} waiting for you`] : []), ...(chat?.unseenAt !== undefined ? ['something new'] : [])].join(', ')}
-      title={`${bot.name}: ${line}`} onClick={open}
+      title={`${bot.name}: ${line}`} onClick={(e) => open(clickedPane(e))}
       onContextMenu={(e) => showContextMenu(e, [
-        ...(bot.archived ? [] : [{ label: 'Open', icon: 'arrowRight' as const, onSelect: open }]),
+        ...(bot.archived ? [] : [{ label: 'Open', icon: 'arrowRight' as const, onSelect: () => open() }, ...openToSide(chat?.id, () => open('right'))]),
         ...(foldable ? [{ label: expanded ? 'Hide jobs' : 'Show jobs', icon: expanded ? 'chevronRight' as const : 'chevron' as const, onSelect: () => showBotJobs(bot.id, !expanded) }] : []),
         { label: 'Settings', icon: 'settings', onSelect: () => editBot(bot.id) },
         { separator: true },
@@ -185,20 +204,23 @@ function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, session
   );
 }
 
-function JobRow({ item, bot, entry, active, last }: { item: TreeItem; bot: Bot; entry: OpenJob; active: boolean; last: boolean }) {
+function JobRow({ item, bot, entry, active, inPane, last }: { item: TreeItem; bot: Bot; entry: OpenJob; active: boolean; inPane: boolean; last: boolean }) {
   useMinutes();
   const { job, status, sessions } = entry;
   const state = jobWord(entry);
   const [first] = sessions;
   const detail = jobDetail(job, status, sessions, mergesItself(job, bot));
+  const { dragging, drag } = useSessionDrag(first?.id);
+  // Without a session there is only the bot to ask about it.
+  const open = (pane?: 'right') => { if (first) void useStore.getState().setActive(first.id, pane).catch(toastError); else openBotOrSettings(bot, pane); };
   return (
     <div
-      {...item} data-testid="bot-job-row" data-job-id={job.id} data-session-id={first?.id} data-status={status} data-bot-color={bot.color}
-      className={`bot-job-row${active ? ' active' : ''}${last ? ' last' : ''}`} aria-current={active ? 'true' : undefined} aria-selected={active}
+      {...item} {...drag} data-testid="bot-job-row" data-job-id={job.id} data-session-id={first?.id} data-status={status} data-bot-color={bot.color}
+      className={`bot-job-row${active ? ' active' : ''}${inPane ? ' in-pane' : ''}${dragging ? ' dragging' : ''}${last ? ' last' : ''}`} aria-current={active ? 'true' : undefined} aria-selected={active}
       aria-label={[job.title, state, ...(status === 'needs-you' && state !== JOB_LABELS[status] ? [JOB_LABELS[status]] : [])].join(', ')}
       title={`${job.title}\n${detail}${first ? '' : `\nNo session to open. Opens ${bot.name} instead.`}`}
-      // Without a session there is only the bot to ask about it.
-      onClick={() => { if (first) void useStore.getState().setActive(first.id).catch(toastError); else openBotOrSettings(bot); }}
+      onClick={(e) => open(clickedPane(e))}
+      onContextMenu={(e) => { if (first) showContextMenu(e, openToSide(first.id, () => open('right'))); }}
     >
       <span className="bot-job-mark" aria-hidden><JobMark status={status} /></span>
       <span className="bot-job-title">{job.title}</span>

@@ -437,6 +437,10 @@
   background: var(--zen-marker-fill, transparent);
   box-shadow: none;
 }
+/* With no dot to brighten, a bot another pane shows keeps the line its jobs have. */
+:root[data-ui='zen'] .bot-row.in-pane {
+  box-shadow: inset 2px 0 0 var(--border-strong);
+}
 :root[data-ui='zen'] .bot-row[data-status='error'] .session-pin {
   --zen-marker-fill: var(--red);
 }

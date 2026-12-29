@@ -208,6 +208,12 @@ export interface State {
   closePane(paneId: string): void;
   /** A session dragged onto a pane: shown in it (`center`) or in a new pane on that edge. */
   dropSession(paneId: string, zone: DropZone, sessionId: string): void;
+  /**
+   * Archives a session for the one `start` makes, which takes its pane; one that was not on screen
+   * makes way in the active pane. Until then the pane stays open, and when none could be made it goes
+   * on showing the archived one. A pane the user closed or filled meanwhile is left alone.
+   */
+  succeedSession(id: string, start: () => Promise<string>): Promise<void>;
   resizePanes(sizes: number[]): void;
   /** `force` reloads a transcript that is already marked loaded (resync); items stay until it lands. */
   loadTranscript(id: string, force?: boolean): Promise<void>;
@@ -303,6 +309,8 @@ export interface StoreRuntime {
   transcriptLoads: Map<string, Promise<void>>;
   /** Share the "load earlier" reads of a paged transcript, keyed by session. */
   transcriptEarlier: Map<string, Promise<void>>;
+  /** Sessions being archived for a successor, which keep their pane for it. */
+  succeeding: Set<string>;
   /** Per-session O(1) item-id -> index lookup tied to the current transcript array reference. */
   transcriptIndices: Map<string, { list: readonly TranscriptItem[]; map: Map<string, number> }>;
   /** Events that arrived while a page was in flight; replayed once the page's floor is known. */

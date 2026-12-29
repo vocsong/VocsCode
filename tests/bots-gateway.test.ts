@@ -108,6 +108,8 @@ describe('Pi', () => {
       // An ordinary session skips this one when the user's own Pi profile already has it.
       expect(chat.args.join('\n')).not.toContain('builder-wake.ts');
       expect(chat.args.join('\n')).toContain('vocs-code-approvals.ts');
+      expect(chat.args.join('\n')).toContain('vocs-code-tools.ts');
+      expect(chat.env.VOCS_CODE_REPORTS_TO_BOT).toBe('0');
       expect([chat.env.VOCS_CODE_CONVERSATION_ONLY, ordinary.env.VOCS_CODE_CONVERSATION_ONLY]).toEqual(['1', '0']);
       // A job's questions go in its reply, so it isn't given the tool that asks the user.
       expect([(await launch(false, true)).env.VOCS_CODE_REPORTS_TO_BOT, ordinary.env.VOCS_CODE_REPORTS_TO_BOT]).toEqual(['1', '0']);

@@ -307,6 +307,9 @@ export interface IpcContract {
 
   /** Every harness's own global MCP store, for the MCP page's read-only tabs. */
   'mcp:stores': [void, McpStoreInfo[]];
+  'connectors:active': [void, string[]];
+  'connectors:remembered': [void, string[]];
+  'connectors:connect': [{ id: string; reconnect: boolean; remember?: boolean; restore?: boolean }, { ok: boolean; tools?: number; remembered?: boolean; error?: string }];
   /** The repo file, the global list, the per-repo switches and what this session will get. */
   'mcp:project': [{ sessionId: string }, McpProjectInfo];
   /** Rewrites the `mcpServers` table of the session repo's `.mcp.json`. */

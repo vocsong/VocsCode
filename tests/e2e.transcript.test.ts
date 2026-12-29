@@ -1021,7 +1021,10 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       '',
       `![Comparison sheet](${uri})`,
       '',
-      '![Lost](scratch/shots/lost.png)'
+      '![Lost project file](scratch/shots/lost.png)',
+      '',
+      // A deleted screenshot outside the workspace must degrade like a missing project file.
+      `![Lost](<${path.join(tmp, 'lost.png').replace(/\\/g, '/')}>)`
     ].join('\n');
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T, text: 'Rework the starting screen.' },
@@ -1065,7 +1068,10 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(boxes[1]!.top).toBe(boxes[0]!.top);
     expect(boxes[0]!.width).toBeGreaterThan(120);
     expect(await gallery.locator('.md-image-caption').allInnerTexts()).toEqual(['1. The stone waits', '2. One small monkey', '3. Where you left off']);
-    await win.getByText('the file is missing or is not a readable image').waitFor({ state: 'visible' });
+    const missing = win.getByText('the file is missing or is not a readable image');
+    await expect.poll(() => missing.count()).toBe(2);
+    await missing.first().waitFor({ state: 'visible' });
+    await missing.last().waitFor({ state: 'visible' });
     await win.locator('.transcript').evaluate((el) => { el.scrollTop = 0; });
     await win.screenshot({ path: path.join(shots, 'transcript-13-images.png') });
 

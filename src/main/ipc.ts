@@ -40,6 +40,7 @@ export function frameOwnerRefusal(channel: string, req: unknown): string | undef
   if (isPrMergeChannel(channel)) return 'PR merging requires the local desktop owner in the trusted desktop page.';
   if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner in the trusted desktop page.';
   if (channel.startsWith('sharedSkills:')) return SHARED_SKILLS_OWNER_REFUSAL;
+  if (channel.startsWith('connectors:')) return 'Connector setup requires the local desktop owner.';
   if (isIntelligenceOwnerRequest(channel, req)) return 'Intelligence settings and memory management require the local desktop owner.';
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
   if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
@@ -213,7 +214,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     if (ownerRefusal) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
-      const trustedPageOwner = isBotsChannel(channel) || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
+      const trustedPageOwner = channel.startsWith('connectors:') || isBotsChannel(channel) || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
       const requiresAttachedFrame = trustedPageOwner || channel.startsWith('subscriptions:');
       if (!contents || event.sender !== contents || frame !== contents.mainFrame || requiresAttachedFrame && (!frame || frame.detached)) {
         throw new Error(ownerRefusal);

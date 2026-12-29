@@ -18,7 +18,7 @@ export interface LocalImageTarget {
 
 export type LocalImageRead =
   | { src: string; modifiedAt?: number }
-  | { src: null; reason: 'missing' | 'refused' };
+  | { src: null; reason: 'missing' | 'refused'; retryAt?: number };
 
 /** A plain filesystem path, as a tool call reports it. Network, device and URL forms are refused. */
 export function resolveLocalImage(cwd: string, raw: string): LocalImageTarget | null {
@@ -51,8 +51,18 @@ function dataSource(image: WorkspaceImage, path: string): string | null {
   return `data:${image.mimeType};base64,${image.data}`;
 }
 
-/** The original file, up to the host's own size cap. Callers decide how much of it to keep. */
-export async function readLocalImage(sessionId: string, { path, inside }: LocalImageTarget): Promise<LocalImageRead> {
+// Transcript rows remount as the reader navigates. Remember only external ENOENTs,
+// never bytes; a new message/tool touch or an explicit original read bypasses the delay.
+const retryAfter = new Map<string, number>();
+const MAX_MISSES = 512;
+const RETRY_MS = 60_000;
+
+/** Omit previewEvent for an on-demand read of the original. */
+export async function readLocalImage(sessionId: string, { path, inside }: LocalImageTarget, previewEvent?: string | number): Promise<LocalImageRead> {
+  const key = !inside && previewEvent !== undefined ? JSON.stringify([sessionId, previewEvent, path]) : undefined;
+  const until = key ? retryAfter.get(key) : undefined;
+  if (until && until > Date.now()) return { src: null, reason: 'missing', retryAt: until };
+  if (key) retryAfter.delete(key);
   try {
     const image = inside
       ? await invoke('fs:readImage', { sessionId, path })
@@ -61,7 +71,17 @@ export async function readLocalImage(sessionId: string, { path, inside }: LocalI
     if (image.tooLarge) return { src: null, reason: 'refused' };
     const src = dataSource(image, path);
     return src ? { src, modifiedAt: image.modifiedAt } : { src: null, reason: 'missing' };
-  } catch {
+  } catch (error) {
+    // Electron wraps the main-process error in an invoke failure message.
+    if (key && /\bENOENT\b/.test(String(error))) {
+      if (retryAfter.size >= MAX_MISSES) {
+        const oldest = retryAfter.keys().next().value;
+        if (oldest !== undefined) retryAfter.delete(oldest);
+      }
+      const retryAt = Date.now() + RETRY_MS;
+      retryAfter.set(key, retryAt);
+      return { src: null, reason: 'missing', retryAt };
+    }
     return { src: null, reason: 'missing' };
   }
 }

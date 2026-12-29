@@ -149,7 +149,7 @@ export const HARNESSES: HarnessDescriptor[] = [
       plan: true,
       costReporting: false,
       systemPrompt: false,
-      mcp: 'inherit',
+      mcp: 'inject',
       // @cursor/sdk exposes no command or skill listing; the text is handed to Cursor unchanged.
       slashCommands: 'typed',
       permissionModes: ['plan', 'auto', 'full-auto'],

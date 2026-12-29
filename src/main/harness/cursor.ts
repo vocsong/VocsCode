@@ -1,5 +1,6 @@
 /** Cursor adapter: the Cursor agent loop via @cursor/sdk on the local runtime. There is no per-tool approval callback, so the safety boundary is Cursor's sandbox (Auto) and Plan mode's read-only tool allowlist. */
 import { Agent, Cursor, AgentBusyError } from '@cursor/sdk';
+import { toClaude } from '../mcp/effective';
 import type {
   AgentModeOption,
   AgentOptions,
@@ -205,8 +206,18 @@ export class CursorAdapter implements HarnessAdapter {
       this.agent = null;
     }
     if (this.agent) return this.agent;
+    const mode = this.permissionMode;
     const opts = this.buildOptions();
-    this.agentMode = this.permissionMode;
+    // Cursor cannot ask before an MCP call. Its shell sandbox does not constrain a server.
+    // Only Full Auto can receive these tools. Pass per-agent options, never edit Cursor files.
+    if (mode === 'full-auto') {
+      const servers = await this.ctx.mcpServers();
+      if (mode !== this.permissionMode) return this.ensureAgent();
+      opts.mcpServers = toClaude(servers.map(({ def }) => def));
+    } else {
+      opts.mcpServers = {};
+    }
+    this.agentMode = mode;
     const resumeId = this.ctx.session().harnessRef.cursorAgentId;
     if (resumeId) {
       try {

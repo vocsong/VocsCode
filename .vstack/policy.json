@@ -106,7 +106,8 @@
       ],
       "level": "V1",
       "require": [
-        "offline.changed-tests"
+        "offline.changed-tests",
+        "offline.changed-tests-2"
       ],
       "ci": "none",
       "description": "Ported rule: affected-offline",
@@ -127,7 +128,11 @@
       ],
       "level": "V2",
       "require": [
-        "offline.full"
+        "offline.full-1",
+        "offline.full-2",
+        "offline.full-3",
+        "offline.full-4",
+        "offline.full-5"
       ],
       "ci": "suggested",
       "description": "Ported rule: toolchain",
@@ -1268,7 +1273,8 @@
         "static.build",
         "static.lint",
         "static.typecheck",
-        "offline.changed-tests"
+        "offline.changed-tests",
+        "offline.changed-tests-2"
       ],
       "ci": "suggested",
       "description": "Permission gating, secrets handling, OAuth, and device pairing",
@@ -1297,7 +1303,11 @@
       "static.build",
       "static.lint",
       "static.typecheck",
-      "offline.full"
+      "offline.full-1",
+      "offline.full-2",
+      "offline.full-3",
+      "offline.full-4",
+      "offline.full-5"
     ],
     "ci": "none",
     "description": "Default fallback for unmapped files",
@@ -1389,39 +1399,70 @@
       "source": "run",
       "argv": [
         "node",
-        "scripts/test-changed.mjs",
+        ".vstack/changed.mjs",
+        "--shard=1/2",
         "--reporter=junit",
         "--outputFile={report}"
       ],
       "timeoutMs": 900000,
       "report": "junit",
       "minTests": 1,
-      "description": "Run affected offline Vitest suites via import-graph selection.",
+      "description": "Run affected suites, or edited offline tests for a single E2E inventory addition covered separately by offline.full.",
       "rationale": "Prove changed modules and their dependents pass offline tests."
     },
     {
-      "id": "offline.full",
-      "kinds": [
-        "unit",
-        "regression"
-      ],
-      "level": "V2",
-      "source": "run",
-      "argv": [
-        "node",
-        "node_modules/vitest/vitest.mjs",
-        "run",
-        "--reporter=junit",
-        "--outputFile={report}",
-        "--configLoader",
-        "runner",
-        "--no-cache"
-      ],
-      "timeoutMs": 900000,
-      "report": "junit",
-      "minTests": 1,
-      "description": "Run the full offline Vitest suite.",
-      "rationale": "Required when toolchain, dependencies, or unmapped files change."
+      "id": "offline.changed-tests-2",
+      "kinds": ["unit", "regression"],
+      "level": "V1", "source": "run",
+      "argv": ["node", ".vstack/changed.mjs", "--shard=2/2", "--reporter=junit", "--outputFile={report}"],
+      "timeoutMs": 900000, "report": "junit", "minTests": 1,
+      "description": "Second half of affected offline tests.",
+      "rationale": "Keep broad import-graph runs within the per-check limit without dropping suites."
+    },
+    {
+      "id": "offline.full-1",
+      "kinds": ["unit", "regression"],
+      "level": "V2", "source": "run",
+      "argv": ["node", "node_modules/vitest/vitest.mjs", "run", "--shard=1/5", "--reporter=junit", "--outputFile={report}", "--configLoader", "runner", "--no-cache"],
+      "timeoutMs": 900000, "report": "junit", "minTests": 1,
+      "description": "Full offline suite, shard 1 of 5.",
+      "rationale": "All five shards are required to cover the suite within per-check limits."
+    },
+    {
+      "id": "offline.full-2",
+      "kinds": ["unit", "regression"],
+      "level": "V2", "source": "run",
+      "argv": ["node", "node_modules/vitest/vitest.mjs", "run", "--shard=2/5", "--reporter=junit", "--outputFile={report}", "--configLoader", "runner", "--no-cache"],
+      "timeoutMs": 900000, "report": "junit", "minTests": 1,
+      "description": "Full offline suite, shard 2 of 5.",
+      "rationale": "All five shards are required to cover the suite within per-check limits."
+    },
+    {
+      "id": "offline.full-3",
+      "kinds": ["unit", "regression"],
+      "level": "V2", "source": "run",
+      "argv": ["node", "node_modules/vitest/vitest.mjs", "run", "--shard=3/5", "--reporter=junit", "--outputFile={report}", "--configLoader", "runner", "--no-cache"],
+      "timeoutMs": 900000, "report": "junit", "minTests": 1,
+      "description": "Full offline suite, shard 3 of 5.",
+      "rationale": "All five shards are required to cover the suite within per-check limits."
+    },
+    {
+      "id": "offline.full-4",
+      "kinds": ["unit", "regression"],
+      "level": "V2", "source": "run",
+      "argv": ["node", "node_modules/vitest/vitest.mjs", "run", "--shard=4/5", "--reporter=junit", "--outputFile={report}", "--configLoader", "runner", "--no-cache"],
+      "timeoutMs": 900000, "report": "junit", "minTests": 1,
+      "description": "Full offline suite, shard 4 of 5.",
+      "rationale": "All five shards are required to cover the suite within per-check limits."
+    },
+    {
+      "id": "offline.full-5",
+      "kinds": ["unit", "regression"],
+      "level": "V2", "source": "run",
+      "argv": ["node", "node_modules/vitest/vitest.mjs", "run", "--shard=5/5", "--reporter=junit", "--outputFile={report}", "--configLoader", "runner", "--no-cache"],
+      "timeoutMs": 900000, "report": "junit", "minTests": 1,
+      "description": "Full offline suite, shard 5 of 5.",
+      "rationale": "All five shards are required to cover the suite within per-check limits."
     },
     {
       "id": "skill-pack.version",

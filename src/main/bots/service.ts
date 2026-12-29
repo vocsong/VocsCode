@@ -394,6 +394,7 @@ export class BotService implements SessionBots {
     await this.editing(botId, () => this.ctx.editBot(botId, (draft) => {
       Object.assign(draft, profile);
       // An unset choice has to clear the old one, which a merge alone would keep.
+      if (!profile.jobHarness) delete draft.jobHarness;
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
     }));
