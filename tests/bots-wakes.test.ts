@@ -166,6 +166,7 @@ describe('when the bot cannot answer', () => {
     world.chat = ({ say }) => say('Back.');
     await world.manager.send(chat, { text: 'Are you there?' });
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    expect(world.chatTurns.at(-1)).toContain('list_jobs to triage every open job');
     expect(world.chatTurns.at(-1)).toMatch(/finished a turn[^]*Are you there\?$/);
     await pause(100);
     expect(updates(world), 'what it has heard is not repeated').toHaveLength(4);
