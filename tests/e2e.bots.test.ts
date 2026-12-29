@@ -887,7 +887,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(async () => (await shown())[1]).toBe('Desktop Dev');
     await pane(0).locator('.transcript').click();
     await row(task).click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
-    await expect.poll(async () => (await shown())[0], 'the one on the left moves to the right').toBe('Desktop Dev');
+    await expect.poll(async () => (await shown())[0], { message: 'the one on the left moves to the right' }).toBe('Desktop Dev');
     await tab(win, 'Recent').click();
     await win.locator(`.session-row[data-session-id="${notes.id}"]`).click();
     await expect.poll(shown).toEqual(['Desktop Dev', expect.stringContaining('Release notes')]);
