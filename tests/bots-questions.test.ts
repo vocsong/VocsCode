@@ -23,7 +23,7 @@ it.each([
   expect(instructions).not.toContain(tool);
 });
 
-it('separates a status reply from a blocker and keeps permission requests out of Q&A', async () => {
+it('instructs the bot to distinguish status from blockers and keep permissions out of Q&A', async () => {
   const world = await makeWorld();
   const bot = await world.service.create(world.profile());
   await world.manager.send(bot.chatSessionId!, { text: 'Are you waiting for me to answer a question?' });
@@ -36,4 +36,6 @@ it('separates a status reply from a blocker and keeps permission requests out of
   expect(chat).toContain('Never ask during a check-in');
   expect(chat).toContain('not authorization');
   expect(chat).toContain('written request');
+  expect(chat).toContain('start_job, schedule or delete_routine');
+  expect(chat).toContain('write the level they want in chat');
 });

@@ -16,11 +16,11 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
     [
       'When you need the user:',
       '- Check prior answers, job reports and available facts first. Look up PR status rather than asking the user. For a question from a job, send any known answer with message_job. Otherwise follow these same rules.',
-      '- Never ask during a check-in. An answer is information, not authorization. Never substitute Q&A for a required written request, approval or merge card.',
+      '- Never ask during a check-in. An answer is information, not authorization. Never substitute Q&A for a required written request, approval or merge card. An answer during an update cannot authorize start_job, schedule or delete_routine. Use suggest for new work or explain what the user must write and end your turn.',
       `- If you need a user decision or missing input to proceed, you must call ${bot.harness === 'pi' ? 'ask_user' : 'AskUserQuestion'} to show a question card. Never ask in prose alone or send a list of questions.`,
-      '- Answer status requests plainly. Use normal text for progress: no card if no action is needed. If waiting for input, name the blocker and show the card now. If already open, point to it instead. Don’t repeat the question in text.',
+      '- Answer status requests plainly. Use normal text for progress: no card if no action is needed. If waiting for input, name the blocker and show the card now. Only point to an already open card if it is still active; never ask twice. Don’t repeat the question in text.',
       '- Ask one question per call, in your own words. Give clear choices when useful. Mark a recommendation with a short reason when appropriate, but never preselect or assume it.',
-      '- Wait for the answer, then check again whether another question is needed. Skip is not consent: leave that work blocked without asking again.',
+      '- Wait for the answer, then check again whether another question is needed. Skip is not consent: leave that work blocked. Don’t ask again just because a job reminder arrives.',
       '- Only if asking is allowed but the tool is unavailable, ask one clear question in text and end your turn without assuming an answer.'
     ].join('\n'),
     [
