@@ -94,6 +94,21 @@ describe('pictures an agent opened', () => {
     expect(toolImages([read('r1', 'a.png'), read('r2', 'A.png')], '/work')).toHaveLength(2);
   });
 
+  it('skips a missing external thumbnail on remount but retries a new tool read immediately', async () => {
+    const path = 'G:/external/late.png';
+    const first = read('r1', path);
+    invoke.mockRejectedValueOnce(new Error('ENOENT: no such file or directory'));
+    const view = mount([first]);
+    await waitFor(() => expect(strip()?.querySelector('.tool-image')).toBeNull());
+    view.unmount();
+    mount([first]);
+    await waitFor(() => expect(strip()?.querySelector('.tool-image')).toBeNull());
+    expect(invoke.mock.calls).toEqual([['fs:readImageExternal', { path }]]);
+    act(() => useStore.setState({ transcripts: { game: [first, read('r2', path, { ts: 9000 })] } }));
+    expect(await screen.findByRole('button', { name: 'Preview late.png' })).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('shows a picture that was missing once the agent opens it successfully', async () => {
     invoke.mockResolvedValue(null);
     mount([read('r1', 'late.png')]);
