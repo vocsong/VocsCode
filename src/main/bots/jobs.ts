@@ -49,7 +49,9 @@ export type TurnEnd = Pick<Extract<TranscriptItem, { kind: 'turn' }>, 'id' | 'st
 
 /** Its session is at work on something else right now, so what was to be sent stays where it is saved. */
 class AtWork extends Error {}
+const STEERING = 'Steering its current turn now. You’ll be told when it reports.';
 const WAITS = 'It is at work, so it gets your message once this turn is over. You’ll be told when it reports.';
+const WAITS_USER = 'Its session is waiting for the user, so it gets your message once they answer. You’ll be told when it reports.';
 const NEVER_TOLD = 'It was stopped before it was told what to do.';
 const LIMITED = 'It waits for a usage limit to reset, so it gets your message when it continues. You’ll be told when it reports.';
 const GONE = 'Its session is gone. Drop the job, or start a new one.';
@@ -261,6 +263,14 @@ export class BotJobs {
   private readonly reporting = new Map<string, string>();
   /** Jobs whose session was doing something of its own when there was something to send. They are tried again in a moment. */
   private readonly paused = new Set<string>();
+  /** Jobs whose active turn is being interrupted to deliver a steering message. */
+  private readonly interrupting = new Set<string>();
+  /** Session id currently entering our own steer interrupt, so `halt()` does not mistake it for a user stop. */
+  private steeringHalt?: string;
+  /** 1-based outbox index of the latest steering entry for a job (ephemeral: after restart no turn is active). */
+  private readonly steerAt = new Map<string, number>();
+  /** Leading outbox entries currently being sent for a job, so newer steering entries stay distinct. */
+  private readonly sendingOutbox = new Map<string, number>();
   /** Jobs whose past the app has not caught up with since it started. */
   private readonly behind = new Set<string>();
   /** What each session has in the background, as last noted with its job. */
@@ -434,11 +444,12 @@ export class BotJobs {
     // What a usage limit stopped goes on before anything new starts.
     const first = this.continueLimited(jobs);
     for (const job of jobs) {
+      this.dispatchSteer(job.id);
       if (job.paused || this.isStuck(job) || this.behind.has(job.id) || this.paused.has(job.id) || this.isWorking(job) || this.mustWait(job)) continue;
       const unbriefed = this.unbriefed(job);
       if (!unbriefed.length && !job.outbox?.length || !this.limits.takeJob(job)) continue;
-      for (const meta of unbriefed) this.brief(job, meta);
-      if (!unbriefed.length && job.outbox?.length) this.begin(job.id, 'follow-up', () => this.sendOutbox(job.id));
+      if (unbriefed.length) for (const meta of unbriefed) this.brief(job, meta);
+      else this.begin(job.id, 'follow-up', () => this.sendOutbox(job.id));
     }
     for (const job of jobs) {
       if (job.sessionIds.length || job.attention || this.behind.has(job.id) || this.isHeld(job.id)) continue;
@@ -559,6 +570,7 @@ export class BotJobs {
   private passOn(id: string): void {
     const job = this.ctx.findJob(id);
     if (!job || !this.isWorking(job)) this.launchNext();
+    else if (this.hasPendingSteer(job)) this.steer(id);
   }
 
   /** A place came free, in this bot's jobs or in a folder another bot's jobs wait for. */
@@ -712,8 +724,45 @@ export class BotJobs {
     throw new Error('This job needs the user now. Tell them where it stands and ask how to go on.');
   }
 
+  /** Whether the job has a steering message waiting beyond any outbox batch already being sent. */
+  private hasPendingSteer(job: BotJob): boolean {
+    const sent = this.sendingOutbox.get(job.id) ?? 0;
+    const target = Math.min(this.steerAt.get(job.id) ?? 0, job.outbox?.length ?? 0);
+    return target > sent;
+  }
+
+  /** Cuts short a job's active turn so a steering message in its outbox goes out right away. */
+  private steer(id: string): void {
+    if (this.closed || this.interrupting.has(id)) return;
+    const job = this.ctx.findJob(id);
+    if (!job || job.ended || job.paused || this.isStuck(job) || this.behind.has(id) || this.paused.has(id) || this.isHeld(id) || !this.hasPendingSteer(job)) return;
+    if (this.continues(job) || this.limits.blocksJob(job)) return;
+    const [meta] = this.ctx.sessionsOf(job);
+    if (!meta || meta.status !== 'running' || this.ctx.deps.sessions.routineState(meta.id) !== 'busy') return;
+    this.interrupting.add(id);
+    let stop: Promise<void>;
+    this.steeringHalt = meta.id;
+    try { stop = this.ctx.deps.sessions.interrupt(meta.id); } finally { this.steeringHalt = undefined; }
+    void stop
+      .catch(this.warn(`${id} steer`))
+      .finally(() => {
+        this.interrupting.delete(id);
+        this.dispatchSteer(id);
+      });
+  }
+
+  /** Delivers a waiting steering message as soon as the interrupted turn settles to idle. */
+  private dispatchSteer(id: string): void {
+    const job = this.ctx.findJob(id);
+    if (!job || job.ended || job.paused || this.isStuck(job) || this.behind.has(id) || this.paused.has(id) || this.interrupting.has(id)) return;
+    const [meta] = this.ctx.sessionsOf(job);
+    if (!meta || !this.hasPendingSteer(job) || !this.ctx.settled(meta) || this.isHeld(id) || job.briefs?.[meta.id] !== undefined) return;
+    if (this.mustWait(job) || this.continues(job) || !this.limits.takeJob(job)) return;
+    this.begin(id, 'follow-up', () => this.sendOutbox(id));
+  }
+
   /** `byUser`: this turn answers something the user wrote, so it does not count against the bot. */
-  async message(id: string, text: string, { effort, byUser }: { effort?: EffortLevel; byUser: boolean }): Promise<string> {
+  async message(id: string, text: string, { effort, mode = 'steer', byUser }: { effort?: EffortLevel; mode?: 'steer' | 'queue'; byUser: boolean }): Promise<string> {
     const job = this.ctx.job(id);
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
     if (this.stuck.has(id)) throw new Error('Its last clean-up has not let go of its folder yet. Restart Vocs Code first.');
@@ -722,6 +771,7 @@ export class BotJobs {
     this.touch(id);
     await this.spend(job, byUser);
     // Kept with the job until its turn is over: what waits in a session is gone when the app closes.
+    const steer = mode === 'steer';
     const working = this.isWorking(job);
     const full = this.mustWait(job);
     // What waits already was said first, so it gets there first.
@@ -731,7 +781,7 @@ export class BotJobs {
     const deliver = async (): Promise<string> => {
       try {
         // Open again before it hears: a quick turn is over before this returns, and an ended job reports nothing.
-        await this.ctx.editJob(id, (draft) => {
+        const queued = await this.ctx.editJob(id, (draft) => {
           delete draft.ended;
           delete draft.cleanup;
           if (draft.keep) draft.kept = true;
@@ -745,8 +795,26 @@ export class BotJobs {
           withdraw(draft);
           if (waits) draft.outbox = [...draft.outbox ?? [], entry];
           if (!byUser) draft.autoTurns++;
+          return draft.outbox?.length ?? 0;
         });
+        const typing = this.isTyping(id);
+        if (waits && steer && !limited && !typing && queued) this.steerAt.set(id, queued);
         if (waits) {
+          if (steer && working && !full && !limited && !typing) {
+            const current = this.ctx.job(id);
+            const [meta] = this.ctx.sessionsOf(current);
+            if (meta && this.ctx.settled(meta) && !this.isHeld(id)) {
+              this.dispatchSteer(id);
+              return job.outbox?.length ? 'Sent, together with what still waited for it. You’ll be told when it reports.' : 'Sent. You’ll be told when it reports.';
+            }
+            const state = meta ? this.ctx.deps.sessions.routineState(meta.id) : undefined;
+            if (meta && meta.status !== 'awaiting' && (state === 'busy' || meta.status === 'starting' || this.isHeld(id))) {
+              this.steer(id);
+              return STEERING;
+            }
+            this.launchReady(job.botId);
+            return meta?.status === 'awaiting' ? WAITS_USER : WAITS;
+          }
           // It may have become free while that was saved.
           this.launchReady(job.botId);
           return working ? WAITS : limited ? LIMITED : full ? 'Other jobs are working already, so it gets your message as soon as there is room.' : 'Sent, together with what still waited for it. You’ll be told when it reports.';
@@ -756,7 +824,16 @@ export class BotJobs {
       } catch (error) {
         if (error instanceof AtWork) {
           // The user got there first, or it is compacting.
-          await this.ctx.editJob(id, (draft) => { draft.outbox = [...draft.outbox ?? [], entry]; });
+          const queued = await this.ctx.editJob(id, (draft) => {
+            draft.outbox = [...draft.outbox ?? [], entry];
+            return draft.outbox.length;
+          });
+          const [meta] = this.ctx.sessionsOf(this.ctx.job(id));
+          if (steer && !this.isTyping(id) && meta && meta.status !== 'awaiting' && this.ctx.deps.sessions.routineState(meta.id) === 'busy') {
+            if (queued) this.steerAt.set(id, queued);
+            this.steer(id);
+            return STEERING;
+          }
           this.pause(id);
           return WAITS;
         }
@@ -786,6 +863,7 @@ export class BotJobs {
     if (!job || !waiting.length || job.ended) return true;
     const effort = waiting.findLast((entry) => entry.effort)?.effort;
     const halted = this.halted.get(id);
+    this.sendingOutbox.set(id, waiting.length);
     try {
       await this.follow(job, { text: waiting.map((entry) => entry.text).join('\n\n'), ...(effort ? { effort } : {}) });
       // Another may have come in meanwhile.
@@ -794,10 +872,15 @@ export class BotJobs {
         if (rest.length) draft.outbox = rest;
         else delete draft.outbox;
       });
+      const remaining = (this.steerAt.get(id) ?? 0) - waiting.length;
+      if (remaining > 0) this.steerAt.set(id, remaining);
+      else this.steerAt.delete(id);
       return true;
     } catch (error) {
       await this.notTold(id, error, halted);
       return !(error instanceof AtWork);
+    } finally {
+      this.sendingOutbox.delete(id);
     }
   }
 
@@ -822,6 +905,8 @@ export class BotJobs {
   async stop(id: string, byUser = false): Promise<boolean> {
     this.stops.set(id, (this.stops.get(id) ?? 0) + 1);
     this.countHalt(id);
+    this.interrupting.delete(id);
+    this.steerAt.delete(id);
     for (const sessionId of this.ctx.job(id).sessionIds) this.release(sessionId);
     const held = await this.askFirst([this.ctx.job(id)], byUser, (job) => {
       withdraw(job);
@@ -851,7 +936,7 @@ export class BotJobs {
   /** Someone stopped one of its sessions. Saved too, so that nobody carries it on after a restart. `midTurn`: that ended a turn, which is still to be told. */
   halt(id: string, sessionId: string, midTurn: boolean): void {
     this.touch(id);
-    if (this.ctx.findJob(id)?.ended) return;
+    if (this.ctx.findJob(id)?.ended || this.steeringHalt === sessionId) return;
     this.halts.add(id);
     this.countHalt(id);
     if (midTurn) this.unfiled.set(sessionId, Symbol(sessionId));
@@ -900,6 +985,8 @@ export class BotJobs {
     if (this.ctx.findJob(id)?.attention?.kind === 'closed') void this.ctx.editJob(id, (draft) => { if (draft.attention?.kind === 'closed') delete draft.attention; }).catch(this.warn(`${id} start`));
     // A message that cut in stops one turn for the next, which can be sooner than the stop is saved.
     if (this.halts.delete(id) || this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
+    const job = this.ctx.findJob(id);
+    if (job && sessionId === job.sessionIds[0] && this.hasPendingSteer(job)) queueMicrotask(() => this.steer(id));
   }
 
   neverArrived(item: string): void { this.lost.add(item); }
@@ -1023,7 +1110,11 @@ export class BotJobs {
       for (const [sessionId, turn] of this.finishedTurns) {
         const meta = this.ctx.deps.sessions.get(sessionId);
         const jobId = meta?.bot?.role === 'job' ? meta.bot.jobId : undefined;
-        if (meta && jobId && !this.ctx.settled(meta)) continue;
+        const job = jobId ? this.ctx.findJob(jobId) : undefined;
+        const hasSteer = (this.steerAt.get(job?.id ?? '') ?? 0) > 0 && !!job?.outbox?.length;
+        const steering = !!job && !job.ended && !job.paused && !this.isStuck(job) && !this.behind.has(job.id) && meta?.id === job.sessionIds[0]
+          && (this.interrupting.has(job.id) || !this.mustWait(job) && !this.continues(job) && !this.limits.blocksJob(job) && hasSteer);
+        if (meta && jobId && (!this.ctx.settled(meta) || steering)) continue;
         this.finishedTurns.delete(sessionId);
         const stop = this.unfiled.get(sessionId);
         const filed = () => {
@@ -2015,6 +2106,7 @@ export class BotJobs {
         this.prSignatures.set(meta.id, signature);
         if (before !== undefined && before !== signature) this.lane(job.id, 'pull request', () => this.syncPr(job.id));
       }
+      this.dispatchSteer(job.id);
     }
   }
 

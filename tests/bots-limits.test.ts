@@ -18,8 +18,9 @@ const aWhile = () => new Promise((resolve) => setTimeout(resolve, 250));
 /** What Claude Code says when a limit resets this long from now. It names whole minutes. */
 function limit(world: World, away: number, what = '5-hour limit'): Error {
   const at = new Date(world.clock.now + away);
+  const year = (date: Date) => date.toLocaleDateString('en-US', { timeZone: 'Asia/Singapore', year: 'numeric' });
   const time = at.toLocaleTimeString('en-US', { timeZone: 'Asia/Singapore', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
-  const day = away > 24 * HOUR ? `${at.toLocaleDateString('en-US', { timeZone: 'Asia/Singapore', month: 'short', day: 'numeric', ...(at.getFullYear() === new Date(world.clock.now).getFullYear() ? {} : { year: 'numeric' }) })}, ` : '';
+  const day = away > 24 * HOUR ? `${at.toLocaleDateString('en-US', { timeZone: 'Asia/Singapore', month: 'short', day: 'numeric', ...(year(at) === year(new Date(world.clock.now)) ? {} : { year: 'numeric' }) })}, ` : '';
   return new Error(`success: You've hit your ${what} · resets ${day}${time} (Asia/Singapore) · out of usage credits`);
 }
 const UNKNOWN = () => new Error('success: You\'ve hit your limit');

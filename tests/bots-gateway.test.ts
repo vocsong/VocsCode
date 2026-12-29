@@ -46,10 +46,11 @@ describe('the stdio server', () => {
     });
     const endpoint = (await endpoints.open('chat', () => true, handled))!;
     const ask = client({ VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token });
-    const { tools } = (await ask('tools/list')).result as { tools: { name: string; _meta?: object }[] };
+    const { tools } = (await ask('tools/list')).result as { tools: { name: string; inputSchema?: { properties?: Record<string, { enum?: string[] }> }; _meta?: object }[] };
     expect(tools.map((tool) => tool.name).sort()).toEqual([...BUILTIN_READ_ONLY_TOOLS['vocs-bots']!].sort());
     // Claude Code hides MCP tools behind a search unless each one says otherwise.
     expect(tools.every((tool) => JSON.stringify(tool._meta) === '{"anthropic/alwaysLoad":true}')).toBe(true);
+    expect(tools.find((tool) => tool.name === 'message_job')?.inputSchema?.properties?.mode?.enum).toEqual(['steer', 'queue']);
 
     const slow = ask('tools/call', { name: 'start_job', arguments: { title: 'x' } });
     expect((await ask('tools/call', { name: 'list_jobs' })).result).toEqual({ content: [{ type: 'text', text: 'did list_jobs' }] });

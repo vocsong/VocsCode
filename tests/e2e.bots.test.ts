@@ -332,9 +332,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       const answered = new Promise<void>((resolve) => { answer = resolve; });
       return { begun: false, answered, answer };
     };
-    const orders = { 'Look at the header too': step(), 'Undo the migration first': step(), 'Leave the migration in after all': step() };
-    const [header, undo, leave] = Object.values(orders) as [ReturnType<typeof step>, ReturnType<typeof step>, ReturnType<typeof step>];
+    const orders = { 'Look at the header too': step(), 'Undo the migration first': step(), 'Fix the spacing now': step(), 'Leave the migration in after all': step() };
+    const [header, undo, spacing, leave] = Object.values(orders) as [ReturnType<typeof step>, ReturnType<typeof step>, ReturnType<typeof step>, ReturnType<typeof step>];
     const asked: string[] = [];
+    const replies: string[] = [];
     await open({
       answer: async (turn) => {
         if (!isBot(turn)) {
@@ -349,7 +350,12 @@ describe.runIf(enabled)('electron e2e: bots', () => {
           return fix(turn, 'footer.ts', 'fixed', 'Fix the footer');
         }
         if (turn.prompt.endsWith('Fix the footer, please')) return turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Fix the footer', brief: 'The footer is broken.' } }] };
-        if (turn.prompt.endsWith('Tell it to undo the migration')) return turn.step ? { text: turn.results[0]! } : { calls: [{ tool: 'message_job', args: { job: jobIn(turn.prompt), text: 'Undo the migration first' } }] };
+        if (turn.prompt.endsWith('Tell it to undo the migration')) return turn.step ? { text: turn.results[0]! } : { calls: [{ tool: 'message_job', args: { job: jobIn(turn.prompt), text: 'Undo the migration first', mode: 'queue' } }] };
+        if (turn.prompt.endsWith('Tell it to fix the spacing now')) {
+          if (!turn.step) return { calls: [{ tool: 'message_job', args: { job: jobIn(turn.prompt), text: 'Fix the spacing now' } }] };
+          replies.push(turn.results[0]!);
+          return { text: turn.results[0]! };
+        }
         // From here on this bot can't wait to merge.
         if (!header.begun || !turn.prompt.includes('Updates from Vocs Code')) return { text: 'Noted.' };
         if (!turn.step) return { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'Checked.' } }] };
@@ -378,6 +384,14 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(() => undo.begun, soon).toBe(true);
     await expect.poll(() => asked.length, soon).toBe(1);
     expect(asked[0]).toContain('still working');
+
+    // By default, message_job steers an active turn right away instead of queuing behind it.
+    await send(chat, 'Tell it to fix the spacing now');
+    await expect.poll(() => replies.length, soon).toBe(1);
+    expect(replies[0]).toMatch(/steering/i);
+    await expect.poll(() => spacing.begun, soon).toBe(true);
+    await expect.poll(async () => (await world!.invoke('sessions:transcript', { id: session })).some((item) => item.kind === 'user' && item.text === 'Fix the spacing now' && item.bot?.kind === 'message'), soon).toBe(true);
+    expect(await merged()).toBe(false);
 
     await send(session, 'Leave the migration in after all', 'steer');
     await expect.poll(() => leave.begun, soon).toBe(true);
