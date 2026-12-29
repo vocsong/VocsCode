@@ -19,6 +19,7 @@ import {
   saveLayout,
   singlePaneLayout,
   splitPane,
+  succeedSession,
   visiblePaneSessions,
   withoutSessions,
   type FilePreviewTarget,
@@ -126,6 +127,14 @@ describe('session pane model', () => {
     expect(shown(afterB)).toEqual(['s_a']);
     const lone = withoutSessions(singlePaneLayout('s_a'), (id) => id === 's_a', 's_z');
     expect(shown(lone)).toEqual(['s_z']);
+  });
+
+  it('puts a successor in the pane of the session it follows, and changes nothing else', () => {
+    const layout = { ...resizePanes(two(), [0.7, 0.3]), activePaneId: 'pane-1' };
+    const next = succeedSession(layout, 's_b', 's_z');
+    expect(next).toEqual({ ...layout, panes: [layout.panes[0], { ...layout.panes[1], sessionId: 's_z' }] });
+    expect(succeedSession(layout, 's_gone', 's_z'), 'its pane was closed meanwhile').toBe(layout);
+    expect(succeedSession(layout, 's_b', 's_a'), 'never one session twice').toBe(layout);
   });
 });
 
