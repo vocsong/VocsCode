@@ -73,7 +73,10 @@ export async function readLocalImage(sessionId: string, { path, inside }: LocalI
   } catch (error) {
     // Electron wraps the main-process error in an invoke failure message.
     if (key && /\bENOENT\b/.test(String(error))) {
-      if (retryAfter.size >= MAX_MISSES) retryAfter.delete(retryAfter.keys().next().value!);
+      if (retryAfter.size >= MAX_MISSES) {
+        const oldest = retryAfter.keys().next().value;
+        if (oldest !== undefined) retryAfter.delete(oldest);
+      }
       retryAfter.set(key, Date.now() + RETRY_MS);
     }
     return { src: null, reason: 'missing' };
