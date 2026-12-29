@@ -45,6 +45,7 @@ type LayoutSliceKeys =
   | 'splitPane'
   | 'closePane'
   | 'dropSession'
+  | 'succeedSession'
   | 'resizePanes'
   | 'removeViewFromHistory'
   | 'navBack'
@@ -146,6 +147,20 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
       set({ layout, activeId: sessionId, view: 'chat' });
       pushHistory(rt, set, get, { view: 'chat', sessionId });
       void get().loadTranscript(sessionId).catch(toastError);
+    },
+
+    async succeedSession(id, start) {
+      rt.succeeding.add(id);
+      try {
+        const next = await start();
+        set((s) => {
+          const layout = panes.succeedSession(s.layout, id, next);
+          return layout === s.layout ? s : { layout, activeId: panes.activePane(layout).sessionId };
+        });
+        await get().setActive(next);
+      } finally {
+        rt.succeeding.delete(id);
+      }
     },
 
     resizePanes(sizes) {

@@ -27,6 +27,7 @@ import { Item } from '../src/renderer/src/components/transcript/Groups';
 import { MergeRequestCard } from '../src/renderer/src/components/transcript/MergeRequestCard';
 import { ConfirmHost } from '../src/renderer/src/components/ui';
 import { GitPanelCache } from '../src/renderer/src/git-panel-cache';
+import { singlePaneLayout } from '../src/renderer/src/panes';
 import { useStore } from '../src/renderer/src/store';
 import { connectBots, editBot, endedJobs, openJobPullRequest, reviewLeftovers, summarize, useBots } from '../src/renderer/src/store/bots';
 
@@ -50,7 +51,7 @@ const work = session('s_job', { title: 'Stop the flicker', status: 'running', bo
 const settings = { folders: ['C:/work/app', 'C:/work/site'], folderStyles: {}, folderOrder: [], collapsedFolders: [], sidebarView: 'bots', defaultHarness: 'claude', defaultModelByHarness: {}, defaultPermissionMode: 'full-auto', providers: [] } as unknown as AppSettings;
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
-  useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [] } as never);
+  useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [], layout: singlePaneLayout() } as never);
   useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
 }
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
@@ -292,6 +293,26 @@ describe('a bot’s jobs in the sidebar', () => {
     expect(at()).toBe('Desktop Dev');
     await press('ArrowDown', { ctrlKey: true });
     expect(at(), 'Ctrl+Arrow belongs to the window').toBe('Desktop Dev');
+  });
+
+  it('B-47: a row carries its session when dragged and says what the other pane shows, and stays the same tree item', async () => {
+    crew({ jobs: [old, queued, fresh, ended(1)] });
+    useStore.setState({ activeId: 's_new', layout: { orientation: 'horizontal', panes: [{ id: 'p1', sessionId: 's_new' }, { id: 'p2', sessionId: 's_web' }], activePaneId: 'p1', sizes: [0.5, 0.5] } });
+    useBots.setState({ showEnded: ['dev'] });
+    render(<Sidebar />);
+    const drags = () => Object.fromEntries(screen.getAllByRole('treeitem').map((item) => [item.getAttribute('aria-label')!.split(',')[0], item.draggable]));
+    expect(drags()).toEqual({ 'Desktop Dev': true, 'Old but asks': true, Newest: true, 'Not started': false, 'Ended jobs': false, 'Ended 1': true, Website: true });
+    expect([row('Website').className.includes('in-pane'), row('Newest').className.includes('in-pane'), selected()]).toEqual([true, false, ['Newest, Working']]);
+    const carried: Record<string, string> = {};
+    const dataTransfer = { effectAllowed: '', setData: (type: string, value: string) => { carried[type] = value; } };
+    fireEvent.dragStart(row('Newest'), { dataTransfer });
+    expect(carried).toEqual({ 'text/plain': 's_new', 'application/x-vocs-session': 's_new' });
+    expect(row('Newest').className).toContain('dragging');
+    fireEvent.dragEnd(row('Newest'));
+    expect(row('Newest').className).not.toContain('dragging');
+    // The arrow folds with the key held as without it, and opens nothing.
+    await act(async () => { fireEvent.click(within(row('Desktop Dev')).getByTestId('bot-fold'), { ctrlKey: true }); });
+    expect([row('Desktop Dev').getAttribute('aria-expanded'), calls('bots:open')]).toEqual(['false', []]);
   });
 
   it('keeps up as jobs change, without moving rows under the pointer or losing the keyboard', async () => {
