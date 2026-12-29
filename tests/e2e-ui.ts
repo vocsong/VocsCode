@@ -31,7 +31,7 @@ export function isolatedEnv(userData: string, extra: Record<string, string> = {}
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (k === 'ELECTRON_RUN_AS_NODE' || k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue;
+    if (k === 'ELECTRON_RUN_AS_NODE' || k === 'ELECTRON_RENDERER_URL' || k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue;
     if (/^(ANTHROPIC|OPENAI|DEEPSEEK|OPENROUTER|OPENCODE|GEMINI|GROQ|XAI|MISTRAL)_API_KEY$/.test(k)) continue;
     env[k] = v;
   }
@@ -63,13 +63,21 @@ export async function openAnalytics(win: Page): Promise<void> {
 }
 
 /**
- * Suites run off-screen and inactive so a test run covers nothing and takes no focus (see
- * `e2eQuiet` in src/main/index.ts). That is invisible from the page, so assert the window itself:
- * unfocused, and entirely outside every display. The window is placed when it is ready to show, so
- * this polls rather than racing the first paint. A no-op under VOCS_CODE_E2E_VISIBLE=1.
+ * Check the native windows, not the page. macOS never presents one; Windows and Linux
+ * park theirs at ready-to-show, so poll for placement there. Only explicit debugging opts out.
  */
 export async function expectQuietWindow(app: ElectronApplication): Promise<void> {
   if (process.env.VOCS_CODE_E2E_VISIBLE === '1') return;
+  if (process.platform === 'darwin') {
+    const state = await app.evaluate(({ app: desktop, BrowserWindow }) => ({
+      dock: desktop.dock?.isVisible(),
+      windows: BrowserWindow.getAllWindows().map((w) => ({
+        visible: w.isVisible(), focused: w.isFocused(), focusable: w.isFocusable(), devTools: w.webContents.isDevToolsOpened()
+      }))
+    }));
+    expect(state).toEqual({ dock: false, windows: [{ visible: false, focused: false, focusable: false, devTools: false }] });
+    return;
+  }
   const read = () =>
     app.evaluate(({ BrowserWindow, screen }) => {
       const win = BrowserWindow.getAllWindows()[0]!;
