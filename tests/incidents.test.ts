@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -15,12 +15,17 @@ it('attributes the worst delayed tick only to work in its interval', () => {
     const start = Date.now();
     vi.setSystemTime(start + 1250);
     incidents.handler('fs:readImageExternal', start, true);
+    incidents.handler('fs:readExternal', start - 500, false);
     vi.advanceTimersByTime(250);
     vi.setSystemTime(Date.now() + 1000);
     vi.advanceTimersByTime(250);
     expect(JSON.parse(incidents.take('1.0', start) ?? '')).toMatchObject({
       version: '1.0', counts: { stall: { count: 2, maxMs: 1250 } },
-      worst: { lagMs: 1250, sync: { channel: 'fs:readImageExternal', start, ms: 1250 } }
+      worst: {
+        lagMs: 1250,
+        sync: { channel: 'fs:readImageExternal', start, ms: 1250 },
+        elapsed: { channel: 'fs:readExternal', start: start - 500, ms: 1750 }
+      }
     });
   } finally {
     watch.stop();
@@ -66,6 +71,36 @@ it('drains another burst behind an in-flight write without queuing periodic writ
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('recovers after a failed write without replaying dropped data', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'recover-'));
+  try {
+    const dir = join(root, 'logs');
+    const source = new Incidents();
+    const flush = incidentWriter(dir, '1', source);
+    source.hit('resize');
+    await flush();
+    await mkdir(dir);
+    source.hit('imageMissing');
+    await flush();
+    const { counts } = JSON.parse(await readFile(join(dir, 'incidents.jsonl'), 'utf8'));
+    expect(counts).toMatchObject({ lostWindows: { count: 1 }, imageMissing: { count: 1 } });
+    expect(counts.resize).toBeUndefined();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('attributes a snapshot failure after a successful manifest read', async () => {
+  const sync = new AnalyticsSync({
+    sharing: () => true, log: vi.fn(), request: async () => Response.json({ manifest: null }),
+    snapshot: async () => { throw new Error('private-snapshot'); }
+  });
+  await expect(sync.sync()).resolves.toBe('failed');
+  const line = incidents.take('1', 0) ?? '';
+  expect(line).not.toContain('private-snapshot');
+  expect(JSON.parse(line).counts.syncSnapshot.count).toBe(1);
 });
 
 it('records sync stage without logging request errors', async () => {
