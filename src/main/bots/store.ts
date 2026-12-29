@@ -57,6 +57,7 @@ export const profileSchema = z.strictObject({
   role: text(BOT_LIMITS.role),
   color: z.enum(BOT_COLORS),
   harness: z.enum(BOT_HARNESSES),
+  jobHarness: z.literal('antigravity').optional(),
   model: model.optional(),
   effort: effort.optional(),
   projects: z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(100)]),
@@ -71,6 +72,7 @@ const bot = profileSchema.extend({ id: z.string().min(1), createdAt: time, updat
 const place = z.object({ path: z.string(), branch: z.string() });
 const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
+  jobHarness: profileSchema.shape.jobHarness,
   createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), briefs: z.record(z.string(), z.string()).optional(),
   outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
   worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place), moved: z.array(z.string()).optional(),

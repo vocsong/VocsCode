@@ -582,6 +582,24 @@ describe('what a turn may do', () => {
     expect(await restarted.routines.list(chat)).toEqual(remaining);
   });
 
+  it('does not turn a scheduled check into an Antigravity job', async () => {
+    const world = await makeWorld();
+    let answer = '';
+    world.chat = async ({ text, call }) => {
+      if (text.includes('Every morning')) await call('schedule', { name: 'Morning', at: '09:00', task: 'Review' });
+      else answer = (await call('start_job', { project: 'repo', title: 'Scheduled', brief: 'Review' })).text;
+    };
+    const bot = await world.service.create(world.profile({ jobHarness: 'antigravity' }));
+    const chat = bot.chatSessionId!;
+    await world.manager.send(chat, { text: 'Every morning, review.' });
+    await vi.waitFor(() => expect(world.state().schedules).toHaveLength(1), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.deliverRoutine(chat, { id: world.state().schedules[0]!, name: 'Morning', prompt: 'Review' }, 'now');
+    await vi.waitFor(() => expect(answer).not.toBe(''), soon);
+    expect(answer).toContain('Antigravity');
+    expect(world.state().jobs).toHaveLength(0);
+  });
+
   it('gives a schedule the user asked for the user’s authority, and the bot’s own follow-up none', async () => {
     const world = await makeWorld();
     const answers: string[] = [];

@@ -79,7 +79,9 @@ export class BotLimits {
     const refused = sessions.filter(({ id }) => job.paused?.sessions.includes(id));
     // Each can be on a model with a limit of its own, and it goes on as soon as one of them can.
     const meta = refused.find((session) => !this.blocksSession(session)) ?? refused[0] ?? sessions[0];
-    return meta ? this.ofSession(meta) : this.ofBot(this.ctx.bot(job.botId));
+    if (meta) return this.ofSession(meta);
+    if (job.jobHarness) return this.runner(job.jobHarness, this.ctx.deps.settings().defaultModelByHarness[job.jobHarness]);
+    return this.ofBot(this.ctx.bot(job.botId));
   }
 
   private pausesOf({ account, models }: Runner): BotPause[] {

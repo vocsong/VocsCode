@@ -71,6 +71,26 @@ describe('a bot and its conversation', () => {
 });
 
 describe('starting work', () => {
+  it('persists Antigravity for job sessions only and clears the override on reset', async () => {
+    const world = await makeWorld();
+    const { botId, chat, job } = await withJob(world, 'Delegate', {
+      jobHarness: 'antigravity', model: { provider: 'anthropic', model: 'chat-only' }, permissionMode: 'ask'
+    });
+    expect(world.manager.get(chat)?.config.harness).toBe('claude');
+    const session = world.sessionOf(job);
+    expect(session.config).toMatchObject({ harness: 'antigravity', permissionMode: 'ask' });
+    expect(session.config.model?.model).not.toBe('chat-only');
+    expect(session.cwd).toBe(job.worktree!.path);
+    expect(world.jobTurns).toEqual([expect.stringContaining('Brief for Delegate')]);
+    expect(world.jobTurns[0]).toContain(job.worktree!.branch);
+    const again = await world.restart();
+    expect(again.service.snapshot().bots[0]?.jobHarness).toBe('antigravity');
+    await again.service.update(botId, again.profile());
+    expect(again.service.snapshot().bots[0]?.jobHarness).toBeUndefined();
+    expect(again.jobOf('Delegate').jobHarness).toBe('antigravity');
+    expect(again.manager.get(session.id)?.config.harness).toBe('antigravity');
+  });
+
   it('B-05: opens one worktree, branch and session on the brief, with a live card in the chat', async () => {
     const world = await makeWorld();
     const { chat, job } = await withJob(world);
