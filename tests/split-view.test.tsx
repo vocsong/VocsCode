@@ -705,6 +705,22 @@ describe('bots in the split', () => {
       expect(panes()[1 - at]!.querySelector('.transcript'), 'never closed on the way').toBe(other);
     });
 
+    it.each([
+      ['closes its pane', (at: string[]) => useStore.getState().closePane(at[1]!), ['s_a'], 's_a'],
+      ['puts another session there', (at: string[]) => { void useStore.getState().setActive('s_b'); useStore.getState().focusPane(at[0]!); }, ['s_a', 's_b'], 's_a'],
+      ['goes on in the other pane', (at: string[]) => useStore.getState().focusPane(at[0]!), ['s_a', 's_fresh'], 's_a']
+    ])('leaves the other pane and the active one alone when the user %s meanwhile', async (_, meanwhile, after, activeId) => {
+      let reply: (value: unknown) => void = () => undefined;
+      restart(() => new Promise((resolve) => { reply = resolve; }));
+      render(<App />);
+      act(() => useStore.getState().dropSession(useStore.getState().layout.activePaneId, 'right', 's_chat'));
+      await press();
+      act(() => meanwhile(useStore.getState().layout.panes.map((pane) => pane.id)));
+      await act(async () => { reply({ sessionId: 's_fresh' }); });
+      expect([shown(), useStore.getState().activeId]).toEqual([after, activeId]);
+      if (after.includes('s_fresh')) expect(useStore.getState().loaded.s_fresh).toBe(true);
+    });
+
     it('replaces the old conversation in a single pane, without a detour', async () => {
       restart(() => ({ sessionId: 's_fresh' }));
       useStore.setState({ activeId: 's_chat', layout: singlePaneLayout('s_chat') });

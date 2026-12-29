@@ -209,8 +209,9 @@ export interface State {
   /** A session dragged onto a pane: shown in it (`center`) or in a new pane on that edge. */
   dropSession(paneId: string, zone: DropZone, sessionId: string): void;
   /**
-   * Archives a session for the one `start` makes, which takes its pane and becomes active. Until then
-   * its pane stays open; when none could be made it goes on showing the archived one.
+   * Archives a session for the one `start` makes, which takes its pane; one that was not on screen
+   * makes way in the active pane. Until then the pane stays open, and when none could be made it goes
+   * on showing the archived one. A pane the user closed or filled meanwhile is left alone.
    */
   succeedSession(id: string, start: () => Promise<string>): Promise<void>;
   resizePanes(sizes: number[]): void;
