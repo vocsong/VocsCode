@@ -352,6 +352,13 @@ describe('Vocs Code repo overlay', () => {
       expect(inventoryTargets(before, after, other)).toEqual([]);
     }
     const policy = JSON.parse(readFileSync(path.join(overlayDir, 'policy.json'), 'utf8'));
+    const affected = ['offline.changed-tests', 'offline.changed-tests-2'];
+    for (const rule of policy.rules) {
+      if (rule.require.includes(affected[0])) expect(rule.require).toEqual(expect.arrayContaining(affected));
+    }
+    affected.forEach((id, i) => expect(policy.checks).toContainEqual(expect.objectContaining({
+      id, source: 'run', report: 'junit', minTests: 1, argv: expect.arrayContaining([`--shard=${i + 1}/2`])
+    })));
     const shards = [1, 2, 3, 4, 5].map(i => `offline.full-${i}`);
     expect(policy.rules).toContainEqual(expect.objectContaining({ paths: expect.arrayContaining(['package.json']), require: expect.arrayContaining(shards) }));
     expect(policy.fallback.require).toEqual(expect.arrayContaining(shards));

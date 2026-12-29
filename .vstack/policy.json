@@ -106,7 +106,8 @@
       ],
       "level": "V1",
       "require": [
-        "offline.changed-tests"
+        "offline.changed-tests",
+        "offline.changed-tests-2"
       ],
       "ci": "none",
       "description": "Ported rule: affected-offline",
@@ -1272,7 +1273,8 @@
         "static.build",
         "static.lint",
         "static.typecheck",
-        "offline.changed-tests"
+        "offline.changed-tests",
+        "offline.changed-tests-2"
       ],
       "ci": "suggested",
       "description": "Permission gating, secrets handling, OAuth, and device pairing",
@@ -1398,6 +1400,7 @@
       "argv": [
         "node",
         ".vstack/changed.mjs",
+        "--shard=1/2",
         "--reporter=junit",
         "--outputFile={report}"
       ],
@@ -1406,6 +1409,15 @@
       "minTests": 1,
       "description": "Run affected suites, or edited offline tests for a single E2E inventory addition covered separately by offline.full.",
       "rationale": "Prove changed modules and their dependents pass offline tests."
+    },
+    {
+      "id": "offline.changed-tests-2",
+      "kinds": ["unit", "regression"],
+      "level": "V1", "source": "run",
+      "argv": ["node", ".vstack/changed.mjs", "--shard=2/2", "--reporter=junit", "--outputFile={report}"],
+      "timeoutMs": 900000, "report": "junit", "minTests": 1,
+      "description": "Second half of affected offline tests.",
+      "rationale": "Keep broad import-graph runs within the per-check limit without dropping suites."
     },
     {
       "id": "offline.full-1",

@@ -25,6 +25,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     execFileSync('git', ['show', `${base}:package.json`], { encoding: 'utf8' }),
     readFileSync('package.json', 'utf8').replaceAll('\r\n', '\n'), changed,
   ).filter(file => existsSync(file)) : [];
+  // Vitest applies --shard after graph selection. A singleton cannot produce two
+  // nonempty reports, so run it in both checks. Discovery alone never earns credit.
+  const count = files.length || JSON.parse(execFileSync(process.execPath,
+    ['scripts/test-changed.mjs', '--plan'], { encoding: 'utf8' })).suites.length;
+  if (!/^--shard=[12]\/2$/.test(process.argv[2])) throw new Error('Expected affected shard 1/2 or 2/2');
+  // The planner can add one CSS suite outside the CLI graph.
+  if (count <= 2) process.argv.splice(2, 1);
   if (!files.length) await import('../scripts/test-changed.mjs');
   else {
     console.log('E2E inventory addition; offline.full separately required. Changed tests:', files);
