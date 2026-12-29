@@ -93,6 +93,7 @@ Defaults:
 | B-44 | A bot with an effort setting | A job, another session or a message comes without a level; also from a suggestion or a routine | The job or session runs at the bot's setting, or at the app's default without one; a message leaves the session's level alone. After you change the setting, queued jobs without a level of their own follow it, and running ones stay as they are |
 | B-45 | The bot asks for a level above its own | In a turn that answers you; in any other | Accepted; refused before anything is started, opened or sent, with the reason and what to do instead |
 | B-46 | A job, on its card in the chat or in the Jobs panel | Look at it | It names the level its sessions run at, such as "medium", and "high (bot: medium)" where that is not the bot's own. Nothing where the model takes no effort or the level isn't known. The strip and the sidebar leave it out, to stay short. The bot's instructions, its tools and its settings all say the same |
+| B-47 | A bot or a job in the Bots list | Drag it onto a pane, Cmd+click it (Ctrl+click on Windows and Linux), or choose **Open to the side** | It opens beside what is on screen, exactly as a session does: an edge splits, the centre replaces, one already on screen changes places. A bot without a conversation gets one first, but is not dragged; a job without a session is not dragged either, and leads to its bot. An archived bot does neither. The row of what the other pane shows has a quiet mark, in Standard and Zen. **Start fresh** puts the new conversation in the pane of the old one and leaves the other pane as it is |
 
 ### When a job needs you
 
@@ -162,7 +163,7 @@ Owner of every row: the lead. Live provider behaviour is the owner's acceptance 
 - **Store** with injected write failures, a corrupt file, and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
 - **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life.
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46). L2. The same suite runs its first journey and B-37 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47). L2. The same suite runs its first journey and B-37 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 

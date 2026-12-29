@@ -4,9 +4,8 @@ import type { FolderStyle, SessionMeta } from '../../../../shared/types';
 import { hasLiveWork, sessionActivityBadge } from '../../../../shared/ongoing';
 import { modelRefName } from '../../../../shared/model-names';
 import { sessionTitleText } from '../../../../shared/session-title';
-import { invoke, isMac, modKey } from '../../api';
+import { invoke } from '../../api';
 import { basename, relTime } from '../../format';
-import { canSplit, paneShowing, SESSION_DRAG_TYPE } from '../../panes';
 import { archiveSession } from '../../sessionActions';
 import { useSessionBuilders } from '../../live-builders';
 import { useStore } from '../../store';
@@ -16,6 +15,7 @@ import { isEditableTarget, showContextMenu, type ContextMenuItem } from '../Cont
 import { ForkIntoDropdown } from '../ForkInto';
 import { SessionTitle } from '../SessionTitle';
 import { askConfirm, Dropdown, Icon, STATUS_LABELS, StatusLabel } from '../ui';
+import { carrySession, clickedPane, openToSide } from './paneRow';
 import { StatusLabelPicker } from './SidebarPickers';
 import type { RowDndHandlers, RowDndState } from './useSidebarDnd';
 
@@ -103,16 +103,10 @@ export const SessionRow = memo(function SessionRow({
     }
     if (nextCustom) void invoke('settings:update', { customLabels: nextCustom });
   };
-  /** "Open to the side": a new pane beside the active one, while there is room for another. */
-  const openToSide = (): ContextMenuItem[] => {
-    const st = useStore.getState();
-    if (!canSplit(st.layout) || paneShowing(st.layout, s.id) || !st.activeId) return [];
-    return [{ label: 'Open to the side', icon: 'splitRight', hint: `${modKey}+click`, onSelect: () => onSelectSession(s.id, 'right') }];
-  };
   /** Right-click menu for a session row; it mirrors the inline actions plus rename and delete. */
   const rowMenu = (): ContextMenuItem[] => [
     ...(active ? [] : [{ label: 'Open session', icon: 'arrowRight' as const, onSelect: () => onSelectSession(s.id) }]),
-    ...openToSide(),
+    ...openToSide(s.id, () => onSelectSession(s.id, 'right')),
     { label: 'Rename', icon: 'edit', hint: 'Double-click', onSelect: startRename },
     { label: s.pinned ? 'Unpin' : 'Pin to top', icon: s.pinned ? 'pinOff' : 'pin', onSelect: () => void invoke('sessions:pin', { id: s.id, pinned: !s.pinned }) },
     { separator: true },
@@ -139,9 +133,7 @@ export const SessionRow = memo(function SessionRow({
       title={minimal && !renaming ? sessionTitleText(s) : undefined}
       draggable={canDrag}
       onDragStart={(e) => {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', s.id);
-        e.dataTransfer.setData(SESSION_DRAG_TYPE, s.id);
+        carrySession(e, s.id);
         dndHandlers.start(s.id);
       }}
       onDragEnd={dndHandlers.end}
@@ -152,7 +144,7 @@ export const SessionRow = memo(function SessionRow({
         // The rename field keeps the native editing menu (cut/copy/paste/undo).
         if (!isEditableTarget(e.target)) showContextMenu(e, rowMenu());
       }}
-      onClick={(e) => onSelectSession(s.id, (isMac ? e.metaKey : e.ctrlKey) ? 'right' : undefined)}
+      onClick={(e) => onSelectSession(s.id, clickedPane(e))}
       onDoubleClick={(e) => {
         e.stopPropagation();
         startRename();

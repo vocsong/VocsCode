@@ -6,14 +6,16 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { Bot, BotJob } from '../src/shared/bots';
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('../src/renderer/src/api', () => ({ invoke, on: vi.fn(), isMac: false, platform: 'win32', modKey: 'Ctrl', canInvoke: () => true }));
+const { invoke, host } = vi.hoisted(() => ({ invoke: vi.fn(), host: { mac: false } }));
+vi.mock('../src/renderer/src/api', () => ({ invoke, on: vi.fn(), get isMac() { return host.mac; }, platform: 'win32', modKey: 'Ctrl', canInvoke: () => true }));
 vi.mock('../src/renderer/src/terminal/host', () => ({ createTerminal: vi.fn().mockResolvedValue(null) }));
 
 import { App } from '../src/renderer/src/App';
 import { useStore } from '../src/renderer/src/store';
+import { useBots } from '../src/renderer/src/store/bots';
 import { singlePaneLayout } from '../src/renderer/src/panes';
 
 const settings = {
@@ -100,6 +102,7 @@ beforeEach(() => {
     panelOpen: false,
     panelTab: 'changes',
     composerInsert: null,
+    toasts: [],
     history: [],
     historyIndex: -1
   } as never);
@@ -522,6 +525,221 @@ describe('split view', () => {
     drag('drop', left, dt, 500, 400);
     await waitFor(() => expect(paneText(0)).toContain('beta question'));
     expect(paneText(1)).toContain('alpha question');
+  });
+});
+
+describe('bots in the split', () => {
+  const chat = session('s_chat', 'Desktop Dev', '/data/bots/dev', { bot: { botId: 'dev', role: 'chat' } });
+  const work = session('s_job', 'Stop the flicker', '/worktrees/flicker', { bot: { botId: 'dev', role: 'job', jobId: 'job_a' } });
+  const bot = (over: Partial<Bot> = {}): Bot => ({
+    id: 'dev', name: 'Desktop Dev', role: '', color: 'blue', harness: 'claude', projects: 'all', permissionMode: 'full-auto', merge: 'ask', proactivity: 'suggest',
+    hours: { from: 8, to: 20 }, createdAt: 1, updatedAt: 1, chatSessionId: 's_chat', memory: [], ...over
+  });
+  const job = (over: Partial<BotJob> = {}): BotJob => ({
+    id: 'job_a', botId: 'dev', title: 'Stop the flicker', brief: 'x', projectRoot: '/repo', createdAt: 2, updatedAt: 1, sessionIds: ['s_job'], extras: [],
+    autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {}, ...over
+  });
+  const queued = job({ id: 'job_wait', title: 'Not started', createdAt: 1, sessionIds: [] });
+  const botRow = () => screen.getByTestId('bot-row');
+  const jobRow = (id = 'job_a') => document.querySelector<HTMLElement>(`[data-job-id="${id}"]`)!;
+  const shown = () => useStore.getState().layout.panes.map((pane) => pane.sessionId);
+  const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request as unknown);
+  const answer = (over: Record<string, (request: never) => unknown>) => invoke.mockImplementation(async (channel: string, request: never) =>
+    over[channel] ? over[channel](request) : channel === 'harness:models' ? { models: [] } : channel === 'bots:open' ? { sessionId: 's_chat' } : channel === 'git:summary' ? null : channel === 'sessions:transcript' ? [] : {});
+  const box = (pane: HTMLElement) => { pane.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800, right: 1000, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }); return pane; };
+  const lift = (row: HTMLElement) => { const dt = dataTransfer(); fireEvent.dragStart(row, { dataTransfer: dt }); return dt; };
+  const menu = (row: HTMLElement) => { fireEvent.contextMenu(row); return screen.queryAllByRole('menuitem').map((item) => item.querySelector('.menu-item-label')!.textContent); };
+  const click = async (row: HTMLElement, over = {}) => { await act(async () => { fireEvent.click(row, over); }); };
+
+  beforeEach(() => {
+    answer({});
+    useStore.setState({
+      settings: { ...settings, sidebarView: 'bots' } as AppSettings,
+      sessions: [A, B, chat, work],
+      transcripts: { s_a: [user('u_a', 'alpha question')], s_b: [user('u_b', 'beta question')], s_chat: [user('u_c', 'chat question')], s_job: [user('u_j', 'job question')] },
+      loaded: { s_a: true, s_b: true, s_chat: true, s_job: true }
+    } as never);
+    useBots.setState({ bots: [bot()], jobs: [job(), queued], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [] });
+  });
+  afterEach(() => { host.mac = false; });
+
+  it('splits when a bot is dropped on a pane edge, swaps it from there, and replaces in the centre', async () => {
+    render(<App />);
+    const pane = box(panes()[0]!);
+    const dt = lift(botRow());
+    drag('dragOver', pane, dt, 20, 400);
+    expect(pane.querySelector('.pane-drop-left')).not.toBeNull();
+    drag('drop', pane, dt, 20, 400);
+    await waitFor(() => expect(paneText(0)).toContain('chat question'));
+    expect(paneText(1)).toContain('alpha question');
+    expect(useStore.getState().activeId).toBe('s_chat');
+
+    drag('drop', box(panes()[1]!), lift(botRow()), 500, 400);
+    await waitFor(() => expect(paneText(1)).toContain('chat question'));
+    expect(shown(), 'the two panes swapped').toEqual(['s_a', 's_chat']);
+
+    drag('drop', box(panes()[0]!), lift(jobRow()), 500, 400);
+    await waitFor(() => expect(paneText(0)).toContain('job question'));
+    expect(shown()).toEqual(['s_job', 's_chat']);
+  });
+
+  it('splits when a job is dropped on an edge, by its first session, and offers no drag without one', async () => {
+    useBots.setState({ jobs: [job({ sessionIds: ['s_job', 's_b'] }), queued] });
+    render(<App />);
+    expect(jobRow('job_wait').draggable).toBe(false);
+    expect(jobRow().draggable).toBe(true);
+    drag('drop', box(panes()[0]!), lift(jobRow()), 500, 790);
+    await waitFor(() => expect(paneText(1)).toContain('job question'));
+    expect(useStore.getState().layout.orientation).toBe('vertical');
+    expect(shown()).toEqual(['s_a', 's_job']);
+  });
+
+  it.each([['Cmd', true, { metaKey: true }, { ctrlKey: true }], ['Ctrl', false, { ctrlKey: true }, { metaKey: true }]])('opens a bot or a job on the right with %s+click, and in the active pane without', async (_, mac, held, other) => {
+    host.mac = mac;
+    render(<App />);
+    await click(botRow(), held);
+    expect(shown()).toEqual(['s_a', 's_chat']);
+    act(() => useStore.getState().focusPane(useStore.getState().layout.panes[0]!.id));
+    await click(jobRow(), held);
+    expect(shown()).toEqual(['s_a', 's_job']);
+    // One that waits for its turn leads to its bot, here as well.
+    await click(jobRow('job_wait'), held);
+    expect(shown()).toEqual(['s_a', 's_chat']);
+    act(() => useStore.getState().focusPane(useStore.getState().layout.panes[0]!.id));
+    await click(jobRow(), other);
+    expect(shown(), 'the other key is a plain click').toEqual(['s_job', 's_chat']);
+  });
+
+  it('offers "Open to the side" while there is room and it is not on screen, as a session does', async () => {
+    render(<App />);
+    expect(menu(botRow())).toEqual(['Open', 'Open to the side', 'Hide jobs', 'Settings', 'Archive']);
+    await click(screen.getByRole('menuitem', { name: /Open to the side/ }));
+    expect(shown()).toEqual(['s_a', 's_chat']);
+    expect(menu(botRow()), 'both panes are taken').not.toContain('Open to the side');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(menu(jobRow())).toEqual([]);
+    act(() => useStore.getState().closePane(useStore.getState().layout.activePaneId));
+    expect(menu(jobRow('job_wait')), 'nothing to open').toEqual([]);
+    expect(menu(jobRow())).toEqual(['Open to the side']);
+    await click(screen.getByRole('menuitem', { name: /Open to the side/ }));
+    expect(shown()).toEqual(['s_a', 's_job']);
+    act(() => useStore.getState().closePane(useStore.getState().layout.panes[0]!.id));
+    expect(menu(jobRow()), 'it is the one on screen').toEqual([]);
+  });
+
+  it.each([['none yet', null], ['one that is gone', 's_gone']])('makes the conversation of a bot that has %s, and then opens it to the side', async (_, chatSessionId) => {
+    const made = { ...chat, id: 's_made' };
+    useBots.setState({ bots: [bot({ chatSessionId })], jobs: [] });
+    useStore.setState({ sessions: [A, B] });
+    answer({ 'bots:open': () => ({ sessionId: 's_made' }), 'sessions:list': () => [A, B, made] });
+    const view = render(<App />);
+    expect(botRow().draggable, 'nothing to drop yet').toBe(false);
+    await click(botRow(), { ctrlKey: true });
+    expect(calls('bots:open')).toEqual([{ id: 'dev' }]);
+    expect(shown()).toEqual(['s_a', 's_made']);
+    view.unmount();
+
+    useStore.setState({ sessions: [A, B], activeId: 's_a', layout: singlePaneLayout('s_a') });
+    render(<App />);
+    expect(menu(botRow())).toContain('Open to the side');
+    await click(screen.getByRole('menuitem', { name: /Open to the side/ }));
+    expect(shown()).toEqual(['s_a', 's_made']);
+  });
+
+  it('neither drags an archived bot nor opens it to the side', async () => {
+    useBots.setState({ bots: [bot({ archived: true })], jobs: [] });
+    useStore.setState({ sessions: [A, B, { ...chat, archived: true }] });
+    render(<App />);
+    fireEvent.click(screen.getByTestId('sidebar-archived'));
+    expect(botRow().draggable).toBe(false);
+    expect(menu(botRow())).toEqual(['Settings', 'Restore']);
+    await click(botRow(), { ctrlKey: true });
+    expect([shown(), calls('bots:open'), useBots.getState().editor]).toEqual([['s_a'], [], { botId: 'dev' }]);
+  });
+
+  it('marks the row whose session the other pane shows, or its bot while that is folded', async () => {
+    const marked = () => [...document.querySelectorAll<HTMLElement>('.bot-tree .in-pane')].map((row) => row.dataset.treeKey);
+    render(<App />);
+    await click(botRow(), { ctrlKey: true });
+    expect(marked(), 'the active one has its own marker').toEqual([]);
+    act(() => useStore.getState().focusPane(useStore.getState().layout.panes[0]!.id));
+    expect(marked()).toEqual(['dev']);
+    expect(botRow().classList.contains('active')).toBe(false);
+    await click(jobRow());
+    expect(marked()).toEqual(['dev']);
+    act(() => useStore.getState().focusPane(useStore.getState().layout.panes[1]!.id));
+    expect(marked()).toEqual(['job_a']);
+    act(() => useStore.getState().setView('settings'));
+    expect(marked()).toEqual([]);
+    // Beside an ordinary session, a folded bot stands in for its job.
+    act(() => { useStore.getState().setView('chat'); useStore.setState({ settings: { ...settings, sidebarView: 'bots', expandedBots: { dev: false } } as AppSettings }); });
+    act(() => useStore.getState().dropSession(useStore.getState().layout.panes[1]!.id, 'center', 's_a'));
+    expect(shown()).toEqual(['s_job', 's_a']);
+    expect(marked()).toEqual(['dev']);
+  });
+
+  describe('Start fresh', () => {
+    const old = { ...chat, archived: true };
+    const fresh = { ...chat, id: 's_fresh', createdAt: 2_000 };
+    const press = async () => {
+      act(() => useStore.setState({ panelOpen: true, panelTab: 'bot-memory' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Start fresh' }));
+      await act(async () => { fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Start fresh' })); });
+    };
+    /** As the app does it: the archived one is pushed before the new one exists. */
+    const restart = (then: () => unknown) => answer({ 'bots:fresh': () => { useStore.getState().setSessions([A, B, old, work]); return then(); }, 'sessions:list': () => [A, B, old, work, fresh] });
+
+    it.each([['first', 0], ['second', 1]])('puts the new conversation in the %s pane, where the old one was, and leaves the rest of the split alone', async (_, at) => {
+      restart(() => ({ sessionId: 's_fresh' }));
+      render(<App />);
+      act(() => useStore.getState().dropSession(useStore.getState().layout.activePaneId, at ? 'bottom' : 'top', 's_chat'));
+      act(() => useStore.getState().resizePanes([0.7, 0.3]));
+      const before = useStore.getState().layout;
+      const other = panes()[1 - at]!.querySelector('.transcript');
+      await press();
+      expect(calls('bots:fresh')).toEqual([{ id: 'dev' }]);
+      const { layout, activeId, toasts } = useStore.getState();
+      expect(shown()).toEqual(at ? ['s_a', 's_fresh'] : ['s_fresh', 's_a']);
+      expect(layout).toEqual({ ...before, panes: before.panes.map((pane) => (pane.sessionId === 's_chat' ? { ...pane, sessionId: 's_fresh' } : pane)) });
+      expect([activeId, toasts]).toEqual(['s_fresh', []]);
+      expect(panes()[1 - at]!.querySelector('.transcript'), 'never closed on the way').toBe(other);
+    });
+
+    it.each([
+      ['closes its pane', (at: string[]) => useStore.getState().closePane(at[1]!), ['s_a'], 's_a'],
+      ['puts another session there', (at: string[]) => { void useStore.getState().setActive('s_b'); useStore.getState().focusPane(at[0]!); }, ['s_a', 's_b'], 's_a'],
+      ['goes on in the other pane', (at: string[]) => useStore.getState().focusPane(at[0]!), ['s_a', 's_fresh'], 's_a']
+    ])('leaves the other pane and the active one alone when the user %s meanwhile', async (_, meanwhile, after, activeId) => {
+      let reply: (value: unknown) => void = () => undefined;
+      restart(() => new Promise((resolve) => { reply = resolve; }));
+      render(<App />);
+      act(() => useStore.getState().dropSession(useStore.getState().layout.activePaneId, 'right', 's_chat'));
+      await press();
+      act(() => meanwhile(useStore.getState().layout.panes.map((pane) => pane.id)));
+      await act(async () => { reply({ sessionId: 's_fresh' }); });
+      expect([shown(), useStore.getState().activeId]).toEqual([after, activeId]);
+      if (after.includes('s_fresh')) expect(useStore.getState().loaded.s_fresh).toBe(true);
+    });
+
+    it('replaces the old conversation in a single pane, without a detour', async () => {
+      restart(() => ({ sessionId: 's_fresh' }));
+      useStore.setState({ activeId: 's_chat', layout: singlePaneLayout('s_chat') });
+      render(<App />);
+      await press();
+      expect([shown(), useStore.getState().toasts]).toEqual([['s_fresh'], []]);
+    });
+
+    it('keeps the split and says so when no new conversation could be made, and closes panes as ever afterwards', async () => {
+      restart(() => { throw new Error('No room left'); });
+      render(<App />);
+      act(() => useStore.getState().dropSession(useStore.getState().layout.activePaneId, 'right', 's_chat'));
+      await press();
+      expect(shown()).toEqual(['s_a', 's_chat']);
+      expect(useStore.getState().toasts.map((toast) => toast.text)).toEqual([expect.stringContaining('No room left')]);
+      act(() => useStore.getState().setSessions([A, B, chat, work]));
+      act(() => useStore.getState().setSessions([A, B, old, work]));
+      expect(shown()).toEqual(['s_a']);
+    });
   });
 });
 

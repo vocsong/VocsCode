@@ -44,6 +44,8 @@
   .bot-job-row[aria-level='3'] { --mark-x: 43px; padding-left: 30px; }
   .bot-job-row:hover { background: var(--bg-hover); }
   .bot-job-row.active { background: var(--bg-elev); box-shadow: 0 0 0 1px var(--border), var(--shadow-sm); color: var(--fg); }
+  .bot-job-row.in-pane { box-shadow: inset 2px 0 0 var(--border-strong); }
+  .bot-job-row.dragging { opacity: 0.45; }
   .bot-job-row.active::before, .bot-job-row.active.last::before { left: 0; top: 5px; bottom: 5px; width: 3px; border-radius: 2px; background: var(--bot); }
   .bot-job-mark { position: relative; display: grid; place-content: center; flex-shrink: 0; width: 26px; height: 18px; margin-right: 4px; }
   .bot-job-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -466,8 +466,9 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         for (const id of Object.keys(s.composerHistory)) if (!ids.has(id)) removed.add(id);
         const activeId = s.activeId;
         // Only a deletion or a transition to archived closes a pane. An unrelated
-        // push must not throw away a selection made in the Archived view.
-        const departed = (id: string) => !ids.has(id) || (!prevById.get(id)?.archived && !!nextById.get(id)?.archived);
+        // push must not throw away a selection made in the Archived view, nor the place of one
+        // that is archived for a successor.
+        const departed = (id: string) => !ids.has(id) || (!rt.succeeding.has(id) && !prevById.get(id)?.archived && !!nextById.get(id)?.archived);
         const activeRemoved = !!activeId && departed(activeId);
         if (activeRemoved && activeId) {
           departedTitle = prevById.get(activeId)?.title ?? activeId;
