@@ -597,12 +597,13 @@ export class SettingsStore {
     return this.settings;
   }
 
-  async update(patch: Partial<AppSettings>): Promise<AppSettings> {
+  async update(patch: Partial<AppSettings>, expectedServers?: AppSettings['mcpServers']): Promise<AppSettings> {
     // Capture now, merge when admitted. A queued caller cannot mutate this write's payload, and a
     // rejected write must not leak into another caller's patch or become visible before commit.
     const input = structuredClone(patch);
     const run = this.writes.then(async () => {
       if (Object.hasOwn(input, 'mcpServers')) {
+        if (expectedServers && JSON.stringify(this.settings.mcpServers ?? []) !== JSON.stringify(expectedServers)) throw new Error('Connectors changed. Refresh and retry.');
         const refused = mcpServersSaveError(input.mcpServers, this.settings.mcpServers ?? []);
         if (refused) throw new Error(refused);
       }

@@ -53,7 +53,7 @@ describe('desktop owner classification', () => {
     expect(actorOwnerOnly('settings:update', { theme: 'dark' })).toBe(false);
   });
 
-  it.each(['desktop:setFocus', 'desktop:setVisible', 'analytics:refreshPullRequests', 'pi:firstPromptCommands'])('keeps %s owner-only at both seams', (channel) => {
+  it.each(['connectors:connect', 'connectors:active', 'desktop:setFocus', 'desktop:setVisible', 'analytics:refreshPullRequests', 'pi:firstPromptCommands'])('keeps %s owner-only at both seams', (channel) => {
     expect(frameOwnerRefusal(channel, undefined)).toMatch(/local desktop owner/);
     expect(desktopOwnerRefusal(channel, undefined)).toMatch(/local desktop owner/);
   });

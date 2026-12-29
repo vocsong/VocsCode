@@ -379,7 +379,7 @@ describe('harness capabilities', () => {
       claude: 'inject',
       codex: 'inject',
       'codex-exec': 'inject',
-      cursor: 'inherit',
+      cursor: 'inject',
       pi: 'inject',
       antigravity: 'inject',
       acp: 'inject',

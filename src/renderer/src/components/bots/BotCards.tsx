@@ -59,9 +59,10 @@ function JobEffort({ job }: { job: BotJob }) {
   const bot = useBots((s) => s.bots.find((entry) => entry.id === job.botId));
   if (!bot) return null;
   const own = botEffort(bot, settings?.defaultEffort);
+  const jobHarness = job.jobHarness ?? bot.harness;
   const runs = job.sessionIds.length
     ? sessions.map(({ config, activeModel, activeEffort }) => ({ harness: config.harness, runtime: config.piRuntime, model: activeModel ?? config.model, effort: activeEffort ?? (config.effort === null ? undefined : config.effort ?? settings?.defaultEffort) }))
-    : [{ harness: bot.harness, runtime: undefined, model: bot.model ?? settings?.defaultModelByHarness[bot.harness], effort: job.effort ?? own }];
+    : [{ harness: jobHarness, runtime: undefined, model: (job.jobHarness ? undefined : bot.model) ?? settings?.defaultModelByHarness[jobHarness], effort: job.effort ?? own }];
   const levels = [...new Set(runs.flatMap(({ harness, runtime, model, effort }) => {
     const info = catalog[modelCatalogKey(harness, runtime)]?.models.find((entry) => entry.id === model?.model && entry.provider === model.provider);
     return effort && (info?.supportedEfforts || info?.supportsReasoning !== false) && effortOptionsFor(HARNESS_BY_ID[harness], info).length ? [effort] : [];

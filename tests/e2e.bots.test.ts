@@ -68,6 +68,50 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
+  it('keeps Claude chat while dispatching a saved Antigravity job runtime to agy', async () => {
+    const brief = 'Check notes.txt for outdated release instructions.';
+    let jobId = '';
+    const { win, dir, invoke, shot } = await open({
+      scriptedAgy: true,
+      files: { 'notes.txt': 'Release instructions' },
+      answer: (turn) => {
+        if (isBot(turn) && !turn.step) {
+          if (jobId && turn.prompt.includes('Double check')) return { calls: [{ tool: 'message_job', args: { job: jobId, text: 'Recheck the dates.' } }] };
+          if (!jobId && turn.prompt.includes('Review the notes')) return { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Review notes', brief } }] };
+        }
+        return { text: 'Claude received the update.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await win.getByTestId('new-bot').click();
+    const editor = win.getByRole('dialog', { name: 'New bot' });
+    await editor.getByLabel('Name', { exact: true }).fill('Release reviewer');
+    const runtime = editor.getByLabel(/Job runtime/);
+    expect(await runtime.inputValue({ timeout: 5000 })).toBe('');
+    await runtime.selectOption('antigravity');
+    await shot('antigravity-editor');
+    await editor.getByRole('button', { name: 'Create bot' }).click();
+    await editor.waitFor({ state: 'detached' });
+    await win.getByTestId('session-title').and(win.getByText('Release reviewer', { exact: true })).waitFor();
+    expect((await invoke('bots:snapshot', undefined)).bots[0]).toMatchObject({ harness: 'claude', jobHarness: 'antigravity' });
+    await say(win, 'Review the notes');
+    const log = path.join(dir, 'agy-prompts.jsonl');
+    await expect.poll(() => fs.readFile(log, 'utf8').catch(() => ''), soon).toContain(brief);
+    const [job] = await jobs();
+    expect(JSON.parse((await fs.readFile(log, 'utf8')).split('\n')[0]!)).toMatchObject({ cwd: job!.worktree!.path });
+    const session = await invoke('sessions:get', { id: job!.sessionIds[0]! });
+    expect(session).toMatchObject({ config: { harness: 'antigravity' }, bot: { role: 'job', jobId: job!.id } });
+    const chat = (await invoke('sessions:list', undefined)).find((entry) => entry.bot?.role === 'chat');
+    expect(chat?.config.harness).toBe('claude');
+    jobId = job!.id;
+    const replies = async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
+      .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
+    await expect.poll(replies, soon).toBe(1);
+    await say(win, 'Double check');
+    await expect.poll(replies, soon).toBe(2);
+    expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
+  }, 120_000);
+
   it('updates the bot’s Routines panel after exact-id deletion', async () => {
     const { win } = await open({
       files: { 'notes.txt': 'Review' },

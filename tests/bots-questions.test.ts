@@ -12,12 +12,16 @@ it.each([
   const world = await makeWorld();
   const { job } = await withJob(world, 'Change visibility', { harness });
   const chat = world.chatStarts[0];
-  expect(chat).toContain(`must call ${tool}`);
+  expect(chat).toContain(`In an interactive turn, you must call ${tool}`);
+  expect(chat).not.toContain('prefer the question picker');
+  expect(chat).toContain('On background updates, defer the question until the user returns');
   expect(chat).not.toContain(other);
   expect(chat).toContain('one question per call');
   expect(chat).toContain('Wait for the answer');
   expect(chat).toContain('Skip is not consent');
   expect(chat).toContain('question from a job');
+  expect(chat).toContain('review all your open jobs');
+  expect(chat).toContain('request_merge only for a verified PR');
   const instructions = world.service.instructions(world.sessionOf(job));
   expect(instructions).toContain('end your turn with the question');
   expect(instructions).not.toContain(tool);

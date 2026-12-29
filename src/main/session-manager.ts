@@ -516,6 +516,7 @@ export class SessionManager {
     const meta = this.get(id);
     if (meta?.bot?.role !== 'chat') throw new Error('Not a bot conversation');
     const { runsOn } = next;
+    if (runsOn?.harness === 'antigravity') throw new Error('Antigravity cannot host a bot conversation.');
     if (runsOn && meta.config.harness !== runsOn.harness) await this.switchOwned(id, runsOn.harness, runsOn.model ? { model: runsOn.model } : {});
     else if (runsOn) {
       await this.stop(id);
@@ -592,6 +593,7 @@ export class SessionManager {
     assertRunnableHarness(cfg.harness);
     assertPermissionModeOffered(cfg.harness, cfg.permissionMode);
     if (cfg.harness === 'antigravity') {
+      if (bot?.role === 'chat') throw new Error('Antigravity cannot host a bot conversation.');
       if (controlCreation || req.goal?.trim()) throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
     if (cfg.fastMode) {
@@ -1206,7 +1208,7 @@ export class SessionManager {
         // A conversation gets the bot's own tools and nothing that could reach a project around them.
         if (conversationOnly) return await this.deps.bots?.tools(id, available) ?? [];
         const servers = await resolveForSession(
-          { settings: this.settings(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, branch: m.worktreeBranch, sessionId: id, readOnly: m.config.permissionMode === 'plan' },
+          { settings: this.settings(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, branch: m.worktreeBranch, sessionId: id, readOnly: m.config.permissionMode === 'plan', fullAuto: m.config.permissionMode === 'full-auto' },
           {
             getSecret: this.deps.getSecret,
             sharedGitnexus: this.deps.sharedGitnexus,
@@ -1706,14 +1708,15 @@ export class SessionManager {
     if (lease.writeFailed) throw new Error('Controlled turn persistence failed');
   }
 
-  routineState(id: string): RoutineSessionState {
-    return this.routineStateDuringDispatch(id, 0);
+  routineState(id: string, source: 'routine' | 'bot' = 'routine'): RoutineSessionState {
+    return this.routineStateDuringDispatch(id, 0, source);
   }
 
-  private routineStateDuringDispatch(id: string, ownDispatches: number): RoutineSessionState {
+  private routineStateDuringDispatch(id: string, ownDispatches: number, source: SessionSendSource): RoutineSessionState {
     const meta = this.get(id);
     if (!meta || meta.archived) return 'missing';
-    if (meta.config.harness === 'native' || meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
+    if (meta.config.harness === 'native' || meta.config.harness === 'cursor') return 'unsupported';
+    if (meta.config.harness === 'antigravity' && !(source === 'bot' && meta.bot?.role === 'job')) return 'unsupported';
     const active = this.active.get(id);
     if (meta.status === 'awaiting' || active?.approvals.size || meta.goal?.status === 'active' || meta.nativeGoal ||
         meta.controlCreation || this.controlled.has(id) || active?.pendingGoalKickoff || active?.goalContinuationTimer || active?.deferredGoalContinuation ||
@@ -1739,19 +1742,19 @@ export class SessionManager {
   async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
     delivery?.signal.throwIfAborted();
     const receipt = { item: { routine: { id: routine.id, name: routine.name } }, label: `Routine "${routine.name}"`, delivery };
-    this.assertRoutineDispatch(id, mode, 0);
+    this.assertRoutineDispatch(id, mode, 0, 'routine');
     await this.sendAs(id, { text: routine.prompt, mode }, 'routine', routine.prompt, receipt);
   }
 
   /** A turn a bot authored, admitted like a routine: never spliced into a turn or an approval. */
   async deliverBot(id: string, text: string, bot: NonNullable<Extract<TranscriptItem, { kind: 'user' }>['bot']>, mode: 'now' | 'queue', delivery?: HostDelivery): Promise<void> {
     delivery?.signal.throwIfAborted();
-    this.assertRoutineDispatch(id, mode, 0);
+    this.assertRoutineDispatch(id, mode, 0, 'bot');
     await this.sendAs(id, { text, mode }, 'bot', text, { item: { bot }, label: `${bot.name}'s message`, delivery });
   }
 
-  private assertRoutineDispatch(id: string, mode: UserInput['mode'], ownDispatches: number): void {
-    const state = this.routineStateDuringDispatch(id, ownDispatches);
+  private assertRoutineDispatch(id: string, mode: UserInput['mode'], ownDispatches: number, source: SessionSendSource): void {
+    const state = this.routineStateDuringDispatch(id, ownDispatches, source);
     if (state === 'missing') throw new Error('Session not found or archived.');
     if (state === 'unsupported' || state === 'blocked' || (state === 'busy' && mode !== 'queue')) {
       throw new Error('The session no longer accepts this message.');
@@ -1774,7 +1777,10 @@ export class SessionManager {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     assertRunnableHarness(meta.config.harness);
-    if (meta.config.harness === 'antigravity' && source !== 'user') throw new Error('Antigravity sessions are driven by direct user prompts.');
+    const antigravityJob = meta.config.harness === 'antigravity' && source === 'bot' && meta.bot?.role === 'job';
+    if (meta.config.harness === 'antigravity' && !antigravityJob && (source !== 'user' || meta.bot?.role === 'chat')) {
+      throw new Error('Antigravity requires direct user prompts or a bot job.');
+    }
     if (this.active.get(id)?.sharedSkillTurn) throw new Error('Wait for the Shared skill turn to end before sending another message.');
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
     // Keep the no-attachment path synchronous until dispatch: an unnecessary await would move the
@@ -1804,10 +1810,13 @@ export class SessionManager {
     const mode = waits ? 'now' : input.mode;
     const urgent = input.mode === 'steer';
     if (receipt) {
-      const dispatch = () => this.dispatchInput(id, { ...input, mode, transcriptItemId: userItem.id }, undefined, {
+      // Antigravity ACP has no appInstructions channel. Keep job rules out of the visible receipt.
+      const rules = antigravityJob ? this.deps.bots?.instructions(meta) : undefined;
+      const text = rules ? `${rules}\n\n${input.text}` : input.text;
+      const dispatch = () => this.dispatchInput(id, { ...input, text, mode, transcriptItemId: userItem.id }, undefined, {
         check: () => {
           receipt.delivery?.signal.throwIfAborted();
-          this.assertRoutineDispatch(id, mode, 2);
+          this.assertRoutineDispatch(id, mode, 2, source);
         },
         handOff: () => receipt.delivery?.handOff(userItem.id),
         record: () => this.emit(id, { type: 'item.upsert', item: userItem }),

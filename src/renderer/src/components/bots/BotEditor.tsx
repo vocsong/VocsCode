@@ -27,7 +27,7 @@ function fresh(settings: AppSettings, count: number): BotProfile {
 
 function profileOf(bot: Bot): BotProfile {
   const { name, role, color, harness, model, effort, projects, permissionMode, merge, proactivity, hours } = bot;
-  return { name, role, color, harness, ...(model ? { model } : {}), ...(effort ? { effort } : {}), projects, permissionMode, merge, proactivity, hours };
+  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), projects, permissionMode, merge, proactivity, hours };
 }
 
 export function BotEditor({ bot, onClose }: { bot?: Bot; onClose: () => void }) {
@@ -45,6 +45,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
   const { harness, model, projects, permissionMode } = profile;
   const catalog = useStore((s) => s.modelCatalog[modelCatalogKey(harness)]);
   const availability = useStore((s) => s.availability[harness]);
+  const agy = useStore((s) => s.availability.antigravity);
   useEffect(() => { void useStore.getState().ensureModelCatalog(harness).catch(toastError); }, [harness]);
   const models = catalog?.models ?? [];
   const info = models.find((entry) => entry.provider === model?.provider && entry.id === model.model);
@@ -119,7 +120,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           <div className="segmented" role="group" aria-label="Harness">
             {BOT_HARNESSES.map((id) => <button key={id} type="button" className={`segment${harness === id ? ' active' : ''}`} aria-pressed={harness === id} onClick={() => pickHarness(id)}>{HARNESS_BY_ID[id].name}</button>)}
           </div>
-          <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : 'Used for the chat and every job.'}</span>
+          <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : 'Used for the bot’s conversation.'}</span>
         </div>
         <Field label="Effort" hint="For its chat and its jobs. A job gets another level only if you ask for it.">
           <select value={profile.effort ?? ''} onChange={(e) => { const { effort: _old, ...rest } = profile; setProfile(e.target.value ? { ...rest, effort: e.target.value as EffortLevel } : rest); }}>
@@ -127,7 +128,16 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
           </select>
         </Field>
-        <div className="field wide"><span className="field-label">Model</span>
+        <div className="wide"><Field label="Job runtime" hint={!profile.jobHarness ? 'New job sessions use the conversation’s harness and model.' : agy && !agy.available ? 'Install Google Antigravity CLI (agy) and check Settings → Harnesses.' : 'New job sessions use Antigravity’s default model. Sign in with agy login.'}>
+          <select value={profile.jobHarness ?? ''} onChange={(event) => {
+            const { jobHarness: _old, ...rest } = profile;
+            setProfile(event.target.value === 'antigravity' ? { ...rest, jobHarness: 'antigravity' } : rest);
+          }}>
+            <option value="">Same as conversation</option>
+            <option value="antigravity">Google Antigravity CLI</option>
+          </select>
+        </Field></div>
+        <div className="field wide"><span className="field-label">{profile.jobHarness ? 'Conversation model' : 'Model'}</span>
           <ModelPicker models={models} loading={catalog?.loading} error={catalog?.error} selected={model} autoFocus={false} clearOption={{ label: 'Harness default' }}
             onSelect={(next) => { const { model: _old, ...rest } = profile; setProfile(next ? { ...rest, model: { provider: next.provider, model: next.id } } : rest); }} />
         </div>

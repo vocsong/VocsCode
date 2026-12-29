@@ -39,6 +39,8 @@ export interface BotProfile {
   role: string;
   color: BotColor;
   harness: BotHarness;
+  /** New job sessions only. Absent: inherit the conversation's harness and model. */
+  jobHarness?: 'antigravity';
   /** Absent: the harness's own default model. */
   model?: ModelRef;
   /** For its chat and its jobs; see `botEffort`. */
@@ -159,6 +161,8 @@ export interface BotJobWork {
 
 export interface BotJob {
   id: string;
+  /** Pin the override when requested, including while waiting on another job. */
+  jobHarness?: BotProfile['jobHarness'];
   botId: string;
   title: string;
   brief: string;
