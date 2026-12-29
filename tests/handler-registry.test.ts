@@ -1329,9 +1329,11 @@ describe('handler registry', () => {
     incidents.take('test', 0);
     const missing = path.join(elsewhere, 'private-secret.png');
     await expect(registry.invoke('fs:readImageExternal', { path: missing })).rejects.toMatchObject({ code: 'ENOENT' });
-    await registry.invoke('app:diag', { kind: 'resize-loop', count: 500, ms: 45, detail: missing });
+    await registry.invoke('app:diag', { kind: 'resize-loop', count: 500, ms: 45, detail: missing,
+      observers: { transcriptRows: 498, unknown: 2, [missing]: 20, header: 501, terminal: -1 } });
     const record = incidents.take('test', 0) ?? '';
     expect(record).not.toContain('private-secret');
+    expect(JSON.parse(record).observers).toEqual({ transcriptRows: 498, unknown: 2 });
     expect(JSON.parse(record)).toMatchObject({ counts: { imageMissing: { count: 1 }, resize: { count: 500, maxMs: 45 } } });
     const shot = path.join(elsewhere, 'shot.png');
     fsSync.writeFileSync(shot, Buffer.from('hello'));

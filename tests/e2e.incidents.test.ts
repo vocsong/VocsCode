@@ -18,6 +18,7 @@ it.runIf(process.env.VOCS_CODE_E2E_UI === '1')('drains local diagnostics on desk
     expect(text).not.toContain('private-canary');
     const records = text.trim().split('\n').map(line => JSON.parse(line));
     expect(records.some(r => r.counts.resize?.count >= 100)).toBe(true);
+    expect(records.some(r => Object.values<number>(r.observers ?? {}).reduce((a, b) => a + b, 0) >= 100)).toBe(true);
     expect(records.some(r => r.counts.imageMissing?.count >= 1)).toBe(true);
   } finally {
     await world.close();

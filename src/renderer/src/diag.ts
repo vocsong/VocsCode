@@ -7,6 +7,7 @@
  * Everything lands in the main log.
  */
 import { invoke } from './api';
+import { correlateResize, takeResizeMatches } from './resize-observer';
 
 /** Thresholds: well past a dropped frame, so ordinary rendering never reports. */
 const MIN_LONGTASK_MS = 500;
@@ -49,7 +50,8 @@ export function startDiagnostics(): void {
   started = true;
 
   const report = (kind: 'longtask' | 'input-delay' | 'loop-lag' | 'resize-loop', ms: number, detail?: string, count?: number): void => {
-    void invoke('app:diag', { kind, ms: Math.round(ms), detail, count }).catch(() => undefined);
+    const observers = kind === 'resize-loop' ? takeResizeMatches() : undefined;
+    void invoke('app:diag', { kind, ms: Math.round(ms), detail, count, observers }).catch(() => undefined);
   };
 
   observe(() => {
@@ -77,6 +79,7 @@ export function startDiagnostics(): void {
   window.addEventListener('error', (event) => {
     if (event.message === 'ResizeObserver loop limit exceeded' || event.message === 'ResizeObserver loop completed with undelivered notifications.') {
       event.preventDefault(); // Don't also forward Chromium's default console error for each occurrence.
+      correlateResize();
       lastResize = Date.now();
       if (!resizeCount++) {
         first = lastResize;

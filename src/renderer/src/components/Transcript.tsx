@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { resizeObserver } from '../resize-observer';
 import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
 import { HARNESS_BY_ID } from '../../../shared/harness-meta';
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
@@ -234,7 +235,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     const update = () => setViewportH(el.clientHeight);
     update();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(update);
+    const ro = resizeObserver('transcriptViewport', update);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -257,7 +258,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const measureRow = useCallback((key: string, el: HTMLElement) => {
     el.dataset.rowKey = key;
     if (typeof ResizeObserver !== 'undefined' && !rowObserver.current) {
-      rowObserver.current = new ResizeObserver((entries) => {
+      rowObserver.current = resizeObserver('transcriptRows', (entries) => {
         // Non-windowed rows use a flex gap; windowed rows carry that gap as padding.
         const gap = ref.current ? Number.parseFloat(getComputedStyle(ref.current).rowGap) || 0 : 0;
         let changed = false;

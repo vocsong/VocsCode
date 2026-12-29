@@ -4,6 +4,7 @@
  * three can be set together; switching harness closes it, because the catalog belongs to the harness.
  */
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type RefObject } from 'react';
+import { resizeObserver } from '../resize-observer';
 import type { EffortLevel, ModelInfo, ModelRef, SessionMeta } from '../../../shared/types';
 import { EFFORT_LEVELS, HARNESS_BY_ID } from '../../../shared/harness-meta';
 import { modelName, modelRefName } from '../../../shared/model-names';
@@ -220,7 +221,7 @@ function usePlacement(ref: RefObject<HTMLDivElement | null>): { side: 'above' | 
     // The pill moves without a window resize when its pane splits or resizes under the open panel.
     // Watch the pane: a vertical split moves the composer without resizing it.
     const pane = ref.current?.closest('.pane') ?? ref.current?.closest('.composer');
-    const observer = pane && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined;
+    const observer = pane && typeof ResizeObserver !== 'undefined' ? resizeObserver('modelMenu', measure) : undefined;
     if (pane) observer?.observe(pane);
     return () => {
       window.removeEventListener('resize', measure);

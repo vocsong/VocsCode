@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { resizeObserver } from '../../resize-observer';
 import { slashEntries, type SlashEntry } from '../../../../shared/harness-commands';
 import type { SharedSkillInfo } from '../../../../shared/shared-skills';
 import { invoke } from '../../api';
@@ -31,7 +32,7 @@ export function usePromptSize(ref: React.RefObject<HTMLTextAreaElement | null>, 
     const el = ref.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     let width = el.clientWidth;
-    const observer = new ResizeObserver(() => {
+    const observer = resizeObserver('promptCompletion', () => {
       if (el.clientWidth === width) return;
       width = el.clientWidth;
       fitPrompt(el, maxHeight);

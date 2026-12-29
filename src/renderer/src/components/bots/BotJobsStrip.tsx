@@ -1,5 +1,6 @@
 /** A bot's open jobs in its chat's activity strip: a line each, over what the job's card says and offers. */
 import { useEffect, useRef, useState } from 'react';
+import { resizeObserver } from '../../resize-observer';
 import type { OpenJob } from '../../store/bots';
 import { Icon } from '../ui';
 import { JobCardBody, JobMark, jobWord } from './BotCards';
@@ -50,7 +51,7 @@ export function BotJobsStrip({ jobs, onHeight }: { jobs: OpenJob[]; onHeight?: (
   useEffect(() => {
     const el = strip.current;
     if (!el || !onHeight || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => onHeight(el.offsetHeight));
+    const observer = resizeObserver('botJobs', () => onHeight(el.offsetHeight));
     observer.observe(el);
     // The next strip may be exactly as tall; it still has to count as new.
     return () => { observer.disconnect(); onHeight(0); };

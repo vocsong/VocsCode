@@ -139,10 +139,10 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     return { path: picked };
   });
 
-  handle('app:diag', ({ kind, ms, detail, count }) => {
+  handle('app:diag', ({ kind, ms, detail, count, observers }) => {
     if (kind === 'resize-loop') {
       if (typeof count === 'number' && Number.isSafeInteger(count) && count > 0 && Number.isSafeInteger(ms) && ms >= 0) {
-        incidents.hit('resize', ms, Math.min(count, 1_000_000));
+        incidents.resize(ms, Math.min(count, 1_000_000), observers);
       }
       return;
     }

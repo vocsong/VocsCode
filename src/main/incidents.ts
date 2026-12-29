@@ -1,5 +1,6 @@
 import { appendFile, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { resizeSites } from '../shared/resize-sites';
 import type { IpcChannel } from '../shared/ipc';
 
 type Signal = 'lostWindows' | 'resize' | 'imageMissing' | 'syncClear' | 'syncManifest' | 'syncSnapshot' | 'syncPart' | 'syncCommit' | 'stall';
@@ -9,6 +10,7 @@ type Span = { channel: IpcChannel; start: number; ms: number };
 // Only registered channel names and numeric measurements cross this boundary. Never pass requests or errors.
 export class Incidents {
   private counts = new Map<Signal, Burst>();
+  private observers = new Map<string, number>();
   private sync?: Span;
   private elapsed?: Span;
   private worst?: { end: number; lagMs: number; processCpuMs: number; sync?: Span; elapsed?: Span };
@@ -20,6 +22,16 @@ export class Incidents {
     burst.last = now;
     burst.maxMs = Math.max(ms, burst.maxMs);
     this.counts.set(signal, burst);
+  }
+
+  resize(ms: number, count: number, observers?: Record<string, number>): void {
+    this.hit('resize', ms, count);
+    for (const site of [...resizeSites, 'unknown']) {
+      const n = observers?.[site];
+      if (typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= count) {
+        this.observers.set(site, (this.observers.get(site) ?? 0) + n);
+      }
+    }
   }
 
   handler(channel: IpcChannel, start: number, synchronous: boolean): void {
@@ -40,7 +52,9 @@ export class Incidents {
 
   take(version: string, run: number): string | undefined {
     if (!this.counts.size) return;
-    const line = JSON.stringify({ version, run, counts: Object.fromEntries(this.counts), worst: this.worst });
+    const observers = this.observers.size ? Object.fromEntries(this.observers) : undefined;
+    const line = JSON.stringify({ version, run, counts: Object.fromEntries(this.counts), worst: this.worst, observers });
+    this.observers.clear();
     this.counts.clear();
     this.worst = undefined;
     return `${line}\n`;

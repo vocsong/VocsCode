@@ -13,6 +13,7 @@
  * link clicks. Its own CSP (`default-src 'none'`) stops any request leaving it, on top of the app's
  * CSP that an `about:srcdoc` document inherits. The markup is sanitized before it is framed.
  */
+import { resizeObserver } from './resize-observer';
 import DOMPurify from 'dompurify';
 import { renderChart } from './chart-svg';
 
@@ -157,7 +158,7 @@ function frameFor(source: string, binding: Binding, maxHeight: number | 'fill'):
         frame.style.height = `${Math.min(h, maxHeight)}px`;
       };
       fit();
-      if (typeof ResizeObserver !== 'undefined' && doc.body) (watcher = new ResizeObserver(fit)).observe(doc.body);
+      if (typeof ResizeObserver !== 'undefined' && doc.body) (watcher = resizeObserver('visualFrame', fit)).observe(doc.body);
     }
     // The frame cannot navigate (no allow-top-navigation, CSP blocks loads), so a link only
     // works through here: web links open in the system browser, anything else does nothing.
@@ -356,7 +357,7 @@ export function installVisualBlocks(root: HTMLElement, openExternal: (url: strin
   const resized =
     typeof ResizeObserver === 'undefined'
       ? undefined
-      : new ResizeObserver((entries) => {
+      : resizeObserver('visualBlock', (entries) => {
           for (const { target } of entries) {
             const view = target as HTMLElement;
             const source = view.closest('.codeblock')?.querySelector('pre code')?.textContent?.trim();
