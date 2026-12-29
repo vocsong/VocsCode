@@ -1,0 +1,39 @@
+/** Instructions delivered at harness start, not a prediction of the model’s next tool call. */
+import { afterEach, expect, it, vi } from 'vitest';
+import { closeWorlds, makeWorld, withJob } from './support/bots';
+
+vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
+afterEach(closeWorlds);
+
+it.each([
+  ['pi', 'ask_user', 'AskUserQuestion'],
+  ['claude', 'AskUserQuestion', 'ask_user']
+] as const)('%s requires its own question tool for missing input, including questions from jobs', async (harness, tool, other) => {
+  const world = await makeWorld();
+  const { job } = await withJob(world, 'Change visibility', { harness });
+  const chat = world.chatStarts[0];
+  expect(chat).toContain(`must call ${tool}`);
+  expect(chat).not.toContain(other);
+  expect(chat).toContain('one question per call');
+  expect(chat).toContain('Wait for the answer');
+  expect(chat).toContain('Skip is not consent');
+  expect(chat).toContain('question from a job');
+  const instructions = world.service.instructions(world.sessionOf(job));
+  expect(instructions).toContain('end your turn with the question');
+  expect(instructions).not.toContain(tool);
+});
+
+it('separates a status reply from a blocker and keeps permission requests out of Q&A', async () => {
+  const world = await makeWorld();
+  const bot = await world.service.create(world.profile());
+  await world.manager.send(bot.chatSessionId!, { text: 'Are you waiting for me to answer a question?' });
+  const chat = world.chatStarts[0];
+  expect(chat).toContain('Answer status requests plainly');
+  expect(chat).toContain('no card');
+  expect(chat).toContain('name the blocker');
+  expect(chat).toContain('already open');
+  expect(chat).toContain('tool is unavailable');
+  expect(chat).toContain('Never ask during a check-in');
+  expect(chat).toContain('not authorization');
+  expect(chat).toContain('written request');
+});
