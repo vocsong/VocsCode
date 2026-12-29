@@ -112,9 +112,11 @@ export async function askClaudeUserQuestion(ctx: HarnessContext, input: Record<s
   // An AskUserQuestion result is text only, so the pictures go by path: Read is allowed in every
   // permission mode, a bot's conversation included, and shows Claude the picture itself.
   const images = readableImages(decision.images, 'Read');
+  // The card has one set of pictures, so with several questions they only stand in for an answer when nothing else does.
+  const imagesOnly = images && !decision.note?.trim() && !Object.values(decision.answers ?? {}).some((answer) => answer.trim());
   const answers: Record<string, string> = {};
   qs.forEach((q, i) => {
-    const a = questionAnswerWithNote(decision.answers?.[String(i)], decision.note, images);
+    const a = questionAnswerWithNote(decision.answers?.[String(i)], decision.note, images, imagesOnly ? 'Nothing selected or typed; the answer is in the attached images.' : undefined);
     if (a !== undefined) answers[String(q.question ?? '')] = a;
   });
   return { behavior: 'allow', updatedInput: { ...input, answers } };

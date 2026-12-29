@@ -94,21 +94,14 @@ describe('Pi question tool', () => {
       await fs.writeFile(path.join(folder, name), png);
     });
     afterEach(() => fs.rm(folder, { recursive: true, force: true }));
-    const answer = (reply: object, prepare?: Parameters<typeof createQuestionTool>[0]) =>
-      createQuestionTool(prepare).execute('q', input, undefined, undefined, { hasUI: true, ui: { select: async () => JSON.stringify(reply) } });
+    const answer = (reply: object) =>
+      createQuestionTool().execute('q', input, undefined, undefined, { hasUI: true, ui: { select: async () => JSON.stringify(reply) } });
 
     it('returns an image-only answer as image content, with no image data or path in the text', async () => {
       const result = await answer({ cancelled: false, images: [name] });
       expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining('"attachedImages": 1') }, { type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
       expect(result.details).toEqual({ question: input.question, cancelled: false, attachedImages: 1 });
       expect(JSON.stringify(result.content[0])).not.toContain(name);
-    });
-
-    it('uses Pi’s resized copy, and the original when resizing fails', async () => {
-      const resized = await answer({ cancelled: false, images: [name] }, async () => ({ data: 'c21hbGw=', mimeType: 'image/jpeg' }));
-      expect(resized.content[1]).toEqual({ type: 'image', data: 'c21hbGw=', mimeType: 'image/jpeg' });
-      const failed = await answer({ cancelled: false, images: [name] }, async () => { throw new Error('no worker'); });
-      expect(failed.content[1]).toMatchObject({ data: png.toString('base64') });
     });
 
     it.each([['../secret.png'], ['/etc/hosts'], [`../attachments/${name}`], ['notes.txt'], [`${name}/../x`], [4], 'text', Array(11).fill(name)].map((images) => ({ images })))('refuses anything but the app’s own file names: $images', async ({ images }) => {

@@ -2460,6 +2460,8 @@ export class SessionManager {
     if (!active || !d) {
       // A stale card (the harness moved on, or the session stopped) is not an error, but it is worth knowing.
       this.deps.log('debug', `[${sessionId}] approval ${requestId} answered "${response.optionId}" but is no longer pending`);
+      // Pictures are never taken and then lost: the card keeps them and says why.
+      if (response.images?.length) throw new Error('This question is no longer waiting for an answer, so the images were not sent.');
       return;
     }
     const item = active.liveItems.get(requestId);

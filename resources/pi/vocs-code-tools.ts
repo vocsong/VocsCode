@@ -40,7 +40,6 @@ interface Sdk {
   createGrepToolDefinition(cwd: string): Definition;
   createFindToolDefinition(cwd: string): Definition;
   createLsToolDefinition(cwd: string): Definition;
-  resizeImage?(bytes: Uint8Array, mimeType: string, options?: unknown): Promise<{ data: string; mimeType: string } | null>;
 }
 const NAMES = ['read', 'write', 'edit', 'bash'] as const;
 type ShimmedTool = (typeof NAMES)[number];
@@ -68,9 +67,7 @@ export default async function vocsCodeTools(pi: Pi): Promise<void> {
     search.set(definition.name, definition);
     pi.registerTool(definition);
   }
-  let autoResize = true;
-  const question = createQuestionTool(async (bytes, mimeType, ctx) =>
-    autoResize && sdk.resizeImage ? sdk.resizeImage(bytes, mimeType, ctx.model?.inputLimits?.images?.resize) : null);
+  const question = createQuestionTool();
   // A bot's job puts its questions in its reply, for the bot to answer.
   const asks = process.env.VOCS_CODE_REPORTS_TO_BOT !== '1';
   if (asks) pi.registerTool(question);
@@ -103,7 +100,6 @@ export default async function vocsCodeTools(pi: Pi): Promise<void> {
       ready = false;
       if (typeof ctx.isProjectTrusted !== 'function') throw incompatible('Missing project trust context; update Pi.');
       const settings = sdk.SettingsManager.create(ctx.cwd, sdk.getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
-      autoResize = settings.getImageAutoResize();
       const available = new Set(pi.getAllTools().map((tool) => tool.name));
       const active = pi.getActiveTools();
       const builtins: Record<ShimmedTool, Definition> = {

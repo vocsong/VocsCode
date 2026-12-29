@@ -71,7 +71,8 @@ export function ApprovalCard({ item, sessionId, onImageExpand = noExpand }: { it
   };
   const onPaste = (e: React.ClipboardEvent) => {
     const pasted = [...(e.clipboardData?.files ?? [])];
-    if (!pasted.length) return;
+    // Office apps add a picture of the copied text; the text is what was meant. A copied image or file has no such pair.
+    if (!pasted.length || (e.clipboardData.getData('text/plain').trim() && e.clipboardData.getData('text/html'))) return;
     e.preventDefault();
     void addImages(pasted);
   };

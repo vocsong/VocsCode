@@ -31,11 +31,8 @@ export interface QuestionReply {
   images?: string[];
 }
 export interface QuestionImage { type: 'image'; data: string; mimeType: string }
-/** Pi's own resizing, so a large screenshot fits what providers accept. Null keeps the original. */
-export type PrepareImage = (bytes: Uint8Array, mimeType: string, ctx: QuestionContext) => Promise<{ data: string; mimeType: string } | null>;
 export interface QuestionContext {
   hasUI?: boolean;
-  model?: { inputLimits?: { images?: { resize?: unknown } } };
   ui?: { select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined> };
 }
 
@@ -79,19 +76,17 @@ function imageNames(value: unknown): string[] {
   return value;
 }
 
-async function readImage(name: string, ctx: QuestionContext, prepare: PrepareImage | undefined): Promise<QuestionImage> {
+/** The original picture: Pi fits every tool image to the model itself, and says how it was scaled. */
+async function readImage(name: string): Promise<QuestionImage> {
   const folder = process.env.VOCS_CODE_ATTACHMENTS_DIR;
   if (!folder) throw new Error('No attachment folder.');
   const file = path.join(folder, name);
   const stat = await fs.lstat(file);
   if (!stat.isFile() || !stat.size || stat.size > MAX_IMAGE_BYTES) throw new Error('Not a usable image file.');
-  const bytes = await fs.readFile(file);
-  const mimeType = IMAGE_TYPES[path.extname(name).slice(1)]!;
-  const prepared = await prepare?.(bytes, mimeType, ctx).catch(() => null);
-  return { type: 'image', data: prepared?.data ?? bytes.toString('base64'), mimeType: prepared?.mimeType ?? mimeType };
+  return { type: 'image', data: (await fs.readFile(file)).toString('base64'), mimeType: IMAGE_TYPES[path.extname(name).slice(1)]! };
 }
 
-export function createQuestionTool(prepareImage?: PrepareImage) {
+export function createQuestionTool() {
   return {
     name: QUESTION_TOOL,
     label: 'Ask user',
@@ -143,7 +138,7 @@ export function createQuestionTool(prepareImage?: PrepareImage) {
         if (!reply.cancelled && !question.allowOther && reply.answer && !question.options?.some((option) => option.label === reply.answer)) throw new Error('The app returned an answer outside the offered options.');
       }
       const { images: names = [], ...answer } = reply;
-      const read = await Promise.allSettled(names.map((name) => readImage(name, ctx, prepareImage)));
+      const read = await Promise.allSettled(names.map(readImage));
       const images = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
       const lost = names.length - images.length;
       const details = { question: question.question, ...answer, ...(names.length ? { attachedImages: images.length } : {}) };

@@ -477,7 +477,7 @@ describe('answering with images', () => {
     expect(answer().disabled).toBe(true);
     expect(screen.getByText(/attach an image to continue/)).toBeTruthy();
     // fireEvent returns false once the paste was taken over.
-    expect(fireEvent.paste(screen.getByRole('textbox', { name: box }), { clipboardData: { files: [picture()] } })).toBe(false);
+    expect(fireEvent.paste(screen.getByRole('textbox', { name: box }), { clipboardData: { files: [picture()], getData: () => '' } })).toBe(false);
     await waitFor(() => expect(thumbs()).toBe(1));
     expect(answer().disabled).toBe(false);
     expect(screen.queryByText(/to continue\./)).toBeNull();
@@ -488,6 +488,10 @@ describe('answering with images', () => {
   it('leaves pasted text to the browser', () => {
     render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
     expect(fireEvent.paste(screen.getByRole('textbox', { name: 'Type an answer' }), { clipboardData: { files: [], getData: () => 'staging' } })).toBe(true);
+    expect(thumbs()).toBe(0);
+    // Word and Excel put a picture of the copied text beside it.
+    const office: Record<string, string> = { 'text/plain': 'staging', 'text/html': '<b>staging</b>' };
+    expect(fireEvent.paste(screen.getByRole('textbox', { name: 'Type an answer' }), { clipboardData: { files: [picture()], getData: (type: string) => office[type] ?? '' } })).toBe(true);
     expect(thumbs()).toBe(0);
   });
 
@@ -512,7 +516,7 @@ describe('answering with images', () => {
     slow.arrayBuffer = () => new Promise((resolve) => { finish = () => resolve(bytes.buffer as ArrayBuffer); });
     render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
     fireEvent.click(screen.getByRole('button', { name: 'staging' }));
-    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [slow] } });
+    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [slow], getData: () => '' } });
     expect(answer().disabled).toBe(true);
     await act(async () => finish());
     await waitFor(() => expect(answer().disabled).toBe(false));
@@ -522,8 +526,8 @@ describe('answering with images', () => {
   it('refuses other files and an eleventh image, and says so', async () => {
     render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
     const box = screen.getByRole('textbox', { name: contextLabel });
-    fireEvent.paste(box, { clipboardData: { files: [picture('a.svg', 'image/svg+xml'), picture('notes.txt', 'text/plain')] } });
-    fireEvent.paste(box, { clipboardData: { files: Array.from({ length: 11 }, (_, i) => picture(`${i}.png`)) } });
+    fireEvent.paste(box, { clipboardData: { files: [picture('a.svg', 'image/svg+xml'), picture('notes.txt', 'text/plain')], getData: () => '' } });
+    fireEvent.paste(box, { clipboardData: { files: Array.from({ length: 11 }, (_, i) => picture(`${i}.png`)), getData: () => '' } });
     await waitFor(() => expect(thumbs()).toBe(10));
     const said = useStore.getState().toasts.map((toast) => toast.text).join('\n');
     expect(said).toContain('a.svg was not attached');
@@ -535,7 +539,7 @@ describe('answering with images', () => {
     render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
     const box = screen.getByRole('textbox', { name: contextLabel }) as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'The footer is cut off.' } });
-    fireEvent.paste(box, { clipboardData: { files: [picture()] } });
+    fireEvent.paste(box, { clipboardData: { files: [picture()], getData: () => '' } });
     await waitFor(() => expect(thumbs()).toBe(1));
     invoke.mockRejectedValueOnce(new Error('disk full'));
     fireEvent.click(answer());
@@ -551,7 +555,7 @@ describe('answering with images', () => {
 
   it('sends no images when the question is skipped', async () => {
     render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
-    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [picture()] } });
+    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [picture()], getData: () => '' } });
     await waitFor(() => expect(thumbs()).toBe(1));
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     expect(invoke).toHaveBeenCalledWith('approvals:respond', { sessionId: 's1', requestId: 'question1', decision: { optionId: 'skip', note: undefined, answers: {} } });
@@ -564,7 +568,7 @@ describe('answering with images', () => {
   ] as const)('offers no images on %s', (_name, req) => {
     render(<ApprovalCard item={item(req as ApprovalRequest)} sessionId="s1" />);
     expect(screen.queryByRole('button', { name: 'Attach image' })).toBeNull();
-    fireEvent.paste(screen.getAllByRole('textbox').at(-1)!, { clipboardData: { files: [picture()] } });
+    fireEvent.paste(screen.getAllByRole('textbox').at(-1)!, { clipboardData: { files: [picture()], getData: () => '' } });
     expect(document.querySelector('.approval-images')).toBeNull();
   });
 
@@ -580,7 +584,7 @@ describe('answering with images', () => {
     useStore.setState({ models: { s1: [{ id: 'm', provider: 'local', displayName: 'M', supportsImages: false }] } } as never);
     render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
     expect(screen.queryByText(/is listed as text-only/)).toBeNull();
-    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [picture()] } });
+    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [picture()], getData: () => '' } });
     await screen.findByText(/is listed as text-only/);
     fireEvent.click(screen.getByRole('button', { name: 'It does accept images' }));
     expect(invoke).toHaveBeenCalledWith('models:setOverride', { provider: 'local', model: 'm', supportsImages: true });

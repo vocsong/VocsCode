@@ -136,6 +136,23 @@ describe('images on a live answer over registered IPC', () => {
     await stillOpen(f);
   });
 
+  it('keeps nothing when the turn is stopped while the images are being written', async () => {
+    const f = await fixture({ acceptsImages: true });
+    const responding = f.respond({ optionId: 'allow', images: [image()] });
+    f.active.approvals.delete(f.request.id);
+    await expect(responding).rejects.toThrow(/already answered or withdrawn/);
+    expect(f.resolution).not.toHaveBeenCalled();
+    expect(await kept(f)).toEqual([]);
+  });
+
+  it('says so when the question is no longer waiting, instead of taking images nobody gets', async () => {
+    const f = await fixture({ acceptsImages: true });
+    f.active.approvals.delete(f.request.id);
+    await expect(f.respond({ optionId: 'allow', images: [image()] })).rejects.toThrow(/no longer waiting/);
+    expect(f.resolution).not.toHaveBeenCalled();
+    expect(await kept(f)).toEqual([]);
+  });
+
   it('sends and keeps no images on Skip', async () => {
     const f = await fixture({ acceptsImages: true });
     await f.respond({ optionId: 'deny', note: 'Later.', images: [image()] });

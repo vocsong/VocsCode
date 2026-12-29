@@ -107,8 +107,20 @@ describe('Claude structured question answers', () => {
       if (result?.behavior !== 'allow') throw new Error('The answer was not accepted.');
       return (result.updatedInput as { answers: Record<string, string> }).answers['Which database?'];
     };
-    expect(await told({ images: images.slice(0, 1) })).toBe('Nothing selected or typed; the answer is in the attached images.\n\nThe user attached an image to this answer. Open it with the Read tool before you continue:\n- /data/attachments/a-image.png');
-    expect(await told({ images, answers: { '0': 'SQLite' }, note: 'See the chart.' })).toBe('SQLite\n\nAdditional context: See the chart.\n\nThe user attached 2 images to this answer. Open each one with the Read tool before you continue:\n- /data/attachments/a-image.png\n- /data/attachments/b-image.png');
+    expect(await told({ images: images.slice(0, 1) })).toBe('Nothing selected or typed; the answer is in the attached images.\n\nThe user attached an image to this reply. Open it with the Read tool before you continue:\n- /data/attachments/a-image.png');
+    expect(await told({ images, answers: { '0': 'SQLite' }, note: 'See the chart.' })).toBe('SQLite\n\nAdditional context: See the chart.\n\nThe user attached 2 images to this reply. Open each one with the Read tool before you continue:\n- /data/attachments/a-image.png\n- /data/attachments/b-image.png');
+  });
+
+  it('does not call a question answered by the images when another one was answered', async () => {
+    const questions = [{ question: 'Which database?' }, { question: 'Any cache?' }];
+    const images = [{ name: 'a.png', mimeType: 'image/png', path: '/data/a-image.png' }];
+    const told = async (answers: Record<string, string>) => {
+      const result = await (await makeAdapter({ optionId: 'allow', answers, images })).ask({ questions });
+      if (result?.behavior !== 'allow') throw new Error('The answer was not accepted.');
+      return (result.updatedInput as { answers: Record<string, string> }).answers['Any cache?'];
+    };
+    expect(await told({ '0': 'SQLite' })).toMatch(/^No answer selected\.\n\nThe user attached an image to this reply\./);
+    expect(await told({})).toMatch(/^Nothing selected or typed; the answer is in the attached images\./);
   });
 
   it('uses the trimmed denial comment on Skip and never returns stale selected answers', async () => {
