@@ -83,13 +83,13 @@ import { registerAppUserModelId } from './windows-shell-identity';
 scrubInheritedSessionId();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL;
 const APP_NAME = 'Vocs Code';
 
-// The e2e suites drive real windows. Park them outside every display and never activate them, so a
-// test run neither covers the desktop nor takes the focus away from whatever the developer is doing.
-// Set VOCS_CODE_E2E_VISIBLE=1 to watch a suite on screen instead.
+// Quiet suites must not load an inherited dev server or open detached DevTools.
 const e2eQuiet = process.env.VOCS_CODE_E2E_VISIBLE !== '1' && (process.env.VOCS_CODE_E2E_UI === '1' || process.env.HARNESS_E2E === '1');
+const isDev = !e2eQuiet && !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL;
+// Before ready, including on a second launch: a hidden NSWindow alone doesn't stop app activation.
+if (e2eQuiet && process.platform === 'darwin') app.setActivationPolicy('prohibited');
 // Chromium stops compositing a window it believes is occluded, which is what a window parked off
 // every display looks like: without this, Playwright's screenshots come back blank.
 if (e2eQuiet && !app.commandLine.hasSwitch('disable-features')) {
