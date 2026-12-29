@@ -42,6 +42,33 @@ describe('a bot and its conversation', () => {
     expect(again.chatTurns).toEqual([]);
   });
 
+  it.each(['pi', 'claude'] as const)('loads PR and question rules for %s chats and jobs without changing the profile', async (harness) => {
+    const world = await makeWorld();
+    const role = 'Check accessibility first.';
+    let worker: string | undefined;
+    let conversation: string | undefined;
+    world.job = async ({ ctx, say }) => { worker = await ctx.appInstructions?.(); say('Done.'); };
+    world.chat = async ({ ctx }) => { conversation = await ctx.appInstructions?.(); };
+    const { chat, job } = await withJob(world, 'Fix contrast', { harness, role });
+    await world.manager.send(chat, { text: 'Status?' });
+    await eventually(() => expect(conversation).toBeTruthy());
+    const again = await world.restart();
+    expect(again.service.snapshot().bots[0]).toMatchObject({ role, memory: [] });
+    const loaded = (id: string) => again.service.instructions(again.manager.get(id!)!);
+    for (const prompt of [conversation, worker, loaded(chat), loaded(job.sessionIds[0]!)]) {
+      expect(prompt).toContain(role);
+      expect(prompt).toContain('ready for review');
+      expect(prompt).toContain('OPEN');
+      expect(prompt).toContain('isDraft=false');
+      expect(prompt).toContain('one question at a time');
+      expect(prompt).toContain('approval cards');
+    }
+    expect(conversation).toContain(harness === 'pi' ? 'ask_user' : 'AskUserQuestion');
+    expect(conversation).toContain('skipped');
+    expect(worker).not.toMatch(/ask_user|AskUserQuestion/);
+    expect(worker).toContain('Don’t merge');
+  });
+
   it('B-03: gives the conversation a read-only gate and only its own tools, and jobs their ordinary access', async () => {
     const world = await makeWorld();
     const seen: Record<string, unknown> = {};
