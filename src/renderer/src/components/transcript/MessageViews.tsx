@@ -175,7 +175,7 @@ function AssistantMessageBody({
   // Any way out of the session folder is enough to colour the reference; the click picks one.
   const canOpenOutside = canRevealOutside || canReadOutside || canOpenDocument;
   const root = cwd;
-  const body = useMarkdownImages(html, sessionId, cwd, onImageExpand);
+  const body = useMarkdownImages(html, item.id, sessionId, cwd, onImageExpand);
   useLayoutEffect(() => {
     // Use only the sanitized targets, not labels or Markdown-supplied link-kind attributes.
     // Reclassify cached HTML in place when the session or capability changes.
