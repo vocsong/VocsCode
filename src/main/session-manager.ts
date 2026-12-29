@@ -1206,7 +1206,7 @@ export class SessionManager {
         // A conversation gets the bot's own tools and nothing that could reach a project around them.
         if (conversationOnly) return await this.deps.bots?.tools(id, available) ?? [];
         const servers = await resolveForSession(
-          { settings: this.settings(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, branch: m.worktreeBranch, sessionId: id, readOnly: m.config.permissionMode === 'plan' },
+          { settings: this.settings(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, branch: m.worktreeBranch, sessionId: id, readOnly: m.config.permissionMode === 'plan', fullAuto: m.config.permissionMode === 'full-auto' },
           {
             getSecret: this.deps.getSecret,
             sharedGitnexus: this.deps.sharedGitnexus,

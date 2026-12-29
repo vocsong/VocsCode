@@ -48,6 +48,7 @@ export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, Sa
  */
 export function desktopOwnerRefusal(channel: string, req: unknown): string | undefined {
   if (isPrMergeChannel(channel)) return 'PR merges require the local desktop owner.';
+  if (channel.startsWith('connectors:')) return 'Connector setup requires the local desktop owner.';
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
   if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
   if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';

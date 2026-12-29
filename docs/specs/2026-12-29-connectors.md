@@ -1,6 +1,6 @@
 # Shared Connectors library
 
-Status: draft for sign-off · 2026-12-29
+Status: design approved · 2026-12-29 · [implementation evidence and limits](../CONNECTORS.md)
 
 People should be able to find a service by what it does, connect it once and see where it works. A connector is a guided way to configure an MCP server, not a second tool system.
 
