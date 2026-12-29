@@ -33,6 +33,39 @@ it('attributes the worst delayed tick only to work in its interval', () => {
   }
 });
 
+it('preserves private-safe summaries across a writer restart without carrying counters forward', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'incident-restart-'));
+  try {
+    const file = join(dir, 'incidents.jsonl');
+    const before = new Incidents();
+    const drain = incidentWriter(dir, '1.0', before);
+    before.resize(4500, 100, { transcriptRows: 98, unknown: 2, 'private-canary': 1 });
+    before.hit('imageMissing', 20);
+    await drain(true);
+    const original = await readFile(file, 'utf8');
+    expect(original).not.toContain('private-canary');
+    expect(JSON.parse(original)).toMatchObject({
+      version: '1.0', observers: { transcriptRows: 98, unknown: 2 },
+      counts: { resize: { count: 100, maxMs: 4500 }, imageMissing: { count: 1 } }
+    });
+
+    const after = new Incidents();
+    const reopened = incidentWriter(dir, '1.1', after);
+    await reopened();
+    expect(await readFile(file, 'utf8')).toBe(original);
+    after.hit('imageMissing', 3);
+    await reopened(true);
+    const history = await readFile(file, 'utf8');
+    expect(history.startsWith(original)).toBe(true);
+    const appended = JSON.parse(history.slice(original.length));
+    expect(appended).toMatchObject({ version: '1.1', counts: { imageMissing: { count: 1, maxMs: 3 } } });
+    expect(appended.counts.resize).toBeUndefined();
+    expect(appended.observers).toBeUndefined();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('keeps a constant size summary, rotates across restarts and does no idle writes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'incidents-'));
   try {
