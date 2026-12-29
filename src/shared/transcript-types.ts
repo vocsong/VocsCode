@@ -228,6 +228,8 @@ export interface ApprovalRequest {
   supportsQuestionComment?: boolean;
   /** Optional serialized response budget for a single-question RPC envelope. */
   maxQuestionResponseLength?: number;
+  /** The adapter gets pictures attached to an answer in front of the agent. Unset: the card offers none. */
+  acceptsImages?: boolean;
   createdAt: number;
   /** Related transcript tool item id, when known. */
   toolItemId?: string;
@@ -244,7 +246,12 @@ export interface ApprovalDecision {
   multiAnswers?: Record<string, string[]>;
   /** For 'allow' with edited input (e.g. modified command). */
   updatedInput?: unknown;
+  /** Pictures the user answered with, as files kept in the session's attachment directory. */
+  images?: AttachedFile[];
 }
+
+/** A decision on its way in from a client: its pictures still carry their bytes, never a path. */
+export type ApprovalResponse = Omit<ApprovalDecision, 'images'> & { images?: ImageAttachment[] };
 
 /** Subagent spend to move off the parent model; a null pair explicitly means unknown identity. */
 export type SubagentCost = { costUsd: number } & (ModelRef | { provider: null; model: null });

@@ -10,6 +10,7 @@ import { installPiAgentOverrides } from '../pi-agents';
 import { withSessionId } from '../session-env';
 import { errorMessage, withTimeout } from '../util/async';
 import { writeJson } from '../util/fs';
+import { attachmentsDir } from '../message-files';
 import { piSdkEnv } from '../pi/sdk-runtime';
 import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
 import { selectPiRuntime } from './pi-runtime';
@@ -291,7 +292,7 @@ export async function preparePiLaunch(
   const modelsFile = path.join(sessionDir, 'supplemental-models.json');
   await writePiSupplementalModels(ctx, modelsFile, selected.mode);
 
-  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_PI_MODELS_FILE: modelsFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
+  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_PI_MODELS_FILE: modelsFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_ATTACHMENTS_DIR: path.resolve(attachmentsDir(ctx.sessionDir)), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
   // Explicit too, so a child never inherits another process's tracing choice.

@@ -83,6 +83,26 @@ describe('dropping files onto a session', () => {
     expect(useStore.getState().layout.activePaneId).toBe('p1');
   });
 
+  it('leaves a picture dropped on a question card to the card, not to the composer below it', async () => {
+    show([meta('drop-card', { status: 'awaiting' })]);
+    useStore.setState({ transcripts: { 'drop-card': [{ id: 'q', kind: 'approval', ts: 1, request: {
+      id: 'q', sessionId: 'drop-card', harness: 'pi', kind: 'question', title: 'Pi has a question', acceptsImages: true, createdAt: 1,
+      questions: [{ id: 'answer', question: 'Can you share a screenshot?', allowOther: true }],
+      options: [{ id: 'allow', label: 'Answer', kind: 'allow' }, { id: 'deny', label: 'Skip', kind: 'deny' }]
+    } }] } } as never);
+    const view = render(<SessionPanes empty={null} />);
+    const pane = screen.getByTestId('session-pane');
+    const card = pane.querySelector('.approval')!;
+    const shot = new File(['png'], 'shot.png', { type: 'image/png' });
+    fireEvent.dragOver(pane, fileDrag([shot]));
+    expect(screen.getByTestId('file-drop-overlay')).toBeTruthy();
+    fireEvent.dragOver(card, fileDrag([shot]));
+    expect(screen.queryByTestId('file-drop-overlay'), 'the pane no longer claims it').toBeNull();
+    fireEvent.drop(card, fileDrag([shot]));
+    await waitFor(() => expect(card.querySelector('.attachment img')).toBeTruthy());
+    expect(view.container.querySelector('.composer .attachment')).toBeNull();
+  });
+
   it('refuses a dropped folder with a message instead of attaching it', async () => {
     const toast = vi.spyOn(useStore.getState(), 'toast');
     show([meta('drop-folder')]);

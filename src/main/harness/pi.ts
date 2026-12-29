@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
+import path from 'node:path';
 import { parseQuestionPayload, QUESTION_MARKER, QUESTION_RESPONSE_LIMIT, QUESTION_TOOL } from '../../../resources/pi/question-tool';
 import { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../../../resources/pi/vocs-code-fast-mode';
 import { PI_MODELS_SYNC_COMMAND, PI_MODELS_SYNC_MARKER } from '../../../resources/pi/vocs-code-models';
@@ -534,11 +535,13 @@ export class PiAdapter implements HarnessAdapter {
             const question = parseQuestionPayload(title.slice(QUESTION_MARKER.length), this.extensionNonce);
             const decision = await this.ctx.requestApproval({
               kind: 'question', title: 'Pi has a question', toolName: QUESTION_TOOL, toolItemId: question.toolCallId,
-              supportsQuestionComment: true, maxQuestionResponseLength: QUESTION_RESPONSE_LIMIT,
+              supportsQuestionComment: true, maxQuestionResponseLength: QUESTION_RESPONSE_LIMIT, acceptsImages: true,
               options: [{ id: 'allow', label: 'Answer', kind: 'allow' }, { id: 'deny', label: 'Skip', kind: 'deny' }],
               questions: [{ id: 'answer', header: question.header, question: question.question, options: question.options, allowOther: question.allowOther }],
             });
-            respond({ value: JSON.stringify(questionResponse(decision, 'answer')) });
+            // The tool reads the pictures itself from this session's attachments: only names cross the RPC pipe.
+            const images = decision.images?.map((image) => path.basename(image.path));
+            respond({ value: JSON.stringify({ ...questionResponse(decision, 'answer'), ...(images?.length ? { images } : {}) }) });
           } catch {
             // Malformed/stale dialogs and an interrupted host request must always unblock Pi,
             // without turning model text or a missing response into a fabricated user answer.

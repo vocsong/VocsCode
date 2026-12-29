@@ -1,8 +1,16 @@
 /** App-owned structured questions over Pi's RPC dialog transport, not its TUI-only custom UI. */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+
 export const QUESTION_TOOL = 'ask_user';
 export const QUESTION_MARKER = 'VCODE_QUESTION::';
 const MAX_TEXT = 10_000;
 export const QUESTION_RESPONSE_LIMIT = 50_000;
+const MAX_IMAGES = 10;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** The only names the app gives an answer's pictures (src/main/message-files.ts). No name here can leave the folder. */
+const IMAGE_FILE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-image\.(png|jpg|gif|webp)$/;
+const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 
 export interface QuestionInput {
   question: string;
@@ -19,9 +27,15 @@ export interface QuestionReply {
   cancelled: boolean;
   answer?: string;
   comment?: string;
+  /** File names in this session's attachment folder; the bytes never cross the RPC pipe. */
+  images?: string[];
 }
-interface QuestionContext {
+export interface QuestionImage { type: 'image'; data: string; mimeType: string }
+/** Pi's own resizing, so a large screenshot fits what providers accept. Null keeps the original. */
+export type PrepareImage = (bytes: Uint8Array, mimeType: string, ctx: QuestionContext) => Promise<{ data: string; mimeType: string } | null>;
+export interface QuestionContext {
   hasUI?: boolean;
+  model?: { inputLimits?: { images?: { resize?: unknown } } };
   ui?: { select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined> };
 }
 
@@ -58,11 +72,30 @@ export function parseQuestionPayload(raw: string, nonce: string): QuestionPayloa
   return { ...parseQuestionInput(value), version: 1, nonce, toolCallId: text(value.toolCallId, 'tool id', 200) };
 }
 
-export function createQuestionTool() {
+function imageNames(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > MAX_IMAGES || !value.every((name): name is string => typeof name === 'string' && IMAGE_FILE.test(name))) {
+    throw new Error('The app returned invalid question images.');
+  }
+  return value;
+}
+
+async function readImage(name: string, ctx: QuestionContext, prepare: PrepareImage | undefined): Promise<QuestionImage> {
+  const folder = process.env.VOCS_CODE_ATTACHMENTS_DIR;
+  if (!folder) throw new Error('No attachment folder.');
+  const file = path.join(folder, name);
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || !stat.size || stat.size > MAX_IMAGE_BYTES) throw new Error('Not a usable image file.');
+  const bytes = await fs.readFile(file);
+  const mimeType = IMAGE_TYPES[path.extname(name).slice(1)]!;
+  const prepared = await prepare?.(bytes, mimeType, ctx).catch(() => null);
+  return { type: 'image', data: prepared?.data ?? bytes.toString('base64'), mimeType: prepared?.mimeType ?? mimeType };
+}
+
+export function createQuestionTool(prepareImage?: PrepareImage) {
   return {
     name: QUESTION_TOOL,
     label: 'Ask user',
-    description: 'Ask for a needed decision or clarification. The user can choose, type an alternative, add context or skip.',
+    description: 'Ask for a needed decision or clarification. The user can choose, type an alternative, add context, attach images or skip.',
     promptSnippet: 'Ask one question with optional choices and context',
     promptGuidelines: [
       'If you need input to proceed safely, use ask_user rather than prose alone. Otherwise proceed. Ask one question at a time and wait for the answer.',
@@ -104,15 +137,24 @@ export function createQuestionTool() {
           cancelled: value.cancelled,
           ...(!value.cancelled && value.answer !== undefined ? { answer: text(value.answer, 'answer', QUESTION_RESPONSE_LIMIT) } : {}),
           ...(value.comment !== undefined ? { comment: text(value.comment, 'comment', QUESTION_RESPONSE_LIMIT) } : {}),
+          ...(!value.cancelled && value.images !== undefined ? { images: imageNames(value.images) } : {}),
         };
-        if (!reply.cancelled && !reply.answer && !reply.comment) throw new Error('The app returned no user answer.');
+        if (!reply.cancelled && !reply.answer && !reply.comment && !reply.images?.length) throw new Error('The app returned no user answer.');
         if (!reply.cancelled && !question.allowOther && reply.answer && !question.options?.some((option) => option.label === reply.answer)) throw new Error('The app returned an answer outside the offered options.');
       }
-      const details = { question: question.question, ...reply };
-      return {
-        content: [{ type: 'text', text: `${JSON.stringify(details, null, 2)}${reply.cancelled ? '\nNo answer was provided. Do not infer a choice from this cancellation.' : ''}` }],
-        details,
-      };
+      const { images: names = [], ...answer } = reply;
+      const read = await Promise.allSettled(names.map((name) => readImage(name, ctx, prepareImage)));
+      const images = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+      const lost = names.length - images.length;
+      const details = { question: question.question, ...answer, ...(names.length ? { attachedImages: images.length } : {}) };
+      const notes = [
+        ...(reply.cancelled ? ['No answer was provided. Do not infer a choice from this cancellation.'] : []),
+        ...(images.length ? [`The user attached ${images.length === 1 ? 'the image' : `the ${images.length} images`} that ${images.length === 1 ? 'follows' : 'follow'} as part of this answer.`] : []),
+        // The rest of the answer still counts, so say what is missing instead of failing the call.
+        ...(lost ? [`${lost} attached image(s) could not be read. Tell the user and ask for them again if you need them.`] : []),
+      ];
+      const content: [{ type: 'text'; text: string }, ...QuestionImage[]] = [{ type: 'text', text: [JSON.stringify(details, null, 2), ...notes].join('\n') }, ...images];
+      return { content, details };
     },
   };
 }

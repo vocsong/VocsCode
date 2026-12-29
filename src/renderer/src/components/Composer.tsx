@@ -7,7 +7,6 @@ import { harnessRoutedText, type HarnessCommand } from '../../../shared/harness-
 import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
 import { hasLiveWork } from '../../../shared/ongoing';
-import { modelName } from '../../../shared/model-names';
 import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '../../../shared/dictation';
 import { isSharedSkillCommand, parseSharedSkillCommand } from '../../../shared/shared-skills';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
@@ -15,7 +14,6 @@ import { readAttachments } from '../attachments';
 import { fmtSessionSpend } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
 import { openSettings } from '../settings-nav';
-import { useSessionModels } from '../models';
 import { useSessionBuilders } from '../live-builders';
 import { NO_COMPOSER_HISTORY, useStore } from '../store';
 import * as host from '../terminal/actions';
@@ -26,6 +24,7 @@ import { SessionControls, SessionMeter } from './SessionControls';
 import { FastModeElectric } from './FastModeElectric';
 import { canUseSharedSkills, sharedSkillSessionBlocker } from './SharedSkillsView';
 import { ComposerAttachments, fileToAttachment } from './composer/ComposerAttachments';
+import { useVisionWarning } from './composer/vision-warning';
 import { usePromptCompletion, usePromptSize } from './composer/usePromptCompletion';
 import { ComposerSendControls } from './composer/ComposerSendControls';
 import { runComposerSlashCommand, SLASH_COMMANDS } from './composer/slash-commands';
@@ -120,30 +119,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const uiMode = useUiMode();
   // A live playbook builder is background work the lead will report on, like a harness task.
   const builders = useSessionBuilders(session.id);
-  const { models } = useSessionModels(session);
-  const currentModel = session.activeModel ?? session.config.model;
-  const currentInfo = models.find((m) => currentModel && m.id === currentModel.model && m.provider === currentModel.provider);
-
-  // Only warn when the catalog is explicit. An unknown capability (undefined) is not a claim.
-  const visionWarning =
-    currentModel && currentInfo?.supportsImages === false
-      ? {
-          model: modelName(currentModel.provider, currentModel.model),
-          detail: caps.dropsUnsupportedImages
-            ? `${harness.name} strips the attachment before it reaches the model, so an override here alone will not help — its own model catalog has to list image input too.`
-            : 'The provider may reject the request or silently ignore the image.'
-        }
-      : null;
-
-  const markVisionCapable = async () => {
-    if (!currentModel) return;
-    try {
-      await invoke('models:setOverride', { provider: currentModel.provider, model: currentModel.model, supportsImages: true });
-      toast(`${modelName(currentModel.provider, currentModel.model)} is now treated as vision-capable. Undo it under Settings → Providers.`, 'success');
-    } catch (e) {
-      toast(`Could not save the override: ${(e as Error).message}`, 'error');
-    }
-  };
+  const { currentInfo, visionWarning, markVisionCapable } = useVisionWarning(session);
 
   usePromptSize(ref, text, 320);
 

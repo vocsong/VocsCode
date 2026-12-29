@@ -57,7 +57,7 @@ export default function (pi) {
           // both the selected answer and context reached the model, not merely the UI transcript.
           // STEER_SEEN proves a desktop steer reached this model request as the child's own input.
           const reply = last?.role === 'user' && content.startsWith('PI_CONTROL_TEST:') ? `STEER_SEEN:${content.slice('PI_CONTROL_TEST:'.length)}`
-            : last?.role === 'toolResult' && last.toolName === 'ask_user' ? `QUESTION_SEEN:${content}`
+            : last?.role === 'toolResult' && last.toolName === 'ask_user' ? `QUESTION_SEEN:${content}${images ? `\nIMAGES_SEEN:${images}` : ''}`
             : last?.role === 'user' && content === 'REPORT_CONFIG' ? `CONFIG_OK:${model.id}:${options?.reasoning ?? 'off'}`
             : images ? 'IMAGES_OK' : 'COMPAT_OK';
           message.content = calls.length ? calls.map((call) => ({ type: 'toolCall', ...call })) : [{ type: 'text', text: reply }];

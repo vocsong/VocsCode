@@ -96,6 +96,8 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
 
   // Files dragged in from the OS attach to this pane's composer, wherever on the pane they land.
   const onFileDragOver = (e: React.DragEvent<HTMLElement>) => {
+    // A question card under the pointer takes pictures for its own answer, and has said so already.
+    if (e.defaultPrevented) return setFileOver(false);
     if (!isFileDrag(e.dataTransfer) || !attach.current) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
@@ -103,6 +105,11 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
   };
   const onFileDrop = (e: React.DragEvent<HTMLElement>) => {
     if (!isFileDrag(e.dataTransfer)) return;
+    if (e.defaultPrevented) {
+      setFileOver(false);
+      focus();
+      return;
+    }
     // Never let a dropped file navigate the window away, even where it cannot be attached.
     e.preventDefault();
     setFileOver(false);

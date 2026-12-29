@@ -92,7 +92,7 @@ function renderItem(item: TranscriptItem, sessionId: string, canEdit: boolean, s
     case 'tool':
       return <ToolCard item={item} sessionId={sessionId} />;
     case 'approval':
-      return <ApprovalCard item={item} sessionId={sessionId} />;
+      return <ApprovalCard item={item} sessionId={sessionId} onImageExpand={onImageExpand} />;
     case 'info':
       if (item.botJob) return <JobCardById id={item.botJob} text={item.text} />;
       if (item.botSuggestion) return <SuggestionCard id={item.botSuggestion} text={item.text} />;

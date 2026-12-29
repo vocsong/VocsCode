@@ -21,6 +21,8 @@ export interface ToolImage {
   target: LocalImageTarget;
   /** When the agent last opened or wrote it in this stretch of work. */
   at: number;
+  /** What to call it when the file's own name says nothing. */
+  name?: string;
 }
 
 /** Stands in for a picture the reader steps to before its thumbnail has loaded. */
@@ -71,11 +73,13 @@ interface ThumbProps {
   sessionId: string;
   /** Raised when the file turned out to differ from the copy on screen. */
   refresh: number;
+  /** Say that a picture is gone, where nothing else on screen names it. */
+  showMissing?: boolean;
   onLoad: (path: string, copy: LoadedCopy | null) => void;
   onOpen: () => void;
 }
 
-function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
+function Thumb({ image, sessionId, refresh, showMissing, onLoad, onOpen }: ThumbProps) {
   const box = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<ThumbState>('loading');
   const { path, inside } = image.target;
@@ -113,8 +117,8 @@ function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
     };
   }, [sessionId, path, inside, image.at, refresh, onLoad]);
   // The step that named it is still listed; a deleted or oversized file needs no empty frame.
-  if (state === 'unavailable') return null;
-  const name = baseName(path);
+  const name = image.name ?? baseName(path);
+  if (state === 'unavailable') return showMissing ? <span className="tool-image-name" title={path}>{name} · no longer available</span> : null;
   return (
     <div className="tool-image" ref={box}>
       {state === 'loading' ? <div className="tool-image-loading" aria-hidden /> : (
@@ -132,17 +136,22 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
   const storeCwd = useStore((s) => ctx ? undefined : s.sessions.find((candidate) => candidate.id === sessionId)?.cwd);
   const cwd = ctx?.cwd ?? storeCwd;
   const canRead = useCanInvoke('fs:readImage');
+  const all = cwd && canRead ? toolImages(tools, cwd) : [];
+  return <ImageStrip images={all} max={MAX_TOOL_IMAGES} label="Images from these steps" sessionId={sessionId} onImageExpand={onImageExpand} />;
+}
+
+/** Thumbnails that open in the viewer, the newest `max` of them. */
+export function ImageStrip({ images: all, max, label, sessionId, showMissing, onImageExpand }: { images: readonly ToolImage[]; max: number; label: string; sessionId: string; showMissing?: boolean; onImageExpand: OnImageExpand }) {
   const [refresh, setRefresh] = useState(0);
   /** Null once a picture proved unreadable; absent while it is still loading. */
   const copies = useRef(new Map<string, LoadedCopy | null>());
   const noteCopy = useCallback((path: string, copy: LoadedCopy | null) => { copies.current.set(path, copy); }, []);
-  const all = cwd && canRead ? toolImages(tools, cwd) : [];
   if (!all.length) return null;
-  const shown = all.slice(-MAX_TOOL_IMAGES);
+  const shown = all.slice(-max);
   const hidden = all.length - shown.length;
   // The strip holds small copies: the viewer opens on them and reads each original as it is shown.
   const open = (clicked: LocalImageTarget) => {
-    const images = shown.flatMap(({ target }) => {
+    const images = shown.flatMap(({ target, name }) => {
       const copy = copies.current.get(target.path);
       if (copy === null) return [];
       const original = async () => {
@@ -150,16 +159,16 @@ export function ToolImages({ tools, sessionId, onImageExpand }: { tools: readonl
         if (copy && read.src !== null && read.modifiedAt !== copy.modifiedAt) setRefresh((n) => n + 1);
         return read.src;
       };
-      return [{ target, src: copy?.src ?? BLANK, pending: !copy, name: baseName(target.path), original }];
+      return [{ target, src: copy?.src ?? BLANK, pending: !copy, name: name ?? baseName(target.path), original }];
     });
     const index = images.findIndex((candidate) => candidate.target === clicked);
     if (index >= 0) onImageExpand(images.map(({ target: _target, ...image }) => image), index);
   };
   return (
-    <div className="tool-images" role="group" aria-label="Images from these steps">
+    <div className="tool-images" role="group" aria-label={label}>
       {shown.map((image) => (
         // Opening a file again starts over, so one that was missing the first time can appear.
-        <Thumb key={`${image.target.path}:${image.at}`} image={image} sessionId={sessionId} refresh={refresh} onLoad={noteCopy} onOpen={() => open(image.target)} />
+        <Thumb key={`${image.target.path}:${image.at}`} image={image} sessionId={sessionId} refresh={refresh} showMissing={showMissing} onLoad={noteCopy} onOpen={() => open(image.target)} />
       ))}
       {hidden > 0 && <span className="tool-images-more">+{hidden} earlier</span>}
     </div>

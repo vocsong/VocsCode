@@ -13,7 +13,7 @@ import type {
   AnalyticsSummary,
   AppInstructionFile,
   AppInstructionScope,
-  ApprovalDecision,
+  ApprovalResponse,
   AppSettings,
   CreateSessionRequest,
   CuaInstallResult,
@@ -421,7 +421,7 @@ export interface IpcContract {
   /** Representative executions for a drill-down: by id, by failure signature or by session; redacted at ingest. */
   'analytics:executions': [{ ids?: string[]; signature?: string; sessionId?: string; days?: number; limit?: number }, ExecutionRecord[]];
 
-  'approvals:respond': [{ sessionId: string; requestId: string; decision: ApprovalDecision }, void];
+  'approvals:respond': [{ sessionId: string; requestId: string; decision: ApprovalResponse }, void];
 
   /** The relay connection (docs/CONTROL-MCP.md, docs/WEB-DASHBOARD.md). The device credential lives
    *  in the secret store. `relayUrl` is the relay this desktop uses (code.vocs.io unless

@@ -2195,6 +2195,23 @@
   color: var(--fg-muted);
   margin-bottom: 4px;
 }
+.approval.image-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft), var(--shadow-card);
+}
+.approval-attach {
+  margin-left: auto;
+}
+.approval-images .attachments,
+.approval-images .composer-warn {
+  max-width: none;
+  margin: 0;
+}
+.approval-images {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .approval-files {
   display: flex;
   gap: 6px;

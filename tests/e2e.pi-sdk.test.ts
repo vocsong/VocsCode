@@ -12,6 +12,7 @@ import { MCP_BUILTIN_IDS } from '../src/shared/types';
 import type { PiRuntime, SessionMeta } from '../src/shared/types';
 import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 import type { ScriptedCall } from './pi-offline-runner';
+import { samplePng } from './support/sample-image';
 
 const packageDir = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR;
 const require = createRequire(import.meta.url);
@@ -464,6 +465,8 @@ export default (pi) => {
 `);
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
       binaries: { pi: binary },
+      // Banners stack over the bottom panel tabs this test clicks.
+      notificationBanners: { enabled: false },
       mcpDisabledBuiltins: MCP_BUILTIN_IDS,
       mcpServers: [{
         id: 'parity', transport: 'stdio', command: process.execPath,
@@ -538,22 +541,25 @@ export default (pi) => {
     expect(await answer.isDisabled()).toBe(true);
     await card.getByRole('button', { name: 'staging', exact: true }).click();
     await card.getByLabel('Additional context (optional)').fill(comment);
+    await card.locator('input[type=file]').setInputFiles({ name: 'screen.png', mimeType: 'image/png', buffer: samplePng() });
+    await card.getByAltText('screen.png').waitFor();
     await answer.click();
     await completedTurns(4);
     await win.locator('.approval.decided').filter({ hasText: comment }).waitFor({ timeout: 20_000 });
 
     const items = await transcript();
-    const result = JSON.stringify({ question, cancelled: false, answer: 'staging', comment }, null, 2);
+    const json = JSON.stringify({ question, cancelled: false, answer: 'staging', comment, attachedImages: 1 }, null, 2);
+    const result = `${json}\nThe user attached the image that follows as part of this answer.`;
     expect(items.flatMap((row) => row.kind === 'tool' ? [[row.id, row.name, row.status]] : [])).toEqual([
       ['denied-alias', 'write', 'declined'], ['allowed-alias', 'write', 'done'], ['empty-edit', 'edit', 'done'], ['question', 'ask_user', 'done'],
     ]);
-    expect(items.find((row) => row.kind === 'tool' && row.id === 'question')).toMatchObject({ output: result });
+    expect(items.find((row) => row.kind === 'tool' && row.id === 'question')).toMatchObject({ output: `${result}\n[image]` });
     expect(items.flatMap((row) => row.kind === 'approval' ? [row.decision?.optionId] : [])).toEqual(['deny', 'allow', 'allow', 'allow']);
     expect(items.find((row) => row.kind === 'approval' && row.request.toolName === 'ask_user')).toMatchObject({
-      decision: { note: comment, answers: { answer: 'staging' } },
+      decision: { note: comment, answers: { answer: 'staging' }, images: [{ name: 'screen.png', mimeType: 'image/png' }] },
     });
     expect(items.flatMap((row) => row.kind === 'assistant' && !row.streaming && row.text ? [row.text] : [])).toEqual([
-      'COMPAT_OK', 'COMPAT_OK', 'COMPAT_OK', `QUESTION_SEEN:${result}`,
+      'COMPAT_OK', 'COMPAT_OK', 'COMPAT_OK', `QUESTION_SEEN:${result}\nIMAGES_SEEN:1`,
     ]);
     expect(items.filter((row) => row.kind === 'info' && row.level === 'error')).toEqual([]);
     expect(items.filter((row) => row.kind === 'user')).toHaveLength(4);
