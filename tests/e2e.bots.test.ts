@@ -193,7 +193,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await merge.waitFor(soon);
     await card.and(win.locator('[data-status="needs-you"]')).waitFor(soon);
     await strip.and(win.locator('[data-status="needs-you"]')).getByText('Ready to merge', { exact: true }).waitFor();
-    const jobTurn = world!.model.turns.find((turn) => !isBot(turn) && turn.prompt.includes('Find out why the sidebar flickers'))!;
+    // The session title request also carries the brief, but only the job can run the fix.
+    const jobTurn = world!.model.turns.find((turn) => turn.tools.includes(pi ? 'bash' : 'Bash') && turn.prompt.includes('Find out why the sidebar flickers'))!;
     expect(jobTurn.system).toContain('end your turn with the question');
     expect(jobTurn.tools).not.toContain(questionTool);
     expect(world!.model.turns.some((turn) => !isBot(turn) && JSON.stringify(turn.body).includes('PROJECT-RULES'))).toBe(true);
