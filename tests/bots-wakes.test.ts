@@ -582,6 +582,22 @@ describe('what a turn may do', () => {
     expect(await restarted.routines.list(chat)).toEqual(remaining);
   });
 
+  it('does not let a routine wake prompt an existing Antigravity job', async () => {
+    const world = await makeWorld();
+    const answers: boolean[] = [];
+    world.chat = async ({ text, call }) => {
+      if (!text.includes('Check again')) return;
+      const job = world.jobOf('Delegate').id;
+      answers.push((await call('message_job', { job, text: 'Review' })).ok);
+      answers.push((await call('add_session', { job, brief: 'Review' })).ok);
+    };
+    const { chat } = await withJob(world, 'Delegate', { jobHarness: 'antigravity' });
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.deliverRoutine(chat, { id: 'r_fedcba9876543210', name: 'Follow-up', prompt: 'Check again' }, 'now');
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    expect(answers).toEqual([false, false]);
+  });
+
   it('does not turn a scheduled check into an Antigravity job', async () => {
     const world = await makeWorld();
     let answer = '';

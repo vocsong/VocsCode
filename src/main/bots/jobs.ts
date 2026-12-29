@@ -529,6 +529,8 @@ export class BotJobs {
         if (!job || job.ended || job.halted) return;
         // Another of its sessions may have been refused before, and the user may have put it on hold since.
         job.paused = { ...job.paused, at: this.ctx.now(), sessions: [...new Set([...(job.paused?.sessions ?? []), meta.id])] };
+        // A reset must not generate a fresh Antigravity prompt on its own.
+        if (job.jobHarness === 'antigravity') job.paused.off = true;
       }, at);
       this.unsaved.delete(meta.id);
     } catch (error) {
