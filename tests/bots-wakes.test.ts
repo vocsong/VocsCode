@@ -55,6 +55,7 @@ describe('checking in', () => {
     comeBack(world);
     await vi.waitFor(() => expect(world.chatTurns).toHaveLength(1), soon);
     expect(world.chatTurns[0]).toContain('A check-in from Vocs Code');
+    expect(world.chatTurns[0]).toContain('list_jobs to triage every open job');
     expect(world.chatTurns[0]).toContain('Issue 3');
     expect(world.chatTurns[0]).not.toContain('Issue 2');
     await learned(world, 3);
@@ -158,7 +159,10 @@ describe('when the bot cannot answer', () => {
     await vi.waitFor(() => expect(updates(world)).toHaveLength(4), soon);
     await pause(400);
     expect(updates(world)).toHaveLength(4);
-    for (const text of updates(world)) expect(text).toContain('finished a turn');
+    for (const text of updates(world)) {
+      expect(text).toContain('finished a turn');
+      expect(text).toContain('list_jobs to triage every open job');
+    }
     world.chat = ({ say }) => say('Back.');
     await world.manager.send(chat, { text: 'Are you there?' });
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
