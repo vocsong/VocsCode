@@ -7,7 +7,7 @@ import type { McpServerDef } from '../../shared/mcp-types';
 import type { NativeMcpOAuth } from './oauth';
 
 /** One local capability per explicit sign-in. Never give a provider credential to a harness. */
-export async function connectorAccess(c: Connector, oauth: NativeMcpOAuth) {
+export async function connectorAccess(c: Connector, oauth: Pick<NativeMcpOAuth, 'resource' | 'credentialSnapshot' | 'fetch' | 'clear'>) {
   if (oauth.resource !== new URL(c.url).href) throw new Error('Connector resource mismatch');
   const bearer = randomBytes(32).toString('hex');
   let host = '';

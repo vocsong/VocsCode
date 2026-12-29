@@ -13,34 +13,41 @@ export function useConnections(done: () => void) {
   const toast = useStore(s => s.toast);
   const [active, setActive] = useState<string[]>([]);
   const [busy, setBusy] = useState('');
+  const [remembered, setRemembered] = useState<string[]>([]);
   const refresh = useCallback(async () => {
-    try { setActive(await invoke('connectors:active', undefined)); } catch { setActive([]); }
+    try {
+      setActive(await invoke('connectors:active', undefined));
+      setRemembered(await invoke('connectors:remembered', undefined));
+    } catch { setActive([]); setRemembered([]); }
   }, []);
   useEffect(() => {
     void refresh();
     const timer = setInterval(() => void refresh(), 30_000);
     return () => clearInterval(timer);
   }, [refresh]);
-  const connect = async (c: Connector, reconnect = false) => {
-    if (!await askConfirm({ title: `${reconnect ? 'Reconnect' : 'Connect'} ${c.name}?`, confirmLabel: c.scope ? 'Sign in and test' : 'Test and add', body: <>
+  const connect = async (c: Connector, reconnect = false, restore = false) => {
+    let remember = false;
+    if (!await askConfirm({ title: `${restore ? 'Restore' : reconnect ? 'Reconnect' : 'Connect'} ${c.name}?`, confirmLabel: restore ? 'Restore and test' : c.scope ? 'Sign in and test' : 'Test and add', body: <>
       <p>{c.description}</p><p className="mono">{c.url}</p>
-      <p>{c.scope ? `Requires a ${c.publisher} account and browser consent for scope “${c.scope}”. Review the grant: tools may change your data. Reconnect after restart, disable or expiry.` : 'Public service. No account needed. Usage limits may apply.'}</p>
+      <p>{restore ? `Use the saved ${c.publisher} grant on this computer for scope “${c.scope}”.` : c.scope ? `Requires a ${c.publisher} account and browser consent for scope “${c.scope}”. Review the grant: tools may change your data. Reconnect after restart or expiry.` : 'Public service. No account needed. Usage limits may apply.'}</p>
+      {!restore && c.tokenEndpoint && <label><input type="checkbox" onChange={e => { remember = e.currentTarget.checked; }} /> Remember on this computer with OS encryption if supported. Choose Restore after restart. Disabling or removing forgets access.</label>}
       <p>Test for tools, then share with supported sessions and jobs across projects. Tool inputs go to {c.publisher}. Disable per project in the MCP panel.</p>
     </> })) return;
     setBusy(c.id);
     try {
-      const result = await invoke('connectors:connect', { id: c.id, reconnect });
+      const result = await invoke('connectors:connect', { id: c.id, reconnect, remember, restore });
       if (!result.ok) return toast(result.error ?? 'Setup failed', 'error');
       await refresh();
       done();
-      toast(`${c.name} · ${result.tools} ${result.tools === 1 ? 'tool' : 'tools'} found. Start a new session to use them.`, 'success');
+      toast(`${c.name} · ${result.tools} ${result.tools === 1 ? 'tool' : 'tools'} found. ${remember && !result.remembered ? 'Session only: no secure refresh grant available. ' : ''}Start a new session to use them.`, 'success');
     } catch { toast('Setup unavailable. Try again in the desktop app.', 'error'); }
     finally { setBusy(''); }
   };
-  return { active, busy, connect, refresh };
+  return { active, remembered, busy, connect, refresh };
 }
 
 const marks: Record<string, [string, string]> = {
+  Cloudinary: ['#7db6ff', '☁'], Fireflies: ['#df98f8', '✳'], beehiiv: ['#ffa474', '⬡'],
   Notion: ['#f5f5f5', 'N'], Linear: ['#8286ff', '◩'], DeepWiki: ['#56d5e8', '◈'], Exa: ['#658aff', 'E'],
   'Hugging Face': ['#ffcb52', '🤗'], ClickUp: ['#ed78d3', '❯'], Context7: ['#74de9a', 'C7'], Wix: ['#f9d87c', 'W'],
   Intercom: ['#60b4ff', '▥'], Amplitude: ['#64acff', '∿'], Grep: ['#a2cbff', '⌕'], Neon: ['#55e6b4', 'N'],

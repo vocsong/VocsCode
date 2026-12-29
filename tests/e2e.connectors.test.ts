@@ -42,6 +42,13 @@ it.runIf(process.env.HARNESS_E2E === '1')('browses by keyboard, discovers fixtur
     await win.getByRole('button', { name: 'Productivity', exact: true }).press('Enter');
     expect(await win.locator('.connector-tile').count()).toBe(connectors.filter(c => c.category === 'Productivity').length);
     await win.getByRole('button', { name: 'All', exact: true }).press('Enter');
+    await win.getByTitle('Connect Linear').click();
+    const remember = win.getByRole('checkbox', { name: /Remember on this computer/ });
+    expect(await remember.isChecked()).toBe(false);
+    await remember.check();
+    await win.getByRole('dialog').screenshot({ path: path.join(shots, 'connector-consent.png') });
+    await win.keyboard.press('Escape');
+    await remember.waitFor({ state: 'detached' });
     const search = win.getByRole('textbox', { name: 'Search connectors' });
     await search.fill('DeepWiki');
     expect(await win.locator('.connector-tile').count()).toBe(1);

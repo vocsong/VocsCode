@@ -6,11 +6,12 @@ Open **Connectors (MCP)** in the sidebar or command palette. Browse by task or p
 
 ## Reach and lifecycle
 
-- Start a new session after changes. Running processes can retain tool lists and public/manual configurations. A global OAuth disable or removal closes the local forwarding endpoint. Restart, expiry and re-enabling require browser sign-in again. No background refresh or portable account credentials.
+- Start a new session after changes. Running processes can retain tool lists and public/manual configurations. A global OAuth disable or removal closes the local forwarding endpoint. Disable or removal also forgets saved access. After restart or expiry choose **Restore** if a grant was saved, or **Reconnect** for a fresh browser sign-in. There is no automatic refresh or account activity at startup.
+- **Remember on this computer** defaults off. It is offered for issuers advertising a refresh grant (all OAuth entries below except ClickUp). It requires the OS keychain and an actual refresh token from the publisher. Vocs Code never adds offline or broader scopes to get one. Without either prerequisite, access remains session-only. The main process uses the MCP SDK to restore only the pinned resource, scope, public client and token endpoint; rotated grants replace the prior encrypted record.
 - The session manager uses the working checkout's `.mcp.json` and the project root's switches. An enabled repository override takes precedence; it does not inherit an account from a same-named global connector. Per-project switches apply when the next runtime starts.
 - Claude uses SDK options; both Codex paths use session config; Pi uses its bridge; the native loop and Freehand use MCP clients. ACP agents, including Antigravity, need HTTP support. Cursor uses local SDK options on create/resume **only in Full Auto**, because there is no approval callback. Existing provider-owned tools can still exist independently. No provider file is rewritten.
 - Project jobs use the same resolver. Conversation-only bots keep only their scoped tools. Pi child agents inherit MCP only when enabled in their definition. A bot's job does not gain the merge tool. This does not add tools to model probes or standalone third-party processes.
-- Account tokens stay in main memory. Local clients receive a temporary loopback bearer, not the upstream grant. Treat runtime files containing local capabilities as sensitive. The broker handles Streamable HTTP POST responses and DELETE, not a standalone server-initiated GET event stream.
+- Access tokens stay in main memory. Local clients receive a temporary loopback bearer, not the upstream grant. Treat runtime files containing local capabilities as sensitive. The broker handles Streamable HTTP POST responses and DELETE, not a standalone server-initiated GET event stream.
 
 ## Source review · 2026-12-29
 
@@ -32,6 +33,9 @@ For the following hosts, check `/mcp` against `/.well-known/oauth-protected-reso
 
 | HTTPS host | Requested scope |
 | --- | --- |
+| mcp.cloudinary.com | media_analysis |
+| mcp.fireflies.ai | askfred.read |
+| mcp.beehiiv.com | read |
 | mcp.notion.com | default |
 | mcp.linear.app | read |
 | mcp.clickup.com | read |

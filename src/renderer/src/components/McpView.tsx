@@ -30,7 +30,7 @@ export function McpView() {
   const navigate = (next: string, store = OWN_TAB) => {
     setQuery(''); setPage(next); setTab(store); setEditing(null);
   };
-  const { active, busy, connect, refresh } = useConnections(() => navigate('Connected'));
+  const { active, remembered, busy, connect, refresh } = useConnections(() => navigate('Connected'));
   const servers = useMemo(() => settings?.mcpServers ?? [], [settings]);
   // The built-in is not a user entry; a same-named leftover in the store is inert and hidden here.
   const userServers = useMemo(() => servers.filter((d) => !MCP_BUILTIN_IDS.includes(d.id)), [servers]);
@@ -59,6 +59,7 @@ export function McpView() {
   const save = async (list: McpServerDef[]): Promise<boolean> => {
     try {
       await invoke('settings:update', { mcpServers: list });
+      await refresh();
       return true;
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), 'error');
@@ -176,7 +177,7 @@ export function McpView() {
                   <div className="mcp-row-head">
                     <Toggle ariaLabel={def.id} checked={!def.disabled} onChange={(v) => void save(userServers.map((s) => (s.id === def.id ? { ...s, disabled: v ? undefined : true } : s)))} />
                     <span className="mcp-name">{recipeFor(def)?.name ?? def.id}</span>
-                    {recipeFor(def)?.scope && !active.includes(def.id) && !def.disabled && <Badge tone="amber">Reconnect required</Badge>}
+                    {recipeFor(def)?.scope && !def.disabled && <Badge tone={active.includes(def.id) ? 'blue' : 'amber'}>{active.includes(def.id) ? remembered.includes(def.id) ? 'Remembered' : 'Session only' : remembered.includes(def.id) ? 'Restore access' : 'Reconnect required'}</Badge>}
                     <Badge tone={def.transport === 'stdio' ? 'neutral' : 'blue'}>{def.transport}</Badge>
                     {def.harnesses?.map((h) => (
                       <Badge key={h} tone="purple">
@@ -185,6 +186,7 @@ export function McpView() {
                     ))}
                     {notLoaded.has(def.id) && <Badge tone="amber">not loaded</Badge>}
                     <span className="spacer" />
+                    {recipeFor(def)?.scope && !def.disabled && !active.includes(def.id) && remembered.includes(def.id) && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => { const c = recipeFor(def); if (c) void connect(c, true, true); }}>Restore</Button>}
                     {recipeFor(def)?.scope && <Button size="sm" disabled={!!busy || def.disabled} onClick={() => { const c = recipeFor(def); if (c) void connect(c, true); }}>Reconnect</Button>}
                     <Button size="sm" variant="ghost" icon="edit" title="Edit" onClick={() => setEditing({ ...def })}>Edit & test</Button>
                     <Button size="sm" variant="ghost" icon="trash" title="Remove" onClick={() => void remove(def)} />

@@ -5,7 +5,7 @@
  * API key.
  */
 export function isReservedSecretId(id: string): boolean {
-  return id === 'remote-host' || id === 'remote-enroll' || id.startsWith('vocs-account:') || id.startsWith('vocs-hub:');
+  return id === 'remote-host' || id === 'remote-enroll' || id.startsWith('vocs-account:') || id.startsWith('vocs-hub:') || id.startsWith('connector-grant:');
 }
 
 /** A secret getter for anything keyed by provider (or other user-chosen) ids: reserved ids read as
