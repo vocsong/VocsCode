@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
+import { isolatedEnv } from './e2e-ui';
 import { MainWindowController, type MainWindowOptions } from '../src/main/window';
 
 vi.mock('electron', () => ({
@@ -23,7 +24,10 @@ vi.mock('electron', () => ({
 }));
 
 const platform = process.platform;
-afterEach(() => { Object.defineProperty(process, 'platform', { value: platform }); });
+afterEach(() => {
+  Object.defineProperty(process, 'platform', { value: platform });
+  vi.unstubAllEnvs();
+});
 
 function launch(os: NodeJS.Platform, quiet: boolean) {
   Object.defineProperty(process, 'platform', { value: os });
@@ -45,4 +49,25 @@ it('never orders a quiet Mac window onto the desktop or focuses it on a second l
   expect(win.focus).not.toHaveBeenCalled();
   expect(win.options).toMatchObject({ show: false, focusable: false, webPreferences: { backgroundThrottling: false } });
   expect(win.setIgnoreMouseEvents).toHaveBeenCalledWith(true);
+});
+
+it.each(['win32', 'linux'] as const)('keeps the inactive parking path on %s', (os) => {
+  const win = launch(os, true);
+  expect(win.setPosition).toHaveBeenCalledWith(-3460, 50);
+  expect(win.setSkipTaskbar).toHaveBeenCalledWith(true);
+  expect(win.showInactive).toHaveBeenCalledOnce();
+  expect(win.show).not.toHaveBeenCalled();
+});
+
+it('keeps ordinary Mac launches visible and second launches focusable', () => {
+  const win = launch('darwin', false);
+  expect(win.show).toHaveBeenCalledOnce();
+  expect(win.focus).toHaveBeenCalledOnce();
+  expect(win.options.focusable).not.toBe(false);
+  expect(win.setIgnoreMouseEvents).not.toHaveBeenCalled();
+});
+
+it('does not inherit a dev renderer that opens detached DevTools', () => {
+  vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5173');
+  expect(isolatedEnv('profile').ELECTRON_RENDERER_URL).toBeUndefined();
 });
