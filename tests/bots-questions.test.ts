@@ -42,4 +42,5 @@ it('instructs the bot to distinguish status from blockers and keep permissions o
   expect(chat).toContain('written request');
   expect(chat).toContain('start_job, schedule or delete_routine');
   expect(chat).toContain('write the level they want in chat');
+  expect(chat).toContain('For authorization, including effort changes, the permission rules below take precedence');
 });
