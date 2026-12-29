@@ -955,7 +955,6 @@ async function main(): Promise<void> {
     disposeRoutineIpc();
     clearInterval(incidentTimer);
     const drained = Promise.all([
-      withTimeout(flushIncidents(true), 1000, 'Diagnostics shutdown').catch(() => log('warn', 'Diagnostics drain timed out')),
       withTimeout(botService.close(), 3000, 'Bots shutdown').catch((error) => log('warn', describeError(error))),
       withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)))
     ]);
@@ -979,7 +978,8 @@ async function main(): Promise<void> {
       sharedGitnexus,
       processes,
       log: logTo
-    })).then(() => app.exit(0));
+    })).then(() => withTimeout(flushIncidents(true), 1000, 'Diagnostics shutdown')
+      .catch(() => log('warn', 'Diagnostics drain timed out'))).then(() => app.exit(0));
   });
 }
 

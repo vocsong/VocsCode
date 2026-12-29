@@ -3,7 +3,8 @@
 In the affected profile's Electron user-data directory, open `logs/incidents.jsonl` alongside `main.log`. Use the directory printed as `user data:` at startup (development and installed profiles differ). Read `.7` through `.1`, then the current file, oldest first. For example, from that logs directory in PowerShell:
 
 ```powershell
-Get-Content incidents.jsonl* | ForEach-Object { $_ | ConvertFrom-Json } | Sort-Object run | ConvertTo-Json -Depth 6
+$files = @(7..1 | ForEach-Object { "incidents.jsonl.$_" }) + 'incidents.jsonl'
+$files | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ } | ForEach-Object { $_ | ConvertFrom-Json } | ConvertTo-Json -Depth 6
 ```
 
 One line per nonempty minute, plus a best-effort shutdown drain. `version` identifies the build; `run` is the writer start time. All timestamps are Unix milliseconds (UTC); convert with `[DateTimeOffset]::FromUnixTimeMilliseconds($value)`. Compare records from the same run and time range. Each counter has `first`, `last`, `count` and `maxMs`. Add counts, not lines. A slow disk can stretch a window. `lostWindows` marks failed persistence, not a complete loss count. Crashes, shutdown timeouts and pending renderer batches can leave gaps.
