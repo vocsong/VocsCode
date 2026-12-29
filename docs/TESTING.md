@@ -147,8 +147,17 @@ Opt-in runs:
   Proves a completed scripted read, process cleanup, and allow-once and deny of a real disposable write across CLI reconnect. The worker preload and Pi extension observe that neither process attempted an outbound connection or lookup through the hooked Node network APIs during the run, from probe installation through exit. This is not a packet-level guarantee. The normal Rust suite reports these cases as ignored.
 - **Vocs Engine provider readiness (ENG-09):** `node scripts/engine-check.mjs readiness` builds the real worker and CLI on Windows or Linux and checks invalid authentication with fake CLIs only, no turn dispatch and no secret leakage. The normal Rust suite leaves this case ignored.
 - **Vocs Engine package (ENG-01, ENG-08):** `node scripts/package-engine.mjs` builds the standalone package under `dist/engine-package/`, then `node scripts/engine-smoke.mjs dist/engine-package/vocs-engine-<version>-<os>-<arch>` smokes a copy outside the checkout with a disposable home and a fake desktop profile. No network or provider. Add `--package <package-dir>` to `engine-check.mjs test`, `pi` or `readiness` to run the CLI suites against the package's binary and worker instead of the Cargo build. CI runs the package, the smoke, and `test` and `readiness` with `--package` on Windows and Linux in `engine-core.yml`; see [ENGINE.md](ENGINE.md).
-- On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
-  runs.
+- **Quiet Electron runs:** leave `VOCS_CODE_E2E_VISIBLE` unset. Both suite gates use the built
+  renderer, not an inherited `ELECTRON_RENDERER_URL`. Windows and Linux show an inactive window
+  outside every display. macOS prohibits app activation before ready and leaves its window hidden,
+  non-focusable and ignoring mouse input. Playwright still drives the renderer directly. Setting
+  `VOCS_CODE_E2E_VISIBLE=1` requests visible debugging and bypasses quiet assertions; never use
+  it as a fallback or as evidence that quiet mode works.
+- **macOS desktop check:** on an isolated hosted Mac after `npm run build`, run
+  `swift tests/support/quiet-mac.swift tests/e2e.doctor.test.ts`. This wraps the normal guard,
+  listens for app activation and samples on-screen windows and the frontmost app from before
+  launch through screenshots, clicks, typing, restart and exit. It needs a logged-in desktop.
+  A final bounds check alone cannot detect a transient flash or focus change.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
   [KNOWLEDGE-BENCHMARK.md](KNOWLEDGE-BENCHMARK.md).
 

@@ -105,16 +105,21 @@ afterEach(async () => {
 }, 60_000);
 
 /** A plain browser window on the page: no preload, no Node, sandboxed, signed in at the landing.
- *  Parked off every display and shown inactive like the other suites, unless VOCS_CODE_E2E_VISIBLE=1. */
+ *  Match the desktop's quiet mode even though this fixture has its own main process. */
 const BROWSER_MAIN = `
 const { app, BrowserWindow, screen, session } = require('electron');
-if (process.env.VOCS_CODE_E2E_VISIBLE !== '1') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+const quiet = process.env.VOCS_CODE_E2E_VISIBLE !== '1';
+const hidden = quiet && process.platform === 'darwin';
+if (hidden) app.setActivationPolicy('prohibited');
+if (quiet) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.whenReady().then(async () => {
   const [name, value] = process.env.DASHBOARD_COOKIE.split('=');
   await session.defaultSession.cookies.set({ url: new URL(process.env.DASHBOARD_URL).origin, name, value });
-  const win = new BrowserWindow({ width: 1200, height: 900, show: false, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+  const win = new BrowserWindow({ width: 1200, height: 900, show: false, focusable: !hidden, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+  if (hidden) win.setIgnoreMouseEvents(true);
   win.once('ready-to-show', () => {
-    if (process.env.VOCS_CODE_E2E_VISIBLE === '1') return win.show();
+    if (hidden) return;
+    if (!quiet) return win.show();
     const displays = screen.getAllDisplays();
     win.setPosition(Math.min(...displays.map((d) => d.bounds.x)) - 1300, Math.min(...displays.map((d) => d.bounds.y)) + 50);
     win.setSkipTaskbar(true);

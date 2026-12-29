@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta } from '../src/shared/types';
-import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
+import { decodePng, expectQuietWindow, isolatedEnv, pixelDelta, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -47,17 +47,20 @@ describe.runIf(enabled)('electron e2e: /doctor', () => {
     await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
 
     const packaged = process.env.HARNESS_E2E_EXE;
-    app = await electron.launch({
+    const launch = () => electron.launch({
       executablePath: packaged || (require('electron') as string),
       args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
       env: isolatedEnv(userData),
       timeout: 60_000
     });
+    app = await launch();
     const win: Page = await app.firstWindow();
     await win.waitForSelector('.brand', { timeout: 60_000 });
     await expectQuietWindow(app);
 
-    await win.fill('.composer textarea', '/doctor');
+    const before = decodePng(await win.screenshot());
+    await win.click('.composer textarea');
+    await win.keyboard.type('/doctor');
     await win.press('.composer textarea', 'Enter');
 
     // Runtimes are probed for real (a missing CLI is a process spawn), so the note appears as a
@@ -76,5 +79,17 @@ describe.runIf(enabled)('electron e2e: /doctor', () => {
     expect(await note.count()).toBe(1);
     expect(await win.locator('.transcript .msg').count()).toBe(0);
     expect(await win.locator('.composer textarea').inputValue()).toBe('');
+    expect(pixelDelta(before, decodePng(await win.screenshot()))).toBeGreaterThan(0.001);
+    await expectQuietWindow(app);
+
+    await app.close();
+    app = await launch();
+    const reopened = await app.firstWindow();
+    await reopened.waitForSelector('.brand');
+    await expectQuietWindow(app);
+    await reopened.click('.composer textarea');
+    await reopened.keyboard.type('after restart');
+    expect(await reopened.inputValue('.composer textarea')).toBe('after restart');
+    await expectQuietWindow(app);
   }, 240_000);
 });

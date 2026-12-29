@@ -47,7 +47,7 @@ export class MainWindowController {
   }
 
   focus(): void {
-    if (!this.window) return;
+    if (!this.window || (this.opts.e2eQuiet && process.platform === 'darwin')) return;
     if (this.window.isMinimized()) this.window.restore();
     this.window.focus();
   }
@@ -87,6 +87,7 @@ export class MainWindowController {
 
   open(): void {
     const { opts } = this;
+    const hidden = opts.e2eQuiet && process.platform === 'darwin';
     const s = opts.settings.get();
     const bounds = s.windowBounds ?? { width: 1440, height: 900 };
     const icon = appIconPath(opts.appRoot);
@@ -106,6 +107,7 @@ export class MainWindowController {
         : { titleBarOverlay: this.titleBarOverlay(colors) }),
       autoHideMenuBar: true,
       show: false,
+      ...(hidden ? { focusable: false } : {}),
       webPreferences: {
         preload: opts.preloadPath,
         contextIsolation: true,
@@ -122,16 +124,19 @@ export class MainWindowController {
     if (process.platform === 'win32') {
       win.setAppDetails({ appId: opts.identity.appUserModelId, appIconPath: icon });
     }
+    if (hidden) win.setIgnoreMouseEvents(true);
     this.window = win;
     opts.log('debug', `window created ${bounds.width}x${bounds.height}${'x' in bounds && bounds.x !== undefined ? ` at ${bounds.x},${bounds.y}` : ''}`);
     win.once('ready-to-show', () => {
+      // On macOS showInactive orders the window front regardless of activation. Leave it
+      // unordered: the initially hidden renderer still paints with throttling disabled.
+      if (hidden) return;
       opts.log('info', `window shown ${Math.round(process.uptime() * 1000)}ms after launch`);
       if (!opts.e2eQuiet) {
         win.show();
         return;
       }
-      // Playwright can screenshot a shown window but not a hidden one, so this is off-screen rather
-      // than hidden. `showInactive` shows it without activation, which is what keeps the focus put.
+      // Windows and Linux keep a shown surface for screenshots, outside every display.
       const rect = win.getBounds();
       const displays = screen.getAllDisplays();
       const left = Math.min(...displays.map((d) => d.bounds.x));
