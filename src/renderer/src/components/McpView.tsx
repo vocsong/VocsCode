@@ -8,7 +8,9 @@ import { MCP_BUILTIN_IDS } from '../../../shared/types';
 import { mcpIdIssues } from '../../../shared/mcp-ids';
 import { invoke } from '../api';
 import { useStore } from '../store';
-import { McpServerForm, emptyServer, serverSummary } from './McpServerForm';
+import { McpServerForm, emptyServer } from './McpServerForm';
+import { ConnectorLibrary, safeDestination, useConnections } from './ConnectorLibrary';
+import { recipeFor } from '../../../shared/connectors';
 import { CuaCard } from './CuaCard';
 import { askConfirm, Badge, Button, EmptyState, Icon, Spinner, Toggle } from './ui';
 
@@ -21,9 +23,14 @@ export function McpView() {
   const settings = useStore((s) => s.settings);
   const [stores, setStores] = useState<McpStoreInfo[] | null>(null);
   const [tab, setTab] = useState<string>(OWN_TAB);
+  const [page, setPage] = useState('Browse');
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<McpServerDef | null>(null);
 
+  const navigate = (next: string, store = OWN_TAB) => {
+    setQuery(''); setPage(next); setTab(store); setEditing(null);
+  };
+  const { active, remembered, busy, connect, refresh } = useConnections(() => navigate('Connected'));
   const servers = useMemo(() => settings?.mcpServers ?? [], [settings]);
   // The built-in is not a user entry; a same-named leftover in the store is inert and hidden here.
   const userServers = useMemo(() => servers.filter((d) => !MCP_BUILTIN_IDS.includes(d.id)), [servers]);
@@ -52,6 +59,7 @@ export function McpView() {
   const save = async (list: McpServerDef[]): Promise<boolean> => {
     try {
       await invoke('settings:update', { mcpServers: list });
+      await refresh();
       return true;
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), 'error');
@@ -67,21 +75,24 @@ export function McpView() {
   };
 
   const remove = async (def: McpServerDef) => {
-    const ok = await askConfirm({ title: `Remove "${def.id}"?`, body: <>It stops being offered to every harness. Nothing on disk is deleted.</>, confirmLabel: 'Remove', danger: true });
+    const ok = await askConfirm({ title: `Remove "${def.id}"?`, body: <>Remove the shared definition from Vocs Code. Restart existing sessions to drop loaded tools. Provider settings and external account grants are unchanged.</>, confirmLabel: 'Remove', danger: true });
     if (!ok) return;
     if (!(await save(userServers.filter((s) => s.id !== def.id)))) return;
     if (editing?.id === def.id) setEditing(null);
   };
 
   const importFrom = async (defs: McpServerDef[]) => {
+    const [def] = defs;
+    if (!def || defs.length !== 1) return;
+    if (!await askConfirm({ title: 'Share with Vocs Code?', body: <>Add {def.id} ({safeDestination(def)}) to supported projects and jobs. The original stays independent. Share only servers you trust.</>, confirmLabel: 'Share' })) return;
     const r = await invoke('mcp:import', { servers: defs, to: 'global' });
     if (!r.ok) return toast(r.error ?? 'Import failed', 'error');
-    toast(defs.length === 1 ? `Copied ${defs[0].id}` : `Copied ${defs.length} servers`, 'success');
-    setTab(OWN_TAB);
+    toast(`Copied ${def.id}`, 'success');
+    navigate('Connected');
   };
 
   const q = query.trim().toLowerCase();
-  const match = (d: McpServerDef) => !q || d.id.toLowerCase().includes(q) || (d.description ?? '').toLowerCase().includes(q) || serverSummary(d).toLowerCase().includes(q);
+  const match = (d: McpServerDef) => !q || d.id.toLowerCase().includes(q) || (d.description ?? '').toLowerCase().includes(q) || (safeDestination(d) ?? '').toLowerCase().includes(q);
   const activeStore = stores?.find((s) => s.id === tab);
   const shown = tab === OWN_TAB ? userServers.filter(match) : (activeStore?.servers ?? []).filter(match);
 
@@ -90,29 +101,29 @@ export function McpView() {
       <div className="skills-top">
         <div className="skills-title">
           <Button variant="ghost" size="sm" icon="chevronRight" className="rot180" onClick={() => setView('chat')} title="Back" />
-          <Icon name="server" size={16} /> MCP servers
-          <span className="muted small">
-            {userServers.length} global{userServers.length === 1 ? '' : ''}
-          </span>
+          Connectors
         </div>
         <div className="skills-actions">
           <div className="skills-search">
             <Icon name="search" size={14} />
-            <input placeholder="Filter servers" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input aria-label="Search connectors" placeholder="Search connectors" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
-          <Button size="sm" icon="refresh" onClick={() => void load()} title="Re-read the harness stores">
+          <Button size="sm" icon="refresh" onClick={() => { void load(); void refresh(); }} title="Re-read the harness stores">
             Refresh
           </Button>
-          <Button size="sm" icon="sparkles" onClick={() => openVesta('Set up this MCP server for me: ')} title="Describe or paste a server and let Vox Bot configure it">
+          {page === 'Advanced' && <><Button size="sm" icon="sparkles" onClick={() => openVesta('Set up this MCP server for me: ')} title="Describe or paste a server and let Vox Bot configure it">
             Set up with Vox Bot
           </Button>
-          <Button variant="primary" size="sm" icon="plus" onClick={() => { setTab(OWN_TAB); setEditing(emptyServer()); }}>
+          <Button variant="primary" size="sm" icon="plus" onClick={() => { navigate('Advanced'); setEditing(emptyServer()); }}>
             Add server
-          </Button>
+          </Button></>}
         </div>
       </div>
 
-      <div className="skills-tabs">
+      <div className="connector-nav">
+        {['Browse', 'Connected', 'Advanced'].map(p => <button type="button" key={p} aria-pressed={page === p} onClick={() => navigate(p)}>{p} {p === 'Connected' ? userServers.length : ''}</button>)}
+      </div>
+      {page === 'Advanced' && <div className="skills-tabs">
         <button type="button" className={`atab ${tab === OWN_TAB ? 'active' : ''}`} onClick={() => setTab(OWN_TAB)}>
           Vocs Code
           <span className="atab-count">{userServers.length}</span>
@@ -123,18 +134,19 @@ export function McpView() {
             <span className="atab-count">{s.servers.length}</span>
           </button>
         ))}
-      </div>
+      </div>}
 
-      <div className="mcp-body">
-        {tab === OWN_TAB ? (
+      <div className="mcp-body" key={page + tab}>
+        {page === 'Browse' ? <ConnectorLibrary query={q} servers={userServers} busy={busy} stores={stores ?? []} onStore={s => navigate('Advanced', s)} onConnect={c => void connect(c)} onManage={() => navigate('Connected')} /> : tab === OWN_TAB ? (
           <>
             <p className="mcp-intro muted small">
-              These servers are offered to every harness that can take them — Claude, both Codex adapters, ACP agents and pi. Cursor reads its own store instead.
-              Per-repo servers live on a session's <span className="mono">MCP</span> panel tab.
+              Start a new session after changes. Use the MCP panel for project overrides. Cursor requires Full Auto; ACP depends on agent support. Conversation-only bots keep their own tools.
             </p>
+            <details className="connector-builtins" open={page === 'Advanced'}>
+              <summary>Built-in tools · GitNexus and Cua Driver</summary>
             <div className="mcp-card">
               <div className="mcp-row-head">
-                <Toggle checked={!builtinOff('gitnexus')} onChange={(v) => void setBuiltinGlobally('gitnexus', v)} />
+                <Toggle ariaLabel="GitNexus" checked={!builtinOff('gitnexus')} onChange={(v) => void setBuiltinGlobally('gitnexus', v)} />
                 <Icon name="server" size={12} />
                 <span className="mcp-name">GitNexus</span>
                 <Badge tone="blue">built-in</Badge>
@@ -146,9 +158,10 @@ export function McpView() {
               </div>
             </div>
             <CuaCard />
+            </details>
             {userServers.length === 0 && !editing && (
               <EmptyState icon="server" title="No MCP servers yet">
-                <p>An MCP server gives your agents extra tools — a code host, a database, a browser. Add one here and every harness that supports MCP picks it up on its next session.</p>
+                <p>Browse the library or add a custom MCP server. Start a new session to use it.</p>
                 <Button variant="primary" icon="plus" onClick={() => setEditing(emptyServer())}>
                   Add your first server
                 </Button>
@@ -162,8 +175,9 @@ export function McpView() {
               ) : (
                 <div key={def.id} className="mcp-card">
                   <div className="mcp-row-head">
-                    <Toggle checked={!def.disabled} onChange={(v) => void save(userServers.map((s) => (s.id === def.id ? { ...s, disabled: v ? undefined : true } : s)))} />
-                    <span className="mcp-name">{def.id}</span>
+                    <Toggle ariaLabel={def.id} checked={!def.disabled} onChange={(v) => void save(userServers.map((s) => (s.id === def.id ? { ...s, disabled: v ? undefined : true } : s)))} />
+                    <span className="mcp-name">{recipeFor(def)?.name ?? def.id}</span>
+                    {recipeFor(def)?.scope && !def.disabled && <Badge tone={active.includes(def.id) ? 'blue' : 'amber'}>{active.includes(def.id) ? remembered.includes(def.id) ? 'Remembered' : 'Session only' : remembered.includes(def.id) ? 'Restore access' : 'Reconnect required'}</Badge>}
                     <Badge tone={def.transport === 'stdio' ? 'neutral' : 'blue'}>{def.transport}</Badge>
                     {def.harnesses?.map((h) => (
                       <Badge key={h} tone="purple">
@@ -172,10 +186,12 @@ export function McpView() {
                     ))}
                     {notLoaded.has(def.id) && <Badge tone="amber">not loaded</Badge>}
                     <span className="spacer" />
-                    <Button size="sm" variant="ghost" icon="edit" title="Edit" onClick={() => setEditing({ ...def })} />
+                    {recipeFor(def)?.scope && !def.disabled && !active.includes(def.id) && remembered.includes(def.id) && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => { const c = recipeFor(def); if (c) void connect(c, true, true); }}>Restore</Button>}
+                    {recipeFor(def)?.scope && <Button size="sm" disabled={!!busy || def.disabled} onClick={() => { const c = recipeFor(def); if (c) void connect(c, true); }}>Reconnect</Button>}
+                    <Button size="sm" variant="ghost" icon="edit" title="Edit" onClick={() => setEditing({ ...def })}>Edit & test</Button>
                     <Button size="sm" variant="ghost" icon="trash" title="Remove" onClick={() => void remove(def)} />
                   </div>
-                  <code className="mcp-cmd mono">{serverSummary(def)}</code>
+                  <code className="mcp-cmd mono">{safeDestination(def) ?? 'Custom configuration'}</code>
                   {def.description && <div className="mcp-desc muted small">{def.description}</div>}
                   {notLoaded.has(def.id) && <div className="mcp-error small" data-testid="mcp-not-loaded">{notLoaded.get(def.id)}</div>}
                 </div>
@@ -213,11 +229,7 @@ function HarnessStore({ store, loading, shown, onImport }: { store: McpStoreInfo
         </span>
         {!store.exists && <Badge tone="neutral">not present</Badge>}
         <span className="spacer" />
-        {store.servers.length > 0 && (
-          <Button size="sm" icon="download" onClick={() => onImport(store.servers)}>
-            Copy all to Vocs Code
-          </Button>
-        )}
+        <Badge tone="neutral">Read only</Badge>
       </div>
       <p className="mcp-intro muted small">Read-only. {store.label} loads these itself; copy one here to have this app offer it to the other harnesses too.</p>
       {store.error && <div className="skills-error">{store.error}</div>}
@@ -229,11 +241,9 @@ function HarnessStore({ store, loading, shown, onImport }: { store: McpStoreInfo
             <Badge tone={def.transport === 'stdio' ? 'neutral' : 'blue'}>{def.transport}</Badge>
             {def.disabled && <Badge tone="amber">disabled</Badge>}
             <span className="spacer" />
-            <Button size="sm" variant="ghost" icon="download" title="Copy to Vocs Code" onClick={() => onImport([def])}>
-              Copy
-            </Button>
+            {safeDestination(def) && !def.disabled ? <Button size="sm" icon="download" onClick={() => onImport([def])}>Share</Button> : <Badge tone="amber">Use manual setup</Badge>}
           </div>
-          <code className="mcp-cmd mono">{serverSummary(def)}</code>
+          <code className="mcp-cmd mono">{safeDestination(def) ?? 'Custom arguments or credentials are not copied. Review and add manually.'}</code>
         </div>
       ))}
     </>

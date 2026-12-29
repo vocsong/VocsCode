@@ -20,6 +20,12 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+async function openAdvanced() {
+  await act(async () => { render(<McpView />); });
+  expect(screen.getByRole('button', { name: 'Browse' }).getAttribute('aria-pressed')).toBe('true');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Advanced' })); });
+}
+
 const builtinToggle = () => {
   const card = screen.getByText('GitNexus').closest('.mcp-card');
   const buttons = Array.from(card?.querySelectorAll('button') ?? []).filter((b) => b.title === 'Edit' || b.title === 'Remove');
@@ -29,9 +35,7 @@ const builtinToggle = () => {
 
 describe('MCP page GitNexus section', () => {
   it('describes the one shared server and leaves the per-repo switch to the panel tab', async () => {
-    await act(async () => {
-      render(<McpView />);
-    });
+    await openAdvanced();
     expect(screen.getByText('GitNexus')).toBeTruthy();
     expect(screen.getByText(/one shared process serves every indexed repo/)).toBeTruthy();
     // The serving mode is no longer a choice, so the page writes no such setting.
@@ -40,9 +44,7 @@ describe('MCP page GitNexus section', () => {
   });
 
   it('switches the built-in off everywhere from its own toggle', async () => {
-    await act(async () => {
-      render(<McpView />);
-    });
+    await openAdvanced();
     expect(builtinToggle().checked).toBe(true);
     await act(async () => {
       fireEvent.click(builtinToggle());
@@ -52,9 +54,7 @@ describe('MCP page GitNexus section', () => {
 
   it('flips the app-wide switch back on', async () => {
     useStore.setState({ settings: { mcpServers: [], mcpDisabledBuiltins: ['gitnexus'], mcpProjectState: {} } as never });
-    await act(async () => {
-      render(<McpView />);
-    });
+    await openAdvanced();
     expect(builtinToggle().checked).toBe(false);
     await act(async () => {
       fireEvent.click(builtinToggle());
@@ -64,33 +64,27 @@ describe('MCP page GitNexus section', () => {
 
   it('does not list a leftover same-id global entry beside the built-in', async () => {
     useStore.setState({ settings: { mcpServers: [gitnexusEntry, otherEntry], mcpProjectState: {} } as never });
-    await act(async () => {
-      render(<McpView />);
-    });
+    await openAdvanced();
     // The dead duplicate is a row named exactly `gitnexus`; only `github` and the built-in remain.
     expect(screen.queryByText('gitnexus')).toBeNull();
     expect(screen.queryByText('cmd /c npx -y gitnexus@latest mcp')).toBeNull();
     expect(screen.getByText('github')).toBeTruthy();
     // The count reflects user servers only.
-    expect(screen.getByText('1 global')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connected 1' })).toBeTruthy();
   });
 });
 
 describe('MCP page names that fold together', () => {
   it('keeps a stored server under a reserved name listed, marked not loaded with the reason', async () => {
     useStore.setState({ settings: { mcpServers: [{ ...otherEntry, id: 'Vocs-Memory' }, otherEntry], mcpProjectState: {} } as never });
-    await act(async () => {
-      render(<McpView />);
-    });
+    await openAdvanced();
     expect(screen.getByText('Vocs-Memory')).toBeTruthy();
     expect(screen.getByTestId('mcp-not-loaded').textContent).toBe('"Vocs-Memory" is reserved for the built-in vocs-memory server. Choose another name.');
     expect(screen.getAllByText('not loaded')).toHaveLength(1);
   });
 
   it('refuses a reserved name in the form before anything is saved', async () => {
-    await act(async () => {
-      render(<McpView />);
-    });
+    await openAdvanced();
     await act(async () => {
       fireEvent.click(screen.getByText('Add server'));
     });
@@ -108,9 +102,7 @@ describe('MCP page names that fold together', () => {
       if (channel === 'settings:update') throw new Error('"github" was refused.');
       return [];
     });
-    await act(async () => {
-      render(<McpView />);
-    });
+    await openAdvanced();
     await act(async () => {
       fireEvent.click(screen.getByText('github').closest('.mcp-card')!.querySelector('input[type="checkbox"]')!);
     });

@@ -48,6 +48,7 @@ import { SecretStore } from './secrets';
 import { providerSecrets } from './secret-ids';
 import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './vocs-account';
 import { createVocsHub, VOCS_HUB_VAULT_IDS } from './vocs-hub';
+import { connectorVaultIds, forgetInactive } from './mcp/connector-grants';
 import { SessionManager } from './session-manager';
 import { deliverSessionNotificationBanner } from './session-notification-banner';
 import { deliverSessionNotificationSound } from './session-notification-sound';
@@ -176,9 +177,12 @@ async function main(): Promise<void> {
   const settings = new SettingsStore(userData, logTo);
   // The relay identity, a Vocs sign-in kept on this computer and a Vocs MCP Hub connection never
   // fall back to obfuscated storage on disk: without a real OS keychain they live for this run only.
-  const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS] });
+  const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS, ...connectorVaultIds] });
   const store = new SessionStore(userData, logTo);
   await Promise.all([settings.load(), secrets.load(), store.load()]);
+  const purgeGrants = () => forgetInactive(settings.get().mcpServers ?? [], secrets).catch(() => log('warn', 'Could not erase an inactive connector grant.'));
+  await purgeGrants();
+  settings.onChange(() => { void purgeGrants(); });
   // Vocs MCP Hub connections: a refresh token in the keychain, access tokens in memory, and a
   // loopback proxy for sessions. Restoring reads the vault only; the first proxied call renews.
   const vocsHub = createVocsHub({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), log: logTo });
