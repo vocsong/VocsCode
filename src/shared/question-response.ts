@@ -30,6 +30,8 @@ export function isAccepted(request: Pick<ApprovalRequest, 'options'>, decision: 
 }
 
 export function validateQuestionResponse(request: Pick<ApprovalRequest, 'kind' | 'options' | 'questions' | 'maxQuestionResponseLength' | 'acceptsImages'>, decision: ApprovalResponse): void {
+  // Permission cards and unbounded answers have nothing to check, unless they came with images.
+  if (request.maxQuestionResponseLength === undefined && !decision.images?.length) return;
   const accepted = isAccepted(request, decision);
   const images = accepted ? decision.images?.length ?? 0 : 0;
   if (images && !answerAcceptsImages(request)) throw new Error('This question cannot take images. Remove them and try again.');

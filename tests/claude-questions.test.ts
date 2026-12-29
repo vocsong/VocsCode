@@ -120,6 +120,7 @@ describe('Claude structured question answers', () => {
       return (result.updatedInput as { answers: Record<string, string> }).answers['Any cache?'];
     };
     expect(await told({ '0': 'SQLite' })).toMatch(/^No answer selected\.\n\nThe user attached an image to this reply\./);
+    expect(await told({ '1': '  ' })).toMatch(/^Nothing selected or typed; the answer is in the attached images\./);
     expect(await told({})).toMatch(/^Nothing selected or typed; the answer is in the attached images\./);
   });
 

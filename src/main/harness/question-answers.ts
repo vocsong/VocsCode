@@ -5,7 +5,7 @@ export function questionAnswerWithNote(answer: string | undefined, note: string 
   const context = note?.trim();
   if (!context && !images) return answer;
   return [
-    answer || unanswered,
+    answer?.trim() ? answer : unanswered,
     ...(context ? [`Additional context: ${context}`] : []),
     ...(images ? [images] : [])
   ].join('\n\n');
