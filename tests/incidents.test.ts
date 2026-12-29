@@ -1,0 +1,79 @@
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { incidents, Incidents, incidentWriter } from '../src/main/incidents';
+import { watchEventLoop } from '../src/main/diag';
+import { AnalyticsSync } from '../src/main/remote/analytics-sync';
+
+it('attributes the worst delayed tick only to work in its interval', () => {
+  vi.useFakeTimers();
+  const watch = watchEventLoop(vi.fn());
+  try {
+    incidents.handler('app:diag', Date.now() - 2000, true);
+    vi.advanceTimersByTime(250);
+    const start = Date.now();
+    vi.setSystemTime(start + 1250);
+    incidents.handler('fs:readImageExternal', start, true);
+    vi.advanceTimersByTime(250);
+    vi.setSystemTime(Date.now() + 1000);
+    vi.advanceTimersByTime(250);
+    expect(JSON.parse(incidents.take('1.0', start) ?? '')).toMatchObject({
+      version: '1.0', counts: { stall: { count: 2, maxMs: 1250 } },
+      worst: { lagMs: 1250, sync: { channel: 'fs:readImageExternal', start, ms: 1250 } }
+    });
+  } finally {
+    watch.stop();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps a constant size summary, rotates across restarts and does no idle writes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'incidents-'));
+  try {
+    const source = new Incidents();
+    await incidentWriter(dir, '1', source)();
+    expect(await readdir(dir)).toEqual([]);
+    for (let i = 0; i < 100_000; i++) source.hit('imageMissing', i);
+    const line = source.take('1', 0) ?? '';
+    expect(line.length).toBeLessThan(200);
+    expect(JSON.parse(line).counts.imageMissing.count).toBe(100_000);
+    for (let i = 0; i < 12; i++) {
+      source.hit('resize');
+      await incidentWriter(dir, String(i), source, 200)();
+    }
+    expect(await readdir(dir)).toHaveLength(8);
+    expect(JSON.parse(await readFile(join(dir, 'incidents.jsonl.7'), 'utf8')).version).toBe('4');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('drains another burst behind an in-flight write without queuing periodic writes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'drain-'));
+  try {
+    const source = new Incidents();
+    const flush = incidentWriter(dir, '1', source);
+    source.hit('resize');
+    const pending = flush();
+    source.hit('imageMissing');
+    await flush();
+    await flush(true);
+    await pending;
+    const lines = (await readFile(join(dir, 'incidents.jsonl'), 'utf8')).trim().split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('imageMissing');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('records sync stage without logging request errors', async () => {
+  const log = vi.fn();
+  const sync = new AnalyticsSync({ sharing: () => true, log, snapshot: vi.fn(), request: async () => { throw new Error('private-secret'); } });
+  await expect(sync.sync()).resolves.toBe('failed');
+  expect(log).not.toHaveBeenCalled();
+  const line = incidents.take('1', 0) ?? '';
+  expect(line).not.toContain('private-secret');
+  expect(JSON.parse(line).counts.syncManifest.count).toBe(1);
+});

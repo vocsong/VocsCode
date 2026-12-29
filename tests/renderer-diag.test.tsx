@@ -26,6 +26,16 @@ afterEach(() => {
   delete (document as unknown as Partial<Hidden>).hidden;
 });
 
+it('counts ResizeObserver storms before the error budget without transmitting content', async () => {
+  const { startDiagnostics } = await import('../src/renderer/src/diag');
+  startDiagnostics();
+  const event = new ErrorEvent('error', { message: 'ResizeObserver loop limit exceeded', filename: '/private/token' });
+  for (let i = 0; i < 1000; i++) window.dispatchEvent(event);
+  expect(invokeMock).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(invokeMock.mock.calls).toEqual([['app:diag', { kind: 'resize-loop', count: 1000, ms: 0 }]]);
+});
+
 describe('loop-lag reporting', () => {
   it('reports a stall while visible and ignores the throttled ticks of a hidden window', async () => {
     let now = 0;

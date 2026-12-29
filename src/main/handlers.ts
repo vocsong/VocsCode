@@ -8,6 +8,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isPrMergeChannel, type IpcChannel, type IpcRequest, type IpcResponse } from '../shared/ipc';
+import { incidents } from './incidents';
 import { SharedSkillsStore } from './shared-skills';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
@@ -178,14 +179,23 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     const t0 = Date.now();
     try {
       if (actor === 'agent') guardAgentBoundary(channel, req);
-      return await fn(req as never, actor);
+      let result: unknown;
+      try {
+        result = fn(req as never, actor);
+      } finally {
+        incidents.handler(channel as IpcChannel, t0, true);
+      }
+      return await result;
     } catch (e) {
       // The renderer shows the message as a toast, but a toast is gone in seconds; the log line
       // is what a bug report has. Only the channel and the error — never the request, which for
       // secrets:set is the key itself.
-      deps.log('warn', `ipc ${channel} failed: ${errorMessage(e)}`);
+      if (channel === 'fs:readImageExternal' && (e as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        incidents.hit('imageMissing', Date.now() - t0);
+      } else deps.log('warn', `ipc ${channel} failed: ${errorMessage(e)}`);
       throw e;
     } finally {
+      incidents.handler(channel as IpcChannel, t0, false);
       const ms = Date.now() - t0;
       if (ms >= SLOW_HANDLER_MS) deps.log('warn', `slow ipc ${channel}: ${ms}ms`);
     }

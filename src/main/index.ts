@@ -13,6 +13,7 @@ import { AnalyticsStore } from './analytics';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { CloseGuard, closeWork, warnsBeforeClosing } from './close-guard';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
+import { incidentWriter } from './incidents';
 import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
 import { otherProfiles, resolveAppIdentity } from './identity';
@@ -171,6 +172,8 @@ async function main(): Promise<void> {
   else log('warn', 'log file could not be opened; this run is logging to the console only');
   // A blocked main process is a window that takes no input; leave a trace when that happens.
   watchEventLoop(logTo);
+  const flushIncidents = incidentWriter(path.join(userData, 'logs'), app.getVersion());
+  const incidentTimer = setInterval(() => void flushIncidents(), 60_000).unref();
   setGitLog(logTo);
   installAppProcessHandlers();
   const settings = new SettingsStore(userData, logTo);
@@ -946,7 +949,9 @@ async function main(): Promise<void> {
     e.preventDefault();
     harnessUpdateScheduler?.stop();
     disposeRoutineIpc();
+    clearInterval(incidentTimer);
     const drained = Promise.all([
+      withTimeout(flushIncidents(true), 1000, 'Diagnostics shutdown').catch(() => log('warn', 'Diagnostics drain timed out')),
       withTimeout(botService.close(), 3000, 'Bots shutdown').catch((error) => log('warn', describeError(error))),
       withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)))
     ]);

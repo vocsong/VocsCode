@@ -6,6 +6,7 @@
  * The watchdog below turns that into a log line instead of a guess. The renderer reports its own
  * stalls through `app:diag` (see src/renderer/src/diag.ts), so the log says which side froze.
  */
+import { incidents } from './incidents';
 import type { Logger } from './log';
 
 /** How often the watchdog checks in. */
@@ -19,9 +20,13 @@ export interface Watchdog {
 
 export function watchEventLoop(log: Logger, tickMs = TICK_MS, stallMs = STALL_MS): Watchdog {
   let last = Date.now();
+  let cpu = process.cpuUsage();
   const timer = setInterval(() => {
     const now = Date.now();
     const lag = now - last - tickMs;
+    const next = process.cpuUsage();
+    incidents.tick(lag >= stallMs ? lag : 0, Math.round((next.user + next.system - cpu.user - cpu.system) / 1000));
+    cpu = next;
     last = now;
     if (lag >= stallMs) log('warn', `main event loop stalled ${lag}ms — the window accepted no input for that long`);
   }, tickMs);
