@@ -8,9 +8,9 @@ import type { HandlerContext } from './context';
 
 export function registerConnectors({ deps: { settings, desktop, push }, handle, onShutdown }: HandlerContext) {
   const pending = new Map<string, AbortController>();
-  const stop = settings.onChange(s => reconcileConnectors(s.mcpServers ?? []));
+  let stop: (() => void) | undefined;
   onShutdown(() => {
-    stop();
+    stop?.();
     for (const operation of pending.values()) operation.abort();
     reconcileConnectors([]);
   });
@@ -26,6 +26,8 @@ export function registerConnectors({ deps: { settings, desktop, push }, handle, 
     if (reconnect ? !existing || recipeFor(existing) !== c || existing.disabled : existing) {
       return { ok: false, error: 'Check Connected for a disabled or conflicting server before trying again.' };
     }
+    // No account resources to observe until a desktop user opts into sign-in.
+    if (c.scope) stop ??= settings.onChange(s => reconcileConnectors(s.mcpServers ?? []));
     const controller = new AbortController();
     pending.set(id, controller);
     const oauth = c.scope ? createNativeMcpOAuth({ resource: c.url, issuer: new URL(c.url).origin, scopes: [c.scope],

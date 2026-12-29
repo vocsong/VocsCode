@@ -1,3 +1,6 @@
+@layer tokens, reset, base, components, features, themes, modes;
+
+@layer features {
 .mcp-page .skills-top, .mcp-page .skills-actions, .mcp-page .mcp-row-head { flex-wrap: wrap; }
 .mcp-page .skills-top { height: auto; padding: 18px 22px 12px; gap: 12px; }
 .mcp-page .skills-title { font-size: 19px; font-weight: 600; }
@@ -27,3 +30,4 @@
 .connector-tile p { color: var(--fg-muted); font-size: 13px; line-height: 1.5; margin: 0; flex: 1; }
 .connector-footer { justify-content: space-between; flex-wrap: wrap; }
 .connector-footer span { gap: 4px; }
+}
