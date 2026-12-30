@@ -10,6 +10,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describeError, redactSecrets, type LogLevel } from './log';
+import { writeJson } from './util/fs';
 
 export type DiagnosticLevel = LogLevel;
 
@@ -657,7 +658,7 @@ export async function exportDiagnosticsBundle(
 ): Promise<{ path: string; bytes: number }> {
   const bundle = await buildDiagnosticsBundle(options);
   const payload = `${JSON.stringify(bundle, null, 2)}\n`;
-  await fs.writeFile(targetPath, payload, { encoding: 'utf8', mode: 0o600 });
+  await writeJson(targetPath, bundle, { mode: 0o600, serialized: payload });
   return { path: targetPath, bytes: Buffer.byteLength(payload, 'utf8') };
 }
 
