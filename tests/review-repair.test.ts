@@ -1,0 +1,84 @@
+/** N03, N04: what confirms a finding, read from the builder's own tool events. */
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { answersOf, keepsChecks, packetMark, repairPacket, seenRepair } from '../src/main/review/repair';
+import type { DescribedTest } from '../src/shared/review';
+import type { TranscriptItem } from '../src/shared/types';
+
+const cwd = path.resolve('repo');
+const test: DescribedTest = { file: 'tests/a.test.ts', name: 'runs once', body: "it('runs once', () => {\n  expect(run()).toBe(1);\n});", failsWith: 'expected 2 to be 1' };
+const command = 'npx vitest run tests/a.test.ts';
+const failure = 'Exit code 1\n FAIL tests/a.test.ts > runs once\nAssertionError: expected 2 to be 1 // Object.is equality\n Tests 1 failed (1)';
+const success = ' ✓ tests/a.test.ts (1 test)\n Tests 1 passed (1)';
+let ids = 0;
+const tool = (name: string, input: object, status: 'done' | 'error', output = ''): TranscriptItem => ({ id: `t${ids++}`, kind: 'tool', ts: 0, name, title: name, input, status, output });
+const write = (file = test.file, content = `import { run } from '../src/a';\n${test.body}`) => tool('Write', { file_path: path.join(cwd, file), content }, 'done');
+const fix = tool('Edit', { file_path: path.join(cwd, 'src/a.ts'), old_string: 'x', new_string: 'y' }, 'done');
+const run = (output: string, status: 'done' | 'error', text = command) => tool('Bash', { command: text }, status, output);
+const proof = (...items: TranscriptItem[]) => { const seen = seenRepair(items, [{ ref: 'F1', test }], cwd); return { ...seen.proofs.get('F1'), early: seen.early }; };
+
+describe('N03', () => {
+  it('confirms a test that fails as described before anything else changes, and passes afterwards', () => {
+    expect(proof(write(), run(failure, 'error'), fix, run(success, 'done'))).toMatchObject({ state: 'confirmed', detail: 'It failed as described, and passed after the repair.', run: { command, exitCode: 1 }, passed: { command }, early: [] });
+  });
+  it('confirms it without a passing run, and says that is missing', () => {
+    expect(proof(write(), run(failure, 'error'), fix)).toMatchObject({ state: 'confirmed', detail: expect.stringContaining('no passing run') });
+    expect(proof(write(), run(failure, 'error'), fix, run(success, 'done'), write())).not.toHaveProperty('passed');
+  });
+  it('does not confirm one that passes, and names what was changed for it all the same', () => {
+    expect(proof(write(), run(success, 'done'))).toMatchObject({ state: 'not-failing', early: [] });
+    expect(proof(write(), run(success, 'done'), fix)).toMatchObject({ state: 'not-failing', early: ['src/a.ts'] });
+  });
+  it.each(['Error: Cannot find module "../src/a"', 'SyntaxError: Unexpected token', 'Error: Transform failed with 1 error', 'No test files found, exiting with code 1', "src/a.ts(1,1): error TS2304: Cannot find name 'x'. expected 2 to be 1"])('does not confirm one that can’t run: %s', (output) => {
+    expect(proof(write(), run(`Exit code 1\n${output}`, 'error'))).toMatchObject({ state: 'not-failing', detail: expect.stringContaining('confirms nothing') });
+  });
+  it('does not confirm one that fails in another way', () => {
+    expect(proof(write(), run('Exit code 1\nAssertionError: expected 3 to be 1', 'error'))).toMatchObject({ state: 'not-failing', detail: expect.stringContaining('another way') });
+  });
+  it('does not take a run of nothing for a passing test', () => {
+    expect(proof(write(), run(failure, 'error'), fix, run('Tests  1 skipped (1)', 'done'))).not.toHaveProperty('passed');
+  });
+});
+
+describe('N04', () => {
+  it('believes nothing the app did not see', () => {
+    expect(proof()).toMatchObject({ state: 'unseen', detail: 'The builder did not add the described test.' });
+    expect(proof(write())).toMatchObject({ state: 'unseen', detail: 'The app saw no run of the test.' });
+    expect(proof(write(), fix, run(failure, 'error'))).toMatchObject({ state: 'unseen', detail: expect.stringContaining('after other files') });
+    expect(proof(write(), { id: 'a', kind: 'assistant', ts: 0, text: `I ran ${command}: ${failure}` })).toMatchObject({ state: 'unseen' });
+  });
+  it.each([
+    `echo "${command}"; echo "expected 2 to be 1"; exit 1`, `${command} || echo "expected 2 to be 1"`, `${command} | tail -20`, 'cat tests/a.test.ts', `printf 'expected 2 to be 1' tests/a.test.ts`, `node -e "throw 'expected 2 to be 1'" tests/a.test.ts`, 'npx vitest run tests/other.test.ts', `${command}\necho x`, `${command} $(echo x)`
+  ])('does not take this for a run of the test: %s', (text) => {
+    expect(proof(write(), run(failure, 'error', text))).toMatchObject({ state: 'unseen' });
+  });
+  it.each([command, `cd "${cwd}" && ${command}`, `${command} 2>&1`, `CI=1 ${command}`, `npm test -- ${test.file}`, 'pytest a.test.ts'])('takes this for one: %s', (text) => {
+    expect(proof(write(), run(failure, 'error', text))).toMatchObject({ state: 'confirmed' });
+  });
+  it('shows a changed check beside the described one, and confirms nothing by it', () => {
+    const weaker = "it('runs once', () => {\n  expect(run()).toBeGreaterThan(0);\n});";
+    expect(proof(write(test.file, weaker), run(failure, 'error'), fix)).toMatchObject({ state: 'unseen', changedTest: { described: test.body, actual: weaker } });
+    expect(proof(write(), run(failure, 'error'))).not.toHaveProperty('changedTest');
+  });
+  it('sees a test that is switched off or weakened', () => {
+    expect(keepsChecks(test.body, test.body)).toBe(true);
+    expect(keepsChecks(test.body, `// first\n${test.body.replaceAll('  ', '\t')}`)).toBe(true);
+    expect(keepsChecks(test.body, test.body.replace("it('", "it.skip('"))).toBe(false);
+    expect(keepsChecks(test.body, test.body.replace('toBe(1)', 'toBe(2)'))).toBe(false);
+  });
+});
+
+describe('the packet', () => {
+  const packet = repairPacket({ id: 'op_1', head: 'a'.repeat(40), brief: 'Do it', uncommitted: ['notes.md'], findings: [{ ref: 'F1', classification: 'defect', impact: 'i', location: 'src/a.ts:1', expected: 'e', observed: 'o', path: ['a'], test: { ...test, body: '````\nx' } }] });
+  it('can be found again, names the test and keeps the user’s own edits', () => {
+    expect(packet).toContain(packetMark('op_1'));
+    expect(packet).toContain('It should fail with: expected 2 to be 1');
+    expect(packet).toContain('- notes.md');
+  });
+  it('keeps what a reviewer wrote inside its block', () => { expect(packet).toContain('`````\n````\nx\n`````'); });
+});
+
+it('reads one answer per finding, and only for findings that were sent', () => {
+  const answers = answersOf('Done.\n- **F1**: fixed\nF2: not confirmed, because it passes\nF3: disputed: by design\nF9: fixed\nNote: fixed', ['F1', 'F2', 'F3']);
+  expect([...answers]).toEqual([['F1', { said: 'fixed', reason: '' }], ['F2', { said: 'not-confirmed', reason: 'because it passes' }], ['F3', { said: 'disputed', reason: 'by design' }]]);
+});
