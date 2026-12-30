@@ -182,6 +182,8 @@ export interface BotJob {
   from?: string;
   /** In the order they were opened; the first created the worktree. Empty while queued. */
   sessionIds: string[];
+  /** The session that does the work. Follow-ups go to it and to no other, even once it is gone. Always the first of `sessionIds`, so a file that an older version saved without this still says which it is. */
+  builderSessionId?: string;
   /** What each of its sessions is to start on, until that has reached it. */
   briefs?: Record<string, string>;
   /** The project is a plain folder: its jobs work in it directly, one at a time. */

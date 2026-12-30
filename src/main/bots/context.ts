@@ -81,6 +81,9 @@ export type NewEvent = Omit<BotEvent, 'id' | 'at'>;
 
 export const newId = (prefix: 'job' | 'mem' | 'sug' | 'ev'): string => `${prefix}_${randomBytes(3).toString('hex')}`;
 
+/** Stands first among a job's sessions when nobody can tell which of them did the work. No session has this id, and an older version keeps it in its place. */
+export const UNKNOWN_BUILDER = 'unknown-session';
+
 const savedSession = z.object({ title: z.string().optional(), cwd: z.string(), worktreeBranch: z.string().optional(), archived: z.boolean().optional() });
 
 /** The sessions another copy of the app has saved. One that can't be read may be using anything. */
@@ -122,6 +125,12 @@ export class BotContext {
 
   sessionsOf(job: BotJob): SessionMeta[] {
     return job.sessionIds.map((id) => this.deps.sessions.get(id)).filter((meta) => meta !== undefined);
+  }
+
+  /** The one session that follow-ups go to. Undefined if it is gone, and then no other takes its place. */
+  builderOf(job: BotJob): SessionMeta | undefined {
+    const meta = job.builderSessionId ? this.deps.sessions.get(job.builderSessionId) : undefined;
+    return meta?.archived ? undefined : meta;
   }
 
   /** Nothing in this session is running, waiting or about to run. */

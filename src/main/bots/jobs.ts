@@ -19,7 +19,7 @@ import { errorMessage } from '../util/async';
 import { diskFs, onDisk } from '../util/disk-fs';
 import { isWithin, samePath } from '../util/paths';
 import { ADDED, count, discards, explain, holdsWork, LEFT_ALONE, mayPass, some, unmerged } from './cleanup';
-import { Lanes, newId, type BotContext, type NewEvent } from './context';
+import { Lanes, newId, UNKNOWN_BUILDER, type BotContext, type NewEvent } from './context';
 import type { BotLimits } from './limits';
 import { mergeCommand, refusedJobs } from './merge-words';
 import { jobLine, LIMIT_OVER, LIMITED_JOB, lookFirst } from './prompts';
@@ -55,6 +55,8 @@ const WAITS_USER = 'Its session is waiting for the user, so it gets your message
 const NEVER_TOLD = 'It was stopped before it was told what to do.';
 const LIMITED = 'It waits for a usage limit to reset, so it gets your message when it continues. You’ll be told when it reports.';
 const GONE = 'Its session is gone. Drop the job, or start a new one.';
+/** On the card and to the bot. `attentionText` adds what the user can do. */
+const lostText = (job: BotJob): string => `${job.builderSessionId === UNKNOWN_BUILDER ? 'It can’t be told which of its sessions did this work' : 'The session that did this work is gone'}. What was still to be sent to it is kept, and went to no other session.`;
 const BUSY = 'It is still working. Wait for its update.';
 const PARTWAY = 'A usage limit stopped it partway, so it can’t be merged or finished before it has gone on.';
 const HELD = 'A usage limit stopped it, and the user said it should not continue by itself. Ask them.';
@@ -388,6 +390,23 @@ export class BotJobs {
   /** Nothing is sent to it until the user has settled something. One the app closed on can go on right away. */
   private isStuck(job: BotJob): boolean { return !!job.attention && job.attention.kind !== 'closed'; }
 
+  /** Something is still to go to the session that did the work, and that one is gone. */
+  private isLost(job: BotJob): boolean {
+    const id = job.builderSessionId;
+    return !!id && !job.ended && !this.ctx.builderOf(job)
+      && (id === UNKNOWN_BUILDER || !!job.outbox?.length || job.briefs?.[id] !== undefined || this.continues(job) && !!job.paused?.sessions.includes(id));
+  }
+
+  /** The user is asked, and nothing goes to another session. */
+  private async askAboutLost(id: string, announce = true): Promise<void> {
+    const job = this.ctx.findJob(id);
+    // It may have been settled, or asked, while this waited for its turn.
+    if (!job || !this.isLost(job) || announce && this.isStuck(job)) return;
+    this.hurried.delete(id);
+    this.steerAt.delete(id);
+    await this.needsUser(id, 'limit', lostText(job), announce);
+  }
+
   /** A usage limit stopped it, and it goes on by itself. */
   private continues(job: BotJob): boolean { return isPaused(job) && !job.paused?.off; }
 
@@ -446,11 +465,12 @@ export class BotJobs {
   launchReady(botId: string): void {
     if (this.closed || !this.ctx.state.bots.some((bot) => bot.id === botId && !bot.archived)) return;
     const jobs = this.openJobs(botId);
+    for (const job of jobs) if (this.isLost(job) && !this.isStuck(job) && !this.behind.has(job.id)) this.lane(job.id, 'lost session', () => this.askAboutLost(job.id));
     // What a usage limit stopped goes on before anything new starts.
     const first = this.continueLimited(jobs);
     for (const job of jobs) {
       this.dispatchSteer(job.id);
-      if (job.paused || this.isStuck(job) || this.behind.has(job.id) || this.paused.has(job.id) || this.isWorking(job) || this.mustWait(job)) continue;
+      if (job.paused || this.isStuck(job) || this.isLost(job) || this.behind.has(job.id) || this.paused.has(job.id) || this.isWorking(job) || this.mustWait(job)) continue;
       const unbriefed = this.unbriefed(job);
       if (!unbriefed.length && !job.outbox?.length || !this.limits.takeJob(job)) continue;
       if (unbriefed.length) for (const meta of unbriefed) this.brief(job, meta);
@@ -479,7 +499,7 @@ export class BotJobs {
       const hurried = this.hurried.has(job.id);
       // By itself it lets its work in the background end first, which mostly brings its agent on anyway. The user need not wait for that.
       const busy = hurried ? this.isHeld(job.id) || sessions.some(inTurn) : this.isWorking(job);
-      if (!this.continues(job) || this.isStuck(job) || this.behind.has(job.id) || busy || sessions.some(({ status }) => status === 'awaiting')) continue;
+      if (!this.continues(job) || this.isStuck(job) || this.isLost(job) || this.behind.has(job.id) || busy || sessions.some(({ status }) => status === 'awaiting')) continue;
       if (!hurried && this.limits.blocksJob(job)) continue;
       if (this.paused.has(job.id) || this.mustWait(job) || !hurried && !this.limits.takeJob(job)) { waiting = true; continue; }
       this.hurried.delete(job.id);
@@ -502,7 +522,7 @@ export class BotJobs {
         if (!now || !this.continues(now) || this.isStuck(now) || this.halted.get(id) !== halted || !now.paused?.sessions.includes(meta.id)) continue;
         if (hurried ? inTurn(meta) || meta.status === 'awaiting' : !this.ctx.settled(meta) || this.limits.blocksSession(meta)) continue;
         // What its bot wrote meanwhile goes with it.
-        if (job.outbox?.length && meta.id === this.ctx.sessionsOf(job)[0]?.id) { if (!await this.sendOutbox(id) && hurried) this.hurried.add(id); }
+        if (job.outbox?.length && meta.id === job.builderSessionId) { if (!await this.sendOutbox(id) && hurried) this.hurried.add(id); }
         else await this.send(job, meta, [this.lookFirst(id), LIMIT_OVER].filter((part) => part !== undefined).join('\n\n'), 'message');
       }
       // Its session took it off the list as it began, and until that is saved it looks as if it still waits.
@@ -600,6 +620,7 @@ export class BotJobs {
       }, { botId: bot.id, role: 'job', jobId: id }));
       await this.ctx.editJob(id, (draft) => {
         draft.sessionIds.push(meta.id);
+        draft.builderSessionId = meta.id;
         draft.briefs = { [meta.id]: job.brief };
         if (meta.worktreeBranch) draft.worktree = { path: meta.cwd, branch: meta.worktreeBranch, base: base?.sha ?? null };
       });
@@ -746,7 +767,7 @@ export class BotJobs {
     const job = this.ctx.findJob(id);
     if (!job || job.ended || job.paused || this.isStuck(job) || this.behind.has(id) || this.paused.has(id) || this.isHeld(id) || !this.hasPendingSteer(job)) return;
     if (this.continues(job) || this.limits.blocksJob(job)) return;
-    const [meta] = this.ctx.sessionsOf(job);
+    const meta = this.ctx.builderOf(job);
     if (!meta || meta.status !== 'running' || this.ctx.deps.sessions.routineState(meta.id, 'bot') !== 'busy') return;
     this.interrupting.add(id);
     let stop: Promise<void>;
@@ -764,7 +785,7 @@ export class BotJobs {
   private dispatchSteer(id: string): void {
     const job = this.ctx.findJob(id);
     if (!job || job.ended || job.paused || this.isStuck(job) || this.behind.has(id) || this.paused.has(id) || this.interrupting.has(id)) return;
-    const [meta] = this.ctx.sessionsOf(job);
+    const meta = this.ctx.builderOf(job);
     if (!meta || !this.hasPendingSteer(job) || !this.ctx.settled(meta) || this.isHeld(id) || job.briefs?.[meta.id] !== undefined) return;
     if (this.mustWait(job) || this.continues(job) || !this.limits.takeJob(job)) return;
     this.begin(id, 'follow-up', () => this.sendOutbox(id));
@@ -775,12 +796,22 @@ export class BotJobs {
     const job = this.ctx.job(id);
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
     if (this.stuck.has(id)) throw new Error('Its last clean-up has not let go of its folder yet. Restart Vocs Code first.');
-    if (!this.ctx.sessionsOf(job).length) throw new Error('It has not started yet.');
+    if (!job.sessionIds.length) throw new Error('It has not started yet.');
     if (job.paused?.off && !byUser) throw new Error(HELD);
     this.touch(id);
     await this.spend(job, byUser);
+    if (!this.ctx.builderOf(job)) {
+      // One that ended stays ended: opening it again would bring nobody back.
+      if (job.ended) throw new Error(GONE);
+      await this.ctx.editJob(id, (draft) => {
+        draft.outbox = [...draft.outbox ?? [], { text, ...(effort ? { effort } : {}) }];
+        if (!byUser) draft.autoTurns++;
+      });
+      await this.askAboutLost(id, false);
+      return `Not sent. This job needs the user. Its card says: ${attentionText({ kind: 'limit', text: lostText(job), at: 0 })} If they want to go on in this job, stop_job lets go of what was kept, and add_session opens a new session on the same work.`;
+    }
     // Kept with the job until its turn is over: what waits in a session is gone when the app closes.
-    const steer = mode === 'steer' && this.ctx.sessionsOf(job)[0]?.config.harness !== 'antigravity';
+    const steer = mode === 'steer' && this.ctx.builderOf(job)?.config.harness !== 'antigravity';
     const working = this.isWorking(job);
     const full = this.mustWait(job);
     // What waits already was said first, so it gets there first.
@@ -811,7 +842,7 @@ export class BotJobs {
         if (waits) {
           if (steer && working && !full && !limited && !typing) {
             const current = this.ctx.job(id);
-            const [meta] = this.ctx.sessionsOf(current);
+            const meta = this.ctx.builderOf(current);
             if (meta && this.ctx.settled(meta) && !this.isHeld(id)) {
               this.dispatchSteer(id);
               return job.outbox?.length ? 'Sent, together with what still waited for it. You’ll be told when it reports.' : 'Sent. You’ll be told when it reports.';
@@ -837,7 +868,7 @@ export class BotJobs {
             draft.outbox = [...draft.outbox ?? [], entry];
             return draft.outbox.length;
           });
-          const [meta] = this.ctx.sessionsOf(this.ctx.job(id));
+          const meta = this.ctx.builderOf(this.ctx.job(id));
           if (steer && !this.isTyping(id) && meta && meta.status !== 'awaiting' && this.ctx.deps.sessions.routineState(meta.id, 'bot') === 'busy') {
             if (queued) this.steerAt.set(id, queued);
             this.steer(id);
@@ -856,7 +887,7 @@ export class BotJobs {
   }
 
   private async follow(job: BotJob, { text, effort }: { text: string; effort?: EffortLevel }): Promise<void> {
-    const [meta] = this.ctx.sessionsOf(job);
+    const meta = this.ctx.builderOf(job);
     if (!meta) throw new Error(GONE);
     if (effort && this.ctx.settled(meta)) await this.ctx.deps.sessions.setEffort(meta.id, effort).catch(this.warn(`${job.id} effort`));
     // One that was stopped before it knew what it is for hears that first.
@@ -919,6 +950,8 @@ export class BotJobs {
     for (const sessionId of this.ctx.job(id).sessionIds) this.release(sessionId);
     const held = await this.askFirst([this.ctx.job(id)], byUser, (job) => {
       withdraw(job);
+      // What was kept for a session that is gone goes with the stop, so nothing is left to ask.
+      if (this.isLost(job) && job.attention?.text === lostText(job)) delete job.attention;
       delete job.outbox;
       // Its bot can't take away what the user said about it.
       if (byUser || !job.paused?.off) delete job.paused;
@@ -995,7 +1028,7 @@ export class BotJobs {
     // A message that cut in stops one turn for the next, which can be sooner than the stop is saved.
     if (this.halts.delete(id) || this.ctx.findJob(id)?.halted) void this.ctx.editJob(id, (draft) => { delete draft.halted; }).catch(this.warn(`${id} start`));
     const job = this.ctx.findJob(id);
-    if (job && sessionId === job.sessionIds[0] && this.hasPendingSteer(job)) queueMicrotask(() => this.steer(id));
+    if (job && sessionId === job.builderSessionId && this.hasPendingSteer(job)) queueMicrotask(() => this.steer(id));
   }
 
   neverArrived(item: string): void { this.lost.add(item); }
@@ -1076,7 +1109,8 @@ export class BotJobs {
       for (const job of draft.jobs.filter(stuck)) {
         job.autoTurns = 0;
         job.checkFailures = 0;
-        if (job.attention?.kind === 'limit') delete job.attention;
+        // Writing brings no session back. That one goes once the job is stopped, dropped or has nothing left to send.
+        if (job.attention?.kind === 'limit' && !(this.isLost(job) && job.attention.text === lostText(job))) delete job.attention;
       }
     });
     // What waited behind that limit can go on.
@@ -1121,7 +1155,7 @@ export class BotJobs {
         const jobId = meta?.bot?.role === 'job' ? meta.bot.jobId : undefined;
         const job = jobId ? this.ctx.findJob(jobId) : undefined;
         const hasSteer = (this.steerAt.get(job?.id ?? '') ?? 0) > 0 && !!job?.outbox?.length;
-        const steering = !!job && !job.ended && !job.paused && !this.isStuck(job) && !this.behind.has(job.id) && meta?.id === job.sessionIds[0]
+        const steering = !!job && !job.ended && !job.paused && !this.isStuck(job) && !this.behind.has(job.id) && !!meta && meta.id === job.builderSessionId
           && (this.interrupting.has(job.id) || !this.mustWait(job) && !this.continues(job) && !this.limits.blocksJob(job) && hasSteer);
         if (meta && jobId && (!this.ctx.settled(meta) || steering)) continue;
         this.finishedTurns.delete(sessionId);
@@ -1186,7 +1220,7 @@ export class BotJobs {
     if (turn.limit && this.unsaved.has(meta.id)) await this.limited(id, meta, turn.limit);
     const written = writtenSince(items, job.seenTurns[meta.id], this.lost);
     const replies = repliesSince(items, job.seenTurns[meta.id], this.ctx.now());
-    const which = meta.id === current.sessionIds[0] ? 'its session' : `session ${current.sessionIds.indexOf(meta.id) + 1}`;
+    const which = meta.id === current.builderSessionId ? 'its session' : `session ${current.sessionIds.indexOf(meta.id) + 1}`;
     // It goes on by itself, so its bot hears how this went when it is really over. What was said until now is not lost.
     if (turn.limit) {
       await this.tell(replies.length || written.length || lost.length || asked ? {
@@ -2142,6 +2176,13 @@ export class BotJobs {
     const orphans = deps.sessions.list().filter((meta) => meta.bot?.role === 'job' && !meta.archived && !this.ctx.findJob(meta.bot.jobId)?.sessionIds.includes(meta.id));
     if (orphans.length) {
       await this.ctx.update((draft) => {
+        // The only one of a job without any is the one it started with. Of several, nobody can tell.
+        for (const job of draft.jobs) {
+          const [first, ...others] = job.sessionIds.length || job.ended ? [] : orphans.filter((meta) => meta.bot?.role === 'job' && meta.bot.jobId === job.id);
+          if (!first) continue;
+          job.builderSessionId = others.length ? UNKNOWN_BUILDER : first.id;
+          if (others.length) job.sessionIds.push(UNKNOWN_BUILDER);
+        }
         for (const meta of orphans) {
           const job = meta.bot?.role === 'job' ? draft.jobs.find((entry) => meta.bot?.role === 'job' && entry.id === meta.bot.jobId) : undefined;
           if (!job || job.ended) continue;
@@ -2226,7 +2267,7 @@ export class BotJobs {
       }
       // One that has yet to be told what to do is, once there is room.
       else if (items.some((item) => item.kind === 'user') || heard || brief !== undefined) continue;
-      else if (meta.id === job.sessionIds[0]) await this.ctx.editJob(id, (draft) => { draft.briefs = { [meta.id]: job.brief }; });
+      else if (meta.id === job.builderSessionId) await this.ctx.editJob(id, (draft) => { draft.briefs = { [meta.id]: job.brief }; });
       else {
         await this.tell({ botId: job.botId, jobId: id, key: `turn:${meta.id}`, title: `${id} · ${job.title}`, text: `Vocs Code closed before session ${job.sessionIds.indexOf(meta.id) + 1} was told what to do, and it has been lost. If it is still needed, add it again.` },
           this.ctx.jobChange(id, (draft) => { draft.seenTurns[meta.id] = 'never started'; }));

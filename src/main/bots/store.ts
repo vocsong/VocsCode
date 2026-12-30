@@ -77,7 +77,7 @@ const place = z.object({ path: z.string(), branch: z.string() });
 const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
   jobHarness: profileSchema.shape.jobHarness,
-  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), briefs: z.record(z.string(), z.string()).optional(),
+  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), builderSessionId: z.string().optional(), briefs: z.record(z.string(), z.string()).optional(),
   outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
   worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place), moved: z.array(z.string()).optional(),
   pr: z.object({
@@ -185,6 +185,8 @@ export class BotStore {
       // Earlier versions forgot a stop once it was on file. Nobody is to be told that such a job stands still.
       if (state) for (const entry of state.jobs) if (entry.halted) entry.stopped ??= true;
       if (state) for (const entry of state.jobs) explainOld(entry);
+      // Versions before this field, or an older one that ran since, leave it out. The first session is the builder there, whether or not it still exists.
+      if (state) for (const entry of state.jobs) if (entry.sessionIds[0]) entry.builderSessionId ??= entry.sessionIds[0];
       if (state) this.state = state;
       else this.problem = 'Your saved bots are in a format this version cannot read. They have not been changed.';
     } catch (error) {
