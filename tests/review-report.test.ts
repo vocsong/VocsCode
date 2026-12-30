@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { correctionText, readReport, safeTestFile } from '../src/main/review/report';
 
-const known = new Set(['src/a.ts', 'src/gone.ts']);
+const known = new Set(['src/a.ts', 'src/gone.ts', 'input/diff.patch', 'input/brief.md']);
 const finding = { id: 'F1', classification: 'defect', impact: 'Two runs', location: 'src/a.ts:12', expected: 'one', observed: 'two', path: ['start twice'], test: { file: 'tests/a.test.ts', name: 'runs once', body: 'it("runs once", () => { expect(run()).toBe(1); });', failsWith: 'expected 2 to be 1' } };
 const base = { schemaVersion: 1, axis: 'standards', outcome: 'changes_requested', findings: [finding], inspected: ['src/a.ts'], limitations: [] };
 const say = (report: object | string, before = 'Here is what I found.\n') => `${before}\`\`\`json\n${typeof report === 'string' ? report : JSON.stringify(report, null, 2)}\n\`\`\``;
@@ -25,7 +25,7 @@ describe('a report', () => {
 
   it.each([
     ['nothing', '', 'no JSON block'], ['words only', 'Looks good to me!', 'no JSON block'], ['broken JSON', say('{"schemaVersion": 1,'), 'no JSON block'], ['another version', say({ ...base, schemaVersion: 2 }), 'wrong form at schemaVersion'],
-    ['another axis', say({ ...base, axis: 'spec' }), 'is for “spec”'], ['a file that isn’t there', say({ ...base, inspected: ['src/other.ts'] }), '“src/other.ts” is no file'], ['a finding in another project', say({ ...base, findings: [{ ...finding, location: '../other/x.ts:1' }] }), 'is no file of this commit'],
+    ['another axis', say({ ...base, axis: 'spec' }), 'is for “spec”'], ['a file that isn’t there', say({ ...base, inspected: ['src/other.ts'] }), '“src/other.ts” is no file'], ['an input that isn’t there', say({ ...base, inspected: ['input/other.md'] }), '“input/other.md” is no file'], ['a finding in another project', say({ ...base, findings: [{ ...finding, location: '../other/x.ts:1' }] }), 'is no file of this commit'],
     ['two findings with one id', say({ ...base, findings: [finding, finding] }), 'same id'], ['a test outside', say({ ...base, findings: [{ ...finding, test: { ...finding.test, file: '../../x.test.ts' } }] }), 'not a file inside the project'], ['a finding without a place', say({ ...base, findings: [{ ...finding, location: '' }] }), 'findings.0.location']
   ])('is refused with %s', (_name, text, problem) => {
     const result = read(text);
@@ -38,6 +38,9 @@ describe('a report', () => {
 });
 
 describe('its outcome', () => {
+  it('is no pass when only the material beside the commit was read', () => {
+    expect(read(say({ ...base, outcome: 'pass', findings: [], inspected: ['input/brief.md'] }))).toMatchObject({ report: { status: 'inconclusive' } });
+  });
   const outcome = (outcome: string, ...findings: object[]) => { const result = read(say({ ...base, outcome, findings })); return 'report' in result ? result.report.status : result.problem; };
   it('is only a pass if nothing in it blocks and something was read', () => {
     expect(outcome('pass')).toBe('passed');

@@ -77,6 +77,8 @@ function runs(command: string, file: string): boolean {
   return alone.replaceAll('\\', '/').includes(file) || alone.replaceAll('\\', '/').split(/[\s"']+/).includes(path.posix.basename(file));
 }
 
+/** The same run again, as far as its words tell. */
+const sameCommand = (one: string, other: string): boolean => { const plain = (text: string) => text.replace(/\s+/g, ' ').trim().replace(/ 2>&1$/, ''); return plain(one) === plain(other); };
 const exitCode = (output: string): number | undefined => {
   const [, code] = /^\s*(?:Error: )?Exit code:? (\d+)/i.exec(output) ?? [];
   return code === undefined ? undefined : Number(code);
@@ -128,7 +130,7 @@ function prove(test: DescribedTest, tools: readonly ToolItem[], edits: readonly 
   const early = attempts.filter(({ at }) => at > first.at && at < firstChange);
   if (!early.length) return { state: 'unseen', detail: attempts.length ? 'The test was only run after other files had been changed.' : 'The app saw no run of the test.' };
   const shown = ({ item, output }: (typeof attempts)[number]) => { const code = exitCode(output); return { command: truncate(redactSecrets(commandOf(item)), 500), ...(code === undefined ? {} : { exitCode: code }), output: excerpt(output, test.failsWith) }; };
-  const asDescribed = early.find(({ item, output }) => item.status === 'error' && exitCode(output) !== 0 && squeeze(output).includes(squeeze(test.failsWith)) && (!BROKEN.test(output) || BROKEN.test(test.failsWith)));
+  const asDescribed = early.find(({ item, output }) => item.status === 'error' && (exitCode(output) ?? 0) !== 0 && squeeze(output).includes(squeeze(test.failsWith)) && !BROKEN.test(output));
   const run = asDescribed ?? early.at(-1);
   if (!run) return { state: 'unseen', detail: 'The app saw no run of the test.' };
   const actual = written(run.at);
@@ -140,7 +142,7 @@ function prove(test: DescribedTest, tools: readonly ToolItem[], edits: readonly 
   }
   if (changedTest) return { state: 'unseen', detail: 'The builder ran another check than the one described.', ...seen };
   const lastEdit = edits.at(-1)?.at ?? 0;
-  const passed = attempts.findLast(({ at, item, output }) => at > Math.max(run.at, lastEdit) && item.status === 'done' && !nothingRan(output));
+  const passed = attempts.findLast(({ at, item, output }) => at > Math.max(run.at, lastEdit) && item.status === 'done' && !nothingRan(output) && sameCommand(commandOf(item), commandOf(run.item)));
   return { state: 'confirmed', detail: passed ? 'It failed as described, and passed after the repair.' : 'It failed as described. The app saw no passing run after the repair.', ...seen, ...(passed ? { passed: { command: truncate(redactSecrets(commandOf(passed.item)), 500), output: excerpt(passed.output) } } : {}) };
 }
 

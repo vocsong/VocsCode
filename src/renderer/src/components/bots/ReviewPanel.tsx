@@ -18,8 +18,6 @@ const short = (sha: string) => sha.slice(0, 8);
 
 /** What the user agrees to. Nothing has started when they read it. */
 function Costs({ quote, onRepair }: { quote: ReviewQuote; onRepair: (on: boolean) => void }) {
-  const providers = useStore((s) => s.settings?.providers);
-  const provider = quote.model && (quote.model.provider === 'anthropic' ? 'Anthropic' : providers?.find(({ id }) => id === quote.model?.provider)?.name ?? quote.model.provider);
   const harness = HARNESS_BY_ID[quote.harness].name;
   const may = quote.sessions.planned > 1;
   return (
@@ -28,7 +26,7 @@ function Costs({ quote, onRepair }: { quote: ReviewQuote; onRepair: (on: boolean
       <ul>
         <li><b>1 extra session</b>{may && <>, and 1 more if a repair is rechecked</>}. {quote.used} of {REVIEW_LIMITS.sessions} used for this job.</li>
         <li>{harness}, {quote.model ? modelRefName(quote.model) : `${harness}’s own default model`}{quote.effort && `, ${quote.effort} effort`}, as for the job. It counts toward your subscription or API bill; how much isn’t known beforehand.</li>
-        <li>The commit’s files and the job’s task go to {provider ?? `the provider ${harness} is set up with`}.</li>
+        <li>The commit’s files and the job’s task go to {quote.sendsTo}.</li>
         <li>It is advice. Merging works as before.</li>
       </ul>
       {may && <label className="review-repair"><input type="checkbox" onChange={(e) => onRepair(e.target.checked)} /><span>Let the builder repair what is found, once, and recheck it. This also uses the builder’s session.</span></label>}
@@ -64,6 +62,7 @@ function Round({ round, earlier }: { round: JobReviewRound; earlier: boolean }) 
         settings && (live ? 'Fresh session' : `Fresh session · ${INDEPENDENCE_WORDS[round.independence ?? 'unknown']}`), 'Read-only'
       ].filter(Boolean).join(' · ')}</div>
       {settings && <div data-testid="review-model">{HARNESS_BY_ID[settings.harness].name} · {settings.reported?.model ?? (live ? 'model not reported yet' : 'model not reported')}{settings.asked.effort && ` · ${settings.asked.effort} effort asked`}</div>}
+      {round.unverifiable && <div className="review-warns">Can’t be verified any more: its report is gone or was changed.</div>}
       {round.detail && <div>{round.detail}</div>}
       {findings.length > 0 && <ul className="review-findings">{findings.map((finding) => <Finding key={finding.id} finding={finding} />)}</ul>}
       {!!round.limitations?.length && <details><summary>{many(round.limitations.length, 'limit')} of this review</summary><ul>{round.limitations.map((text) => <li key={text}>{text}</li>)}</ul></details>}
@@ -125,7 +124,7 @@ export function useReview(job: BotJob, status: BotJobStatus, busy: boolean, open
     if (quote.held || !quote.head) { setHeld(quote.held ?? 'There is no commit to review yet.'); return undefined; }
     let repair = false;
     if (!await askConfirm({ title: quote.round > 1 ? `Recheck “${job.title}”?` : `Review “${job.title}”?`, anchor, confirmLabel: 'Start review', body: <Costs quote={quote} onRepair={(on) => { repair = on; }} /> })) return undefined;
-    return (await invoke('bots:review', { id: job.id, action: 'start', head: quote.head, repair })).message;
+    return (await invoke('bots:review', { id: job.id, action: 'start', head: quote.head, agreement: quote.agreement, repair })).message;
   });
   return {
     button: !job.ended && !job.plain && job.sessionIds.length > 0 && !going && !asks && !NOT_NOW.includes(status)

@@ -3,8 +3,9 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeWorlds, eventually, git, makeWorld } from './support/bots';
+import { UNKNOWN_BUILDER } from '../src/main/bots/context';
 import { changeWithOldApp } from './support/bots-store-4da92f6d';
-import { aWhile, built, CHANGES, CHECK, companion, DEFECT, FAILS, file, never, OPUS, quiet, repairs, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
+import { aWhile, built, CHANGES, CHECK, companion, DEFECT, FAILS, holdSave, never, OPUS, quiet, repairs, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 beforeEach(() => { vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(import.meta.dirname, 'no-claude-settings')); });
@@ -23,7 +24,7 @@ describe('repair and recheck', () => {
     expect(seen.reviews[1]!.meta.id).not.toBe(seen.reviews[0]!.meta.id);
     const now = git(world.repo, 'rev-parse', job.worktree!.branch);
     expect(reviewOf(world)).toMatchObject({ used: 2, repairing: { state: 'answered', detail: '1 of 1 finding confirmed by a test the app saw fail.' }, rounds: [{ head, findings: [{ proof: { state: 'confirmed', passed: { command: 'npx vitest run tests/add.test.js' } }, answer: { said: 'fixed' } }] }, { head: now, round: 2, why: 'recheck' }] });
-    expect(world.jobOf(TITLE)).toMatchObject({ autoTurns: 2, sessionIds: job.sessionIds });
+    expect(world.jobOf(TITLE)).toMatchObject({ autoTurns: 3, sessionIds: job.sessionIds });
     expect(world.github.merge).not.toHaveBeenCalled();
     await aWhile();
     expect(seen.reviews).toHaveLength(2);
@@ -107,10 +108,10 @@ describe('repair and recheck', () => {
     let world = await makeWorld();
     await built(world);
     await world.close();
-    // The bot has carried it on nine times by itself: the packet is the tenth, and nothing is left for a recheck.
+    // The bot has carried it on eight times by itself: the review is the ninth, the packet the tenth, and nothing is left for a recheck.
     const bots = path.join(world.dir, 'data', 'bots.json');
     const saved = JSON.parse(await fs.readFile(bots, 'utf8')) as { jobs: { autoTurns: number }[] };
-    saved.jobs[0]!.autoTurns = 9;
+    saved.jobs[0]!.autoTurns = 8;
     await fs.writeFile(bots, JSON.stringify(saved));
     world = await makeWorld({ dir: world.dir });
     const seen = script(world, { reviews: [says(CHANGES)], repair: repairs(world) });
@@ -120,6 +121,7 @@ describe('repair and recheck', () => {
     await aWhile();
     expect(seen).toMatchObject({ packets: { length: 1 }, reviews: { length: 1 } });
     expect(reviewOf(world)?.repairing?.detail).toContain('used up its automatic turns');
+    expect((await quiet(world)).held).toContain('used up its automatic turns');
   });
 
   it('allows four sessions at most', async () => {
@@ -180,23 +182,83 @@ describe('repair and recheck', () => {
     expect(reviewOf(world, 'Renamed')).toMatchObject({ used: 1, repairing: { state: 'held' }, rounds: [{ status: 'changes', findings: [{ ref: 'F1' }] }] });
   });
 
-  it('N05: a packet that still waited when the app closed is taken back', async () => {
-    let world = await makeWorld();
+  it('N05: a packet that can’t go at once is not kept anywhere, and goes once later', async () => {
+    const world = await makeWorld();
     const { job } = await built(world);
-    script(world, { reviews: [says(CHANGES)], repair: never });
+    let finish = () => undefined as void;
+    const react = world.job;
+    world.job = async (turn) => { if (turn.text.includes('Mine first')) await new Promise<void>((resolve) => { finish = resolve; }); else await react(turn); };
+    const seen = script(world, { reviews: [says(CHANGES)], repair: ({ say }) => say('F1: disputed, because.', OPUS) });
+    const save = holdSave(world, (state) => state.includes('"send-repair"'));
     await start(world, true);
-    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('sent'));
-    await world.close();
-    const { id } = (await file(world)).operations!.find(({ action }) => action === 'send-repair')!;
-    const bots = path.join(world.dir, 'data', 'bots.json');
-    const saved = JSON.parse(await fs.readFile(bots, 'utf8')) as { jobs: { id: string; outbox?: { text: string }[] }[] };
-    saved.jobs[0]!.outbox = [{ text: `Review packet ${String(id)}\nfix it` }, { text: 'The user’s own words' }];
-    await fs.writeFile(bots, JSON.stringify(saved));
-    world = await makeWorld({ dir: world.dir });
-    await eventually(() => expect(JSON.stringify([world.jobOf(TITLE).outbox, world.jobTurns])).toContain('own words'));
+    await save.reached;
+    await world.manager.send(job.builderSessionId!, { text: 'Mine first' });
+    await eventually(() => expect(world.manager.get(job.builderSessionId!)?.status).toBe('running'));
+    save.release();
     await aWhile();
-    expect(JSON.stringify([world.jobOf(TITLE).outbox, world.jobTurns])).not.toContain('Review packet');
-    expect(job.id).toBe(world.jobOf(TITLE).id);
+    expect(seen.packets).toEqual([]);
+    expect(await fs.readFile(path.join(world.dir, 'data', 'bots.json'), 'utf8')).not.toContain('Review packet');
+    finish();
+    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('answered'));
+    expect(seen.packets).toHaveLength(1);
+  });
+
+  it.each(['commit', 'stop'] as const)('E02, E11: a %s at the last moment keeps the packet from going', async (what) => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES)] });
+    const save = holdSave(world, (state) => state.includes('"send-repair"'));
+    await start(world, true);
+    await save.reached;
+    const stopped = what === 'stop' ? world.service.reviewAction(job.id, { action: 'stop' }) : world.commit(job.worktree!.path, 'more.txt', 'more');
+    await aWhile(50);
+    save.release();
+    await stopped;
+    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('held'));
+    await aWhile();
+    expect(seen.packets).toEqual([]);
+    expect(world.jobOf(TITLE).autoTurns).toBe(1);
+  });
+
+  it('E11: a stop while the repair is being judged starts no recheck', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES)], repair: repairs(world) });
+    const save = holdSave(world, (state) => /"send-repair"[^}]*"state":"done"/.test(state));
+    await start(world, true);
+    await save.reached;
+    const stopped = world.service.reviewAction(job.id, { action: 'stop' });
+    await aWhile(50);
+    save.release();
+    await stopped;
+    await aWhile();
+    expect(seen.reviews).toHaveLength(1);
+  });
+
+  it('B-48: a session that add_session opened in the builder’s place gets no findings', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await built(world);
+    let finish = () => undefined as void;
+    const seen = script(world, { reviews: [async (turn) => { await new Promise<void>((resolve) => { finish = resolve; }); turn.say(CHANGES, OPUS); }] });
+    await start(world, true);
+    await eventually(() => expect(statuses(world)).toEqual(['running']));
+    await world.manager.deleteForBot(job.builderSessionId!);
+    world.chat = async ({ text, call }) => { if (text.endsWith('Go on')) await call('add_session', { job: job.id, brief: 'Carry it on' }); };
+    await world.manager.send(chat, { text: 'Go on' });
+    await eventually(() => expect(world.jobOf(TITLE).sessionIds).toHaveLength(2));
+    finish();
+    await eventually(() => expect(reviewOf(world)?.repairing).toMatchObject({ state: 'held', detail: 'The session that built this is gone, so nothing was sent.' }));
+    expect(seen.packets).toEqual([]);
+  });
+
+  it('tells a builder nobody can name from one that is gone', async () => {
+    let world = await makeWorld();
+    await built(world);
+    await world.close();
+    const bots = path.join(world.dir, 'data', 'bots.json');
+    await fs.writeFile(bots, (await fs.readFile(bots, 'utf8')).replace(/"builderSessionId":\s*"[^"]+"/, `"builderSessionId":"${UNKNOWN_BUILDER}"`));
+    world = await makeWorld({ dir: world.dir });
+    expect((await quiet(world)).held).toContain('can’t tell which session built this');
   });
 
   it('N05: an unreadable file turns reviews off and leaves the file and the job alone', async () => {

@@ -609,7 +609,7 @@ it('folds what the app told a bot into one line, and marks what a bot told its j
 
 describe('a review on a job’s card', () => {
   const free = { ...work, status: 'idle' as const };
-  const quote = { jobId: 'job_aaaaaa', head: 'a'.repeat(40), target: 'main', harness: 'claude', model: { provider: 'anthropic', model: 'claude-opus-5-6' }, effort: 'high', round: 1, used: 0, sessions: { planned: 2, most: 4 } };
+  const quote = { jobId: 'job_aaaaaa', head: 'a'.repeat(40), target: 'main', harness: 'claude', model: { provider: 'anthropic', model: 'claude-opus-5-6' }, effort: 'high', sendsTo: 'Anthropic', agreement: 'b'.repeat(64), round: 1, used: 0, sessions: { planned: 2, most: 4 } };
   const round = { id: 'rev_1', round: 1, why: 'first' as const, status: 'changes' as const, head: 'a'.repeat(40), target: { name: 'main', sha: 'b' }, independence: 'same' as const,
     settings: { harness: 'claude' as const, asked: {}, source: { harness: 'bot' as const, model: 'bot' as const, effort: 'bot' as const }, reported: { model: 'claude-opus-5-6' } },
     findings: [{ id: 'f', ref: 'F1', classification: 'defect' as const, impact: 'Wrong sums', location: 'a.ts:1', expected: '3', observed: '-1', path: ['add'], actionable: true }] };
@@ -627,7 +627,7 @@ describe('a review on a job’s card', () => {
     expect(calls('bots:review')).toEqual([]);
     await open();
     await act(async () => { confirm('Start review'); });
-    expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'start', head: quote.head, repair: false }]);
+    expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'start', head: quote.head, agreement: quote.agreement, repair: false }]);
     await open();
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { confirm('Start review'); });

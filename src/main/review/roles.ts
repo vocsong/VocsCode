@@ -6,9 +6,11 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { anthropicBaseUrlFor, ANTHROPIC_DEFAULT_BASE_URL } from '../../shared/providers';
 import { botEffort, type Bot, type BotJob } from '../../shared/bots';
 import type { ModelFamily, ReviewIndependence, SessionRole, SettingSource } from '../../shared/review';
 import type { AppSettings, EffortLevel, HarnessId, ModelRef } from '../../shared/types';
+import { claudeProviderFor } from '../harness/claude-provider';
 
 export interface RoleSession {
   harness: HarnessId;
@@ -86,6 +88,27 @@ export async function claudeFileSettings(sources: readonly string[], projectRoot
     if (level) found.effort = level as EffortLevel;
   }
   return found;
+}
+
+/** An administrator's settings reach every session of this computer, and nothing here can keep their hooks out of a reviewer. */
+export async function managedHooks(): Promise<string | undefined> {
+  try {
+    const { resolveSettings } = await import('@anthropic-ai/claude-agent-sdk');
+    const { effective } = await resolveSettings({ settingSources: [], cwd: os.tmpdir() });
+    return effective.hooks && Object.keys(effective.hooks).length && effective.disableAllHooks !== true ? 'Your administrator’s Claude Code settings run hooks in every session, so the app can’t keep a reviewer to reading only.' : undefined;
+  } catch {
+    return 'Claude Code’s managed settings can’t be read, so the app can’t tell what would run beside a reviewer.';
+  }
+}
+
+/** Who gets what a Claude session reads: worked out as its launch does. */
+export function sendsTo(settings: AppSettings, model: ModelRef | undefined, env: NodeJS.ProcessEnv = process.env): string {
+  const provider = claudeProviderFor(settings, model);
+  const own = provider && anthropicBaseUrlFor(provider);
+  const url = own && own !== ANTHROPIC_DEFAULT_BASE_URL ? own : env.ANTHROPIC_BASE_URL;
+  if (!url || url === ANTHROPIC_DEFAULT_BASE_URL) return 'Anthropic';
+  const host = URL.canParse(url) ? new URL(url).host : 'an address that can’t be read';
+  return provider && url === own ? `${provider.name} (${host})` : host;
 }
 
 const MATERIAL = `You review one commit. You did not write it, and you are not told what its author thinks of it.

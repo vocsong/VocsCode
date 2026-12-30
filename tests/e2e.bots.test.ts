@@ -451,7 +451,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await review.click();
     const costs = win.getByTestId('review-costs');
     await costs.waitFor();
-    expect(await costs.innerText()).toMatch(/1 extra session, and 1 more if a repair is rechecked\. 0 of 4 used[\s\S]*Scripted\./);
+    expect(await costs.innerText()).toMatch(/1 extra session, and 1 more if a repair is rechecked\. 0 of 4 used[\s\S]*go to Scripted \(127\.0\.0\.1:\d+\)\./);
     await both('before');
     await costs.getByRole('checkbox').check();
     await win.getByRole('button', { name: 'Start review' }).click();

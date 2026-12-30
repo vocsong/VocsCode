@@ -35,6 +35,15 @@ describe('N03', () => {
   it('does not confirm one that fails in another way', () => {
     expect(proof(write(), run('Exit code 1\nAssertionError: expected 3 to be 1', 'error'))).toMatchObject({ state: 'not-failing', detail: expect.stringContaining('another way') });
   });
+  it('confirms nothing by a broken build, even one that was described, or without an exit code', () => {
+    const broken = { ...test, failsWith: 'Cannot find module' };
+    const seen = seenRepair([write(), run('Exit code 1\nError: Cannot find module "x"', 'error')], [{ ref: 'F1', test: broken }], cwd);
+    expect(seen.proofs.get('F1')).toMatchObject({ state: 'not-failing' });
+    expect(proof(write(), run('expected 2 to be 1', 'error'))).toMatchObject({ state: 'not-failing' });
+  });
+  it.each(['cd other && npx vitest run a.test.ts', `${command} -t "something else"`])('does not take another run for the same test passing: %s', (other) => {
+    expect(proof(write(), run(failure, 'error'), fix, run(success, 'done', other))).not.toHaveProperty('passed');
+  });
   it('does not take a run of nothing for a passing test', () => {
     expect(proof(write(), run(failure, 'error'), fix, run('Tests  1 skipped (1)', 'done'))).not.toHaveProperty('passed');
     expect(proof(write(), run(failure, 'error'), fix, run('ℹ tests 1\nℹ pass 0\nℹ skipped 1', 'done'))).not.toHaveProperty('passed');

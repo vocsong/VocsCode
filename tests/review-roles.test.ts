@@ -2,8 +2,8 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { claudeFileSettings, independence, modelFamily, resolveRoleSession } from '../src/main/review/roles';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { claudeFileSettings, independence, managedHooks, modelFamily, resolveRoleSession, sendsTo } from '../src/main/review/roles';
 import { botEffort, type Bot, type BotJob } from '../src/shared/bots';
 import type { AppSettings, EffortLevel, ModelRef } from '../src/shared/types';
 
@@ -89,5 +89,27 @@ describe('a sign-in in Claude Code’s own settings files, which a reviewer does
   it('passes model and effort on, so the reviewer runs as the job does', async () => {
     expect(await ask({ 'home/settings.json': { model: 'opus', effortLevel: 'high', env: { FOO: '1' }, hooks: {} }, 'project/.claude/settings.json': { model: 'sonnet' } })).toEqual({ model: 'sonnet', effort: 'high' });
     expect(await ask({})).toEqual({});
+  });
+});
+
+describe('what an administrator’s settings run in every session', () => {
+  afterEach(() => { vi.doUnmock('@anthropic-ai/claude-agent-sdk'); vi.resetModules(); });
+  const answer = async (resolveSettings: () => Promise<object>) => { vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ resolveSettings })); return managedHooks(); };
+  it('holds a review while hooks are among them, or while nobody can tell', async () => {
+    expect(await answer(async () => ({ effective: { hooks: { PreToolUse: [] } } }))).toContain('run hooks in every session');
+    vi.resetModules();
+    expect(await answer(async () => { throw new Error('locked'); })).toContain('can’t be read');
+    vi.resetModules();
+    expect(await answer(async () => ({ effective: {} }))).toBeUndefined();
+  });
+});
+
+describe('who gets the code', () => {
+  const provider = (over: object) => ({ providers: [{ id: 'p', kind: 'anthropic', name: 'Gateway', baseUrl: 'https://gateway.example.invalid/v1', enabled: true, hasApiKey: false, models: [], ...over }] }) as unknown as AppSettings;
+  it('is named as the launch would work it out', () => {
+    const model: ModelRef = { provider: 'p', model: 'm' };
+    expect(sendsTo(provider({}), model, {})).toBe('Gateway (gateway.example.invalid)');
+    expect(sendsTo(provider({ baseUrl: '' }), model, {})).toBe('Anthropic');
+    expect(sendsTo({ providers: [] } as unknown as AppSettings, undefined, { ANTHROPIC_BASE_URL: 'https://proxy.example.invalid' })).toBe('proxy.example.invalid');
   });
 });

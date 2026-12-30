@@ -32,6 +32,8 @@ export interface DeliveryScope {
   generation: number;
   /** Confirmed defects may go back to the builder, once. */
   repair: boolean;
+  /** Who gets the code, as the user was told. */
+  sendsTo?: string;
   /** The task as accepted. The first one is the job's brief. */
   briefs: { revision: number; text: string; at: number }[];
   createdAt: number;
@@ -161,7 +163,7 @@ export interface ReviewState {
 }
 
 /** What the user can do about a job's review. `start` names the commit they were shown. */
-export type ReviewAction = { action: 'start'; head: string; repair: boolean } | { action: 'stop' | 'repair' | 'no-repair' };
+export type ReviewAction = { action: 'start'; head: string; agreement: string; repair: boolean } | { action: 'stop' | 'repair' | 'no-repair' };
 
 /** What pressing Review would do, shown before it does. */
 export interface ReviewQuote {
@@ -173,6 +175,10 @@ export interface ReviewQuote {
   harness: HarnessId;
   model?: ModelRef;
   effort?: EffortLevel;
+  /** Who gets the code: a provider, and its address where that is not its usual one. */
+  sendsTo: string;
+  /** Stands for all of this. A start names it, so nothing else than what was shown is started, and only once. */
+  agreement: string;
   round: number;
   used: number;
   /** What this start may still use, a repair with its recheck included. */
@@ -181,6 +187,8 @@ export interface ReviewQuote {
 
 export interface JobReviewRound extends Pick<ReviewAttempt, 'id' | 'round' | 'why' | 'status' | 'detail' | 'sessionId' | 'settings' | 'independence' | 'inspected' | 'limitations' | 'startedAt' | 'endedAt'> {
   head: string;
+  /** What it rests on is gone or was changed. */
+  unverifiable?: boolean;
   target: { name: string; sha: string };
   findings: Omit<ReviewFinding, 'v' | 'attemptId'>[];
 }
@@ -210,7 +218,7 @@ export function missingForPullRequest(job: Pick<BotJob, 'pr' | 'plain'>, review:
   const { pr } = job;
   const open = pr?.state === 'open';
   return [
-    ...(last.status === 'passed' && !review.outdated ? [] : ['A clean review of the latest commit']),
+    ...(last.status === 'passed' && !review.outdated ? [] : ['A clean review of the latest commit, as advice: it holds nothing back']),
     ...(open ? [] : ['An open pull request']),
     ...(open && pr.head !== last.head ? ['The reviewed commit in the pull request'] : []),
     ...(open && pr.checks !== 'passed' ? [pr.checks === 'failed' ? 'Passing checks (they failed)' : pr.checks === 'running' ? 'Checks, which are still running' : 'Checks'] : []),

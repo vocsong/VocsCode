@@ -134,6 +134,22 @@ it('is refused where the app keeps its data inside the project', async () => {
   expect(await fs.readdir(path.join(dir, 'data', 'review-copies'))).toEqual([]);
 });
 
+it('takes along the documents that the rules point to, and no installed packages', async () => {
+  await put('AGENTS.md', 'See [Architecture](docs/ARCHITECTURE.md#top) and [site](https://example.invalid/x.md). @docs/STYLE.md');
+  await put('docs/ARCHITECTURE.md', 'Layers. [More](MORE.md)');
+  await put('docs/STYLE.md', 'Style');
+  await put('docs/OTHER.md', 'Nobody points here');
+  await put('.claude/CLAUDE.md', 'Claude rule');
+  await put('node_modules/dep/index.js', 'x');
+  await put('a.ts', 'a');
+  const base = commit();
+  await put('a.ts', 'b');
+  const copy = await copies.make(ask(base, commit()));
+  expect([...copy.input].filter((name) => name.startsWith('input/rules/')).sort()).toEqual(['.claude/CLAUDE.md', 'AGENTS.md', 'docs/ARCHITECTURE.md', 'docs/STYLE.md'].map((name) => `input/rules/${name}`));
+  expect([...copy.source].some((name) => name.includes('node_modules'))).toBe(false);
+  expect(copy.limitations.join()).toContain('node_modules');
+});
+
 it('binds a review to the patch and to the rules of the base, not to those of the change', async () => {
   await put('AGENTS.md', 'Rule');
   await put('a.ts', '1\n');

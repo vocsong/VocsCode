@@ -49,7 +49,7 @@ const withdraw = (job: BotJob): void => { if (!job.mergeRequest?.cardId) delete 
 export type TurnEnd = Pick<Extract<TranscriptItem, { kind: 'turn' }>, 'id' | 'status' | 'error'> & { cut?: 'stopped' | 'closed'; limit?: UsageLimit };
 
 /** Its session is at work on something else right now, so what was to be sent stays where it is saved. */
-class AtWork extends Error {}
+export class AtWork extends Error {}
 const STEERING = 'Steering its current turn now. You’ll be told when it reports.';
 const WAITS = 'It is at work, so it gets your message once this turn is over. You’ll be told when it reports.';
 const WAITS_USER = 'Its session is waiting for the user, so it gets your message once they answer. You’ll be told when it reports.';
@@ -809,7 +809,7 @@ export class BotJobs {
   }
 
   /** `byUser`: this turn answers something the user wrote, so it does not count against the bot. */
-  async message(id: string, text: string, { effort, mode = 'steer', byUser }: { effort?: EffortLevel; mode?: 'steer' | 'queue'; byUser: boolean }): Promise<string> {
+  async message(id: string, text: string, { effort, mode = 'steer', byUser, now }: { effort?: EffortLevel; mode?: 'steer' | 'queue'; byUser: boolean; /** Never kept for later, and not sent if this names a reason at the last moment. */ now?: () => Promise<string | undefined> }): Promise<string> {
     const job = this.ctx.job(id);
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
     if (this.stuck.has(id)) throw new Error('Its last clean-up has not let go of its folder yet. Restart Vocs Code first.');
@@ -834,6 +834,7 @@ export class BotJobs {
     // What waits already was said first, so it gets there first.
     const limited = this.continues(job) || this.limits.blocksJob(job);
     const waits = working || full || limited || !!job.outbox?.length;
+    if (now && waits) throw new AtWork(WAITS);
     const entry = { text, ...(effort ? { effort } : {}) };
     const deliver = async (): Promise<string> => {
       try {
@@ -876,10 +877,12 @@ export class BotJobs {
           this.launchReady(job.botId);
           return working ? WAITS : limited ? LIMITED : full ? 'Other jobs are working already, so it gets your message as soon as there is room.' : 'Sent, together with what still waited for it. You’ll be told when it reports.';
         }
+        const against = await now?.();
+        if (against) throw new Error(against);
         await this.follow(job, entry);
         return 'Sent. You’ll be told when it reports.';
       } catch (error) {
-        if (error instanceof AtWork) {
+        if (error instanceof AtWork && !now) {
           // The user got there first, or it is compacting.
           const queued = await this.ctx.editJob(id, (draft) => {
             draft.outbox = [...draft.outbox ?? [], entry];
@@ -895,7 +898,7 @@ export class BotJobs {
           return WAITS;
         }
         const { ended, cleanup, attention, paused, keep, discard, agreed } = job;
-        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(agreed ? { agreed } : {}), ...(attention ? { attention } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); });
+        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(agreed ? { agreed } : {}), ...(attention ? { attention } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); if (now) draft.autoTurns--; });
         throw error;
       }
     };
@@ -987,7 +990,7 @@ export class BotJobs {
   }
 
   private async endReview(id: string, why: string): Promise<void> {
-    if (this.reviews?.isActive(id)) await this.reviews.stop(id, why).catch(this.warn(`${id} review`));
+    await this.reviews?.stop(id, why).catch(this.warn(`${id} review`));
   }
 
   /** Where a job stands right now. After a restart it never matches what was saved, so the bot decides again. */

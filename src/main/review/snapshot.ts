@@ -66,14 +66,42 @@ function unsafeName(name: string): boolean {
     || (process.platform === 'win32' && (/[<>:"|?*\\\u0000-\u001f]|[. ]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\.|$)/i.test(part))));
 }
 
+const RULE_BYTES = 1024 * 1024;
 const RULE_FILE = /^(?:agents|claude|contributing|conventions)\.md$/i;
-/** Rules for the whole project, and those of the folders the change is in. */
-function rulesFor(base: Tree, changed: readonly string[]): Entry[] {
-  const folders = new Set(['.', 'docs', '.github', '.vstack']);
+const DEPENDENCIES = /(?:^|\/)node_modules\//;
+const MAX_RULES = 60;
+/** Rules for the whole project, those of the folders the change is in, and the documents they point to. */
+async function rulesFor(repo: string, base: Tree, changed: readonly string[]): Promise<Entry[]> {
+  const folders = new Set(['.', 'docs', '.github', '.vstack', '.claude']);
   for (const file of changed) for (let at = path.posix.dirname(file); at !== '.'; at = path.posix.dirname(at)) folders.add(at);
-  return [...base.values()].filter(({ path: name, mode }) => {
+  const rules = [...base.values()].filter(({ path: name, mode, bytes }) => {
     const folder = path.posix.dirname(name);
-    return mode !== SUBMODULE && folders.has(folder) && (RULE_FILE.test(path.posix.basename(name)) || (folder === '.vstack' && /\.(?:md|json)$/.test(name)));
+    return mode !== SUBMODULE && bytes <= RULE_BYTES && folders.has(folder) && (RULE_FILE.test(path.posix.basename(name)) || (folder === '.vstack' && /\.(?:md|json)$/.test(name)));
+  });
+  const found = new Map(rules.map((entry) => [entry.path, entry]));
+  const texts = rules.filter(({ path: name }) => name.endsWith('.md') || RULE_FILE.test(path.posix.basename(name)));
+  for (const [at, blob] of (await blobs(repo, texts)).entries()) {
+    const folder = path.posix.dirname(texts[at]?.path ?? '');
+    for (const [, linked, imported] of blob.toString('utf8').matchAll(/\]\(<?([^)#\s>]+\.md)\b|(?:^|\s)@([\w./-]+\.md)\b/gi)) {
+      const entry = base.get(path.posix.normalize(path.posix.join(folder, linked ?? imported ?? '')));
+      if (entry && entry.mode !== SUBMODULE && entry.bytes <= RULE_BYTES && found.size < MAX_RULES) found.set(entry.path, entry);
+    }
+  }
+  return [...found.values()];
+}
+
+/** Reads these in one go and checks each against its own id. */
+async function blobs(repo: string, entries: readonly Entry[]): Promise<Buffer[]> {
+  if (!entries.length) return [];
+  const data = await read(repo, ['cat-file', '--batch'], { input: entries.map(({ oid }) => `${oid}\n`).join(''), max: entries.reduce((sum, { bytes }) => sum + bytes + 200, 0) });
+  let at = 0;
+  return entries.map((entry) => {
+    const end = data.indexOf(10, at);
+    const start = end + 1;
+    const blob = data.subarray(start, start + entry.bytes);
+    if (end < 0 || data.toString('latin1', at, end) !== `${entry.oid} blob ${entry.bytes}` || createHash(entry.oid.length === 40 ? 'sha1' : 'sha256').update(`blob ${blob.length}\0`).update(blob).digest('hex') !== entry.oid) throw new ReviewHeld(`Git could not read ${entry.path} of this commit.`);
+    at = start + entry.bytes + 1;
+    return blob;
   });
 }
 
@@ -87,7 +115,7 @@ export async function describeChange(root: string, mergeBase: string, head: stri
   await Promise.allSettled(work); // No Git process is still at work in the project once this has failed.
   const [changed, base, diff] = await Promise.all(work);
   const id = diff.length ? (await read(root, ['patch-id', '--stable'], { input: diff })).toString('utf8').split(' ', 1)[0] ?? '' : '';
-  return { changed, patchId: id, rulesDigest: sha256(rulesFor(base, changed).map(({ path: name, oid }) => `${oid} ${name}\n`).join('')) };
+  return { changed, patchId: id, rulesDigest: sha256((await rulesFor(root, base, changed)).map(({ path: name, oid }) => `${oid} ${name}\n`).join('')) };
 }
 
 export interface CopyRequest {
@@ -110,6 +138,8 @@ export interface ReviewCopy {
   manifest: string;
   /** Files of the commit, by their name in the project. */
   source: ReadonlySet<string>;
+  /** What was put beside them, such as `input/brief.md`. */
+  input: ReadonlySet<string>;
   changed: readonly string[];
   limitations: readonly string[];
 }
@@ -140,8 +170,8 @@ export class ReviewCopies {
   private readonly folder: string;
   constructor(userData: string) { this.folder = path.join(userData, 'review-copies'); }
 
-  /** Left over from a run that was cut off. */
-  async clear(): Promise<void> { await rmrf(this.folder); }
+  /** Left over from a run that was cut off. Only what this app made there: anything else is somebody's. */
+  async clear(ids: readonly string[]): Promise<void> { for (const id of ids) await this.remove(id); }
 
   async remove(id: string): Promise<void> { await rmrf(path.join(this.folder, id)); }
 
@@ -167,11 +197,11 @@ export class ReviewCopies {
     ] as const;
     await Promise.allSettled(work);
     const [source, base, changed, diff, since] = await Promise.all(work);
-    const limitations: string[] = [];
+    const limitations: string[] = [...source.keys()].some((name) => DEPENDENCIES.test(name)) ? ['This project keeps installed packages (node_modules) in Git. They are not in the copy.'] : [];
     const wanted = [
-      ...[...source.values()].map((entry) => ({ entry, to: `source/${entry.path}` })),
+      ...[...source.values()].filter(({ path: name }) => !DEPENDENCIES.test(name)).map((entry) => ({ entry, to: `source/${entry.path}` })),
       ...changed.flatMap((name) => { const entry = base.get(name); return entry ? [{ entry, to: `input/base/${name}` }] : []; }),
-      ...rulesFor(base, changed).map((entry) => ({ entry, to: `input/rules/${entry.path}` }))
+      ...(await rulesFor(repo, base, changed)).map((entry) => ({ entry, to: `input/rules/${entry.path}` }))
     ];
     const total = wanted.reduce((sum, { entry }) => sum + entry.bytes, 0);
     if (wanted.length > COPY_LIMITS.files || total > COPY_LIMITS.bytes) throw new ReviewHeld('This project is too large for a review copy.');
@@ -202,22 +232,17 @@ export class ReviewCopies {
     await put('input/diff.patch', diff);
     if (earlier && since) { await put('input/earlier-findings.json', earlier.findings); await put('input/since.patch', since); }
     await put('input/manifest.json', JSON.stringify({ head, mergeBase, changed, limitations, files: Object.fromEntries(await fingerprint(root)) }, null, 1));
-    return { id, root, manifest: digest(await fingerprint(root)), source: new Set(files.flatMap(({ entry, to }) => (to.startsWith('source/') ? [entry.path] : []))), changed, limitations };
+    const all = await fingerprint(root);
+    return { id, root, manifest: digest(all), input: new Set([...all.keys()].filter((name) => name.startsWith('input/'))), source: new Set(files.flatMap(({ entry, to }) => (to.startsWith('source/') ? [entry.path] : []))), changed, limitations };
   }
 
-  /** Reads these blobs in one go and checks each against its own id. */
   private async write(root: string, repo: string, files: readonly { entry: Entry; to: string }[], limitations: string[]): Promise<void> {
-    const size = files.reduce((sum, { entry }) => sum + entry.bytes + 200, 0);
-    const data = await read(repo, ['cat-file', '--batch'], { input: files.map(({ entry }) => `${entry.oid}\n`).join(''), max: size });
-    let at = 0;
-    const found = files.map(({ entry, to }) => {
-      const end = data.indexOf(10, at);
-      const start = end + 1;
-      const blob = data.subarray(start, start + entry.bytes);
-      if (end < 0 || data.toString('latin1', at, end) !== `${entry.oid} blob ${entry.bytes}` || createHash(entry.oid.length === 40 ? 'sha1' : 'sha256').update(`blob ${blob.length}\0`).update(blob).digest('hex') !== entry.oid) throw new ReviewHeld(`Git could not read ${entry.path} of this commit.`);
-      at = start + entry.bytes + 1;
+    const data = await blobs(repo, files.map(({ entry }) => entry));
+    const found = files.flatMap(({ entry, to }, at) => {
+      const blob = data[at];
+      if (!blob) return [];
       if (to.startsWith('source/') && blob.length < 1024 && blob.toString('latin1', 0, 40).startsWith('version https://git-lfs.github.com/spec/')) limitations.push(`${entry.path} is kept in Git LFS. Only its pointer is in the copy.`);
-      return { to: path.join(root, to), blob };
+      return [{ to: path.join(root, to), blob }];
     });
     await Promise.all([...new Set(found.map(({ to }) => path.dirname(to)))].map((folder) => fs.mkdir(folder, { recursive: true })));
     for (let next = 0; next < found.length; next += 64) await Promise.all(found.slice(next, next + 64).map(({ to, blob }) => fs.writeFile(to, blob, { flag: 'wx' })));

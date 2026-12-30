@@ -502,7 +502,7 @@ export class BotService implements SessionBots {
   async reviewAction(jobId: string, input: ReviewAction): Promise<string> {
     this.ctx.job(jobId);
     switch (input.action) {
-      case 'start': return this.reviews.request(jobId, input.head, input.repair);
+      case 'start': return this.reviews.request(jobId, input);
       case 'stop': return this.reviews.stop(jobId);
       case 'repair': return this.reviews.allowRepair(jobId, true);
       case 'no-repair': return this.reviews.allowRepair(jobId, false);

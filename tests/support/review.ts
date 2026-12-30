@@ -57,7 +57,7 @@ export const statuses = (world: World, title = TITLE) => reviewOf(world, title)?
 export const start = async (world: World, repair = false, title = TITLE) => {
   const quote = await quiet(world, title);
   expect(quote.held).toBeUndefined();
-  return world.service.reviewAction(world.jobOf(title).id, { action: 'start', head: quote.head!, repair });
+  return world.service.reviewAction(world.jobOf(title).id, { action: 'start', head: quote.head!, agreement: quote.agreement, repair });
 };
 export const companion = (world: World) => path.join(world.dir, 'data', 'bot-reviews.json');
 export const file = async (world: World) => JSON.parse(await fs.readFile(companion(world), 'utf8')) as Record<string, Record<string, unknown>[]>;
@@ -75,3 +75,23 @@ export const repairs = (world: World) => async (turn: Turn) => {
   await world.commit(cwd, 'add.js', 'export const add = (a, b) => a + b;\n');
   turn.say('F1: fixed', OPUS);
 };
+
+/** Holds the next save of the reviews that would make this change, at the moment it is asked for. */
+export function holdSave(world: World, what: (state: string) => boolean): { reached: Promise<void>; release(): void } {
+  const { store } = world.service['reviews'];
+  const update = store.update.bind(store);
+  let release = () => undefined as void;
+  let reach = () => undefined as void;
+  const reached = new Promise<void>((resolve) => { reach = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let held = false;
+  store.update = async (change) => {
+    if (!held) {
+      const draft = structuredClone(store.current);
+      try { change(draft as never); } catch { return update(change); }
+      if (what(JSON.stringify(draft))) { held = true; reach(); await gate; }
+    }
+    return update(change);
+  };
+  return { reached, release: () => release() };
+}

@@ -69,7 +69,7 @@ async function attempt(steps: { tool: string; args: object }[], before?: (adapte
     await adapter.start();
     await before?.(adapter);
     await adapter.send({ text: reviewerTask(1), mode: 'now' });
-    await vi.waitFor(() => { expect(events.some((event) => event.type === 'item.upsert' && event.item.kind === 'turn')).toBe(true); }, { timeout: 60_000, interval: 50 });
+    await vi.waitFor(() => { expect(events.some((event) => event.type === 'item.upsert' && event.item.kind === 'turn' || event.type === 'error' && event.fatal)).toBe(true); }, { timeout: 60_000, interval: 50 });
   } finally {
     await adapter.dispose();
   }
@@ -152,4 +152,9 @@ describe('through the real Claude Code', () => {
     expect(events.some((event) => event.type === 'approval.request')).toBe(false);
     expect(seen).not.toContain(OUTSIDE);
   }, 120_000);
+
+  it('stops when a tool ran that the gate never saw', async () => {
+    const { events } = await attempt([{ tool: 'Read', args: { file_path: path.join(root, 'source', 'a.ts') } }], async (adapter) => { vi.spyOn(adapter['gated'], 'has').mockReturnValue(false); }).catch(() => ({ events: undefined }));
+    expect(JSON.stringify(events)).toContain('ran a tool without asking the app first');
+  });
 });

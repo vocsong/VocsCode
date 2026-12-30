@@ -373,11 +373,19 @@ export class ClaudeAdapter implements HarnessAdapter {
     return { behavior: 'deny', message: decision.note?.trim() || 'The user declined this action.' };
   }
 
+  /** Calls of a reviewer that its gate has seen. */
+  private readonly gated = new Set<string>();
   private preToolUse: HookCallback = (input) => this.ongoing.withInternalHook(() => this.runPreToolUse(input));
+
+  private stopReview(why: string): void {
+    this.ctx.emit({ type: 'error', message: `The review was stopped: ${why}.`, fatal: true });
+    this.abort.abort();
+  }
 
   private async runPreToolUse(input: Parameters<HookCallback>[0]): Promise<Awaited<ReturnType<HookCallback>>> {
     // Ahead of everything a permission mode or a tool's name decides.
     if (this.ctx.review && input.hook_event_name === 'PreToolUse') {
+      this.gated.add(input.tool_use_id);
       const answer = await this.ctx.review.gate.check(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...(answer.allow ? { permissionDecision: 'allow' as const, updatedInput: answer.input } : { permissionDecision: 'deny' as const, permissionDecisionReason: answer.reason }) } };
     }
@@ -556,6 +564,7 @@ export class ClaudeAdapter implements HarnessAdapter {
         if (!Array.isArray(content)) return;
         for (const block of content as ContentBlockLike[]) {
           if (block.type !== 'tool_result' || !block.tool_use_id) continue;
+          if (this.ctx.review && !block.is_error && !this.gated.has(block.tool_use_id)) { this.stopReview('Claude Code ran a tool without asking the app first'); return; }
           const output = truncate(extractText(block.content), 40_000);
           if (msg.parent_tool_use_id) this.subagents.onNestedToolResult(msg.parent_tool_use_id, block.tool_use_id, output, !!block.is_error);
           // A foreground Agent call finishes here; a backgrounded one reports through its task
@@ -645,8 +654,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       const extra = review ? [...msg.tools.filter((tool) => !review.gate.tools.includes(tool)), ...msg.mcp_servers.map(({ name }) => name)] : [];
       if (extra.length) {
         // Something this app did not hand over was loaded, so nobody can say what else was.
-        this.ctx.emit({ type: 'error', message: `The review was stopped: Claude Code offered it more than reading (${extra.slice(0, 5).join(', ')}).`, fatal: true });
-        this.abort.abort();
+        this.stopReview(`Claude Code offered it more than reading (${extra.slice(0, 5).join(', ')})`);
         return;
       }
       // A reviewer's conversation is never continued by another process.
