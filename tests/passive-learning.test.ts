@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callIntelligenceTool, type GatewaySession } from '../src/main/intelligence/gateway';
 import { MemoryStore } from '../src/main/intelligence/memory-store';
@@ -33,9 +34,9 @@ async function fixture() {
   const complete = vi.fn(async () => null);
   const knowledge = new KnowledgeService({ log: noop, settings: () => settings, synth: { completer: { complete, label: () => 'test/model' } } });
   settings.utilityModel = { provider: 'test', model: 'model' };
-  const open = () => {
+  const open = async () => {
     const memory = new MemoryStore(data, { log: noop });
-    memory.init();
+    await memory.init();
     expect(memory.available).toBe(true);
     const registry = new ProjectRegistry(data, { facts, log: noop });
     const core = new IntelligenceService({
@@ -44,16 +45,16 @@ async function fixture() {
     });
     return { memory, registry, core };
   };
-  const rig = open();
+  const rig = await open();
   const capture = vi.fn(async (ctx: IntelligenceContext, observation: PassiveObservation, current: () => boolean) => { await rig.core.captureLocalTurn(ctx, observation, current); });
   const failed = vi.fn();
   const learn = new PassiveLearning({ enabled: () => settings.intelligence?.reflection === 'local', session: (id) => store.get(id), capture, failed });
   store.hooks = {
     prepareAppend: (id, item) => learn.prepare(id, item),
-    onRewrite: (id, items) => { learn.discard(id); if (items) rig.core.onTranscriptRewritten(id, items); },
-    onRemove: (id) => { learn.discard(id); rig.core.onSessionRemoved(id); }
+    onRewrite: (id, items) => { learn.discard(id); if (items) void rig.core.onTranscriptRewritten(id, items); },
+    onRemove: (id) => { learn.discard(id); void rig.core.onSessionRemoved(id); }
   };
-  fixtures.push(async () => { await learn.close(); rig.memory.close(); await fs.rm(temp, { recursive: true, force: true }); });
+  fixtures.push(async () => { await learn.close(); await rig.memory.close(); await fs.rm(temp, { recursive: true, force: true }); });
   let now = 10;
   const ctx = { sessionId: session.id, projectRoot, cwd: projectRoot };
   const user = (id = 'u_1', patch?: Partial<Extract<TranscriptItem, { kind: 'user' }>>): TranscriptItem => ({ id, ts: now++, kind: 'user', text: 'Private user request never copied', userInput: { id: `receipt_${id}`, sessionId: session.id, ts: now, tokens: 14 }, ...patch });
@@ -72,8 +73,8 @@ describe('default local learning from committed transcript items', () => {
     const f = await fixture();
     const prompt = f.user();
     await f.append(prompt, f.answer(`Lesson learned: ${text}`, { thinking: 'private scratchpad' }), f.turn());
-    await expect.poll(() => f.memory.forSession(f.session.id).length).toBe(1);
-    const [record] = f.memory.forSession(f.session.id);
+    await expect.poll(async () => (await f.memory.forSession(f.session.id)).length).toBe(1);
+    const [record] = await f.memory.forSession(f.session.id);
     expect(record).toMatchObject({ text, kind: 'lesson', type: 'episodic', scope: 'project', state: 'candidate', sources: [{ type: 'transcript', ref: `${f.session.id}#a_1` }] });
     expect(record.text).not.toContain('Private user request');
     expect(f.transcript).not.toHaveBeenCalled();
@@ -81,8 +82,8 @@ describe('default local learning from committed transcript items', () => {
     expect(f.facts).not.toHaveBeenCalled();
     expect(f.failed).not.toHaveBeenCalled();
     expect(await fs.stat(path.join(f.ctx.projectRoot, '.vocs-code')).catch(() => null)).toBeNull();
-    f.memory.close();
-    const reopened = f.open();
+    await f.memory.close();
+    const reopened = await f.open();
     try {
       expect((await evidence(f, reopened.core)).results).toMatchObject([{ provider: 'memory', ref: record.id, historical: true }]);
       const otherRoot = path.join(path.dirname(f.ctx.projectRoot), 'other');
@@ -93,7 +94,7 @@ describe('default local learning from committed transcript items', () => {
       expect(await reopened.core.captureLocalTurn(f.ctx, changedAnswer, () => true)).toBeNull();
       expect((await evidence(f, reopened.core)).results).toEqual([]);
       expect((await f.store.readTranscript(f.session.id)).map((item) => item.id)).toContain('a_1');
-    } finally { reopened.memory.close(); }
+    } finally { await reopened.memory.close(); }
   });
 
   it('ignores noise, unfinished turns, commentary, forked or queued input, and secret-like text', async () => {
@@ -111,17 +112,17 @@ describe('default local learning from committed transcript items', () => {
     await f.append(f.user('u_partial'), f.answer(`Lesson learned: ${text}`, { streaming: true }), f.turn());
     await tick();
     expect(f.capture).not.toHaveBeenCalled();
-    expect(f.memory.forSession(f.session.id)).toEqual([]);
+    expect(await f.memory.forSession(f.session.id)).toEqual([]);
     await f.append(f.user('u_valid'), { id: 'tool', kind: 'tool', ts: 50, name: 'write', hint: 'edit', status: 'done', output: 'private tool output' }, f.answer(text), f.turn());
-    await expect.poll(() => f.memory.forSession(f.session.id).length).toBe(1);
-    expect(f.memory.forSession(f.session.id)).toMatchObject([{ kind: 'episode', state: 'captured', text }]);
+    await expect.poll(async () => (await f.memory.forSession(f.session.id)).length).toBe(1);
+    expect(await f.memory.forSession(f.session.id)).toMatchObject([{ kind: 'episode', state: 'captured', text }]);
   });
 
   it('recalls a matching note without review, as cited history rather than guidance', async () => {
     const f = await fixture();
     await f.append(f.user(), f.answer(), f.turn());
-    await expect.poll(() => f.memory.forSession(f.session.id).length).toBe(1);
-    const [record] = f.memory.forSession(f.session.id);
+    await expect.poll(async () => (await f.memory.forSession(f.session.id)).length).toBe(1);
+    const [record] = await f.memory.forSession(f.session.id);
     const reader = { ...f.ctx, sessionId: 's_reader', actions: ['read'] } satisfies GatewaySession;
     const call = (name: string, args: Record<string, unknown>, scope: GatewaySession = reader) => callIntelligenceTool({ intelligence: f.core, knowledge: f.knowledge }, scope, name, args);
     const recall = async (args: Record<string, unknown>) => JSON.parse((await call('memory_recall', args)).content[0].text);
@@ -167,7 +168,7 @@ describe('default local learning from committed transcript items', () => {
     for (let i = 0; i < 5; i++) {
       await f.append(f.user(`u_${i}`), f.answer(`Lesson: quasar retry fence for fact ${i} has a different documented reason.`, { id: `a_${i}` }), f.turn());
     }
-    await expect.poll(() => f.memory.forSession(f.session.id).length).toBe(5);
+    await expect.poll(async () => (await f.memory.forSession(f.session.id)).length).toBe(5);
     const out = await callIntelligenceTool({ intelligence: f.core, knowledge: f.knowledge }, { ...f.ctx, actions: ['read'] }, 'memory_recall', { query: 'quasar retry fence', limit: 20 });
     expect(JSON.parse(out.content[0].text)).toMatchObject({ count: 3 });
   });
@@ -180,28 +181,35 @@ describe('default local learning from committed transcript items', () => {
     const prompt = f.user('u_erased');
     const erased = f.answer('Lesson: Store the retry cursor before releasing the semaphore.', { id: 'a_erased' });
     await f.append(prompt, erased, f.turn());
-    await expect.poll(() => f.memory.forSession(f.session.id).length).toBe(2);
+    await expect.poll(async () => (await f.memory.forSession(f.session.id)).length).toBe(2);
     await f.store.rewriteTranscript(f.session.id, [kept]);
-    expect(f.memory.forSession(f.session.id)).toMatchObject([{ text }]);
+    await expect.poll(async () => (await f.memory.forSession(f.session.id)).length).toBe(1);
+    expect(await f.memory.forSession(f.session.id)).toMatchObject([{ text }]);
     expect(await f.core.captureLocalTurn(f.ctx, { inputId: prompt.id, answerId: erased.id, kind: 'lesson', text: 'A replay with different content still cannot recreate this note.' }, () => true)).toBeNull();
-    const [record] = f.memory.forSession(f.session.id);
+    const [record] = await f.memory.forSession(f.session.id);
     await f.core.decide(f.ctx, record.id, 'verified');
     await f.store.remove(f.session.id);
-    expect(f.memory.forSession(f.session.id)).toMatchObject([{ id: record.id, state: 'verified' }]);
+    expect(await f.memory.forSession(f.session.id)).toMatchObject([{ id: record.id, state: 'verified' }]);
   });
 
   it('rolls back the receipt if persistence fails, so a later capture can succeed', async () => {
     const f = await fixture();
     const observation = { inputId: 'u_retry', answerId: 'a_retry', kind: 'lesson', text } as const;
-    vi.spyOn(f.memory, 'create').mockImplementationOnce(() => { throw new Error('fixture write failure'); });
-    await expect(f.core.captureLocalTurn(f.ctx, observation, () => true)).rejects.toThrow('fixture write failure');
-    expect(f.memory.forSession(f.session.id)).toEqual([]);
-    f.memory.close();
-    const reopened = f.open();
+    const db = new DatabaseSync(f.memory.file);
+    try {
+      db.exec(`CREATE TRIGGER deny_record_insert BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`);
+      await expect(f.core.captureLocalTurn(f.ctx, observation, () => true)).rejects.toThrow('fixture write failure');
+      expect(await f.memory.forSession(f.session.id)).toEqual([]);
+      db.exec('DROP TRIGGER deny_record_insert');
+    } finally {
+      db.close();
+    }
+    await f.memory.close();
+    const reopened = await f.open();
     try {
       expect(await reopened.core.captureLocalTurn(f.ctx, observation, () => true)).toMatchObject({ text });
       expect(await reopened.core.captureLocalTurn(f.ctx, observation, () => true)).toBeNull();
-    } finally { reopened.memory.close(); }
+    } finally { await reopened.memory.close(); }
   });
 
   it('does not adopt already-queued transcript writes after opting back in', async () => {
@@ -212,7 +220,7 @@ describe('default local learning from committed transcript items', () => {
     f.learn.reset();
     await queued;
     await f.learn.close();
-    expect(f.memory.forSession(f.session.id)).toEqual([]);
+    expect(await f.memory.forSession(f.session.id)).toEqual([]);
     expect(f.capture).not.toHaveBeenCalled();
   });
 
@@ -235,7 +243,7 @@ describe('default local learning from committed transcript items', () => {
     }
     finish();
     await f.learn.close();
-    expect(f.memory.forSession(f.session.id)).toEqual([]);
+    expect(await f.memory.forSession(f.session.id)).toEqual([]);
     expect(f.capture).toHaveBeenCalledTimes(1);
     expect(f.failed).not.toHaveBeenCalled();
   });

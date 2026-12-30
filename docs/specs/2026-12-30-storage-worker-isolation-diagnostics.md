@@ -72,7 +72,7 @@ flowchart LR
 | S4 | S1, S3 | Canonical `cwd` writer leases, per-repo Git mutex, per-session temp dirs, unified session/bot worktree lifecycle | Writer isolation, failed-create rollback, clean orphan pruning, dirty Leftovers safety | L0/L1/L2 |
 
 - [x] S1 Structured diagnostics stream, main-process instrumentation, and redacted export bundle.
-- [ ] S2 Shared worker-thread SQLite for `search.db` and `memory.db`.
+- [x] S2 Shared worker-thread SQLite for `search.db` and `memory.db`.
 - [ ] S3 Hybrid storage optimization (`.idx` sidecars, transcript compaction, >256 KB blobs, SQLite `analytics-executions`).
 - [ ] S4 Session/worktree isolation, writer leases, per-session temp dirs, and unified orphan lifecycle.
 

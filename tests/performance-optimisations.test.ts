@@ -78,7 +78,7 @@ describe('whole-app performance optimisations', () => {
           CREATE TABLE opt_attempts (sessionId TEXT);
           CREATE TRIGGER opt_attempt BEFORE INSERT ON session_meta BEGIN INSERT INTO opt_attempts VALUES (new.sessionId); END;
         `);
-        store.hooks.onRemove = (id) => search.dropSession(id);
+        store.hooks.onRemove = (id) => { void search.dropSession(id); };
         const id = 'perf-session-250';
         const target = store.get(id);
         expect(target?.id).toBe(id);
@@ -93,7 +93,7 @@ describe('whole-app performance optimisations', () => {
         ] as const) {
           db.exec('DELETE FROM opt_attempts');
           await run();
-          search.syncMeta(store.list());
+          await search.syncMeta(store.list());
           const attempts = db.prepare('SELECT sessionId FROM opt_attempts').all();
           counts[step] = attempts.length;
           const persisted: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
@@ -121,7 +121,7 @@ describe('whole-app performance optimisations', () => {
         stringifySpy.mockRestore();
       } finally {
         db?.close();
-        search.close();
+        await search.close();
       }
     });
   });
