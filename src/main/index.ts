@@ -13,6 +13,8 @@ import { AnalyticsStore } from './analytics';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { CloseGuard, closeWork, warnsBeforeClosing } from './close-guard';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
+import { incidentWriter } from './incidents';
+import { DiagnosticsLogger } from './diagnostics';
 import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
 import { otherProfiles, resolveAppIdentity } from './identity';
@@ -44,10 +46,12 @@ import { RuntimeResolver, which } from './runtime';
 import { HarnessUpdateScheduler, harnessesUsingPackage, modelRefreshTargets } from './harness-update-scheduler';
 import { ModelCatalogCache } from './model-catalog-cache';
 import { SearchIndex } from './search';
+import { SqliteWorkerHost } from './sqlite/host';
 import { SecretStore } from './secrets';
 import { providerSecrets } from './secret-ids';
 import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './vocs-account';
 import { createVocsHub, VOCS_HUB_VAULT_IDS } from './vocs-hub';
+import { connectorVaultIds, forgetInactive } from './mcp/connector-grants';
 import { SessionManager } from './session-manager';
 import { deliverSessionNotificationBanner } from './session-notification-banner';
 import { deliverSessionNotificationSound } from './session-notification-sound';
@@ -82,13 +86,13 @@ import { registerAppUserModelId } from './windows-shell-identity';
 scrubInheritedSessionId();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL;
 const APP_NAME = 'Vocs Code';
 
-// The e2e suites drive real windows. Park them outside every display and never activate them, so a
-// test run neither covers the desktop nor takes the focus away from whatever the developer is doing.
-// Set VOCS_CODE_E2E_VISIBLE=1 to watch a suite on screen instead.
+// Quiet suites must not load an inherited dev server or open detached DevTools.
 const e2eQuiet = process.env.VOCS_CODE_E2E_VISIBLE !== '1' && (process.env.VOCS_CODE_E2E_UI === '1' || process.env.HARNESS_E2E === '1');
+const isDev = !e2eQuiet && !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL;
+// Before ready, including on a second launch: a hidden NSWindow alone doesn't stop app activation.
+if (e2eQuiet && process.platform === 'darwin') app.setActivationPolicy('prohibited');
 // Chromium stops compositing a window it believes is occluded, which is what a window parked off
 // every display looks like: without this, Playwright's screenshots come back blank.
 if (e2eQuiet && !app.commandLine.hasSwitch('disable-features')) {
@@ -161,24 +165,52 @@ async function main(): Promise<void> {
   // Test hooks: optionally quit after a delay. (The user-data override is applied before the lock above.)
   if (process.env.VOCS_CODE_AUTOQUIT) setTimeout(() => app.quit(), Number(process.env.VOCS_CODE_AUTOQUIT));
   const userData = app.getPath('userData');
-  const logger = createLogger(path.join(userData, 'logs'), isDev || !!process.env.VOCS_CODE_DEBUG);
+  const logsDir = path.join(userData, 'logs');
+  const debugLogging = isDev || !!process.env.VOCS_CODE_DEBUG;
+  const logger = createLogger(logsDir, debugLogging);
   log = logger.log;
   // Every subsystem gets a closure, not the function, so nothing keeps the console-only bootstrap logger.
   const logTo: Logger = (level, message) => log(level, message);
+  const diagnostics = new DiagnosticsLogger(logsDir, {
+    debug: debugLogging,
+    onError: (error) => logTo('warn', `diagnostics log write failed: ${describeError(error)}`)
+  });
+  diagnostics.emit({
+    level: 'info',
+    subsystem: 'boot',
+    event: 'boot.start',
+    meta: {
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      node: process.versions.node,
+      platform: process.platform,
+      arch: process.arch,
+      isPackaged: app.isPackaged
+    }
+  });
   log('info', `Vocs Code ${app.getVersion()} starting (electron ${process.versions.electron}, node ${process.versions.node}, ${process.platform} ${process.arch}${app.isPackaged ? ', packaged' : ', development'})`);
   log('info', `user data: ${userData}`);
   if (logger.file) log('info', `log file: ${logger.file}`);
   else log('warn', 'log file could not be opened; this run is logging to the console only');
   // A blocked main process is a window that takes no input; leave a trace when that happens.
-  watchEventLoop(logTo);
+  watchEventLoop(logTo, undefined, undefined, diagnostics);
+  const flushIncidents = incidentWriter(logsDir, app.getVersion());
+  const incidentTimer = setInterval(() => void flushIncidents(), 60_000).unref();
   setGitLog(logTo);
   installAppProcessHandlers();
   const settings = new SettingsStore(userData, logTo);
   // The relay identity, a Vocs sign-in kept on this computer and a Vocs MCP Hub connection never
   // fall back to obfuscated storage on disk: without a real OS keychain they live for this run only.
-  const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS] });
-  const store = new SessionStore(userData, logTo);
-  await Promise.all([settings.load(), secrets.load(), store.load()]);
+  const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS, ...connectorVaultIds] });
+  const store = new SessionStore(userData, logTo, diagnostics);
+  await Promise.all([
+    diagnostics.span({ subsystem: 'boot', event: 'boot.settings_load' }, () => settings.load()),
+    diagnostics.span({ subsystem: 'boot', event: 'boot.secrets_load' }, () => secrets.load()),
+    diagnostics.span({ subsystem: 'boot', event: 'boot.store_load' }, () => store.load())
+  ]);
+  const purgeGrants = () => forgetInactive(settings.get().mcpServers ?? [], secrets).catch(() => log('warn', 'Could not erase an inactive connector grant.'));
+  await purgeGrants();
+  settings.onChange(() => { void purgeGrants(); });
   // Vocs MCP Hub connections: a refresh token in the keychain, access tokens in memory, and a
   // loopback proxy for sessions. Restoring reads the vault only; the first proxied call renews.
   const vocsHub = createVocsHub({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), log: logTo });
@@ -189,21 +221,22 @@ async function main(): Promise<void> {
   const appInstructions = new AppInstructions(userData, logTo);
   const analytics = new AnalyticsStore(userData, { log: logTo });
   const providers = settings.get().providers;
-  const analyticsReady = analytics
-    .load(store.list(), (id) => store.readTranscript(id), providers, {
+  const analyticsReady = diagnostics.span({ subsystem: 'boot', event: 'boot.analytics_load' }, async () => {
+    await analytics.load(store.list(), (id) => store.readTranscript(id), providers, {
       transcriptStamp: (id) => store.transcriptStamp(id)
-    })
-    .then(async () => {
-      // Spend the Claude adapter recorded at the CLI's fallback rates before it priced third-party
-      // models from the app catalog is corrected here, once and before anything reads it.
-      if (analytics.repricedSessions.length) {
-        await repriceClaudeFallbackTranscripts(analytics.repricedSessions, store, providers, logTo);
-      }
     });
+    // Spend the Claude adapter recorded at the CLI's fallback rates before it priced third-party
+    // models from the app catalog is corrected here, once and before anything reads it.
+    if (analytics.repricedSessions.length) {
+      await repriceClaudeFallbackTranscripts(analytics.repricedSessions, store, providers, logTo);
+    }
+  });
 
+  // Shared worker-thread SQLite host owning search.db and intelligence/memory.db off the UI thread.
+  const sqliteWorker = new SqliteWorkerHost({ log: logTo, diagnostics });
   // Deep search index: derived from transcripts, so it lives beside them and rebuilds itself.
-  const search = new SearchIndex(userData, { store, log });
-  const searchReady = search.init();
+  const search = new SearchIndex(userData, { store, log, worker: sqliteWorker });
+  const searchReady = diagnostics.span({ subsystem: 'sqlite', event: 'boot.search_init' }, () => search.init());
   // Assigned further down; a deleted session takes its capability and its unverified memory with it.
   let intelligence: IntelligenceService | null = null;
   let intelligenceGateway: IntelligenceGateway | null = null;
@@ -215,15 +248,24 @@ async function main(): Promise<void> {
     onRewrite: (id, replacement) => {
       passiveLearning?.discard(id);
       search.resyncSession(id);
-      if (replacement && intelligence?.onTranscriptRewritten(id, replacement)) {
-        pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: id });
+      if (replacement && intelligence) {
+        void intelligence
+          .onTranscriptRewritten(id, replacement)
+          .then((removed) => {
+            if (removed > 0) pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: id });
+          })
+          .catch((error) => log('warn', `intelligence: transcript rewrite cleanup failed: ${describeError(error)}`));
       }
     },
     onRemove: (id) => {
       passiveLearning?.discard(id);
-      search.dropSession(id);
+      void search.dropSession(id);
       intelligenceGateway?.revoke(id);
-      intelligence?.onSessionRemoved(id);
+      if (intelligence) {
+        void intelligence
+          .onSessionRemoved(id)
+          .catch((error) => log('warn', `intelligence: session removal cleanup failed: ${describeError(error)}`));
+      }
     }
   };
 
@@ -317,8 +359,8 @@ async function main(): Promise<void> {
   const knowledgeUsage = new KnowledgeUsage(intelligenceDir, { log });
   const knowledgeUsageReady = knowledgeUsage.load();
   const projectRegistry = new ProjectRegistry(intelligenceDir, { log, facts: (root) => gitIdentityFacts(root) });
-  const memoryStore = new MemoryStore(intelligenceDir, { log });
-  memoryStore.init();
+  const memoryStore = new MemoryStore(intelligenceDir, { log, worker: sqliteWorker });
+  const memoryReady = diagnostics.span({ subsystem: 'sqlite', event: 'boot.memory_init' }, () => memoryStore.init());
   const graphPayload = app.isPackaged ? runtime.resource('graphify-runtime') : runtime.resource('graphify-runtime', `${process.platform}-${process.arch}`);
   const graphPython = path.join(graphPayload, 'python', process.platform === 'win32' ? 'python.exe' : 'bin/python3');
   const graphLauncher = path.join(graphPayload, 'launch.py');
@@ -506,7 +548,7 @@ async function main(): Promise<void> {
     },
     pushSessions: (list) => {
       keepAwake.sync(list);
-      search.syncMeta(list);
+      void search.syncMeta(list);
       const reflectionMode = resolveIntelligenceSettings(settings.get().intelligence).reflection;
       const liveIds = new Set<string>();
       for (const session of list) {
@@ -782,6 +824,7 @@ async function main(): Promise<void> {
     closing: guard,
     skillPack,
     modelCatalog,
+    diagnostics,
     getWindow: currentWindow,
     log
   });
@@ -812,6 +855,7 @@ async function main(): Promise<void> {
   await Promise.all([
     analyticsReady,
     searchReady,
+    memoryReady,
     knowledgeUsageReady,
     gatewayReady,
     terminalsReady,
@@ -915,7 +959,16 @@ async function main(): Promise<void> {
   // A sign-in kept on this computer renews in the background; Settings shows "restoring" meanwhile.
   void vocsAccount.restore().catch(() => undefined);
 
-  log('info', `ready in ${Math.round(process.uptime() * 1000)}ms: ${store.list().length} session(s), ${terminals.list().length} terminal tab(s)`);
+  const readyMs = Math.round(process.uptime() * 1000);
+  diagnostics.emit({
+    level: 'info',
+    subsystem: 'boot',
+    event: 'boot.ready',
+    durationMs: readyMs,
+    ok: true,
+    meta: { sessions: store.list().length, terminals: terminals.list().length }
+  });
+  log('info', `ready in ${readyMs}ms: ${store.list().length} session(s), ${terminals.list().length} terminal tab(s)`);
 
   // History written before a fork stopped inheriting its source's spend is corrected here rather
   // than in `analytics.load` with the other repairs: this one reads every transcript, so it runs
@@ -946,6 +999,7 @@ async function main(): Promise<void> {
     e.preventDefault();
     harnessUpdateScheduler?.stop();
     disposeRoutineIpc();
+    clearInterval(incidentTimer);
     const drained = Promise.all([
       withTimeout(botService.close(), 3000, 'Bots shutdown').catch((error) => log('warn', describeError(error))),
       withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)))
@@ -965,12 +1019,15 @@ async function main(): Promise<void> {
       graphify,
       passiveLearning,
       memoryStore,
+      sqliteWorker,
       knowledgeUsage,
       registry,
       sharedGitnexus,
       processes,
+      diagnostics,
       log: logTo
-    })).then(() => app.exit(0));
+    })).then(() => withTimeout(flushIncidents(true), 1000, 'Diagnostics shutdown')
+      .catch(() => log('warn', 'Diagnostics drain timed out'))).then(() => app.exit(0));
   });
 }
 

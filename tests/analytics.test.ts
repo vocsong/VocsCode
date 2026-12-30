@@ -44,6 +44,90 @@ function meta(id: string, harness: SessionMeta['config']['harness'], usageTotals
 
 const log = () => undefined;
 
+it('keeps bot attribution through replay and cleanup without adding job spend twice', async () => {
+  const dir = tmpDir();
+  const store = openStore(dir, { log });
+  const now = Date.UTC(2026, 11, 29);
+  const chat = meta('chat', 'pi', usage({ inputTokens: 10, costUsd: 1, turns: 1 }), { bot: { botId: 'owner', role: 'chat' } });
+  const bot = { role: 'job', botId: 'owner', jobId: 'job' } as const;
+  const job = meta('primary', 'claude', usage({ outputTokens: 20, turns: 1 }), { bot, activeModel: { provider: 'test', model: 'worker' } });
+  const child = meta('child', 'antigravity', usage({}), { bot });
+  const plain = meta('ordinary', 'pi', usage({ inputTokens: 50, costUsd: 3 }));
+  await store.load([]);
+  for (const m of [chat, job, child, plain]) store.recordUsage(m, m.usage, now);
+  const turn = { id: 'same', kind: 'turn', ts: now, status: 'completed' } as const;
+  store.recordTurn(chat, { ...turn, usage: chat.usage, costUsd: 1 }, now);
+  store.recordTurn(job, { ...turn, usage: { outputTokens: 20 } }, now);
+  store.recordTurn(child, { ...turn, status: 'failed' }, now);
+  await store.flush(true);
+  const resumed = openStore(dir, { log });
+  await resumed.load([job]);
+  resumed.recordUsage(job, job.usage, now);
+  resumed.recordTurn(job, { ...turn, usage: { outputTokens: 20 } }, now);
+  resumed.recordTurn(child, { ...turn, id: 'retry', status: 'interrupted', costUsd: 0 }, now + 86400000);
+  await resumed.flush(true);
+  const cleaned = openStore(dir, { log });
+  await cleaned.load([]);
+  const summary = cleaned.summary(0, now + 86400000);
+  expect(summary.totals).toMatchObject({ inputTokens: 60, outputTokens: 20, costUsd: 4 });
+  expect(summary.botUsage).toHaveLength(4);
+  expect(summary.botUsage).toEqual(expect.arrayContaining([
+    expect.objectContaining({ role: 'chat', harness: 'pi', tokens: 10, costUsd: 1, completed: 1 }),
+    expect.objectContaining({ role: 'job', harness: 'claude', model: 'test/worker', tokens: 20, costUsd: null, completed: 1 }),
+    expect.objectContaining({ harness: 'antigravity', failed: 1, tokens: null, costUsd: null }),
+    expect.objectContaining({ interrupted: 1, costUsd: 0, tokens: null })
+  ]));
+  expect(cleaned.summary(1, now + 86400000).botUsage).toHaveLength(1);
+  const wire = JSON.stringify(cleaned.snapshot({ appVersion: 'test', platform: 'win32' }, now + 86400000));
+  expect(wire).not.toMatch(/botUsage|botActivity|botId|"owner"/);
+});
+
+it('reconciles a midnight flush before filtering and keeps richer terminal-only evidence', async () => {
+  const store = openStore(tmpDir(), { log });
+  await store.load([]);
+  const midnight = Date.UTC(2026, 11, 30);
+  const m = meta('chat', 'pi', usage({ turns: 1, inputTokens: 10 }), { bot: { role: 'chat', botId: 'a' } });
+  store.recordUsage(m, m.usage, midnight - 1);
+  const turn = { kind: 'turn', status: 'completed', ts: midnight, id: 'a', usage: { inputTokens: 10 } } as const;
+  store.recordTurn(m, turn, midnight);
+  store.recordTurn(m, { ...turn, id: 'b', status: 'failed', usage: undefined }, midnight);
+  store.recordTurn(m, { ...turn, id: 'b', status: 'failed', usage: { outputTokens: 4 }, costUsd: 0.2 }, midnight);
+  expect(store.summary(1, midnight).botUsage).toMatchObject([{ turns: 2, completed: 1, failed: 1, tokens: 4, costUsd: 0.2 }]);
+  expect(store.summary(0, midnight).botUsage?.map((r) => r.turns)).toEqual([2, 0]);
+});
+
+it('moves inclusive spend and adds exclusive background work once under the actual models', async () => {
+  const store = openStore(tmpDir(), { log });
+  await store.load([]);
+  const m = meta('worker', 'pi', usage({ turns: 1, costUsd: 5 }), { bot: { role: 'job', jobId: 'j', botId: 'a' }, activeModel: { provider: 'p', model: 'parent' } });
+  store.recordUsage(m, m.usage, m.updatedAt, [{ provider: 'p', model: 'foreground', costUsd: 2 }]);
+  const child = { agentId: 'child', status: 'completed', model: { provider: 'p', model: 'background' }, toolUses: 0, usage: { inputTokens: 5, costUsd: 1 } };
+  store.recordSubagent(m, child, m.updatedAt);
+  store.recordSubagent(m, child, m.updatedAt);
+  const summary = store.summary(0);
+  expect(summary.botUsage?.map((r) => [r.model, r.costUsd])).toEqual([['p/parent', 3], ['p/foreground', 2], ['p/background', 1]]);
+  expect(summary.days.at(-1)?.usage.costUsd).toBe(6);
+});
+
+it('recovers only tagged history, keeping the residual undated and the original live runtime', async () => {
+  const dir = tmpDir();
+  const original = openStore(dir, { log });
+  await original.load([]);
+  const m = meta('legacy', 'claude', usage({ inputTokens: 30, turns: 2 }), { updatedAt: Date.now(), activeModel: { provider: 'p', model: 'old' } });
+  original.recordUsage(m, m.usage, m.updatedAt);
+  const turn = { id: 'known', kind: 'turn', ts: m.updatedAt, status: 'completed', usage: { inputTokens: 20 } } as const;
+  original.recordTurn(m, turn, m.updatedAt);
+  await original.flush(true);
+  const restored = openStore(dir, { log });
+  const tagged: SessionMeta = { ...m, bot: { role: 'chat', botId: 'legacy-bot' }, activeModel: { provider: 'p', model: 'new' } };
+  await restored.load([tagged]);
+  restored.recordTurn(tagged, turn, m.updatedAt);
+  expect(restored.summary(0).botUsage).toMatchObject([
+    { model: 'p/old', tokens: 20, completed: 1, turns: 1 },
+    { day: '', model: 'Unknown', tokens: 10, turns: 1, partial: true }
+  ]);
+});
+
 it('loads a legacy store, persists PRs with their cursor, and recovers from a failed atomic write', async () => {
   const dir = tmpDir();
   await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 3, days: {} }));

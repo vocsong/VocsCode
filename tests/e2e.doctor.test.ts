@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta } from '../src/shared/types';
-import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
+import { decodePng, expectQuietWindow, isolatedEnv, pixelDelta, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -47,17 +47,20 @@ describe.runIf(enabled)('electron e2e: /doctor', () => {
     await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
 
     const packaged = process.env.HARNESS_E2E_EXE;
-    app = await electron.launch({
+    const launch = () => electron.launch({
       executablePath: packaged || (require('electron') as string),
       args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
       env: isolatedEnv(userData),
       timeout: 60_000
     });
+    app = await launch();
     const win: Page = await app.firstWindow();
     await win.waitForSelector('.brand', { timeout: 60_000 });
     await expectQuietWindow(app);
 
-    await win.fill('.composer textarea', '/doctor');
+    const before = decodePng(await win.screenshot());
+    await win.click('.composer textarea');
+    await win.keyboard.type('/doctor');
     await win.press('.composer textarea', 'Enter');
 
     // Runtimes are probed for real (a missing CLI is a process spawn), so the note appears as a
@@ -76,5 +79,62 @@ describe.runIf(enabled)('electron e2e: /doctor', () => {
     expect(await note.count()).toBe(1);
     expect(await win.locator('.transcript .msg').count()).toBe(0);
     expect(await win.locator('.composer textarea').inputValue()).toBe('');
+    expect(pixelDelta(before, decodePng(await win.screenshot()))).toBeGreaterThan(0.001);
+    await expectQuietWindow(app);
+
+    // Trigger a loop report after real observer callbacks without manufacturing site labels.
+    await win.addInitScript(() => {
+      let remaining = 8;
+      window.ResizeObserver = class extends ResizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          super(function (this: ResizeObserver, entries, observer) {
+            callback.call(this, entries, observer);
+            if (remaining <= 0) return;
+            remaining--;
+            for (let i = 0; i < 100; i++) window.dispatchEvent(new ErrorEvent('error', {
+              message: 'ResizeObserver loop completed with undelivered notifications.', cancelable: true, filename: 'private-canary'
+            }));
+          });
+        }
+      };
+    });
+    await win.reload();
+    await win.waitForSelector('.brand');
+    await expect(win.evaluate((missing) => window.harness.invoke('fs:readImageExternal', { path: missing }),
+      path.join(tmp, 'private-canary.png'))).rejects.toThrow();
+    await win.waitForTimeout(5500); // Let the five-second renderer batch reach main before closing.
+    await expectQuietWindow(app);
+    await app.close();
+    app = await launch();
+    const reopened = await app.firstWindow();
+    await reopened.waitForSelector('.brand');
+    await expectQuietWindow(app);
+    const history = await fs.readFile(path.join(userData, 'logs', 'incidents.jsonl'), 'utf8');
+    expect(history).not.toContain('private-canary');
+    const records = history.trim().split('\n').map(line => JSON.parse(line));
+    expect(records.some(r => r.counts.resize?.count >= 100)).toBe(true);
+    expect(records.some(r => Object.keys(r.observers ?? {}).some(site => site !== 'unknown' && r.observers[site] > 0))).toBe(true);
+    expect(records.some(r => r.counts.imageMissing?.count >= 1)).toBe(true);
+
+    // Structured diagnostics NDJSON is written alongside incidents.jsonl and drained on shutdown.
+    const diagRaw = await fs.readFile(path.join(userData, 'logs', 'diagnostics.jsonl'), 'utf8');
+    expect(diagRaw).not.toContain('private-canary');
+    const diagEvents = diagRaw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { subsystem: string; event: string });
+    expect(diagEvents.some(e => e.subsystem === 'boot' && e.event === 'boot.start')).toBe(true);
+    expect(diagEvents.some(e => e.subsystem === 'boot' && e.event === 'boot.ready')).toBe(true);
+    expect(diagEvents.some(e => e.subsystem === 'storage' && e.event === 'store.load')).toBe(true);
+
+    // Settings → About & doctor exposes the Export diagnostics action.
+    await reopened.getByRole('button', { name: /Settings/i }).first().click();
+    await reopened.getByRole('button', { name: 'About & doctor' }).click();
+    const exportBtn = reopened.getByRole('button', { name: 'Export diagnostics' });
+    await exportBtn.waitFor({ state: 'visible', timeout: 15_000 });
+    expect(await exportBtn.isEnabled()).toBe(true);
+    await reopened.getByRole('button', { name: 'Back to workspace' }).click();
+
+    await reopened.click('.composer textarea');
+    await reopened.keyboard.type('after restart');
+    expect(await reopened.inputValue('.composer textarea')).toBe('after restart');
+    await expectQuietWindow(app);
   }, 240_000);
 });

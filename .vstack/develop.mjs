@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 function mixedOfflineRun(check) {
   const c = check.counts;
-  return check.id === 'offline.changed-tests' && check.status === 'FAIL' &&
+  return /^offline\.(?:changed-tests(?:-2)?|full-[1-5])$/.test(check.id) && check.source === 'run' && check.status === 'FAIL' &&
     check.reason === 'MISSING_OR_INCOMPLETE_TEST_SUMMARY' && check.exitCode === 0 &&
     check.signal === null && !check.log?.error && Number.isSafeInteger(c?.pass) && c.pass > 0 &&
     Number.isSafeInteger(c.skipped) && c.skipped > 0 && c.tests === c.pass + c.skipped &&

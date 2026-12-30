@@ -53,9 +53,11 @@ export interface BotsAppOptions {
   env?: Record<string, string>;
   /** `pi` needs an installed Pi. */
   harness?: 'claude' | 'pi';
+  /** Install an offline ACP responder and record the job briefs in agy-prompts.jsonl. */
+  scriptedAgy?: boolean;
 }
 
-export async function launchBotsApp({ answer, files = {}, projectName = 'desktop', settings = {}, env: extra = {}, harness = 'claude' }: BotsAppOptions): Promise<BotsApp> {
+export async function launchBotsApp({ answer, files = {}, projectName = 'desktop', settings = {}, env: extra = {}, harness = 'claude', scriptedAgy }: BotsAppOptions): Promise<BotsApp> {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-app-')));
   const [userData, home, bin, project, origin] = ['data', 'home', 'bin', projectName, 'origin.git'].map((name) => path.join(dir, name)) as [string, string, string, string, string];
   for (const folder of [userData, bin, project, path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) await fs.mkdir(folder, { recursive: true });
@@ -81,7 +83,17 @@ export async function launchBotsApp({ answer, files = {}, projectName = 'desktop
   await fs.writeFile(path.join(bin, 'gh'), `#!/bin/sh\nexec '${slashes(process.execPath)}' '${slashes(fake)}' '${slashes(dir)}' "$@"\n`, { mode: 0o755 });
   if (windows) await fs.writeFile(path.join(bin, 'gh.cmd'), `@"${process.execPath}" "${fake}" "${dir}" %*\r\n`);
 
+  const agy = path.join(bin, windows ? 'agy.cmd' : 'agy');
+  if (scriptedAgy) {
+    const script = path.join(root, 'tests', 'support', 'bot-agy.cjs');
+    // Don't re-parse the JSON --settings argument in cmd.
+    await fs.writeFile(agy, windows ? `@echo off\r\n"${process.execPath}" "${script}" %1\r\n`
+      : `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`, { mode: 0o755 });
+    extra = { ...extra, BOT_AGY_LOG: path.join(dir, 'agy-prompts.jsonl') };
+  }
+
   await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+    ...(scriptedAgy ? { binaries: { agy } } : {}),
     providers: [
       { id: 'scripted', kind: 'anthropic', name: 'Scripted', baseUrl: model.url, enabled: true, hasApiKey: false, models: [{ id: 'claude-sonnet-4-6', provider: 'scripted', displayName: 'Sonnet (scripted)' }] },
       { id: 'scripted-pi', kind: 'lmstudio', name: 'Scripted for Pi', baseUrl: `${model.url}/v1`, enabled: true, hasApiKey: false, models: [{ id: 'scripted', provider: 'scripted-pi', displayName: 'Scripted', supportedEfforts: ['low', 'medium', 'high'] }] }

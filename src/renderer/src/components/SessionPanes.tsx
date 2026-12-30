@@ -7,6 +7,7 @@
  * follow state, and a pane re-renders only when its own session's transcript or metadata changes.
  */
 import React, { useEffect, useRef, useState } from 'react';
+import { resizeObserver } from '../resize-observer';
 import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
 import { sessionTitleText } from '../../../shared/session-title';
 import { extractDroppedFiles, isFileDrag } from '../attachments';
@@ -43,7 +44,7 @@ export function SessionPanes({ empty }: { empty: React.ReactNode }) {
       setNarrow(size > 0 && size < minTotal);
     };
     check();
-    const ro = new ResizeObserver(check);
+    const ro = resizeObserver('sessionPanes', check);
     ro.observe(el);
     return () => ro.disconnect();
   }, [split, layout.orientation, minTotal]);

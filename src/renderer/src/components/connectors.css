@@ -1,0 +1,33 @@
+@layer tokens, reset, base, components, features, themes, modes;
+
+@layer features {
+.mcp-page .skills-top, .mcp-page .skills-actions, .mcp-page .mcp-row-head { flex-wrap: wrap; }
+.mcp-page .skills-top { height: auto; padding: 18px 22px 12px; gap: 12px; }
+.mcp-page .skills-title { font-size: 19px; font-weight: 600; }
+.mcp-page .skills-search { max-width: 100%; min-width: 0; }
+.mcp-page .skills-actions { min-width: 0; }
+.connector-builtins summary { cursor: pointer; padding: 10px 0; font-weight: 550; }
+.connector-builtins .mcp-card { margin-bottom: 10px; }
+.mcp-page .mcp-body { padding: 18px 22px 36px; }
+.connector-nav, .connector-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.connector-nav { padding: 0 22px; border-bottom: 1px solid var(--border); gap: 18px; }
+.connector-nav button, .connector-chips button { padding: 9px 2px; color: var(--fg-muted); background: transparent; border: none; cursor: pointer; font: inherit; font-weight: 500; }
+.connector-nav button { border-bottom: 2px solid transparent; }
+.connector-nav button[aria-pressed=true] { color: var(--fg); border-color: var(--accent); }
+.connector-chips button { border-radius: 20px; padding: 5px 12px; font-size: 12px; border: 1px solid var(--border); }
+.connector-chips button[aria-pressed=true] { background: var(--fg); color: var(--bg); }
+.connector-chips { margin-bottom: 12px; }
+.connector-nav button:hover, .connector-chips button:hover { border-color: var(--accent); }
+.connector-nav button:focus-visible, .connector-chips button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.connector-count { margin: 14px 0; }
+.connector-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr)); gap: 12px; }
+.connector-tile { display: flex; flex-direction: column; padding: 16px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 13px; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.connector-tile:focus-within, .connector-tile:hover { border-color: var(--border-strong); }
+.connector-heading, .connector-footer, .connector-footer span { display: flex; align-items: center; gap: 10px; }
+.connector-heading strong { font-size: 14px; font-weight: 600; }
+.connector-heading .small { margin-top: 2px; }
+.connector-mark { display: grid; place-items: center; flex: 0 0 38px; height: 38px; background: color-mix(in srgb, currentColor 14%, #18191e); border-radius: 11px; font-size: 19px; font-weight: 700; }
+.connector-tile p { color: var(--fg-muted); font-size: 13px; line-height: 1.5; margin: 0; flex: 1; }
+.connector-footer { justify-content: space-between; flex-wrap: wrap; }
+.connector-footer span { gap: 4px; }
+}

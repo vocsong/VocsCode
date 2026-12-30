@@ -121,6 +121,8 @@ export interface ClaudeAgentTypesInfo {
 export interface IpcContract {
   'app:info': [void, { version: string; platform: string; userData: string; isPackaged: boolean }];
   'app:doctor': [void, DoctorReport];
+  /** Local desktop owner only: saves a redacted diagnostics bundle via the native save dialog (never accepts a destination path). */
+  'app:exportDiagnostics': [void, { path: string | null; bytes?: number }];
   'app:openExternal': [{ url: string }, void];
   'app:openPath': [{ path: string; sessionId: string }, void];
   /** Desktop only: shows a local file in the system file manager, even outside the session; never opens it. */
@@ -138,7 +140,7 @@ export interface IpcContract {
   /** Restarts the app to install a downloaded update; runs the session drain first. */
   'update:install': [void, void];
   /** A renderer stall (long task, delayed input, timer drift) recorded in the main log. */
-  'app:diag': [{ kind: 'longtask' | 'input-delay' | 'loop-lag'; ms: number; detail?: string }, void];
+  'app:diag': [{ kind: 'longtask' | 'input-delay' | 'loop-lag' | 'resize-loop'; ms: number; detail?: string; count?: number; observers?: Record<string, number> }, void];
   /** A renderer exception (React render error or an uncaught error/rejection), recorded in the main log. */
   'app:rendererError': [{ message: string; stack?: string; source?: string }, void];
   /** Opens a validated SKILL.md in the configured editor. */
@@ -307,6 +309,9 @@ export interface IpcContract {
 
   /** Every harness's own global MCP store, for the MCP page's read-only tabs. */
   'mcp:stores': [void, McpStoreInfo[]];
+  'connectors:active': [void, string[]];
+  'connectors:remembered': [void, string[]];
+  'connectors:connect': [{ id: string; reconnect: boolean; remember?: boolean; restore?: boolean }, { ok: boolean; tools?: number; remembered?: boolean; error?: string }];
   /** The repo file, the global list, the per-repo switches and what this session will get. */
   'mcp:project': [{ sessionId: string }, McpProjectInfo];
   /** Rewrites the `mcpServers` table of the session repo's `.mcp.json`. */

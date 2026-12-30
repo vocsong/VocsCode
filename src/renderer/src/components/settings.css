@@ -188,6 +188,8 @@
 .settings .doctor { display: block; overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; }
 .settings .doctor tbody { display: table; width: 100%; }
 .settings .doctor td { padding: 14px 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.settings .settings-diagnostics-export { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 14px; }
+.settings .settings-diagnostics-export p { margin: 0; }
 .settings .settings-section .info-line { padding: 13px 15px; border: 1px solid var(--border); border-radius: 8px; line-height: 1.65; margin: 12px 0; }
 .settings .pi-tabs { flex-wrap: wrap; gap: 5px; padding: 6px; border: 1px solid var(--border); background: var(--bg-sunken); border-radius: 9px; margin: 16px 0; }
 .settings .pi-tab { border-radius: 6px; padding: 8px 10px; }

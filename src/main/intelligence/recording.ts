@@ -105,7 +105,7 @@ export async function recordKnowledge(
   if (memoryType === 'episodic') {
     if (!deps.memory.available) throw new Error(`Episodic memory is unavailable: ${deps.memory.reason ?? 'the ledger is not open'}`);
     const episodicKind = (['episode', 'attempt', 'failure', 'fix', 'lesson', 'procedure', 'note'] as const).find((k) => k === input.kind) ?? 'lesson';
-    const record = deps.memory.create(
+    const record = await deps.memory.create(
       project.id,
       {
         type: 'episodic',
@@ -121,7 +121,7 @@ export async function recordKnowledge(
       origin
     );
     if (!record) return { stored: 'none', id: '', state: 'rejected', authority: 'none', note: 'This was forgotten or rejected before, so nothing was recorded.' };
-    deps.memory.audit({ action: 'memory.record', actor: origin, projectId: project.id, ref: record.id, detail: `${record.type} ${record.state}` });
+    await deps.memory.audit({ action: 'memory.record', actor: origin, projectId: project.id, ref: record.id, detail: `${record.type} ${record.state}` });
     return {
       stored: 'memory',
       id: record.id,
@@ -178,7 +178,7 @@ export async function fileProtectedChange(
   if (!deps.memory.available) return;
   const project = await resolveProject(deps, { projectRoot: change.scope.projectRoot, signal: change.signal });
   change.signal?.throwIfAborted();
-  const candidate = deps.memory.create(
+  const candidate = await deps.memory.create(
     project.id,
     {
       type: 'semantic',
@@ -193,5 +193,5 @@ export async function fileProtectedChange(
     },
     change.origin
   );
-  if (candidate) deps.memory.audit({ action: 'knowledge.protected', actor: change.origin, projectId: project.id, ref: change.pageId, detail: 'change to a human-reviewed page filed as a candidate' });
+  if (candidate) await deps.memory.audit({ action: 'knowledge.protected', actor: change.origin, projectId: project.id, ref: change.pageId, detail: 'change to a human-reviewed page filed as a candidate' });
 }

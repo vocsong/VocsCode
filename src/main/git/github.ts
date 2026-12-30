@@ -5,7 +5,7 @@ import { runCapture, which } from '../runtime';
 import { BASE_BRANCHES, canonicalDir, gh, ghBin, GH_REQUIRED, git, gitRoot, timedOut, type PrResult } from './exec';
 import { SingleFlight } from './singleflight';
 
-import { githubPrChecks, githubPrReadiness } from './pr-status';
+import { COMMIT_CHECKS_QUERY, githubPrChecks, githubPrReadiness, newestChecks, type CheckSuite, type CommitCheck } from './pr-status';
 
 const listPrsFlight = new SingleFlight<PrInfo[] | undefined>();
 
@@ -166,6 +166,43 @@ async function matchBranchPrs(root: string, prs: PrInfo[], q: SessionPrQuery): P
 
 const unknownBranchGitState = (): BranchGitState => ({ pr: false, merged: false, unknown: true });
 
+/** Every check on one commit, or undefined when GitHub didn't give all of them. */
+async function commitChecks(url: string, oid: string): Promise<SessionPullRequest['checks'] | undefined> {
+  const [owner, name] = new URL(url).pathname.split('/').slice(1);
+  const checks: CommitCheck[] = [];
+  let suites: CheckSuite[] = [];
+  let after: string | null = null;
+  try {
+    for (let page = 0; page < 20; page++) {
+      const r = await gh(undefined, ['api', '--hostname', 'github.com', 'graphql', '--input', '-'], 15_000, JSON.stringify({ query: COMMIT_CHECKS_QUERY, variables: { owner, name, oid, after } }));
+      if (r.code !== 0 || r.truncated || timedOut(r)) return;
+      const body = JSON.parse(r.stdout) as {
+        errors?: unknown[];
+        data?: { repository?: { object?: {
+          checkSuites?: { nodes?: CheckSuite[] };
+          statusCheckRollup?: { contexts?: { totalCount?: number; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }; nodes?: CommitCheck[] } } | null;
+        } | null } | null };
+      };
+      const commit = body.data?.repository?.object;
+      const contexts = commit?.statusCheckRollup?.contexts;
+      if (body.errors?.length || !Array.isArray(contexts?.nodes) || !Array.isArray(commit?.checkSuites?.nodes)) return;
+      checks.push(...contexts.nodes);
+      suites = commit.checkSuites.nodes;
+      if (contexts.pageInfo?.hasNextPage === false) return checks.length && checks.length === contexts.totalCount ? newestChecks(checks, suites) : undefined;
+      after = contexts.pageInfo?.endCursor ?? null;
+      if (!after) return;
+    }
+  } catch {
+    return;
+  }
+  return;
+}
+
+/** `gh` lists a failure that a newer run replaced like any other, so one is looked at closer before it is believed. */
+async function settledChecks(url: string, head: string | undefined, listed: SessionPullRequest['checks']): Promise<SessionPullRequest['checks']> {
+  return listed === 'failed' && head ? await commitChecks(url, head) ?? listed : listed;
+}
+
 /** One exact, repo-qualified lookup for the sidebar; never resolve a transcript PR by number alone. */
 async function exactPrState(cwd: string, target: { url: string; number: number }): Promise<BranchGitState> {
   if (!ghBin()) return unknownBranchGitState();
@@ -177,7 +214,7 @@ async function exactPrState(cwd: string, target: { url: string; number: number }
     if (pr?.number === target.number && resolved?.url.toLowerCase() === target.url.toLowerCase() && isPrState(pr.state)) {
       if (pr.state !== 'OPEN') return { pr: false, merged: pr.state === 'MERGED', ...(pr.state === 'CLOSED' ? { closed: true as const } : {}) };
       const head = typeof pr.headRefOid === 'string' && /^[0-9a-f]{40,64}$/i.test(pr.headRefOid) ? pr.headRefOid : undefined;
-      const checks = head ? githubPrChecks(pr.statusCheckRollup) : 'unknown';
+      const checks = await settledChecks(resolved.url, head, head ? githubPrChecks(pr.statusCheckRollup) : 'unknown');
       return { pr: true, merged: false, pullRequest: { url: resolved.url, number: target.number, head, checks, merge: githubPrReadiness(pr, checks) } };
     }
   } catch { /* Unavailable is not evidence for an older PR. */ }
@@ -559,7 +596,7 @@ function prFactsOf(raw: Record<string, unknown> | null | undefined): PrFacts | u
   };
 }
 
-/** GitHub lists this many comments, or reviews, at a time. */
+/** GitHub lists this many comments, reviews or checks at a time. */
 const PAGE = 100;
 
 /** Undefined when GitHub could not be asked; null when there is no such pull request. */
@@ -571,15 +608,16 @@ export async function gitPrFacts(target: { url: string } | { root: string; branc
   if (r.code !== 0 || r.truncated || timedOut(r)) return;
   try {
     const parsed: unknown = JSON.parse(r.stdout);
-    const raw = (Array.isArray(parsed) ? parsed : [parsed]) as ({ url?: unknown; comments?: unknown; reviews?: unknown } | null)[];
+    const raw = (Array.isArray(parsed) ? parsed : [parsed]) as (Record<string, unknown> | null)[];
     const found = raw.map(prFactsOf).filter((pr) => pr !== undefined).sort((a, b) => b.number - a.number);
     const pr = found.find((candidate) => candidate.state === 'open') ?? found[0] ?? null;
     if (pr?.state !== 'open') return pr;
     // A list only has the first page of each; asked for by its address, a pull request comes with all of them.
-    const listed = 'root' in target ? raw.find((entry) => entry?.url === pr.url) : undefined;
-    if ([listed?.comments, listed?.reviews].some((page) => Array.isArray(page) && page.length >= PAGE)) return await gitPrFacts({ url: pr.url });
-    const lines = await lineComments(pr.url);
-    return { ...pr, comments: written([...pr.comments, ...lines ?? []]), ...(lines && lines.length < PAGE ? {} : { incomplete: true }) };
+    const source = raw.find((entry) => entry?.url === pr.url);
+    const listed = 'root' in target ? source : undefined;
+    if ([listed?.comments, listed?.reviews, listed?.statusCheckRollup].some((page) => Array.isArray(page) && page.length >= PAGE)) return await gitPrFacts({ url: pr.url });
+    const [lines, checks] = await Promise.all([lineComments(pr.url), settledChecks(pr.url, pr.head, pr.checks)]);
+    return { ...pr, checks, merge: source ? githubPrReadiness(source, checks) : pr.merge, comments: written([...pr.comments, ...lines ?? []]), ...(lines && lines.length < PAGE ? {} : { incomplete: true }) };
   } catch {
     return;
   }

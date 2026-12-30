@@ -240,6 +240,20 @@ describe('cursor harness adapter', () => {
     await a.dispose();
   });
 
+  it.each(['auto', 'plan', 'full-auto'] as const)('shares resolved connectors only under explicit Full Auto (%s)', async mode => {
+    const { ctx, meta } = makeCtx();
+    meta.config.permissionMode = mode;
+    const resolve = vi.fn(async () => [{ def: { id: 'fixture', transport: 'http' as const, url: 'https://fixture.invalid/mcp' }, missing: [], secretHeaderKeys: [], secretEnvKeys: [] }]);
+    const adapter = new CursorAdapter({ ...ctx, mcpServers: resolve });
+    await adapter.start();
+    scriptRuns([makeRun([])]);
+    await adapter.send({ text: 'inspect' });
+    await vi.waitFor(() => expect(adapter.busy).toBe(false));
+    expect(resolve).toHaveBeenCalledTimes(mode === 'full-auto' ? 1 : 0);
+    expect(sdk.creates[0].mcpServers).toEqual(mode === 'full-auto' ? { fixture: { type: 'http', url: 'https://fixture.invalid/mcp' } } : {});
+    await adapter.dispose();
+  });
+
   it('maps plan mode to a read-only allowlist and full-auto to no sandbox', async () => {
     for (const mode of ['plan', 'full-auto'] as const) {
       const { ctx } = makeCtx();

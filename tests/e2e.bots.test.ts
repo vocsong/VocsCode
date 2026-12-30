@@ -86,6 +86,143 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
+  it('delegates from a read-only Antigravity conversation through the bot MCP server', async () => {
+    const harness = pi ? 'pi' : 'claude';
+    const { win, dir, shot, invoke } = await open({ harness, scriptedAgy: true, settings: { defaultHarness: 'antigravity' }, answer: () => ({ text: 'Reviewed.' }) });
+    await tab(win, 'Bots').click();
+    await win.getByTestId('new-bot').click();
+    const editor = win.getByRole('dialog', { name: 'New bot' });
+    await editor.getByLabel('Name', { exact: true }).fill('Notes reviewer');
+    await editor.getByLabel(/What is it for/).fill('Check the release checklist first.');
+    const agy = editor.getByRole('button', { name: /Antigravity/ });
+    expect(await agy.getAttribute('aria-pressed')).toBe('true');
+    const runtime = editor.getByLabel(/Job runtime/);
+    expect(await runtime.locator('option').evaluateAll((rows) => rows.map((row) => row.getAttribute('value')))).toEqual(['', 'claude', 'pi', 'antigravity']);
+    await runtime.selectOption('pi');
+    await editor.getByRole('button', { name: 'Pi', exact: true }).click();
+    expect(await runtime.inputValue()).toBe('pi');
+    await agy.click();
+    expect(await runtime.inputValue()).toBe('pi');
+    await runtime.selectOption(harness);
+    await shot(`agy-chat-${harness}`);
+    await editor.getByRole('button', { name: 'Create bot' }).click();
+    await editor.waitFor({ state: 'detached' });
+    await say(win, 'Review the notes');
+    await expect.poll(async () => (await jobs())[0]?.sessionIds.length, soon).toBe(1);
+    const [job] = await jobs();
+    const session = await invoke('sessions:get', { id: job!.sessionIds[0]! });
+    expect(session?.config).toMatchObject({ harness, model: pi ? { provider: 'scripted-pi', model: 'scripted' } : { provider: 'scripted', model: 'claude-sonnet-4-6' } });
+    await expect.poll(async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
+      .some((item) => item.kind === 'assistant' && item.text.includes('Reviewed.')), soon).toBe(true);
+    expect((await invoke('bots:snapshot', undefined)).bots[0]?.model).toBeUndefined();
+    const log = await fs.readFile(path.join(dir, 'agy-prompts.jsonl'), 'utf8');
+    expect(log).toContain('Check the release checklist first.');
+    expect(log).toContain('native ask_question tool with one question per card');
+    expect(log).toContain('"mode":"plan"');
+    await shot(`agy-dispatch-${harness}`);
+  }, 120_000);
+
+  it('adds a project from the New bot dialog, with Effort beside Harness', async () => {
+    const { win, app, dir, project, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
+    const added = path.join(dir, 'website');
+    await fs.mkdir(added);
+    await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, added);
+    await tab(win, 'Bots').click();
+    await win.getByTestId('new-bot').click();
+    const editor = win.getByRole('dialog', { name: 'New bot' });
+    await editor.getByLabel('Name', { exact: true }).fill('Site keeper');
+    await editor.getByRole('button', { name: 'Only these' }).click();
+    await editor.getByRole('button', { name: 'Add project' }).click();
+    await expect.poll(() => editor.getByRole('checkbox', { name: 'website' }).isChecked(), soon).toBe(true);
+    expect(await editor.getByLabel('Name', { exact: true }).inputValue()).toBe('Site keeper');
+    expect((await invoke('settings:get', undefined)).folders).toEqual([project, added]);
+
+    const harness = editor.getByRole('group', { name: 'Harness' });
+    const effort = editor.getByLabel(/^Effort/);
+    const boxes = async () => ({ harness: (await harness.boundingBox())!, effort: (await effort.boundingBox())! });
+    await editor.getByRole('button', { name: /Antigravity/ }).click();
+    /** No harness button is cut off or wrapped onto a second line. */
+    const whole = () => harness.locator('button').evaluateAll((buttons) => (buttons as HTMLElement[]).every((button) => button.scrollWidth <= button.clientWidth && button.offsetTop === (buttons[0] as HTMLElement).offsetTop));
+    const wide = await boxes();
+    expect(wide.effort.x).toBeGreaterThan(wide.harness.x + wide.harness.width);
+    expect(Math.abs(wide.effort.y - wide.harness.y)).toBeLessThan(12);
+    expect(await whole()).toBe(true);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project');
+
+    // Just above where the form turns into one column, both columns are at their tightest.
+    await win.setViewportSize({ width: 648, height: 760 });
+    expect(await whole()).toBe(true);
+    expect((await harness.locator('button').last().boundingBox())!.x + (await harness.locator('button').last().boundingBox())!.width).toBeLessThan((await effort.boundingBox())!.x);
+    expect((await harness.locator('button').first().boundingBox())!.height).toBeLessThan(36);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project-tight');
+
+    await win.setViewportSize({ width: 620, height: 760 });
+    const narrow = await boxes();
+    expect(narrow.effort.y).toBeGreaterThan(narrow.harness.y + narrow.harness.height);
+    expect(await whole()).toBe(true);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project-narrow');
+  }, 120_000);
+
+  it('keeps Claude chat while dispatching a saved Antigravity job runtime to agy', async () => {
+    const brief = 'Check notes.txt for outdated release instructions.';
+    let jobId = '';
+    const { win, dir, invoke, shot } = await open({
+      scriptedAgy: true,
+      files: { 'notes.txt': 'Release instructions' },
+      answer: (turn) => {
+        if (isBot(turn) && !turn.step) {
+          if (jobId && turn.prompt.includes('Double check')) return { calls: [{ tool: 'message_job', args: { job: jobId, text: 'Recheck the dates.' } }] };
+          if (!jobId && turn.prompt.includes('Review the notes')) return { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Review notes', brief } }] };
+        }
+        return { text: 'Claude received the update.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await win.getByTestId('new-bot').click();
+    const editor = win.getByRole('dialog', { name: 'New bot' });
+    await editor.getByLabel('Name', { exact: true }).fill('Release reviewer');
+    const runtime = editor.getByLabel(/Job runtime/);
+    expect(await runtime.inputValue({ timeout: 5000 })).toBe('');
+    await runtime.selectOption('antigravity');
+    await shot('antigravity-editor');
+    await editor.getByRole('button', { name: 'Create bot' }).click();
+    await editor.waitFor({ state: 'detached' });
+    await win.getByTestId('session-title').and(win.getByText('Release reviewer', { exact: true })).waitFor();
+    expect((await invoke('bots:snapshot', undefined)).bots[0]).toMatchObject({ harness: 'claude', jobHarness: 'antigravity' });
+    await say(win, 'Review the notes');
+    const log = path.join(dir, 'agy-prompts.jsonl');
+    await expect.poll(() => fs.readFile(log, 'utf8').catch(() => ''), soon).toContain(brief);
+    const [job] = await jobs();
+    expect(JSON.parse((await fs.readFile(log, 'utf8')).split('\n')[0]!)).toMatchObject({ cwd: job!.worktree!.path });
+    const session = await invoke('sessions:get', { id: job!.sessionIds[0]! });
+    expect(session).toMatchObject({ config: { harness: 'antigravity' }, bot: { role: 'job', jobId: job!.id } });
+    const chat = (await invoke('sessions:list', undefined)).find((entry) => entry.bot?.role === 'chat');
+    expect(chat?.config.harness).toBe('claude');
+    jobId = job!.id;
+    const replies = async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
+      .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
+    await expect.poll(replies, soon).toBe(1);
+    const recap = win.getByTestId('job-recap');
+    // The latest step shows on the row; the rest of what happened is behind it.
+    const latest = (at: number) => recap.nth(at).locator('.job-recap-latest').getByText('Turn completed', { exact: true });
+    await latest(0).waitFor();
+    expect(await recap.count()).toBe(1);
+    expect(await recap.innerText()).toContain('Review notes');
+    await say(win, 'Double check');
+    await expect.poll(replies, soon).toBe(2);
+    await latest(1).waitFor();
+    expect(await recap.count()).toBe(2);
+    const started = recap.first().getByText('Started', { exact: true });
+    expect(await started.isVisible()).toBe(false);
+    await recap.first().locator('summary').click();
+    await started.waitFor();
+    await shot('job-recap');
+    expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
+  }, 120_000);
+
   it('updates the bot’s Routines panel after exact-id deletion', async () => {
     const { win } = await open({
       files: { 'notes.txt': 'Review' },
@@ -160,7 +297,12 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await say(win, 'The sidebar flickers when the window gets focus. Fix it, and think hard about why.');
     const card = win.locator('.transcript').getByTestId('bot-job');
     await card.and(win.locator('[data-status="working"]')).waitFor(soon);
-    const results = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!.results;
+    // Inspect what the harness actually sent. The scripted model doesn't decide when to ask.
+    const questionTool = pi ? 'ask_user' : 'AskUserQuestion';
+    const chat = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!;
+    expect(chat.system).toContain(`must call ${questionTool}`);
+    expect(chat.tools).toContain(questionTool);
+    const results = chat.results;
     expect(results).toHaveLength(3);
     for (const result of results.slice(0, 2)) expect(result).toMatch(/read-only|No such tool|not (?:available|enabled|found)/i);
     expect(results[2], 'it reads its projects without asking').toContain('redrawOnFocus = true');
@@ -206,6 +348,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await merge.waitFor(soon);
     await card.and(win.locator('[data-status="needs-you"]')).waitFor(soon);
     await strip.and(win.locator('[data-status="needs-you"]')).getByText('Ready to merge', { exact: true }).waitFor();
+    // The session title request also carries the brief, but only the job can run the fix.
+    const jobTurn = world!.model.turns.find((turn) => turn.tools.includes(pi ? 'bash' : 'Bash') && turn.prompt.includes('Find out why the sidebar flickers'))!;
+    expect(jobTurn.system).toContain('end your turn with the question');
+    expect(jobTurn.tools).not.toContain(questionTool);
     expect(world!.model.turns.some((turn) => !isBot(turn) && JSON.stringify(turn.body).includes('PROJECT-RULES'))).toBe(true);
     await win.getByText('It needs your go-ahead to merge.').waitFor(soon);
     await win.getByTestId('bot-row').getByText('Needs you: Stop the sidebar flicker').waitFor();
@@ -227,6 +373,12 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(worktrees()).toBe(1);
     expect(git(world!.project, 'branch', '--list', job!.worktree!.branch)).toBe('');
     expect(await world!.invoke('sessions:get', { id: session!.id })).toMatchObject({ archived: true });
+    const archivedTranscript = await world!.invoke('sessions:transcript', { id: session!.id });
+    const turnsBeforeRetry = world!.model.turns.length;
+    await expect(world!.invoke('sessions:send', { id: session!.id, input: { text: 'Follow up', mode: 'now' } }))
+      .rejects.toThrow(/archived.*new job from the bot chat/i);
+    expect(await world!.invoke('sessions:transcript', { id: session!.id })).toEqual(archivedTranscript);
+    expect(world!.model.turns).toHaveLength(turnsBeforeRetry);
     await shot('done');
     // One wake for the finished work and one for the merge, however many events stood behind them.
     expect(world!.model.turns.filter((turn) => isBot(turn) && turn.step === 0 && turn.prompt.includes('Updates from Vocs Code'))).toHaveLength(2);
@@ -256,6 +408,30 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await again.getByText('OK.', { exact: true }).waitFor(soon);
     expect(world!.model.turns.at(-1)!.system).toContain('Ask before touching the updater.');
   }, 240_000);
+
+  it('validates and saves concurrent jobs in Bot settings', async () => {
+    const { win, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Helper');
+    const edit = win.getByRole('button', { name: 'Bot settings' });
+    await edit.click();
+    const settings = win.getByRole('dialog', { name: 'Helper settings' });
+    const limit = settings.getByLabel('Maximum concurrent jobs');
+    const save = settings.getByRole('button', { name: 'Save' });
+    expect(await limit.inputValue()).toBe('3');
+    for (const invalid of ['', '0', '21', '1.5']) {
+      await limit.fill(invalid);
+      expect(await save.isDisabled()).toBe(true);
+    }
+    await limit.fill('20');
+    await save.click();
+    await settings.waitFor({ state: 'detached' });
+    expect((await invoke('bots:snapshot', undefined)).bots[0]?.maxWorkingJobs).toBe(20);
+    await edit.click();
+    expect(await limit.inputValue()).toBe('20');
+    await limit.scrollIntoViewIfNeeded();
+    await shot('concurrent-jobs');
+  });
 
   it('B-12, B-15, B-21: suggests, merges by itself when allowed, and keeps dropped work restorable', async () => {
     const ideas: Record<string, { title: string; file: string }> = {
@@ -1058,7 +1234,11 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(() => row.getAttribute('data-status')).toBe('awaiting');
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
-    await expect.poll(() => win.getByText('Needs you').count()).toBe(0);
+    await expect.poll(() => win.getByText('Needs you', { exact: true }).count()).toBe(0);
+    const tune = win.getByTestId('job-recap').last().getByTestId('job-recap-row').filter({ hasText: 'Tune it' });
+    await expect.poll(() => tune.getAttribute('data-status')).toBe('kept');
+    await tune.locator('summary').click();
+    await expect.poll(() => tune.locator('ol').innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);
 
@@ -1079,6 +1259,39 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(() => git(world!.project, 'branch', '--list', worktree!.branch), soon).toContain(worktree!.branch);
     expect(git(world!.project, 'show', `${worktree!.branch}:part3.txt`)).toBe('3');
   }, 180_000);
+
+  it('B-49: loads the last good copy when the saved bots are damaged, says so once, and starts nothing', async () => {
+    const { win, dir, project, shot } = await open({ answer: () => ({ text: 'Hello.' }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Keeper');
+    const file = path.join(dir, 'data', BOT_STORE_FILENAME);
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { bots: { id: string }[]; jobs: object[] };
+    const waiting = { id: 'job_aaaaaa', botId: saved.bots[0]!.id, title: 'Fix the sidebar', brief: 'Fix it.', projectRoot: project, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} };
+    await world!.app.close();
+    // As it closed, the app brought the copy up to date.
+    expect(JSON.parse(await fs.readFile(`${file}.last-good.tmp`, 'utf8'))).toMatchObject({ bots: [{ name: 'Keeper' }] });
+    await fs.writeFile(`${file}.last-good.tmp`, JSON.stringify({ ...saved, jobs: [waiting], savedAt: Date.now() - 3 * 60 * 60_000 }));
+    await fs.writeFile(file, '');
+    await world!.relaunch({ closed: true });
+    const { win: next } = world!;
+    const toast = next.locator('.toast', { hasText: 'Your saved bots were damaged' });
+    await toast.waitFor(soon);
+    expect(await toast.innerText()).toMatch(/3h old\)\. Newer changes may be missing/);
+    await tab(next, 'Bots').click();
+    await next.getByTestId('bot-tree').getByText('Keeper').waitFor(soon);
+    await next.screenshot({ path: path.join(shots, 'bots-last-good.png') });
+    expect(await jobs()).toMatchObject([{ id: 'job_aaaaaa', sessionIds: [], attention: { kind: 'start' } }]);
+    expect(worktrees()).toBe(1);
+    expect((await fs.readdir(path.join(dir, 'data'))).filter((name) => name.includes('damaged'))).toHaveLength(1);
+    await toast.click();
+    await toast.waitFor({ state: 'detached' });
+
+    await world!.relaunch();
+    await tab(world!.win, 'Bots').click();
+    await world!.win.getByTestId('bot-tree').getByText('Keeper').waitFor(soon);
+    expect(await world!.win.locator('.toast', { hasText: 'damaged' }).count()).toBe(0);
+    await shot('last-good-later');
+  }, 120_000);
 
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });

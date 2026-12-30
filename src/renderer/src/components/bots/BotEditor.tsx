@@ -1,10 +1,11 @@
 /** Making and changing a bot: who it is, what it runs on, where it works and how far it goes alone. */
 import { useEffect, useState } from 'react';
-import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, type Bot, type BotProfile } from '../../../../shared/bots';
+import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotProfile } from '../../../../shared/bots';
 import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
 import type { AppSettings, EffortLevel, PermissionMode } from '../../../../shared/types';
-import { invoke, invokeErrorMessage } from '../../api';
+import { canInvoke, invoke, invokeErrorMessage } from '../../api';
 import { basename } from '../../format';
+import { addProjectFolder } from '../../sessionActions';
 import { toastError, useStore } from '../../store';
 import { openBot, useBots } from '../../store/bots';
 import { modelCatalogKey } from '../../store/types';
@@ -16,7 +17,7 @@ const HOURS = Array.from({ length: 25 }, (_, hour) => hour);
 const clock = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
 
 function fresh(settings: AppSettings, count: number): BotProfile {
-  const harness = settings.defaultHarness === 'pi' ? 'pi' : 'claude';
+  const harness = BOT_HARNESSES.find((id) => id === settings.defaultHarness) ?? 'claude';
   const model = settings.defaultModelByHarness[harness];
   return {
     // Its chat mostly passes work on, whatever effort sessions usually get.
@@ -27,7 +28,7 @@ function fresh(settings: AppSettings, count: number): BotProfile {
 
 function profileOf(bot: Bot): BotProfile {
   const { name, role, color, harness, model, effort, projects, permissionMode, merge, proactivity, hours } = bot;
-  return { name, role, color, harness, ...(model ? { model } : {}), ...(effort ? { effort } : {}), projects, permissionMode, merge, proactivity, hours };
+  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), projects, permissionMode, merge, proactivity, hours };
 }
 
 export function BotEditor({ bot, onClose }: { bot?: Bot; onClose: () => void }) {
@@ -45,18 +46,32 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
   const { harness, model, projects, permissionMode } = profile;
   const catalog = useStore((s) => s.modelCatalog[modelCatalogKey(harness)]);
   const availability = useStore((s) => s.availability[harness]);
+  const runtime = profile.jobHarness ?? harness;
+  const jobAvailability = useStore((s) => s.availability[runtime]);
   useEffect(() => { void useStore.getState().ensureModelCatalog(harness).catch(toastError); }, [harness]);
   const models = catalog?.models ?? [];
   const info = models.find((entry) => entry.provider === model?.provider && entry.id === model.model);
   const efforts = effortOptionsFor(HARNESS_BY_ID[harness], info);
   const folders = [...new Set([...settings.folders, ...(projects === 'all' ? [] : projects)])];
-  const ready = profile.name.trim() && (projects === 'all' || projects.length > 0);
+  const [limit, setLimit] = useState(String(bot?.maxWorkingJobs ?? WORKING_JOBS.default));
+  const maxWorkingJobs = Number(limit);
+  const validLimit = Number.isInteger(maxWorkingJobs) && maxWorkingJobs >= WORKING_JOBS.min && maxWorkingJobs <= WORKING_JOBS.max;
+  const ready = validLimit && profile.name.trim() && (projects === 'all' || projects.length > 0);
 
   const pickHarness = (next: BotProfile['harness']) => {
     if (next === harness) return;
     const { model: _model, ...rest } = profile;
     const remembered = settings.defaultModelByHarness[next];
-    setProfile({ ...rest, harness: next, ...(remembered ? { model: remembered } : {}), permissionMode: closestPermissionMode(next, permissionMode) });
+    setProfile({ ...rest, harness: next, ...(remembered ? { model: remembered } : {}), permissionMode: closestPermissionMode(profile.jobHarness ?? next, permissionMode) });
+  };
+  const addProject = async () => {
+    try {
+      const root = await addProjectFolder();
+      // On "All projects" the new one is covered already.
+      if (root) setProfile((current) => current.projects === 'all' || current.projects.includes(root) ? current : { ...current, projects: [...current.projects, root] });
+    } catch (cause) {
+      setError(invokeErrorMessage(cause));
+    }
   };
   const save = async () => {
     if (!ready || busy) return;
@@ -65,7 +80,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
     try {
       const { effort, ...rest } = profile;
       // Another model may not have the level that was chosen before.
-      const value = { ...rest, ...(effort && efforts.includes(effort) ? { effort } : {}), name: profile.name.trim(), role: profile.role.trim() };
+      const value = { ...rest, maxWorkingJobs, ...(effort && efforts.includes(effort) ? { effort } : {}), name: profile.name.trim(), role: profile.role.trim() };
       const saved = bot ? await invoke('bots:update', { id: bot.id, profile: value }) : await invoke('bots:create', value);
       onClose();
       if (!bot) {
@@ -111,15 +126,16 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             {folders.map((root) => <label key={root} className="bot-check" title={root}>
               <input type="checkbox" checked={projects.includes(root)} onChange={(e) => patch({ projects: e.target.checked ? [...projects, root] : projects.filter((entry) => entry !== root) })} /><span>{basename(root)}</span>
             </label>)}
-            {!folders.length && <span className="muted small">Add a folder in the sidebar first.</span>}
+            {!folders.length && <span className="muted small">No projects yet.</span>}
           </div>}
+          {canInvoke('app:pickFolder') && <Button variant="ghost" size="sm" icon="plus" style={{ alignSelf: 'flex-start' }} onClick={() => void addProject()}>Add project</Button>}
         </div>
         <div className="field">
           <span className="field-label">Harness</span>
-          <div className="segmented" role="group" aria-label="Harness">
+          <div className="segmented" role="group" aria-label="Harness" style={{ alignSelf: 'flex-start' }}>
             {BOT_HARNESSES.map((id) => <button key={id} type="button" className={`segment${harness === id ? ' active' : ''}`} aria-pressed={harness === id} onClick={() => pickHarness(id)}>{HARNESS_BY_ID[id].name}</button>)}
           </div>
-          <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : 'Used for the chat and every job.'}</span>
+          <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : harness === 'antigravity' ? 'Sign in with agy login. Vocs Code only sends direct user messages to this conversation.' : 'Used for the bot’s conversation.'}</span>
         </div>
         <Field label="Effort" hint="For its chat and its jobs. A job gets another level only if you ask for it.">
           <select value={profile.effort ?? ''} onChange={(e) => { const { effort: _old, ...rest } = profile; setProfile(e.target.value ? { ...rest, effort: e.target.value as EffortLevel } : rest); }}>
@@ -127,10 +143,23 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
           </select>
         </Field>
-        <div className="field wide"><span className="field-label">Model</span>
+        <div className="wide"><Field label="Job runtime" hint={!profile.jobHarness ? 'New job sessions use the conversation’s harness and model.' : jobAvailability && !jobAvailability.available ? `Check ${HARNESS_BY_ID[runtime].name} in Settings → Harnesses.` : `New jobs use the default model for ${HARNESS_BY_ID[runtime].name}.${runtime === 'antigravity' ? ' Sign in with agy login.' : ''}`}>
+          <select value={profile.jobHarness ?? ''} onChange={(event) => {
+            const { jobHarness: _old, ...rest } = profile;
+            const jobHarness = BOT_HARNESSES.find((id) => id === event.target.value);
+            setProfile({ ...rest, ...(jobHarness ? { jobHarness } : {}), permissionMode: closestPermissionMode(jobHarness ?? harness, permissionMode) });
+          }}>
+            <option value="">Same as conversation</option>
+            {BOT_HARNESSES.map((id) => <option key={id} value={id}>{HARNESS_BY_ID[id].name}</option>)}
+          </select>
+        </Field></div>
+        <div className="field wide"><span className="field-label">{profile.jobHarness ? 'Conversation model' : 'Model'}</span>
           <ModelPicker models={models} loading={catalog?.loading} error={catalog?.error} selected={model} autoFocus={false} clearOption={{ label: 'Harness default' }}
             onSelect={(next) => { const { model: _old, ...rest } = profile; setProfile(next ? { ...rest, model: { provider: next.provider, model: next.id } } : rest); }} />
         </div>
+        <div className="wide"><Field label="Maximum concurrent jobs" hint={validLimit ? 'Extra jobs wait for a free slot. Lowering this limit won’t stop running jobs.' : `Enter a whole number from ${WORKING_JOBS.min} to ${WORKING_JOBS.max}.`}>
+          <input type="number" min={WORKING_JOBS.min} max={WORKING_JOBS.max} step={1} required aria-invalid={!validLimit} value={limit} onChange={(e) => setLimit(e.target.value)} />
+        </Field></div>
         <Field label="On its own" hint={PROACTIVITY_LABELS[profile.proactivity].description}>
           <select value={profile.proactivity} onChange={(e) => patch({ proactivity: e.target.value as BotProfile['proactivity'] })}>
             {BOT_PROACTIVITY.map((level) => <option key={level} value={level}>{PROACTIVITY_LABELS[level].label}</option>)}
@@ -142,9 +171,9 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             <option value="auto">Merge when checks pass</option>
           </select>
         </Field>
-        <Field label="What its jobs may do" hint={permissionModeHint(harness, permissionMode)}>
+        <Field label="What its jobs may do" hint={permissionModeHint(runtime, permissionMode)}>
           <select value={permissionMode} onChange={(e) => patch({ permissionMode: e.target.value as PermissionMode })}>
-            {HARNESS_BY_ID[harness].capabilities.permissionModes.filter((mode) => mode !== 'plan').map((mode) => <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode].label}</option>)}
+            {HARNESS_BY_ID[runtime].capabilities.permissionModes.filter((mode) => mode !== 'plan').map((mode) => <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode].label}</option>)}
           </select>
         </Field>
         {profile.proactivity === 'suggest' && <div className="field"><span className="field-label">May check in between</span><div className="row gap8">

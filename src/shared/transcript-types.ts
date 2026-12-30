@@ -156,6 +156,8 @@ export type TranscriptItem =
       status: 'completed' | 'interrupted' | 'failed';
       durationMs?: number;
       usage?: Partial<UsageTotals>;
+      /** Which dimensions had a sample, including measured zeros, before delta padding. */
+      coverage?: { tokens: boolean; cost: boolean };
       costUsd?: number;
       /**
        * Set on a turn copied in from the session this one was forked from. Its tokens describe the

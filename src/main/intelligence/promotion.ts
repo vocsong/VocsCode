@@ -94,26 +94,26 @@ async function promotionSource(
     };
   }
   const { visibility } = await resolveVisibility(deps, ctx, project);
-  const record = deps.memory.available ? deps.memory.get(source.recordId!, { ...visibility, personal: false }) : null;
+  const record = deps.memory.available ? await deps.memory.get(source.recordId!, { ...visibility, personal: false }) : null;
   if (!record || record.projectId !== project.id || (record.scope !== 'project' && record.scope !== 'branch') || !isRecallableState(record.state)) {
     throw new Error(`No memory record "${source.recordId}" in this project that can be promoted.`);
   }
   return { title: promotionTitle(record.title), text: promotionText(record.text), type: record.type, kind: record.kind, ref: `memory:${record.id}`, problem: promotionProblem(record, to) };
 }
 
-function publishPromotion(
+async function publishPromotion(
   deps: Pick<IntelligenceServiceDeps, 'settings' | 'memory' | 'now'>,
   project: ProjectIdentity,
   input: PromotionSource & { to: PromotionTarget },
   snapshot: PromotionSnapshot,
   collection: ProjectCollection | null
-): MemoryRecord {
+): Promise<MemoryRecord> {
   if (!deps.memory.available) throw new Error(`Promotion needs the memory ledger: ${deps.memory.reason ?? 'it is not open'}`);
   if (snapshot.problem) throw new Error(snapshot.problem);
   if (collection && !getIntelligenceSettings(deps).collections) throw new Error('Collections are switched off in Settings.');
   const verification: KnowledgeVerification = { method: 'human-review', at: stampOf(deps), by: 'human' };
   const sources: EvidenceSource[] = [{ type: 'doc', ref: snapshot.ref, projectId: project.id }];
-  const record = deps.memory.create(
+  const record = await deps.memory.create(
     input.to === 'personal' ? null : project.id,
     {
       type: input.to === 'personal' && snapshot.type === 'episodic' ? 'procedural' : snapshot.type,
@@ -130,7 +130,7 @@ function publishPromotion(
     'human'
   );
   if (!record) throw new Error('This was revoked before and is tombstoned; it cannot be promoted again.');
-  deps.memory.audit({ action: 'promotion.approve', actor: 'human', projectId: project.id, ref: record.id, detail: `${snapshot.ref} → ${input.to}` });
+  await deps.memory.audit({ action: 'promotion.approve', actor: 'human', projectId: project.id, ref: record.id, detail: `${snapshot.ref} → ${input.to}` });
   return record;
 }
 
@@ -156,7 +156,7 @@ export async function runRequestPromotion(
     ...(input.reason ? { reason: clip(redactSecrets(input.reason), 300) } : {}),
     binding: { root: normalizeRoot(ctx.projectRoot), ...(ctx.branch ? { branch: ctx.branch } : {}), digest: promotionDigest(snapshot) }
   }, ctx.signal);
-  deps.memory.audit({ action: 'promotion.request', actor: requestedBy, projectId: project.id, ref: snapshot.ref, detail: `to ${input.to}` });
+  await deps.memory.audit({ action: 'promotion.request', actor: requestedBy, projectId: project.id, ref: snapshot.ref, detail: `to ${input.to}` });
   return request;
 }
 
@@ -184,7 +184,7 @@ export async function runDecidePromotion(
   if (!pending) throw new Error('That promotion request is no longer waiting.');
   if (decision === 'reject') {
     await deps.registry.takePromotion(id);
-    deps.memory.audit({ action: 'promotion.reject', actor: 'human', projectId: project.id, ref: id });
+    await deps.memory.audit({ action: 'promotion.reject', actor: 'human', projectId: project.id, ref: id });
     return null;
   }
   if (!pending.binding || pending.binding.root !== normalizeRoot(ctx.projectRoot) || pending.binding.branch !== ctx.branch) throw new Error('Review the request in its source checkout and branch, or reject and request it again.');
@@ -193,7 +193,7 @@ export async function runDecidePromotion(
   const snapshot = await promotionSource(deps, ctx, project, pending.source, pending.to);
   ctx.signal?.throwIfAborted();
   if (promotionDigest(snapshot) !== pending.binding.digest || snapshot.title !== pending.title || snapshot.text !== pending.text) throw new Error('The promotion source changed; reject the old request and review the new claim.');
-  const record = publishPromotion(deps, project, { ...pending.source, to: pending.to }, snapshot, collection);
+  const record = await publishPromotion(deps, project, { ...pending.source, to: pending.to }, snapshot, collection);
   await deps.registry.takePromotion(id);
   return record;
 }

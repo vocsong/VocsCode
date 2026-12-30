@@ -316,7 +316,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     } catch (e) {
       toast(String((e as Error).message ?? e), 'error');
       // Keep a newer draft intact if the rejected send settled after the user began typing again.
-      setText((current) => (current ? `${t}${t ? '\n\n' : ''}${current}` : t));
+      setText((current) => (current && original ? `${original}\n\n${current}` : original || current));
       setImages((current) => [...images, ...current]);
       setFiles((current) => [...files, ...current]);
     }

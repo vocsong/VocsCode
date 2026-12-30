@@ -49,7 +49,7 @@ async function leftBehind(profile = {}, items: OngoingItem | OngoingItem[] = com
   world.job = (now) => { turn = now; runs(now, ...[items].flat()); now.say('Tests are running.'); };
   const { chat, job } = await withJob(world, TITLE, profile);
   await vi.waitFor(() => expect(Object.keys(world.jobOf(TITLE).seenTurns)).toHaveLength(1), soon);
-  if (!('proactivity' in profile)) await heardAll(world, chat);
+  if (!('proactivity' in profile) && !('harness' in profile)) await heardAll(world, chat);
   return { world, chat, session: job.sessionIds[0]!, job, turn: turn! };
 }
 const statusOf = (world: World) => {
@@ -79,7 +79,12 @@ describe('B-30: work in the background when Vocs Code closed', () => {
 
   it.each(ways)('says it with the report of a turn the bot had not heard about yet, when the app %s', async (way) => {
     const world = await makeWorld();
-    world.job = (turn) => { runs(turn, subagent(), subagent('Check the tests')); turn.say('Two helpers are on it.'); };
+    world.job = (turn) => {
+      // Exercise the ID tie-break deterministically, even across a millisecond boundary.
+      const review = subagent();
+      runs(turn, review, { ...subagent('Check the tests'), startedAt: review.startedAt });
+      turn.say('Two helpers are on it.');
+    };
     const { chat, job } = await withJob(world);
     await vi.waitFor(async () => { expect((await world.items(job.sessionIds[0]!)).some((item) => item.kind === 'turn')).toBe(true); expect(world.manager.get(chat)?.status).toBe('idle'); }, soon);
     await vi.waitFor(() => expect(Object.values(world.jobOf(TITLE).background ?? {})).toHaveLength(1), soon);
@@ -271,6 +276,15 @@ describe('B-30: work in the background when Vocs Code closed', () => {
     again.job = ({ say }) => say('It had finished.');
     again.chat = async ({ text, call }) => { if (text.includes('may not have finished')) await call('message_job', { job: job.id, text: 'Carry on, please.' }); };
     await vi.waitFor(() => expect(again.jobTurns.at(-1)).toMatch(/npm run test:all[^]*check what is already done[^]*Carry on, please\.$/), soon);
+  });
+});
+
+describe('B-30: a bot whose conversation the app may not prompt', () => {
+  it('leaves a job that lost sight of its background work with you', async () => {
+    const { world, chat } = await leftBehind({ harness: 'antigravity' });
+    const again = await leave['closes normally'](world);
+    await vi.waitFor(() => expect(statusOf(again)).toMatchObject({ status: 'needs-you', detail: expect.stringContaining('npm run test:all') }), soon);
+    expect(again.notify).toHaveBeenCalledWith(chat, 'Desktop Dev', expect.stringContaining(TITLE), expect.anything());
   });
 });
 

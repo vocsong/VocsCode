@@ -6,6 +6,8 @@
  * The watchdog below turns that into a log line instead of a guess. The renderer reports its own
  * stalls through `app:diag` (see src/renderer/src/diag.ts), so the log says which side froze.
  */
+import type { DiagnosticsLogger } from './diagnostics';
+import { incidents } from './incidents';
 import type { Logger } from './log';
 
 /** How often the watchdog checks in. */
@@ -17,13 +19,28 @@ export interface Watchdog {
   stop(): void;
 }
 
-export function watchEventLoop(log: Logger, tickMs = TICK_MS, stallMs = STALL_MS): Watchdog {
+export function watchEventLoop(log: Logger, tickMs = TICK_MS, stallMs = STALL_MS, diagnostics?: DiagnosticsLogger): Watchdog {
   let last = Date.now();
+  let cpu = process.cpuUsage();
   const timer = setInterval(() => {
     const now = Date.now();
     const lag = now - last - tickMs;
+    const next = process.cpuUsage();
+    const cpuMs = Math.round((next.user + next.system - cpu.user - cpu.system) / 1000);
+    incidents.tick(lag >= stallMs ? lag : 0, cpuMs);
+    cpu = next;
     last = now;
-    if (lag >= stallMs) log('warn', `main event loop stalled ${lag}ms — the window accepted no input for that long`);
+    if (lag >= stallMs) {
+      log('warn', `main event loop stalled ${lag}ms — the window accepted no input for that long`);
+      diagnostics?.emit({
+        level: 'warn',
+        subsystem: 'boot',
+        event: 'event_loop.stall',
+        durationMs: lag,
+        ok: false,
+        meta: { cpuMs, tickMs, stallMs }
+      });
+    }
   }, tickMs);
   timer.unref(); // never keep the app alive for the watchdog
   return { stop: () => clearInterval(timer) };

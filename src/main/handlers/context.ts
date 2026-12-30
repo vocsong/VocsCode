@@ -7,6 +7,7 @@ import type { AnalyticsStore } from '../analytics';
 import type { AppInstructions } from '../app-instructions';
 import type { BotService } from '../bots/service';
 import type { DesktopFocusTracker } from '../desktop-focus';
+import type { DiagnosticsLogger } from '../diagnostics';
 import type { DictationService } from '../dictation/service';
 import type { IntelligenceService } from '../intelligence/service';
 import type { KnowledgeUsage } from '../intelligence/usage';
@@ -109,6 +110,8 @@ export interface HandlerDeps {
   dictation?: DictationService;
   /** Shared disk-backed model catalog cache; built lazily from userData when absent. */
   modelCatalog?: ModelCatalogCache;
+  /** Structured NDJSON diagnostics sink; absent in isolated unit tests that omit it. */
+  diagnostics?: DiagnosticsLogger;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Push an async event to the desktop window. */
   push: (channel: string, payload: unknown) => void;
@@ -162,6 +165,9 @@ export interface HandlerContext {
 
 /** A handler holding the host process this long has already frozen the UI; say so. */
 export const SLOW_HANDLER_MS = 1000;
+
+/** Threshold for structured slow-IPC telemetry in `logs/diagnostics.jsonl`. */
+export const SLOW_DIAGNOSTIC_IPC_MS = 50;
 
 export const sessionIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/, 'Invalid session identifier');
 

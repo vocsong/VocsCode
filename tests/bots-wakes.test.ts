@@ -2,6 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { chatInstructions } from '../src/main/bots/prompts';
 import { AWAY_MS, CHECK_IN_EVERY_MS } from '../src/main/bots/wakes';
 import { refusal } from '../src/main/bots/tools';
 import type { GitIssue } from '../src/shared/types';
@@ -55,6 +56,7 @@ describe('checking in', () => {
     comeBack(world);
     await vi.waitFor(() => expect(world.chatTurns).toHaveLength(1), soon);
     expect(world.chatTurns[0]).toContain('A check-in from Vocs Code');
+    expect(world.chatTurns[0]).toContain('list_jobs to triage every open job');
     expect(world.chatTurns[0]).toContain('Issue 3');
     expect(world.chatTurns[0]).not.toContain('Issue 2');
     await learned(world, 3);
@@ -158,10 +160,14 @@ describe('when the bot cannot answer', () => {
     await vi.waitFor(() => expect(updates(world)).toHaveLength(4), soon);
     await pause(400);
     expect(updates(world)).toHaveLength(4);
-    for (const text of updates(world)) expect(text).toContain('finished a turn');
+    for (const text of updates(world)) {
+      expect(text).toContain('finished a turn');
+      expect(text).toContain('list_jobs to triage every open job');
+    }
     world.chat = ({ say }) => say('Back.');
     await world.manager.send(chat, { text: 'Are you there?' });
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    expect(world.chatTurns.at(-1)).toContain('list_jobs to triage every open job');
     expect(world.chatTurns.at(-1)).toMatch(/finished a turn[^]*Are you there\?$/);
     await pause(100);
     expect(updates(world), 'what it has heard is not repeated').toHaveLength(4);
@@ -317,6 +323,41 @@ describe('when the bot cannot answer', () => {
     await vi.waitFor(() => expect(world.chatTurns).toHaveLength(2), soon);
     expect(world.chatTurns[1]).toContain('Issue 7');
     await learned(world, 1);
+  });
+});
+
+describe('a conversation the app may not prompt', () => {
+  it('tells the user about its job’s news, and does not show the bot as deciding', async () => {
+    const world = await makeWorld();
+    const { chat, job } = await withJob(world, 'Delegate', { harness: 'antigravity' });
+    await vi.waitFor(() => expect(world.notify).toHaveBeenCalledWith(chat, 'Desktop Dev', 'Delegate has an update. Write to the bot to carry on.', 'turnCompleted'), soon);
+    // Only the user's own messages may start a turn here, so none did.
+    expect(world.chatTurns).toHaveLength(1);
+    expect(world.service.snapshot().jobs.find((entry) => entry.id === job.id)?.live?.next).toBe('unread');
+    await world.manager.send(chat, { text: 'And?' });
+    await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('finished a turn'), soon);
+  });
+
+  it('sets no reminder or routine that could never fire', async () => {
+    const world = await makeWorld();
+    const answers: { ok: boolean; text: string }[] = [];
+    world.chat = async ({ call }) => {
+      answers.push(await call('follow_up', { in: '30m', note: 'the checks' }));
+      answers.push(await call('schedule', { name: 'Morning', at: '09:00', task: 'Review' }));
+    };
+    const bot = await world.service.create(world.profile({ harness: 'antigravity' }));
+    await world.manager.send(bot.chatSessionId!, { text: 'Check back later.' });
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    expect(answers.map((answer) => answer.ok)).toEqual([false, false]);
+    expect(answers[0]!.text).toContain('Antigravity');
+    expect(await world.routines.list(bot.chatSessionId!)).toEqual([]);
+  });
+
+  it('does not tell an Antigravity bot that updates arrive by themselves', () => {
+    const told = (harness: 'antigravity' | 'claude') => chatInstructions({ name: 'A', role: '', memory: [], harness } as never, []);
+    expect(told('claude')).toContain('Updates arrive automatically');
+    expect(told('antigravity')).not.toContain('Updates arrive automatically');
+    expect(told('antigravity')).toContain('Never say you will carry on by yourself');
   });
 });
 
@@ -580,6 +621,40 @@ describe('what a turn may do', () => {
     expect((await restarted.routines.list(other)).map((r) => r.id)).toEqual([foreign]);
     expect(remaining).toMatchObject([{ id: keep, paused: true }, { kind: 'in' }]);
     expect(await restarted.routines.list(chat)).toEqual(remaining);
+  });
+
+  it('does not let a routine wake prompt an existing Antigravity job', async () => {
+    const world = await makeWorld();
+    const answers: boolean[] = [];
+    world.chat = async ({ text, call }) => {
+      if (!text.includes('Check again')) return;
+      const job = world.jobOf('Delegate').id;
+      answers.push((await call('message_job', { job, text: 'Review' })).ok);
+      answers.push((await call('add_session', { job, brief: 'Review' })).ok);
+    };
+    const { chat } = await withJob(world, 'Delegate', { jobHarness: 'antigravity' });
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.deliverRoutine(chat, { id: 'r_fedcba9876543210', name: 'Follow-up', prompt: 'Check again' }, 'now');
+    await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
+    expect(answers).toEqual([false, false]);
+  });
+
+  it('does not turn a scheduled check into an Antigravity job', async () => {
+    const world = await makeWorld();
+    let answer = '';
+    world.chat = async ({ text, call }) => {
+      if (text.includes('Every morning')) await call('schedule', { name: 'Morning', at: '09:00', task: 'Review' });
+      else answer = (await call('start_job', { project: 'repo', title: 'Scheduled', brief: 'Review' })).text;
+    };
+    const bot = await world.service.create(world.profile({ jobHarness: 'antigravity' }));
+    const chat = bot.chatSessionId!;
+    await world.manager.send(chat, { text: 'Every morning, review.' });
+    await vi.waitFor(() => expect(world.state().schedules).toHaveLength(1), soon);
+    await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
+    await world.manager.deliverRoutine(chat, { id: world.state().schedules[0]!, name: 'Morning', prompt: 'Review' }, 'now');
+    await vi.waitFor(() => expect(answer).not.toBe(''), soon);
+    expect(answer).toContain('Antigravity');
+    expect(world.state().jobs).toHaveLength(0);
   });
 
   it('gives a schedule the user asked for the user’s authority, and the bot’s own follow-up none', async () => {

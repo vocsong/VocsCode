@@ -180,6 +180,20 @@ function truncateGitStatus() {
   });
 }
 
+it.each([false, true])('keeps the last good copy, a damaged file and their temporary files as private as the store (truncated status: %s)', async (truncated) => {
+  const f = await fixture({ hardLink: false, dataName: 'Data' });
+  const git = realGit(f.root);
+  const names = ['bots.json.last-good.tmp', 'bots.json.last-good.tmp.101.202.3.tmp', 'bots.json.damaged-1798650000000.tmp'];
+  for (const name of names) {
+    await fs.writeFile(path.join(f.root, 'Data', name), '');
+    await expect(f.invoke('fs:read', { path: `Data/${name}` })).resolves.toEqual({ content: '', truncated: false, readOnly: true });
+  }
+  if (truncated) truncateGitStatus();
+  await expect(f.invoke('git:stageAll', {}, 'desktop')).resolves.toEqual({ ok: true });
+  expect(git('ls-files').trim()).toBe('ordinary.png');
+  expect(f.deniedBytes).not.toHaveBeenCalled();
+});
+
 it.each([false, true])('uses exclusions on truncated status and refuses an already staged store path (%s)', async (stagedPrivate) => {
   const f = await fixture({ hardLink: false, dataName: 'Data' });
   const git = realGit(f.root);

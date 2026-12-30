@@ -101,6 +101,7 @@ describe('a bot conversation', () => {
     expect(options.permissionMode).toBe('default');
     // Claude otherwise keeps the prompt a conversation began with, and an edited role or memory never arrives.
     expect(options.systemPrompt).toMatchObject({ snapshot: false });
+    expect(options.disallowedTools).not.toContain('AskUserQuestion');
     expect(options.settingSources, 'its folder is no project, so what lies above it is not its business').toEqual(['user']);
     expect(options.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'EnterPlanMode']));
     for (const [tool, input] of [['Bash', { command: 'git status' }], ['PowerShell', { command: 'ls' }], ['Edit', inside()], ['Write', { file_path: path.join(ROOT, 'x'), content: '' }], ['SomeToolFromNextYear', {}], ['mcp__github__create_issue', {}]] as const) {

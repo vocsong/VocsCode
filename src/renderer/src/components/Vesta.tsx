@@ -4,6 +4,7 @@
  *  as a launcher in the title bar (components/VestaLauncher.tsx) instead of floating over the
  *  composer and the side panel. */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { resizeObserver } from '../resize-observer';
 import { createPortal } from 'react-dom';
 import type { AgentItem, AgentProposal } from '../../../shared/agent';
 import { AGENT_NAME } from '../../../shared/agent';
@@ -89,7 +90,7 @@ export function Vesta() {
     const el = boxRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const measure = () => setPanelH(el.getBoundingClientRect().height || el.offsetHeight);
-    const ro = new ResizeObserver(measure);
+    const ro = resizeObserver('vesta', measure);
     ro.observe(el);
     measure();
     return () => ro.disconnect();

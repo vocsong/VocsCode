@@ -1325,6 +1325,16 @@ describe('handler registry', () => {
   it('serves a picture outside the session only for a known image extension', async () => {
     const { registry } = stubDeps();
     const elsewhere = tmpDir('external-image');
+    const { incidents } = await import('../src/main/incidents');
+    incidents.take('test', 0);
+    const missing = path.join(elsewhere, 'private-secret.png');
+    await expect(registry.invoke('fs:readImageExternal', { path: missing })).rejects.toMatchObject({ code: 'ENOENT' });
+    await registry.invoke('app:diag', { kind: 'resize-loop', count: 500, ms: 45, detail: missing,
+      observers: { transcriptRows: 498, unknown: 2, [missing]: 20, header: 501, terminal: -1 } });
+    const record = incidents.take('test', 0) ?? '';
+    expect(record).not.toContain('private-secret');
+    expect(JSON.parse(record).observers).toEqual({ transcriptRows: 498, unknown: 2 });
+    expect(JSON.parse(record)).toMatchObject({ counts: { imageMissing: { count: 1 }, resize: { count: 500, maxMs: 45 } } });
     const shot = path.join(elsewhere, 'shot.png');
     fsSync.writeFileSync(shot, Buffer.from('hello'));
     await expect(registry.invoke('fs:readImageExternal', { path: shot })).resolves.toMatchObject({ mimeType: 'image/png', tooLarge: false });
@@ -1408,7 +1418,7 @@ describe('handler registry', () => {
 
   it('passes the chosen search category and archive filter through to the index', async () => {
     const response = { available: true, results: [] };
-    const search = vi.fn<SearchIndex['search']>(() => response);
+    const search = vi.fn<SearchIndex['search']>(async () => response);
     const { registry } = stubDeps({ search: { search } as unknown as SearchIndex });
     const request = { q: 'needle', filters: { category: 'transcript', archived: true } };
     expect(await registry.invoke('sessions:search', request)).toEqual(response);

@@ -41,6 +41,17 @@ async function takeTurns(world: World, times = 6): Promise<void> {
 }
 
 describe('a job at a usage limit', () => {
+  it('holds an Antigravity job for the user after a limit reset', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'Delegate', { jobHarness: 'antigravity' });
+    await paused(world, 'Delegate');
+    expect(shown(world, 'Delegate').paused?.off).toBe(true);
+    past(world, HOUR);
+    await aWhile();
+    expect(world.jobTurns).toHaveLength(1);
+  });
+
   it('waits for the reset, then goes on in its own session, and its bot hears of it once', async () => {
     const world = await makeWorld();
     world.job = ({ ran, say }) => {

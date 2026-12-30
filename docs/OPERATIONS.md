@@ -14,6 +14,15 @@ Levels: `ERROR` is something that broke a feature or the app (a harness that fai
 
 Never log keys. The redaction filter is a safety net for harness stderr and error messages that echo a request, not a licence to log keys.
 
+### Structured diagnostics and bundle export
+
+Alongside `main.log` and the 60-second numeric rollups in `<userData>/logs/incidents.jsonl`, the main process writes a structured NDJSON diagnostics stream to `<userData>/logs/diagnostics.jsonl` (implementation: `src/main/diagnostics.ts`):
+
+- **Rotation & permissions:** rotates at 4 MB across 4 files (`diagnostics.jsonl` and `.1` through `.3`, 16 MB total cap, file mode `0o600`). Writes run on a serialized async queue with a bounded in-memory buffer; if a burst overflows the queue, excess events are dropped and a `diagnostics.dropped` warning event records the drop count.
+- **Schema:** one JSON object per line with `ts`, `run`, `level` (`debug|info|warn|error`), `subsystem` (`boot|ipc|sqlite|storage|session|worktree|harness|renderer`), `event`, optional correlation/timing fields (`sessionId`, `turnId`, `jobId`, `traceId`, `durationMs`, `ok`), and flat scalar `meta`. `debug` events are emitted only in development builds or when `VOCS_CODE_DEBUG` is set.
+- **Privacy:** every string field and `meta` value is length-capped and scrubbed through `redactSecrets()`; sensitive keys (tokens, API keys, prompts, transcript bodies) are replaced with `[redacted]`.
+- **Export diagnostics:** in **Settings → About & doctor**, use **Export diagnostics** (local desktop owner only, `app:exportDiagnostics`) to save a redacted JSON bundle via the native save dialog. The bundle packages recent `diagnostics.jsonl`, `incidents.jsonl`, a redacted tail of `main.log`, app/runtime metadata, and top-level `<userData>` storage sizes without reading transcripts, prompts, settings, or secrets.
+
 ## Antigravity turn recovery
 
 If the app reports **Antigravity stopped sending updates without confirming the turn ended** or

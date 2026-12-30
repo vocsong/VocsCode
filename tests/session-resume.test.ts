@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   spawnCalls: [] as { file: string; args: string[]; opts: AnyRecord }[],
   queryCalls: [] as AnyRecord[],
   adapterCalls: [] as { id: HarnessId; ctx: HarnessContext }[],
+  send: vi.fn(async () => undefined),
   useRealPi: false
 }));
 
@@ -76,7 +77,7 @@ function makeStubAdapter(): HarnessAdapter {
       return false;
     },
     start: async () => undefined,
-    send: async () => undefined,
+    send: mocks.send,
     interrupt: async () => undefined,
     setModel: async () => undefined,
     setEffort: async () => undefined,
@@ -455,6 +456,38 @@ describe('session resume persistence', () => {
       expect(mocks.adapterCalls[0].id).toBe(harness);
       expect(mocks.adapterCalls[0].ctx.session().harnessRef).toEqual(ref);
     }
+  });
+
+  it('admits bot delivery only to Antigravity jobs without opening routine dispatch', async () => {
+    const store = new SessionStore(path.join(tmpRoot, 'antigravity-bot-job'));
+    await store.load();
+    const meta = persistedMeta('antigravity', REFS_BY_HARNESS.antigravity);
+    await store.upsert(meta);
+    const manager = new SessionManager({
+      ...makeManagerDeps(store),
+      bots: {
+        instructions: () => 'Job rules', revision: () => '1', tools: async () => [], release: vi.fn(),
+        typed: vi.fn(), userTurn: vi.fn(), delivered: vi.fn(), undelivered: vi.fn(), halted: vi.fn(),
+        nameOf: () => 'Bot', quietTurn: () => false
+      }
+    });
+    mocks.send.mockClear();
+    const bot = { name: 'Bot', kind: 'brief' } as const;
+    mocks.adapterCalls.length = 0;
+    for (const tag of [undefined, { role: 'chat', botId: 'b' }] as const) {
+      await store.upsert(tag ? { ...meta, bot: tag } : meta);
+      expect(manager.routineState(meta.id, 'bot')).toBe('unsupported');
+      await expect(manager.deliverBot(meta.id, 'Work', bot, 'now')).rejects.toThrow();
+    }
+    await store.upsert({ ...meta, bot: { role: 'job', botId: 'b', jobId: 'j' } });
+    expect(manager.routineState(meta.id)).toBe('unsupported');
+    await expect(manager.deliverRoutine(meta.id, { id: 'r', name: 'Routine', prompt: 'Work' }, 'now')).rejects.toThrow();
+    expect(mocks.adapterCalls).toHaveLength(0);
+    expect(manager.routineState(meta.id, 'bot')).toBe('stopped');
+    await manager.deliverBot(meta.id, 'Work', bot, 'now');
+    expect(mocks.adapterCalls).toHaveLength(1);
+    expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ text: 'Job rules\n\nWork' }));
+    expect(await manager.transcript(meta.id)).toContainEqual(expect.objectContaining({ kind: 'user', bot, text: 'Work' }));
   });
 
   it('keeps automated turns and unsupported modes out of Antigravity dispatch', async () => {

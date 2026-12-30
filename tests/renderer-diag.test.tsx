@@ -26,6 +26,41 @@ afterEach(() => {
   delete (document as unknown as Partial<Hidden>).hidden;
 });
 
+it('counts ResizeObserver storms before the error budget without transmitting content', async () => {
+  const { startDiagnostics } = await import('../src/renderer/src/diag');
+  startDiagnostics();
+  const event = new ErrorEvent('error', { message: 'ResizeObserver loop limit exceeded', filename: '/private/token' });
+  const { resizeObserver } = await import('../src/renderer/src/resize-observer');
+  const callbacks: ResizeObserverCallback[] = [];
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { callbacks.push(callback); }
+  });
+  try {
+    const stale = resizeObserver('header', vi.fn());
+    callbacks[0]?.([], stale);
+    await vi.advanceTimersByTimeAsync(100);
+    const rows = resizeObserver('transcriptRows', () => undefined);
+    // 10,386 errors over 49.5 seconds, delivered in half-second groups.
+    for (let group = 0; group < 100; group++) {
+      for (let i = 0; i < (group < 86 ? 104 : 103); i++) {
+        callbacks[1]?.([], rows);
+        window.dispatchEvent(event);
+      }
+      await vi.advanceTimersByTimeAsync(500);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(invokeMock).toHaveBeenCalledTimes(10);
+  let total = 0;
+  for (const [channel, batch] of invokeMock.mock.calls) {
+    expect(channel).toBe('app:diag');
+    expect(batch).toEqual({ kind: 'resize-loop', count: batch.count, ms: 4500, observers: { transcriptRows: batch.count } });
+    total += batch.count;
+  }
+  expect(total).toBe(10_386);
+});
+
 describe('loop-lag reporting', () => {
   it('reports a stall while visible and ignores the throttled ticks of a hidden window', async () => {
     let now = 0;

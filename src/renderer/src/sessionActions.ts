@@ -123,6 +123,21 @@ export async function archiveSession(s: SessionMeta, toast: Toast, anchor?: HTML
 }
 
 /**
+ * Picks a folder and records it as a project, as creating a session there would, without starting
+ * one. Returns the folder, or nothing when the picker was cancelled.
+ */
+export async function addProjectFolder(): Promise<string | undefined> {
+  const { path: root } = await invoke('app:pickFolder', { defaultPath: useStore.getState().settings?.recentProjects[0] });
+  if (!root) return undefined;
+  const settings = useStore.getState().settings;
+  if (settings && !settings.folders.includes(root)) {
+    const recentProjects = [root, ...settings.recentProjects.filter((entry) => entry !== root)].slice(0, 12);
+    await invoke('settings:update', { folders: [...settings.folders, root], recentProjects });
+  }
+  return root;
+}
+
+/**
  * Takes a project folder out of the app after confirming what goes with it. Removal is about the
  * app's own record of the project — its sessions, their transcripts and the folder's sidebar
  * settings. The project directory itself is never deleted, and the confirmation says so, because

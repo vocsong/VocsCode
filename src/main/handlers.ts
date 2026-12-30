@@ -8,6 +8,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isPrMergeChannel, type IpcChannel, type IpcRequest, type IpcResponse } from '../shared/ipc';
+import { incidents } from './incidents';
 import { SharedSkillsStore } from './shared-skills';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
@@ -20,6 +21,7 @@ import { registerAccountRemoteHandlers } from './handlers/account-remote';
 import { registerAppHandlers } from './handlers/app';
 import {
   sessionIdSchema,
+  SLOW_DIAGNOSTIC_IPC_MS,
   SLOW_HANDLER_MS,
   type DesktopBridge,
   type HandlerContext,
@@ -48,6 +50,7 @@ export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, Sa
  */
 export function desktopOwnerRefusal(channel: string, req: unknown): string | undefined {
   if (isPrMergeChannel(channel)) return 'PR merges require the local desktop owner.';
+  if (channel.startsWith('connectors:')) return 'Connector setup requires the local desktop owner.';
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
   if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
   if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
@@ -61,6 +64,7 @@ export function desktopOwnerRefusal(channel: string, req: unknown): string | und
   if (channel === 'harness:login') return 'Harness sign-in requires the local desktop owner.';
   if (channel.startsWith('subscriptions:')) return 'Subscription usage requires the local desktop owner.';
   if (channel === 'fs:writeText') return 'Saving workspace text requires the local desktop owner.';
+  if (channel === 'app:exportDiagnostics') return 'Exporting diagnostics requires the local desktop owner.';
   if (channel === 'desktop:setFocus' || channel === 'desktop:setVisible') return 'Updating desktop focus requires the local desktop owner.';
   if (channel.startsWith('closing:')) return 'Closing Vocs Code requires the local desktop owner.';
   return undefined;
@@ -176,18 +180,50 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
       throw new Error(`Unknown channel: ${channel}`);
     }
     const t0 = Date.now();
+    let failed = false;
     try {
       if (actor === 'agent') guardAgentBoundary(channel, req);
-      return await fn(req as never, actor);
+      let result: unknown;
+      try {
+        result = fn(req as never, actor);
+      } finally {
+        incidents.handler(channel as IpcChannel, t0, true);
+      }
+      return await result;
     } catch (e) {
+      failed = true;
       // The renderer shows the message as a toast, but a toast is gone in seconds; the log line
       // is what a bug report has. Only the channel and the error — never the request, which for
       // secrets:set is the key itself.
-      deps.log('warn', `ipc ${channel} failed: ${errorMessage(e)}`);
+      if (channel === 'fs:readImageExternal' && (e as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        incidents.hit('imageMissing', Date.now() - t0);
+      } else {
+        const message = errorMessage(e);
+        deps.log('warn', `ipc ${channel} failed: ${message}`);
+        deps.diagnostics?.emit({
+          level: 'warn',
+          subsystem: 'ipc',
+          event: 'ipc.error',
+          durationMs: Date.now() - t0,
+          ok: false,
+          meta: { channel, actor, error: message }
+        });
+      }
       throw e;
     } finally {
+      incidents.handler(channel as IpcChannel, t0, false);
       const ms = Date.now() - t0;
       if (ms >= SLOW_HANDLER_MS) deps.log('warn', `slow ipc ${channel}: ${ms}ms`);
+      if (ms >= SLOW_DIAGNOSTIC_IPC_MS) {
+        deps.diagnostics?.emit({
+          level: ms >= SLOW_HANDLER_MS ? 'warn' : 'info',
+          subsystem: 'ipc',
+          event: 'ipc.slow',
+          durationMs: ms,
+          ok: !failed,
+          meta: { channel, actor }
+        });
+      }
     }
   }
 

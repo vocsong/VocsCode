@@ -1,5 +1,6 @@
 /** MCP server configuration/inspection and Cua Driver computer-use handlers. */
 import path from 'node:path';
+import { PUSH_CHANNELS } from '../../shared/ipc';
 import {
   clearCuaVersionCache,
   cuaBaseDef,
@@ -24,20 +25,28 @@ import { mcpServersSaveError, normalizeMcpProjectState, normalizeMcpServers } fr
 import { errorMessage } from '../util/async';
 import { writeText } from '../util/fs';
 import type { HandlerContext } from './context';
+import { registerConnectors } from './connectors';
+import { providerPreview, recipeFor } from '../../shared/connectors';
+import { activeConnectors } from '../mcp/connector-access';
+import { mcpIdKey } from '../../shared/mcp-ids';
 
 export function registerMcpCuaHandlers(ctx: HandlerContext): void {
   const { deps, handle, onShutdown, workspaceFor, workspaceMeta } = ctx;
   const { settings, secrets } = deps;
+  registerConnectors(ctx);
 
   // MCP. Every definition coming back from the renderer goes through normalizeMcpServers first,
   // so a malformed (or hostile) entry can never reach a harness or a file on disk.
   const mcpScope = (sessionId: string) => {
     const m = workspaceFor(sessionId);
     if (!m.config.projectRoot?.trim()) throw new Error('Session has no project workspace');
-    return { settings: settings.get(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, readOnly: m.config.permissionMode === 'plan' };
+    return { settings: settings.get(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, readOnly: m.config.permissionMode === 'plan', fullAuto: m.config.permissionMode === 'full-auto' };
   };
 
-  handle('mcp:stores', () => globalStoreInfo());
+  handle('mcp:stores', async () => (await globalStoreInfo()).map(store => ({ ...store,
+    error: store.error ? 'Could not read the provider configuration. Check the file format and permissions.' : undefined,
+    servers: store.servers.map(providerPreview)
+  })));
   handle('mcp:project', ({ sessionId }) => projectInfo(mcpScope(sessionId)));
   handle('mcp:project:save', async ({ sessionId, servers }) => {
     const scope = mcpScope(sessionId);
@@ -64,10 +73,16 @@ export function registerMcpCuaHandlers(ctx: HandlerContext): void {
     const cwd = sessionId === undefined ? undefined : workspaceFor(sessionId).cwd;
     const [checked] = normalizeMcpServers([def]);
     if (!checked) return { ok: false, error: 'Incomplete server definition', tools: [], durationMs: 0 };
+    if (sessionId === undefined && recipeFor(checked)?.scope) {
+      const access = activeConnectors.get(checked.id);
+      if (!access?.valid()) return { ok: false, error: 'Reconnect this account in Connected first.', tools: [], durationMs: 0 };
+      const probe = await inspectServer(access.def, {});
+      return probe.ok ? probe : { ...probe, error: 'Unable to discover tools. Check permissions or reconnect.' };
+    }
     const resolved = await resolveVars(checked, { env: process.env, secret: (name) => secrets.get(secretKeyFor(name)) });
     const result = await inspectServer(normalizeStdio(resolved.def, { which: (cmd) => which(cmd) }), { cwd });
     if (result.ok) deps.log('debug', `mcp ${checked.id}: inspected in ${result.durationMs}ms, ${result.tools.length} tool(s)`);
-    else deps.log('warn', `mcp ${checked.id}: inspect failed after ${result.durationMs}ms: ${result.error ?? 'unknown error'}`);
+    else deps.log('warn', `mcp ${checked.id}: inspect failed after ${result.durationMs}ms`);
     return result;
   });
   handle('mcp:import', async ({ servers, to, sessionId }) => {
@@ -77,10 +92,11 @@ export function registerMcpCuaHandlers(ctx: HandlerContext): void {
     if (!incoming.length) return { ok: false, error: 'No MCP servers to import.' };
     if (to === 'global') {
       const current = settings.get().mcpServers ?? [];
+      if (incoming.some(d => current.some(old => mcpIdKey(old.id) === mcpIdKey(d.id)))) return { ok: false, error: 'Name already in use. Rename the conflicting server before sharing.' };
       const merged = mergeById(current, incoming);
       const refused = mcpServersSaveError(merged, current);
       if (refused) return { ok: false, error: refused };
-      await settings.update({ mcpServers: merged });
+      deps.push(PUSH_CHANNELS.settingsChanged, await settings.update({ mcpServers: merged }, current));
       return { ok: true };
     }
     if (!sessionId) return { ok: false, error: 'No session' };

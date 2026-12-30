@@ -6,6 +6,7 @@ import { useStore } from '../../store';
 import { chunkKey, type RenderChunk } from '../../transcript-window';
 import { Badge, Icon, Spinner } from '../ui';
 import { BotNote, BotReply } from '../bots/BotChat';
+import { JobRecapList } from '../bots/JobRecapList';
 import { JobCardById, SuggestionCard } from '../bots/BotCards';
 import { MergeRequestCard } from './MergeRequestCard';
 import { ApprovalCard } from './ApprovalCard';
@@ -71,6 +72,8 @@ export const TranscriptRow = memo(function TranscriptRow({
         <WorkGroup chunk={chunk} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} live={live} />
       ) : chunk.kind === 'group' ? (
         <ToolGroup entries={chunk.entries} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} />
+      ) : chunk.kind === 'recap' ? (
+        <JobRecapList rows={chunk.rows} newest={chunk.newest} />
       ) : chunk.kind === 'reply' ? (
         <BotReply parts={chunk.parts} sessionId={sessionId} onImageExpand={onImageExpand} />
       ) : chunk.kind === 'note' ? (

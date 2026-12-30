@@ -10,6 +10,17 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 [`develop-release-signal.yml`](../.github/workflows/develop-release-signal.yml), pinned by
 `tests/ci-workflow.test.ts`.
 
+- A `develop` PR that changes only documents runs just the PR text and documentation link checks; the
+  required check still reports pass or fail. The [scope script](../scripts/document-only-scope.mjs)
+  holds the list: `README.md`, `CHANGELOG.md` and `docs/**/*.md`, except documents another check reads
+  and agent instructions. Anything else in the diff runs the full PR tier. When a test or script
+  starts to read a document, take that document off the list. Every job reads the scope itself, so
+  nothing waits for that answer; the required check fails if a job stopped early on any other PR.
+- A `develop` PR that changes bot code, or a file the bots E2E test depends on, runs
+  `tests/e2e.bots.test.ts` on Windows before merge, in **Windows bots E2E (offline)**. The
+  [scope script](../scripts/bots-e2e-scope.mjs) finds those files from the imports and runs the test
+  when it can't tell. On other `develop` PRs the job says "not applicable" and builds nothing. Every
+  other run covers the test in its E2E shards.
 - Before pushing a code or tooling patch to a PR branch (including a draft or CI fix), run the full
   `npm run lint` and fix lint failures first.
 - Verify the final patch before marking the PR ready for review, except for checks covered by a
@@ -106,7 +117,7 @@ Coverage these areas must retain:
   jobs run at the bot's own effort, and only a turn that answers you can go above it;
   what still runs in the background is shown on the job and holds nothing up; a job that stands still wakes its bot once, and a quiet one that works never does; a usage
   limit makes everything on that account wait and go on by itself, a job you stopped never does, and one that waits for a limit is never called stuck; a finished job that
-  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point. `tests/e2e.bots.test.ts` runs real
+  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point; bots loaded from the last good copy are all there, and nothing starts, is sent or merges until you say so. `tests/e2e.bots.test.ts` runs real
   Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey, a question answered with a picture and the usage limit on an installed Pi.
 - **Pictures in an answer:** a question card takes pictures only when the adapter says it can deliver them (`acceptsImages`), so one is never taken and
   then lost; a skip sends none, a failed send keeps them, and the saved answer holds file references, not image data. `tests/question-response.test.ts` and
@@ -150,10 +161,22 @@ Opt-in runs:
   Proves a completed scripted read, process cleanup, and allow-once and deny of a real disposable write across CLI reconnect. The worker preload and Pi extension observe that neither process attempted an outbound connection or lookup through the hooked Node network APIs during the run, from probe installation through exit. This is not a packet-level guarantee. The normal Rust suite reports these cases as ignored.
 - **Vocs Engine provider readiness (ENG-09):** `node scripts/engine-check.mjs readiness` builds the real worker and CLI on Windows or Linux and checks invalid authentication with fake CLIs only, no turn dispatch and no secret leakage. The normal Rust suite leaves this case ignored.
 - **Vocs Engine package (ENG-01, ENG-08):** `node scripts/package-engine.mjs` builds the standalone package under `dist/engine-package/`, then `node scripts/engine-smoke.mjs dist/engine-package/vocs-engine-<version>-<os>-<arch>` smokes a copy outside the checkout with a disposable home and a fake desktop profile. No network or provider. Add `--package <package-dir>` to `engine-check.mjs test`, `pi` or `readiness` to run the CLI suites against the package's binary and worker instead of the Cargo build. CI runs the package, the smoke, and `test` and `readiness` with `--package` on Windows and Linux in `engine-core.yml`; see [ENGINE.md](ENGINE.md).
-- On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
-  runs.
+- **Quiet Electron runs:** leave `VOCS_CODE_E2E_VISIBLE` unset. Both suite gates use the built
+  renderer, not an inherited `ELECTRON_RENDERER_URL`. Windows and Linux show an inactive window
+  outside every display. macOS prohibits app activation before ready and leaves its window hidden,
+  non-focusable and ignoring mouse input. Playwright still drives the renderer directly. Setting
+  `VOCS_CODE_E2E_VISIBLE=1` requests visible debugging and bypasses quiet assertions; never use
+  it as a fallback or as evidence that quiet mode works.
+- **macOS desktop check:** on an isolated hosted Mac after `npm run build`, run
+  `swift tests/support/quiet-mac.swift tests/e2e.doctor.test.ts`. This wraps the normal guard,
+  listens for app activation and samples on-screen windows and the frontmost app from before
+  launch through screenshots, clicks, typing, restart and exit. It needs a logged-in desktop.
+  A final bounds check alone cannot detect a transient flash or focus change.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
   [KNOWLEDGE-BENCHMARK.md](KNOWLEDGE-BENCHMARK.md).
+- **Before and after speed comparison:** `node scripts/benchmark-abba.mjs --plan <plan.json>` compares two
+  prebuilt versions ([guide](ABBA-BENCHMARK.md)). `tests/benchmark-abba.test.ts` checks it with made-up
+  timings and measures nothing.
 
 ### Platform-gated tests
 

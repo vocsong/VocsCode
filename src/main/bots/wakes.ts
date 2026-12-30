@@ -1,6 +1,6 @@
 /** Decides when a bot hears about something: batched, once, when it is idle, and only if its level allows. */
 import path from 'node:path';
-import { BOT_LIMITS, botProjects, jobStatus, type Bot } from '../../shared/bots';
+import { BOT_LIMITS, botProjects, jobStatus, userTurnsOnly, type Bot } from '../../shared/bots';
 import { gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { newId, type BotContext, type NewEvent } from './context';
@@ -120,10 +120,11 @@ export class BotWakes {
     });
     for (const event of events) {
       this.schedule(event.botId);
-      // A bot that is switched off says nothing, so its jobs speak for themselves.
+      // A bot that is switched off, or that the app may not prompt, says nothing, so its jobs speak for themselves.
       const bot = this.ctx.state.bots.find((entry) => entry.id === event.botId);
-      if (bot?.proactivity === 'off' && bot.chatSessionId && event.jobId && !event.quiet && !this.holdsBack(event)) {
-        this.ctx.deps.notify(bot.chatSessionId, bot.name, `${this.ctx.findJob(event.jobId)?.title ?? 'A job'} has an update`, 'turnCompleted');
+      if (bot && (bot.proactivity === 'off' || userTurnsOnly(bot)) && bot.chatSessionId && event.jobId && !event.quiet && !this.holdsBack(event)) {
+        const next = userTurnsOnly(bot) ? '. Write to the bot to carry on.' : '';
+        this.ctx.deps.notify(bot.chatSessionId, bot.name, `${this.ctx.findJob(event.jobId)?.title ?? 'A job'} has an update${next}`, 'turnCompleted');
       }
     }
   }
@@ -190,8 +191,8 @@ export class BotWakes {
   }
 
   /** However often a routine comes due meanwhile, its bot does it once. */
-  async oweRoutine(botId: string, { id, name }: { id: string; name: string }, text: string): Promise<void> {
-    await this.tell({ botId, key: `routine:${id}`, owed: true, title: `Routine “${name}”`, text: `This came due while the model’s usage limit was reached:\n${text}\nDo it now, unless it is too late to be of use. You may have started on it already. Starting new work needs the user’s word.` });
+  async oweRoutine(botId: string, { id, name }: { id: string; name: string }, text: string, why = 'the model’s usage limit was reached'): Promise<void> {
+    await this.tell({ botId, key: `routine:${id}`, owed: true, title: `Routine “${name}”`, text: `This came due while ${why}:\n${text}\nDo it now, unless it is too late to be of use. You may have started on it already. Starting new work needs the user’s word.` });
   }
 
   /** After a restart: what a finished turn was given has been heard, and everything else is unread again. */
@@ -245,11 +246,11 @@ export class BotWakes {
   /** Nothing reaches it until the user writes. */
   isDeaf(botId: string): boolean {
     const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
-    return bot?.proactivity === 'off' || !!bot?.held || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
+    return !!bot && (bot.proactivity === 'off' || userTurnsOnly(bot)) || !!bot?.held || !!bot?.restored || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
   }
 
   private reachable(bot: Bot | undefined): bot is Bot & { chatSessionId: string } {
-    if (!bot || bot.archived || bot.held || !bot.chatSessionId || this.delivering.has(bot.id) || this.limits.blocksChat(bot)) return false;
+    if (!bot || bot.archived || bot.held || bot.restored || !bot.chatSessionId || this.delivering.has(bot.id) || this.limits.blocksChat(bot)) return false;
     if (bot.proactivity === 'off' && !this.pending(bot.id).some((event) => event.owed)) return false;
     if ((this.trouble.get(bot.id) ?? 0) > RETRY_STEPS.length) return false;
     const state = this.ctx.deps.sessions.routineState(bot.chatSessionId);

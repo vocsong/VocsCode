@@ -5,6 +5,7 @@
  * table twin (ChartCard), so no value is reachable through colour alone.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { resizeObserver } from '../../resize-observer';
 import { Button } from '../ui';
 import { fmtDay, fmtDayLong, fmtDurationAxis, fmtPct, type ChartSeries } from './model';
 
@@ -18,7 +19,7 @@ function useWidth<T extends HTMLElement>(fallback = 640): [React.RefObject<T | n
     if (!el) return;
     if (el.clientWidth) setWidth(el.clientWidth);
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
+    const ro = resizeObserver('chart', (entries) => {
       const w = entries[0]?.contentRect.width;
       if (w) setWidth(w);
     });

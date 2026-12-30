@@ -42,6 +42,33 @@ describe('a bot and its conversation', () => {
     expect(again.chatTurns).toEqual([]);
   });
 
+  it.each(['pi', 'claude'] as const)('loads PR and question rules for %s chats and jobs without changing the profile', async (harness) => {
+    const world = await makeWorld();
+    const role = 'Check accessibility first.';
+    let worker: string | undefined;
+    let conversation: string | undefined;
+    world.job = async ({ ctx, say }) => { worker = await ctx.appInstructions?.(); say('Done.'); };
+    world.chat = async ({ ctx }) => { conversation = await ctx.appInstructions?.(); };
+    const { chat, job } = await withJob(world, 'Fix contrast', { harness, role });
+    await world.manager.send(chat, { text: 'Status?' });
+    await eventually(() => expect(conversation).toBeTruthy());
+    const again = await world.restart();
+    expect(again.service.snapshot().bots[0]).toMatchObject({ role, memory: [] });
+    const loaded = (id: string) => again.service.instructions(again.manager.get(id!)!);
+    for (const prompt of [conversation, worker, loaded(chat), loaded(job.sessionIds[0]!)]) {
+      expect(prompt).toContain(role);
+      expect(prompt).toContain('ready for review');
+      expect(prompt).toContain('OPEN');
+      expect(prompt).toContain('isDraft=false');
+      expect(prompt).toContain('one question at a time');
+      expect(prompt).toContain('approval cards');
+    }
+    expect(conversation).toContain(harness === 'pi' ? 'ask_user' : 'AskUserQuestion');
+    expect(conversation).toContain('skipped');
+    expect(worker).not.toMatch(/ask_user|AskUserQuestion/);
+    expect(worker).toContain('Don’t merge');
+  });
+
   it('B-03: gives the conversation a read-only gate and only its own tools, and jobs their ordinary access', async () => {
     const world = await makeWorld();
     const seen: Record<string, unknown> = {};
@@ -71,6 +98,46 @@ describe('a bot and its conversation', () => {
 });
 
 describe('starting work', () => {
+  for (const harness of ['claude', 'pi', 'antigravity'] as const) {
+    for (const jobHarness of [undefined, 'claude', 'pi', 'antigravity'] as const) {
+      it(`dispatches and reloads ${harness} → ${jobHarness ?? 'same'}`, async () => {
+        const world = await makeWorld();
+        const { chat, job } = await withJob(world, 'Matrix', {
+          harness, ...(jobHarness ? { jobHarness } : {}), permissionMode: 'ask',
+          model: { provider: harness, model: 'chat-only' }
+        });
+        expect(world.manager.get(chat)?.config.harness).toBe(harness);
+        const session = world.sessionOf(job);
+        expect(session.config.harness).toBe(jobHarness ?? harness);
+        expect(session.config.model?.model === 'chat-only').toBe(!jobHarness);
+        expect(world.jobTurns).toEqual([expect.stringContaining('Brief for Matrix')]);
+        const again = await world.restart();
+        expect(again.service.snapshot().bots[0]?.jobHarness).toBe(jobHarness);
+        expect(again.jobOf('Matrix').jobHarness).toBe(jobHarness);
+        expect(again.manager.get(session.id)?.config.harness).toBe(jobHarness ?? harness);
+      });
+    }
+  }
+  it('persists Antigravity for job sessions only and clears the override on reset', async () => {
+    const world = await makeWorld();
+    const { botId, chat, job } = await withJob(world, 'Delegate', {
+      jobHarness: 'antigravity', model: { provider: 'anthropic', model: 'chat-only' }, permissionMode: 'ask'
+    });
+    expect(world.manager.get(chat)?.config.harness).toBe('claude');
+    const session = world.sessionOf(job);
+    expect(session.config).toMatchObject({ harness: 'antigravity', permissionMode: 'ask' });
+    expect(session.config.model?.model).not.toBe('chat-only');
+    expect(session.cwd).toBe(job.worktree!.path);
+    expect(world.jobTurns).toEqual([expect.stringContaining('Brief for Delegate')]);
+    expect(world.jobTurns[0]).toContain(job.worktree!.branch);
+    const again = await world.restart();
+    expect(again.service.snapshot().bots[0]?.jobHarness).toBe('antigravity');
+    await again.service.update(botId, again.profile());
+    expect(again.service.snapshot().bots[0]?.jobHarness).toBeUndefined();
+    expect(again.jobOf('Delegate').jobHarness).toBe('antigravity');
+    expect(again.manager.get(session.id)?.config.harness).toBe('antigravity');
+  });
+
   it('B-05: opens one worktree, branch and session on the brief, with a live card in the chat', async () => {
     const world = await makeWorld();
     const { chat, job } = await withJob(world);
@@ -116,6 +183,34 @@ describe('starting work', () => {
     save();
     await eventually(() => expect(world.jobOf('Fix the flicker').briefs ?? {}).toEqual({}));
     expect(world.jobTurns).toHaveLength(1);
+  });
+
+  it('B-06: changes capacity live per bot without preempting active jobs', async () => {
+    const world = await makeWorld();
+    const done = new Map<string, () => void>();
+    world.job = ({ text, say }) => new Promise<void>((resolve) => { done.set(text, () => { say('Done.'); resolve(); }); });
+    const profile = { ...world.profile(), maxWorkingJobs: 1 };
+    const a = await world.service.create(profile);
+    const b = await world.service.create({ ...profile, name: 'Second', maxWorkingJobs: 20 });
+    world.chat = async ({ text, call }) => {
+      for (const prefix of ['Alpha', 'Beta']) if (text.endsWith(prefix)) {
+        for (const n of [1, 2, 3]) await call('start_job', { project: 'repo', title: prefix + n, brief: prefix + n });
+      }
+    };
+    await world.manager.send(a.chatSessionId!, { text: 'Alpha' });
+    await world.manager.send(b.chatSessionId!, { text: 'Beta' });
+    await vi.waitFor(() => expect(done.has('Beta3')).toBe(true), soon);
+    expect(status(world, 'Alpha2')).toBe('queued');
+    await world.service.update(a.id, { ...profile, maxWorkingJobs: 2 });
+    await vi.waitFor(() => expect(done.has('Alpha2')).toBe(true), soon);
+    await world.service.update(a.id, profile);
+    expect(status(world, 'Alpha1')).toBe('working');
+    expect(status(world, 'Alpha2')).toBe('working');
+    done.get('Alpha1')!();
+    await vi.waitFor(() => expect(status(world, 'Alpha1')).not.toBe('working'), soon);
+    expect(status(world, 'Alpha3')).toBe('queued');
+    done.get('Alpha2')!();
+    await vi.waitFor(() => expect(done.has('Alpha3')).toBe(true), soon);
   });
 
   it('B-06: queues past three, starts the next when one frees, and holds a job behind another', async () => {

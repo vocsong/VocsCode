@@ -1,4 +1,6 @@
 /** App info, updates, desktop shell affordances, window controls, focus tracking, and Processes panel handlers. */
+import { exportDiagnosticsBundle } from '../diagnostics';
+import { incidents } from '../incidents';
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -44,6 +46,32 @@ export function registerAppHandlers(ctx: HandlerContext): void {
       providers: s.providers.map((p) => ({ id: p.id, name: p.name, hasKey: secrets.has(p.id), envKeyPresent: !!(p.envKey && process.env[p.envKey]) })),
       userData: deps.desktop.userDataPath()
     };
+  });
+
+  handle('app:exportDiagnostics', async () => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const suggestedName = `vocs-code-diagnostics-${stamp}.json`;
+    const res = await deps.desktop.showSaveDialog({
+      defaultPath: path.join(deps.desktop.documentsPath(), suggestedName),
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    });
+    if (res.canceled || !res.filePath) return { path: null };
+    if (!path.isAbsolute(res.filePath)) throw new Error('Save dialog did not return an absolute destination.');
+    const exported = await exportDiagnosticsBundle({
+      userData: deps.desktop.userDataPath(),
+      appVersion: deps.desktop.appVersion(),
+      electronVersion: deps.desktop.electronVersion(),
+      isPackaged: deps.desktop.isPackaged(),
+      diagnostics: deps.diagnostics
+    }, res.filePath);
+    deps.diagnostics?.emit({
+      level: 'info',
+      subsystem: 'ipc',
+      event: 'diagnostics.exported',
+      ok: true,
+      meta: { bytes: exported.bytes }
+    });
+    return exported;
   });
 
   handle('app:openExternal', async ({ url }) => {
@@ -138,8 +166,31 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     return { path: picked };
   });
 
-  handle('app:diag', ({ kind, ms, detail }) => {
+  handle('app:diag', ({ kind, ms, detail, count, observers }) => {
+    if (kind === 'resize-loop') {
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count > 0 && Number.isSafeInteger(ms) && ms >= 0) {
+        const clampedCount = Math.min(count, 1_000_000);
+        incidents.resize(ms, clampedCount, observers);
+        deps.diagnostics?.emit({
+          level: 'warn',
+          subsystem: 'renderer',
+          event: 'renderer.resize_loop',
+          durationMs: ms,
+          ok: false,
+          meta: { count: clampedCount }
+        });
+      }
+      return;
+    }
     deps.log('warn', `renderer ${kind} ${ms}ms${detail ? ` (${detail})` : ''}`);
+    deps.diagnostics?.emit({
+      level: 'warn',
+      subsystem: 'renderer',
+      event: `renderer.${kind}`,
+      durationMs: ms,
+      ok: false,
+      ...(detail ? { meta: { detail } } : {})
+    });
   });
 
   // Exceptions are invisible once the renderer window is blank; they belong in the same log as
@@ -148,6 +199,16 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     const where = source ? ` at ${source}` : '';
     const trace = stack ? `\n${stack.slice(0, 4000)}` : '';
     deps.log('error', `renderer error${where}: ${message.slice(0, 2000)}${trace}`);
+    deps.diagnostics?.emit({
+      level: 'error',
+      subsystem: 'renderer',
+      event: 'renderer.error',
+      ok: false,
+      meta: {
+        message: message.slice(0, 500),
+        ...(source ? { source: source.slice(0, 128) } : {})
+      }
+    });
   });
 
   handle('app:notify', async ({ title, body }) => {

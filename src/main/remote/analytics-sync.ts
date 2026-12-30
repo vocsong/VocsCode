@@ -7,6 +7,7 @@
  * parts), upload the parts whose hash changed, then commit the manifest that lists them. The
  * manifest is committed even when nothing changed, as the heartbeat behind "synced 4 min ago".
  */
+import { incidents } from '../incidents';
 import { encodeSnapshot } from '../../shared/analytics/snapshot-codec';
 import type { AnalyticsSnapshot } from '../../shared/analytics/snapshot';
 import { PULL_REQUEST_PART_PREFIX, type AnalyticsSnapshotManifest, type SnapshotPartRef } from '../../shared/analytics/snapshot-wire';
@@ -128,7 +129,10 @@ export class AnalyticsSync {
     return this.running;
   }
 
+  private phase: 'syncClear' | 'syncManifest' | 'syncSnapshot' | 'syncPart' | 'syncCommit' = 'syncManifest';
+
   private async run(): Promise<SyncOutcome> {
+    const start = Date.now();
     try {
       if (this.clearOwed) {
         // Re-enabling sharing does not cancel a deletion the relay hasn't confirmed.
@@ -136,14 +140,15 @@ export class AnalyticsSync {
         if (outcome !== 'cleared' || !this.deps.sharing()) return outcome;
       }
       return this.deps.sharing() ? await this.upload(true) : 'skipped';
-    } catch (e) {
-      this.deps.log('warn', `analytics sync failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      incidents.hit(this.phase, Date.now() - start);
       return 'failed';
     }
   }
 
   private async clear(): Promise<SyncOutcome> {
     if (!this.clearOwed) return 'skipped';
+    this.phase = 'syncClear';
     const res = await this.deps.request('/v1/analytics', { method: 'DELETE' });
     if (!res) return 'skipped';
     if (!res.ok) throw new Error(`relay refused the clear (${res.status})`);
@@ -164,10 +169,13 @@ export class AnalyticsSync {
   }
 
   private async upload(retry: boolean): Promise<SyncOutcome> {
+    this.phase = 'syncManifest';
     const uploaded = await this.readUploaded();
     if (!uploaded) return 'skipped';
+    this.phase = 'syncSnapshot';
     const snapshot = await this.deps.snapshot();
     const { manifest, changed } = await encodeSnapshot(this.omitPullParts ? { ...snapshot, pullRequests: [] } : snapshot, uploaded);
+    this.phase = 'syncPart';
     for (const part of changed) {
       const isPull = isPullPart(part.id);
       if (isPull && this.omitPullParts) continue;
@@ -183,6 +191,7 @@ export class AnalyticsSync {
     const commit = () => this.deps.request('/v1/analytics/manifest', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(manifest) });
     const dropPulls = () => { manifest.parts = manifest.parts.filter((part) => !isPullPart(part.id)); };
     if (this.omitPullParts) dropPulls();
+    this.phase = 'syncCommit';
     let res = await commit();
     if (res && manifest.parts.some((part) => isPullPart(part.id)) && (res.status === 413 || await refusedAsInvalid(res))) {
       this.useLegacyParts(res.status === 413 ? 'manifest too large (413)' : 'manifest rejected as invalid (400)');
