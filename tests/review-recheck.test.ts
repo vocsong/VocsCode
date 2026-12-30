@@ -37,7 +37,7 @@ describe('repair and recheck', () => {
       const file = path.join(turn.meta.cwd, 'tests/add.test.js');
       const weak = CHECK.replace('toBe(3)', 'toBe(-1)');
       turn.wrote(file, weak);
-      turn.ran('npx vitest run tests/add.test.js', `Exit code 1\n${FAILS}`, 'error');
+      turn.ran('npx vitest run tests/add.test.js', `Exit code 1\n FAIL tests/add.test.js > adds\n${FAILS}`, 'error');
       await world.commit(turn.meta.cwd, 'add.js', 'export const add = (a, b) => a + b;\n');
       turn.say('F1: fixed. I ran the test, and it failed as described.', OPUS);
     } });

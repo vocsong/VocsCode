@@ -60,20 +60,36 @@ const nothingRan = (output: string): boolean => EMPTY_RUN.test(output) || output
 
 const squeeze = (text: string): string => text.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
 const lines = (text: string): string[] => text.split('\n').map(squeeze).filter(Boolean);
-const checks = (text: string): string[] => lines(text).filter((entry) => /\b(?:expect|assert\w*|should|require|EXPECT_\w+|ASSERT_\w+)\b|\b(?:it|test)\.(?:skip|todo|fails|only)\b/.test(entry));
+/** Without what loads it, which the builder may adapt. */
+const core = (text: string): string[] => lines(text).filter((entry) => !/^(?:import\b|from\s+\S+\s+import\b|(?:const|let|var)\b.*\brequire\()/.test(entry));
 
-/** The described checks are all in it, and none is switched off. */
+/** The described test is in it, line after line with nothing between, and nothing there is switched off. */
 export const keepsChecks = (described: string, actual: string): boolean => {
-  const found = lines(actual);
-  return checks(described).every((check) => found.includes(check)) && !/\b(?:it|test|describe)\.(?:skip|todo|fails)\b|\bxit\(|\bxdescribe\(|@pytest\.mark\.(?:skip|xfail)/.test(actual);
+  const [wanted, found] = [core(described), core(actual)];
+  return !!wanted.length && found.some((_, at) => wanted.every((entry, next) => found[at + next] === entry)) && !/\b(?:it|test|describe)\.(?:skip|todo|fails)\b|\bxit\(|\bxdescribe\(|@pytest\.mark\.(?:skip|xfail)/.test(actual);
 };
+/** Runners print the name of a test that failed. Without it something else in the file did. */
+const names = (output: string, name: string): boolean => squeeze(output).includes(squeeze(name.split(/\s+[>›]\s+/).at(-1) ?? name));
 
-/** One runner, alone. With a pipe, a second command or a redirection, the exit code or the output could be another's. */
-function runs(command: string, file: string): boolean {
-  const alone = command.trim().replace(/^cd\s+(?:"[^"]*"|'[^']*'|[^\s&;|]+)\s*(?:&&|;)\s*/, '').replace(/\s+2>&1\s*$/, '').replace(/^(?:[A-Z_][A-Z0-9_]*=[^\s"'$`]*\s+)+/, '');
+const CHANGES_FOLDER = /(?:^|[\n;&|(]\s*)(?:cd|chdir|pushd|popd|Set-Location|sl)\b[ \t]*("[^"]*"|'[^']*'|[^\s;&|)]*)/g;
+const isFolder = (cwd: string, name: string): boolean => {
+  const plain = name.replace(/^["']|["']$/g, '');
+  const target = process.platform === 'win32' ? plain.replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : plain;
+  return !!target && !path.relative(cwd, path.resolve(cwd, target));
+};
+/** Whether a shell that began in the project is still there after this. It keeps its folder from one command to the next. */
+const staysIn = (cwd: string, home: boolean, command: string): boolean => [...command.matchAll(CHANGES_FOLDER)].reduce((_, [, name = '']) => isFolder(cwd, name), home);
+
+/** They run code given in the command, or load more than the test. A joined value, such as `--eval=x`, is the same. */
+const INLINE = /^(?:-{1,2}(?:e|c|p|pe|r|eval|print|require|import|loader|experimental-loader)(?:=.*)?|-(?:e|p|c|r)\S+|exec)$/;
+/** One runner, alone, in the project. With a pipe, a second command or a redirection, the exit code or the output could be another's. */
+function runs(command: string, file: string, cwd: string, home: boolean): boolean {
+  const [prefix, folder] = /^cd\s+("[^"]*"|'[^']*'|[^\s&;|]+)\s*(?:&&|;)\s*/.exec(command.trim()) ?? [];
+  if (folder === undefined ? !home : !isFolder(cwd, folder)) return false;
+  const alone = command.trim().slice(prefix?.length ?? 0).replace(/\s+2>&1\s*$/, '').replace(/^(?:[A-Z_][A-Z0-9_]*=[^\s"'$`]*\s+)+/, '');
   if (/[|&;<>`\n]|\$\(/.test(alone)) return false;
   const [first = '', ...rest] = alone.split(/\s+/);
-  if (!RUNNER.test(path.posix.basename(first.replaceAll('\\', '/').replace(/^["']|["']$/g, ''))) || rest.some((word) => /^(?:-e|-c|--eval|-p|--print|exec)$/.test(word))) return false;
+  if (!RUNNER.test(path.posix.basename(first.replaceAll('\\', '/').replace(/^["']|["']$/g, ''))) || rest.some((word) => INLINE.test(word.replace(/^["']/, '')))) return false;
   return alone.replaceAll('\\', '/').includes(file) || alone.replaceAll('\\', '/').split(/[\s"']+/).includes(path.posix.basename(file));
 }
 
@@ -106,12 +122,13 @@ function shellWrites(command: string): { file: string; text?: string }[] {
   return [...command.matchAll(new RegExp(String.raw`>\s*${NAME}`, 'g'))].flatMap(([, x, y, z]) => { const name = x ?? y ?? z; return name && !/^(?:&\d|\/dev\/)/.test(name) ? [{ file: name }] : []; });
 }
 
-/** Follows one file through the edits of a session. Undefined text: it was there before, and only parts were seen. */
-function edited(item: ToolItem, before: string): string {
+/** Follows one file through the edits of a session. Undefined: nobody knows what is in it. */
+function edited(item: ToolItem, before: string | undefined): string | undefined {
   const input = (item.input ?? {}) as Record<string, unknown>;
   if (typeof input.content === 'string') return input.content;
+  if (before === undefined) return undefined;
   const steps = Array.isArray(input.edits) ? input.edits as Record<string, unknown>[] : [input];
-  return steps.reduce((text, { old_string: old, new_string: next }) => typeof next !== 'string' ? text : typeof old === 'string' && old && text.includes(old) ? text.replace(old, () => next) : `${text}\n${next}`, before);
+  return steps.reduce<string>((text, { old_string: old, new_string: next }) => typeof next !== 'string' ? text : typeof old === 'string' && old && text.includes(old) ? text.replace(old, () => next) : `${text}\n${next}`, before);
 }
 
 export interface RepairSeen {
@@ -125,41 +142,45 @@ export function seenRepair(items: readonly TranscriptItem[], findings: readonly 
   const tools = items.flatMap((item) => (item.kind === 'tool' && item.status !== 'running' ? [item] : []));
   const nameOf = (target: unknown): string | undefined => {
     if (typeof target !== 'string') return undefined;
-    const relative = path.relative(cwd, path.resolve(cwd, target)).replaceAll('\\', '/');
+    const relative = path.relative(cwd, path.resolve(cwd, target)).replaceAll(path.sep, '/');
     // A scratch file elsewhere is no change of the project.
     if (relative.startsWith('../') || path.isAbsolute(relative)) return undefined;
     return process.platform === 'win32' ? relative.toLowerCase() : relative;
   };
   const key = (file: string) => (process.platform === 'win32' ? file.toLowerCase() : file);
   const tests = new Set(findings.flatMap(({ test }) => (test ? [key(test.file)] : [])));
+  // Where each command begins.
+  let home = true;
+  const homes = tools.map((item) => { const before = home; if (SHELLS.has(item.name) && !shellWrites(commandOf(item)).some(({ text }) => text !== undefined)) home = staysIn(cwd, home, commandOf(item)); return before; });
   const edits = tools.flatMap((item, at): (Edit & { name: string })[] => {
     // One that failed, or can't be read for sure, leaves nobody knowing what is in the file.
-    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text }) => { const name = nameOf(file); return name ? [{ at, name, apply: () => (item.status === 'done' && text) || '' }] : []; });
+    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text }) => { const name = nameOf(file); return name ? [{ at, name, sure: item.status === 'done' && text !== undefined && homes[at] === true, apply: () => text }] : []; });
     const name = EDITS.has(item.name) && item.status === 'done' ? nameOf((item.input as Record<string, unknown> | undefined)?.file_path) : undefined;
-    return name ? [{ at, name, apply: (before) => edited(item, before) }] : [];
+    return name ? [{ at, name, sure: true, apply: (before) => edited(item, before) }] : [];
   });
   const firstChange = edits.find(({ name }) => !tests.has(name))?.at ?? Infinity;
-  const proofs = new Map(findings.map(({ ref, test }) => [ref, test ? prove(test, tools, edits.filter(({ name }) => name === key(test.file)), firstChange) : { state: 'unseen', detail: 'No test was described, so the app can’t confirm it.' } satisfies FindingProof]));
+  const proofs = new Map(findings.map(({ ref, test }) => [ref, test ? prove(test, tools.map((item, at) => ({ item, at, ran: SHELLS.has(item.name) && runs(commandOf(item), test.file, cwd, homes[at] === true) })), edits.filter(({ name }) => name === key(test.file)), firstChange) : { state: 'unseen', detail: 'No test was described, so the app can’t confirm it.' } satisfies FindingProof]));
   const confirmed = [...proofs.values()].some(({ state }) => state === 'confirmed');
   return { proofs, early: confirmed ? [] : [...new Set(edits.flatMap(({ name }) => (tests.has(name) ? [] : [name])))] };
 }
 
-/** One change of a file, as a step from what it held before. */
-interface Edit { at: number; apply: (before: string) => string }
+/** One change of a file, as a step from what it held before. Not `sure`: it may have happened, with whatever text. */
+interface Edit { at: number; sure: boolean; apply: (before: string | undefined) => string | undefined }
 const commandOf = ({ input }: ToolItem): string => { const { command } = (input ?? {}) as { command?: unknown }; return typeof command === 'string' ? command : ''; };
 
-function prove(test: DescribedTest, tools: readonly ToolItem[], edits: readonly Edit[], firstChange: number): FindingProof {
-  const attempts = tools.flatMap((item, at) => (SHELLS.has(item.name) && runs(commandOf(item), test.file) ? [{ item, at, output: item.output ?? '' }] : []));
-  const written = (until: number) => edits.filter(({ at }) => at < until).reduce((text, { apply }) => apply(text), '');
-  const first = edits[0];
+function prove(test: DescribedTest, tools: readonly { item: ToolItem; at: number; ran: boolean }[], edits: readonly Edit[], firstChange: number): FindingProof {
+  const attempts = tools.flatMap(({ item, at, ran }) => (ran ? [{ item, at, output: item.output ?? '' }] : []));
+  const written = (until: number) => edits.filter(({ at }) => at < until).reduce<string | undefined>((text, { sure, apply }) => (sure ? apply(text) : undefined), '');
+  const first = edits.find(({ sure }) => sure);
   if (!first) return { state: 'unseen', detail: 'The app did not see the builder add the described test.' };
   const early = attempts.filter(({ at }) => at > first.at && at < firstChange);
   if (!early.length) return { state: 'unseen', detail: attempts.length ? 'The test was only run after other files had been changed.' : 'The app saw no run of the test.' };
   const shown = ({ item, output }: (typeof attempts)[number]) => { const code = exitCode(output); return { command: truncate(redactSecrets(commandOf(item)), 500), ...(code === undefined ? {} : { exitCode: code }), output: excerpt(output, test.failsWith) }; };
-  const asDescribed = early.find(({ item, output }) => item.status === 'error' && (exitCode(output) ?? 0) !== 0 && squeeze(output).includes(squeeze(test.failsWith)) && !BROKEN.test(output));
+  const asDescribed = early.find(({ item, output }) => item.status === 'error' && (exitCode(output) ?? 0) !== 0 && squeeze(output).includes(squeeze(test.failsWith)) && names(output, test.name) && !BROKEN.test(output));
   const run = asDescribed ?? early.at(-1);
   if (!run) return { state: 'unseen', detail: 'The app saw no run of the test.' };
   const actual = written(run.at);
+  if (actual === undefined) return { state: 'unseen', detail: 'The app can’t tell what was in the test when it ran.', run: shown(run) };
   const changedTest = keepsChecks(test.body, actual) ? undefined : { described: test.body, actual: truncate(redactSecrets(actual), 6_000) };
   const seen = { run: shown(run), ...(changedTest ? { changedTest } : {}) };
   if (!asDescribed) {

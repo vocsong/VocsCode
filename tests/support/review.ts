@@ -68,7 +68,7 @@ export const repairs = (world: World) => async (turn: Turn) => {
   await fs.mkdir(path.join(cwd, 'tests'), { recursive: true });
   await fs.writeFile(path.join(cwd, 'tests/add.test.js'), CHECK);
   turn.wrote(path.join(cwd, 'tests/add.test.js'), CHECK);
-  turn.ran('npx vitest run tests/add.test.js', `Exit code 1\nAssertionError: ${FAILS}`, 'error');
+  turn.ran('npx vitest run tests/add.test.js', `Exit code 1\n FAIL tests/add.test.js > adds\nAssertionError: ${FAILS}`, 'error');
   turn.wrote(path.join(cwd, 'add.js'), 'export const add = (a, b) => a + b;\n');
   turn.ran('npx vitest run tests/add.test.js', 'Tests  1 passed (1)');
   git(cwd, 'add', 'tests');

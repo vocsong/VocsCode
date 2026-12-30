@@ -87,6 +87,34 @@ describe('files written from a shell', () => {
   });
 });
 
+describe('what an independent verifier got past the rule', () => {
+  const one = (described: DescribedTest, ...items: TranscriptItem[]) => seenRepair(items, [{ ref: 'F1', test: described }], cwd).proofs.get('F1');
+  const plain: DescribedTest = { ...test, body: "it('runs once', () => { throw new Error('started again'); });", failsWith: 'started again' };
+  const said = 'Exit code 1\nFAIL runs once\nstarted again';
+  it('a file name that was only printed is no file', () => {
+    expect(one(plain, run(`> ${test.file}`, 'done', `echo '> ${test.file}'`), run(said, 'error'))).toMatchObject({ state: 'unseen' });
+  });
+  it('a test without a known word of checking is compared all the same', () => {
+    expect(one(plain, write(test.file, 'throw new Error("started again");'), run(said, 'error'))).toMatchObject({ state: 'unseen', changedTest: { described: plain.body } });
+    expect(one(plain, write(test.file, plain.body), run(said, 'error'))).toMatchObject({ state: 'confirmed' });
+  });
+  it.each([`node --eval="x" ${test.file}`, `node --print=x ${test.file}`, `node -pe x ${test.file}`, `node -e"x" ${test.file}`, `node --import ./x.mjs ${test.file}`, `node -r ./x.cjs ${test.file}`, `python -c "x" ${test.file}`])('code in the command is no run of the test: %s', (text) => {
+    expect(proof(write(), run(failure, 'error', text))).toMatchObject({ state: 'unseen' });
+  });
+  it('something else that fails with the same words is not the test', () => {
+    expect(proof(write(), run('Exit code 1\nnot ok 1 - unrelated\nexpected 2 to be 1', 'error'))).toMatchObject({ state: 'not-failing' });
+    expect(proof(write(test.file, test.body.replace('  expect', "  throw new Error('expected 2 to be 1');\n  expect")), run(failure, 'error'))).toMatchObject({ state: 'unseen', changedTest: { described: test.body } });
+  });
+  it('a shell that went to another folder neither writes nor runs the project’s test', () => {
+    const away = run('', 'done', 'cd other');
+    const added = run('', 'done', `cat > ${test.file} <<'EOF'\n${test.body}\nEOF`);
+    expect(proof(away, added, run(failure, 'error'))).toMatchObject({ state: 'unseen' });
+    expect(proof(write(), away, run(failure, 'error'))).toMatchObject({ state: 'unseen' });
+    expect(proof(write(), run(failure, 'error', `cd other && ${command}`))).toMatchObject({ state: 'unseen' });
+    expect(proof(away, run('', 'done', `cd "${cwd}" && git status`), added, run(failure, 'error'))).toMatchObject({ state: 'confirmed' });
+  });
+});
+
 describe('N04', () => {
   it('believes nothing the app did not see', () => {
     expect(proof()).toMatchObject({ state: 'unseen', detail: 'The app did not see the builder add the described test.' });
