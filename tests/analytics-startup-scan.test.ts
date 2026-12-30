@@ -3,12 +3,13 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AnalyticsStore } from '../src/main/analytics';
+import type { AnalyticsStore } from '../src/main/analytics';
 import { projectSessions } from '../src/main/bootstrap-sessions';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from '../src/main/analytics-migrations';
 import { emptyUsage } from '../src/main/models/static-models';
 import { SessionStore } from '../src/main/store';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
+import { openStore, removeStoreDirs } from './support/analytics-stores';
 
 const roots: string[] = [];
 const T0 = Date.UTC(2026, 9, 10, 12);
@@ -44,9 +45,17 @@ function makeUserReceipt(id: string, sessionId: string, tokens: number, ts = T0)
   };
 }
 
+/** Closing also saves, so first prove the startup scan had already saved everything itself. */
+async function closeAfterScan(root: string, store: AnalyticsStore): Promise<void> {
+  const file = path.join(root, 'analytics.json');
+  const saved = await fs.readFile(file, 'utf8');
+  await store.close();
+  expect(await fs.readFile(file, 'utf8')).toBe(saved);
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
-  await Promise.all(roots.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+  await removeStoreDirs(roots.splice(0));
 });
 
 it('keeps a bot conversation out of every project consumer, and its jobs in', () => {
@@ -78,21 +87,23 @@ describe('stat-gated analytics startup scan', () => {
 
     // Boot 1: scans transcript, records receipt + execution backfill, and persists file stat stamp.
     const read1 = vi.fn((id: string) => store.readTranscript(id));
-    const boot1 = new AnalyticsStore(root, { log });
+    const boot1 = openStore(root, { log });
     await boot1.load(store.list(), read1, [], { transcriptStamp: (id) => store.transcriptStamp(id) });
     await boot1.whenBackfilled();
     expect(read1).toHaveBeenCalledTimes(2); // Initial tool backfill + execution/receipt replay.
     expect(boot1.summary(0, T0).days.reduce((sum, d) => sum + d.usage.userInputTokens, 0)).toBe(10);
+    await closeAfterScan(root, boot1);
 
     // Boot 2: unchanged transcript on disk -> 0 transcript reads!
     const store2 = new SessionStore(root, log);
     await store2.load();
     const read2 = vi.fn((id: string) => store2.readTranscript(id));
-    const boot2 = new AnalyticsStore(root, { log });
+    const boot2 = openStore(root, { log });
     await boot2.load(store2.list(), read2, [], { transcriptStamp: (id) => store2.transcriptStamp(id) });
     await boot2.whenBackfilled();
     expect(read2).toHaveBeenCalledTimes(0);
     expect(boot2.summary(0, T0).days.reduce((sum, d) => sum + d.usage.userInputTokens, 0)).toBe(10);
+    await closeAfterScan(root, boot2);
 
     // Simulate a crash: a new receipt lands in transcript.jsonl while sessions.json (updatedAt) and
     // analytics.json are untouched from Boot 2.
@@ -104,17 +115,18 @@ describe('stat-gated analytics startup scan', () => {
     const store3 = new SessionStore(root, log);
     await store3.load();
     const read3 = vi.fn((id: string) => store3.readTranscript(id));
-    const boot3 = new AnalyticsStore(root, { log });
+    const boot3 = openStore(root, { log });
     await boot3.load(store3.list(), read3, [], { transcriptStamp: (id) => store3.transcriptStamp(id) });
     await boot3.whenBackfilled();
     expect(read3).toHaveBeenCalledTimes(1);
     expect(boot3.summary(0, T0 + 1_000).days.reduce((sum, d) => sum + d.usage.userInputTokens, 0)).toBe(35);
+    await closeAfterScan(root, boot3);
 
     // Boot 4: unchanged again -> 0 reads, total stays exact.
     const store4 = new SessionStore(root, log);
     await store4.load();
     const read4 = vi.fn((id: string) => store4.readTranscript(id));
-    const boot4 = new AnalyticsStore(root, { log });
+    const boot4 = openStore(root, { log });
     await boot4.load(store4.list(), read4, [], { transcriptStamp: (id) => store4.transcriptStamp(id) });
     await boot4.whenBackfilled();
     expect(read4).toHaveBeenCalledTimes(0);
@@ -132,13 +144,14 @@ describe('stat-gated analytics startup scan', () => {
 
     let calls = 0;
     const racingStamp = vi.fn(async () => (calls++ === 0 ? '100:1000:1000' : '150:1001:1001'));
-    const boot1 = new AnalyticsStore(root, { log });
+    const boot1 = openStore(root, { log });
     await boot1.load(store.list(), (id) => store.readTranscript(id), [], { transcriptStamp: racingStamp });
     await boot1.whenBackfilled();
+    await closeAfterScan(root, boot1);
 
     // Because stampBefore !== stampAfter, no stamp was saved; the next boot still scans.
     const read2 = vi.fn((id: string) => store.readTranscript(id));
-    const boot2 = new AnalyticsStore(root, { log });
+    const boot2 = openStore(root, { log });
     await boot2.load(store.list(), read2, [], { transcriptStamp: async () => '150:1001:1001' });
     await boot2.whenBackfilled();
     expect(read2).toHaveBeenCalledTimes(1);

@@ -2,9 +2,9 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AnalyticsStore } from '../src/main/analytics';
 import { git } from '../src/main/git/exec';
 import { PullRequestService } from '../src/main/pull-requests';
+import { openStore, removeStoreDirs } from './support/analytics-stores';
 
 const initial = Date.UTC(2026, 4, 1, 12);
 const iso = (ts: number) => new Date(ts).toISOString();
@@ -19,15 +19,13 @@ const origin = 'me/fork';
 const parent = 'other/upstream';
 const quarantined = 'owner/unavailable';
 const dirs: string[] = [];
-afterEach(async () => {
-  for (const dir of dirs.splice(0)) await fs.rm(dir, { recursive: true, force: true });
-});
+afterEach(() => removeStoreDirs(dirs.splice(0)));
 
 async function fixture(folders = [origin, 'Me/Fork', 'local', quarantined]) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pr-refresh-'));
   dirs.push(dir);
   const log = vi.fn();
-  const store = new AnalyticsStore(dir, { log });
+  const store = openStore(dir, { log });
   await store.load([]);
   const now = vi.fn(() => initial);
   const changed = vi.fn();
@@ -216,9 +214,9 @@ it('keeps recently refreshed empty data fresh across a restart', async () => {
   const { dir, store, service, gh, now, log, changed, hasGh } = await fixture([]);
   gh.mockResolvedValue(success({ id: 1, login: 'me' }));
   expect((await service.refresh()).lastRefreshedAt).toBe(initial);
-  await store.flush();
+  await store.close();
 
-  const reloaded = new AnalyticsStore(dir, { log });
+  const reloaded = openStore(dir, { log });
   await reloaded.load([]);
   const restarted = new PullRequestService({ store: reloaded, now, log, changed, hasGh, gh, projectFolders: () => [] });
   now.mockReturnValue(initial + 60_000);
