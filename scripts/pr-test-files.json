@@ -8,6 +8,7 @@
   "tests/skill-pack-upgrade.test.ts",
   "tests/test-changed.test.ts",
   "tests/builder-lifecycle-scope.test.ts",
+  "tests/document-only-scope.test.ts",
   "tests/release-artifacts.test.ts",
   "tests/release-publish.test.ts",
   "tests/update-script.test.ts",

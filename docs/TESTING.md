@@ -10,6 +10,11 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 [`develop-release-signal.yml`](../.github/workflows/develop-release-signal.yml), pinned by
 `tests/ci-workflow.test.ts`.
 
+- A `develop` PR that changes only documents runs just the PR text and documentation link checks; the
+  required check still reports pass or fail. The [scope script](../scripts/document-only-scope.mjs)
+  holds the list: `README.md`, `CHANGELOG.md` and `docs/**/*.md`, except documents another check reads
+  and agent instructions. Anything else in the diff runs the full PR tier. When a test or script
+  starts to read a document, take that document off the list.
 - Before pushing a code or tooling patch to a PR branch (including a draft or CI fix), run the full
   `npm run lint` and fix lint failures first.
 - Verify the final patch before marking the PR ready for review, except for checks covered by a
