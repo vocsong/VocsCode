@@ -16,7 +16,7 @@ const HOURS = Array.from({ length: 25 }, (_, hour) => hour);
 const clock = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
 
 function fresh(settings: AppSettings, count: number): BotProfile {
-  const harness = settings.defaultHarness === 'pi' ? 'pi' : 'claude';
+  const harness = BOT_HARNESSES.find((id) => id === settings.defaultHarness) ?? 'claude';
   const model = settings.defaultModelByHarness[harness];
   return {
     // Its chat mostly passes work on, whatever effort sessions usually get.

@@ -69,25 +69,38 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 
 describe.runIf(enabled)('electron e2e: bots', () => {
   it('delegates from a read-only Antigravity conversation through the bot MCP server', async () => {
-    const { win, dir, shot } = await open({ scriptedAgy: true, answer: () => ({ text: 'Reviewed.' }) });
+    const harness = pi ? 'pi' : 'claude';
+    const { win, dir, shot, invoke } = await open({ harness, scriptedAgy: true, settings: { defaultHarness: 'antigravity' }, answer: () => ({ text: 'Reviewed.' }) });
     await tab(win, 'Bots').click();
     await win.getByTestId('new-bot').click();
     const editor = win.getByRole('dialog', { name: 'New bot' });
     await editor.getByLabel('Name', { exact: true }).fill('Notes reviewer');
     await editor.getByLabel(/What is it for/).fill('Check the release checklist first.');
-    await editor.getByRole('button', { name: /Antigravity/ }).click();
+    const agy = editor.getByRole('button', { name: /Antigravity/ });
+    expect(await agy.getAttribute('aria-pressed')).toBe('true');
     const runtime = editor.getByLabel(/Job runtime/);
     expect(await runtime.locator('option').evaluateAll((rows) => rows.map((row) => row.getAttribute('value')))).toEqual(['', 'claude', 'pi', 'antigravity']);
-    await runtime.selectOption('claude');
-    await shot('agy-chat');
+    await runtime.selectOption('pi');
+    await editor.getByRole('button', { name: 'Pi', exact: true }).click();
+    expect(await runtime.inputValue()).toBe('pi');
+    await agy.click();
+    expect(await runtime.inputValue()).toBe('pi');
+    await runtime.selectOption(harness);
+    await shot(`agy-chat-${harness}`);
     await editor.getByRole('button', { name: 'Create bot' }).click();
     await editor.waitFor({ state: 'detached' });
     await say(win, 'Review the notes');
     await expect.poll(async () => (await jobs())[0]?.sessionIds.length, soon).toBe(1);
+    const [job] = await jobs();
+    const session = await invoke('sessions:get', { id: job!.sessionIds[0]! });
+    expect(session?.config).toMatchObject({ harness, model: pi ? { provider: 'scripted-pi', model: 'scripted' } : { provider: 'scripted', model: 'claude-sonnet-4-6' } });
+    await expect.poll(async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
+      .some((item) => item.kind === 'assistant' && item.text.includes('Reviewed.')), soon).toBe(true);
+    expect((await invoke('bots:snapshot', undefined)).bots[0]?.model).toBeUndefined();
     const log = await fs.readFile(path.join(dir, 'agy-prompts.jsonl'), 'utf8');
     expect(log).toContain('Check the release checklist first.');
     expect(log).toContain('"mode":"plan"');
-    await shot('agy-dispatch');
+    await shot(`agy-dispatch-${harness}`);
   }, 120_000);
 
   it('keeps Claude chat while dispatching a saved Antigravity job runtime to agy', async () => {
