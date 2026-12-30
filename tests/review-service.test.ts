@@ -277,6 +277,7 @@ describe('round one', () => {
     await start(world);
     await eventually(() => expect(spy).toHaveBeenCalled());
     await world.service.reviewAction(job.id, { action: 'stop' });
+    expect(spy.mock.calls[0]![4]?.signal.aborted).toBe(true);
     send();
     await eventually(() => expect(statuses(world)).toEqual(['stopped']));
     await aWhile();
