@@ -1,5 +1,6 @@
 // Fullscreen viewer for transcript images, with wheel zoom and bounded panning.
 import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { resizeObserver } from '../resize-observer';
 import { closeContextMenu } from './ContextMenu';
 import { showImageContextMenu } from './image-context-menu';
 import { Icon } from './ui';
@@ -98,7 +99,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     };
     measure();
     img.addEventListener('load', measure);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    const observer = typeof ResizeObserver === 'undefined' ? null : resizeObserver('lightbox', measure);
     observer?.observe(stage);
     observer?.observe(img);
     return () => {

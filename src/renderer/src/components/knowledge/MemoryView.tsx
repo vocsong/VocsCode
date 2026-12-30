@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { resizeObserver } from '../../resize-observer';
 import {
   canTransition, isRecallableState, isServableState,
   type MemoryExportBundle, type MemoryRecord, type MemoryState, type MemoryVerification
@@ -33,7 +34,7 @@ function MemoryText({ text }: { text: string }) {
     const measure = () => setOverflow(element.scrollHeight > element.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const resize = new ResizeObserver(measure);
+    const resize = resizeObserver('memory', measure);
     resize.observe(element);
     return () => resize.disconnect();
   }, [text, expanded]);
