@@ -516,7 +516,6 @@ export class SessionManager {
     const meta = this.get(id);
     if (meta?.bot?.role !== 'chat') throw new Error('Not a bot conversation');
     const { runsOn } = next;
-    if (runsOn?.harness === 'antigravity') throw new Error('Antigravity cannot host a bot conversation.');
     if (runsOn && meta.config.harness !== runsOn.harness) await this.switchOwned(id, runsOn.harness, runsOn.model ? { model: runsOn.model } : {});
     else if (runsOn) {
       await this.stop(id);
@@ -593,7 +592,6 @@ export class SessionManager {
     assertRunnableHarness(cfg.harness);
     assertPermissionModeOffered(cfg.harness, cfg.permissionMode);
     if (cfg.harness === 'antigravity') {
-      if (bot?.role === 'chat') throw new Error('Antigravity cannot host a bot conversation.');
       if (controlCreation || req.goal?.trim()) throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
     if (cfg.fastMode) {
@@ -1778,7 +1776,7 @@ export class SessionManager {
     if (!meta) throw new Error('Session not found');
     assertRunnableHarness(meta.config.harness);
     const antigravityJob = meta.config.harness === 'antigravity' && source === 'bot' && meta.bot?.role === 'job';
-    if (meta.config.harness === 'antigravity' && !antigravityJob && (source !== 'user' || meta.bot?.role === 'chat')) {
+    if (meta.config.harness === 'antigravity' && !antigravityJob && source !== 'user') {
       throw new Error('Antigravity requires direct user prompts or a bot job.');
     }
     if (this.active.get(id)?.sharedSkillTurn) throw new Error('Wait for the Shared skill turn to end before sending another message.');

@@ -8,8 +8,8 @@ import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness
 import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
 
-/** Harnesses that accept the app's tools and host-authored turns. */
-export const BOT_HARNESSES = ['claude', 'pi'] as const satisfies readonly HarnessId[];
+/** Conversation runtimes. Antigravity accepts direct user turns only. */
+export const BOT_HARNESSES = ['claude', 'pi', 'antigravity'] as const satisfies readonly HarnessId[];
 export type BotHarness = (typeof BOT_HARNESSES)[number];
 
 /** How far a bot goes without being asked. No level lets it start new work or merge on its own. */
@@ -40,7 +40,7 @@ export interface BotProfile {
   color: BotColor;
   harness: BotHarness;
   /** New job sessions only. Absent: inherit the conversation's harness and model. */
-  jobHarness?: 'antigravity';
+  jobHarness?: BotHarness;
   /** Absent: the harness's own default model. */
   model?: ModelRef;
   /** For its chat and its jobs; see `botEffort`. */

@@ -355,8 +355,8 @@ export class BotJobs {
     if (input.after && this.ctx.findJob(input.after)?.botId !== botId) throw new Error(`There is no job ${input.after} to wait for.`);
     const at = this.ctx.now();
     const { projectRoot, title, brief, effort, after, from, asksFirst } = input;
-    const { jobHarness } = this.ctx.bot(botId);
-    if (jobHarness && input.scheduled) throw new Error('Antigravity jobs require a direct request. Ask the user in chat.');
+    const { jobHarness, harness } = this.ctx.bot(botId);
+    if ((jobHarness ?? harness) === 'antigravity' && input.scheduled) throw new Error('Antigravity jobs require a direct request. Ask the user in chat.');
     const plain = !(await gitRoot(projectRoot));
     const job: BotJob = {
       ...(jobHarness ? { jobHarness } : {}),
@@ -530,7 +530,7 @@ export class BotJobs {
         // Another of its sessions may have been refused before, and the user may have put it on hold since.
         job.paused = { ...job.paused, at: this.ctx.now(), sessions: [...new Set([...(job.paused?.sessions ?? []), meta.id])] };
         // A reset must not generate a fresh Antigravity prompt on its own.
-        if (job.jobHarness === 'antigravity') job.paused.off = true;
+        if (meta.config.harness === 'antigravity') job.paused.off = true;
       }, at);
       this.unsaved.delete(meta.id);
     } catch (error) {

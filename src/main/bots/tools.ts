@@ -126,7 +126,7 @@ export class BotTools {
     },
     add_session: async (bot, { job, brief, effort: wanted }) => {
       const target = this.own(bot, job);
-      if (target.jobHarness && !this.byUser(bot)) throw new Error('Only the user can request another Antigravity session. Ask in chat.');
+      if ((target.jobHarness ?? bot.harness) === 'antigravity' && !this.byUser(bot)) throw new Error('Only the user can request another Antigravity session. Ask in chat.');
       await this.jobs.addSession(target.id, brief, { ...this.level(bot, wanted), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
       return 'The session is working. You’ll be told when it reports.';
     },
@@ -138,7 +138,7 @@ export class BotTools {
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
     message_job: async (bot, { job, text, effort: wanted, mode }) => {
       const target = this.own(bot, job);
-      if (target.jobHarness && !this.byUser(bot)) throw new Error('Only the user can request an Antigravity follow-up. Ask in chat.');
+      if ((this.ctx.sessionsOf(target)[0]?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.byUser(bot)) throw new Error('Only the user can request an Antigravity follow-up. Ask in chat.');
       return this.jobs.message(target.id, text, { ...this.level(bot, wanted), ...(mode ? { mode } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
