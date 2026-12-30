@@ -75,10 +75,9 @@ export class BotLimits {
   }
 
   private ofJob(job: BotJob): Runner {
-    const sessions = this.ctx.sessionsOf(job);
-    const refused = sessions.filter(({ id }) => job.paused?.sessions.includes(id));
+    const refused = this.ctx.sessionsOf(job).filter(({ id }) => job.paused?.sessions.includes(id));
     // Each can be on a model with a limit of its own, and it goes on as soon as one of them can.
-    const meta = refused.find((session) => !this.blocksSession(session)) ?? refused[0] ?? sessions[0];
+    const meta = refused.find((session) => !this.blocksSession(session)) ?? refused[0] ?? this.ctx.builderOf(job);
     if (meta) return this.ofSession(meta);
     if (job.jobHarness) return this.runner(job.jobHarness, this.ctx.deps.settings().defaultModelByHarness[job.jobHarness]);
     return this.ofBot(this.ctx.bot(job.botId));

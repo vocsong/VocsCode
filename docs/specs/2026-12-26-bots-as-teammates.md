@@ -94,6 +94,7 @@ Defaults:
 | B-45 | The bot asks for a level above its own | In a turn that answers you; in any other | Accepted; refused before anything is started, opened or sent, with the reason and what to do instead |
 | B-46 | A job, on its card in the chat or in the Jobs panel | Look at it | It names the level its sessions run at, such as "medium", and "high (bot: medium)" where that is not the bot's own. Nothing where the model takes no effort or the level isn't known. The strip and the sidebar leave it out, to stay short. The bot's instructions, its tools and its settings all say the same |
 | B-47 | A bot or a job in the Bots list | Drag it onto a pane, Cmd+click it (Ctrl+click on Windows and Linux), or choose **Open to the side** | It opens beside what is on screen, exactly as a session does: an edge splits, the centre replaces, one already on screen changes places. A bot without a conversation gets one first, but is not dragged; a job without a session is not dragged either, and leads to its bot. An archived bot does neither. The row of what the other pane shows has a quiet mark, in Standard and Zen. **Start fresh** puts the new conversation in the pane of the old one and leaves the other pane as it is |
+| B-48 | A job with a second session, such as a reviewer, whose first session is gone | The bot follows up, a message or a usage limit was waiting, or the app restarts | The job remembers which session does its work (`builderSessionId`, always the first of `sessionIds`), and follow-ups go there or nowhere. The message stays with the job, which shows **Needs you**; the bot is told the same. Writing to the bot does not hide that; stopping or dropping the job settles it, and `add_session` works as before. A file from a version without the field reads the first session as that one, also if it no longer exists. If several sessions turn up for a job that has none on file, none is picked |
 
 ### When a job needs you
 
@@ -122,6 +123,7 @@ A job that has not:
 | The bot asks to merge | Yes | "Ready to merge · PR 12 · confirm or dismiss it on its card in the chat" |
 | It could not start | Yes. No if you stopped it before it began | What went wrong, and "Choose “Try again”, or drop the job." |
 | The same check failed three times, or ten follow-ups passed without you | Yes | What happened, and "Tell the bot how to go on." |
+| Something is still to go to the session that did the work, and that one is gone (B-48) | Yes | "The session that did this work is gone. What was still to be sent to it is kept, and went to no other session. Tell the bot how to go on." |
 | The app closed on it and updates are off (B-30) | Yes | "… Write to the bot to carry on." |
 | A usage limit without a known reset (B-39) | Yes | As in B-39 |
 
