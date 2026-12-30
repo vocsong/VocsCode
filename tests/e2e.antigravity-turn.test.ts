@@ -314,8 +314,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       await draft.fill('Check the project status.');
       await send.click();
       await expect.poll(() => turns.count()).toBe(3);
-      expect(await turns.last().innerText()).not.toBe('Turn complete');
-      await win.getByText(/Antigravity reported a tool permission denial/).first().waitFor();
+      expect(await turns.last().innerText()).toMatch(/^Failed: Antigravity reported a tool permission denial/);
     } finally {
       await app?.close();
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

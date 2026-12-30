@@ -708,7 +708,7 @@ export class AcpAdapter implements HarnessAdapter {
         let { status, error } = mapAcpStopReason(res.stopReason);
         // agy can end normally after denying MCP access, leaving only thought chunks.
         // Keep the reported usage and never infer who denied access or retry the tool.
-        if (this.id === 'antigravity' && status === 'completed' && !turn.hasReply &&
+        if (this.id === 'antigravity' && res.stopReason === 'end_turn' && !turn.hasReply &&
             [...this.toolItems.values()].some(item => item.status === 'error' && /^permission check failed for mcp\b/i.test(item.output ?? ''))) {
           status = 'failed';
           error = 'Antigravity reported a tool permission denial and returned no reply. Review the failed tool and its permissions before retrying.';
