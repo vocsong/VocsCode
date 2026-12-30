@@ -52,7 +52,7 @@ export interface IntelligenceServiceDeps {
   graph?: GraphifyProvider;
   sessions: () => SessionRef[];
   /** Transcript recall restricted to the session ids passed in; absent disables history recall. */
-  history?: (query: string, sessionIds: string[], limit: number, opts?: { strict?: boolean }) => HistoryRecall;
+  history?: (query: string, sessionIds: string[], limit: number, opts?: { strict?: boolean }) => Promise<HistoryRecall> | HistoryRecall;
   /** Bounded plain-text transcript lines for one session, for reflection. */
   transcript?: (sessionId: string) => Promise<string[]>;
   completer?: KnowledgeCompleter;
@@ -219,7 +219,7 @@ export function historySessions(
 }
 
 /** The allowlist is sent to the transcript index; collection members are never added to it. */
-export function scopedHistory(
+export async function scopedHistory(
   deps: Pick<IntelligenceServiceDeps, 'sessions' | 'history'>,
   ctx: IntelligenceContext,
   project: ProjectIdentity,
@@ -231,7 +231,7 @@ export function scopedHistory(
   if (!deps.history || ctx.restricted) return { available: false, sessions: 0, partial: false, results: [] };
   const sessions = new Map(historySessions(deps, ctx, project, opts.includeArchived).map((s) => [s.id, s]));
   if (!sessions.size) return { available: true, sessions: 0, partial: false, results: [] };
-  const recall = deps.history(query, [...sessions.keys()], limit, { strict: opts.strict === true });
+  const recall = await deps.history(query, [...sessions.keys()], limit, { strict: opts.strict === true });
   return {
     available: recall.available,
     sessions: sessions.size,
@@ -246,14 +246,14 @@ export function scopedHistory(
 }
 
 /** Topic-matched excerpts only, under the same session visibility rules as transcript history. */
-export function passiveMatches(
+export async function passiveMatches(
   deps: Pick<IntelligenceServiceDeps, 'settings' | 'sessions' | 'memory'>,
   ctx: IntelligenceContext,
   project: ProjectIdentity,
   terms: string[],
   limit: number,
   includeHistorical?: boolean
-): MemorySearchHit[] {
+): Promise<MemorySearchHit[]> {
   if (!ctx.modelFacing || ctx.restricted || !deps.memory.available || !terms.length || limit < 1 || getIntelligenceSettings(deps).reflection !== 'local') return [];
   const sessionIds = historySessions(deps, ctx, project, includeHistorical).map((session) => session.id);
   if (!sessionIds.length) return [];
@@ -274,7 +274,7 @@ export async function visibleRecord(
   const project = await resolveProject(deps, ctx);
   const { visibility } = await resolveVisibility(deps, ctx, project, forPanel);
   // Exclude other scopes before fetching: only the human panel can mutate shared/personal items.
-  const record = deps.memory.get(id, { ...visibility, personal: forPanel && !ctx.restricted });
+  const record = await deps.memory.get(id, { ...visibility, personal: forPanel && !ctx.restricted });
   if (!record) throw new Error('No such memory record in this project.');
   return record;
 }

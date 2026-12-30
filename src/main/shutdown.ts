@@ -30,6 +30,7 @@ export interface ShutdownTargets {
   graphify: { cancel(): Promise<void> | void };
   passiveLearning?: { close(): Promise<void> | void } | null;
   memoryStore: { close(): Promise<void> | void };
+  sqliteWorker?: { close(deadlineMs?: number): Promise<void> | void } | null;
   knowledgeUsage: { close(): Promise<void> | void };
   registry: { shutdown(): Promise<void> };
   sharedGitnexus: { stop(): void };
@@ -51,7 +52,8 @@ export interface ShutdownResult {
  * 1. Synchronous stop hooks run before `sessions.stopAll()` so background timers and sockets do not fire mid-teardown.
  * 2. `sessions.stopAll()` completes before `sessions.flushPendingPersists()` and `analytics.flush()`,
  *    with each step isolated so a failed stop never skips the persistence flushes after it.
- * 3. `passiveLearning.close()` settles before `memoryStore.close()`.
+ * 3. `passiveLearning.close()` settles before `memoryStore.close()`, and both `search.close()`
+ *    and `memoryStore.close()` settle before `sqliteWorker.close()`.
  * 4. The whole pass is bounded by `capMs` (default 4s) so a hung child cannot trap Electron open.
  */
 export async function runGracefulShutdown(targets: ShutdownTargets): Promise<ShutdownResult> {
@@ -99,18 +101,27 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
     await safeInvoke('analytics flush', () => targets.analytics.flush());
   });
 
+  const drainSqlite = Promise.all([
+    safeInvoke('search close', () => targets.search?.close()),
+    safeInvoke('passive learning close', () => targets.passiveLearning?.close()).finally(() =>
+      safeInvoke('memory ledger close', () => targets.memoryStore.close())
+    )
+  ]).finally(() =>
+    safeInvoke('sqlite worker close', () => {
+      const remaining = Math.max(250, deadline - Date.now());
+      return targets.sqliteWorker?.close(remaining);
+    })
+  );
+
   const shutdown = Promise.all([
     safe('session drain', drainSessions),
     safeInvoke('terminal shutdown', () => targets.terminals?.shutdown(deadline)),
-    safeInvoke('search close', () => targets.search?.close()),
+    safe('sqlite drain', drainSqlite),
     safeInvoke('intelligence gateway close', () => targets.intelligenceGateway?.close()),
     safe('Graphify shutdown', Promise.all([
       safeInvoke('graph scheduler close', () => targets.graphScheduler.close()),
       safeInvoke('graphify cancel', () => targets.graphify.cancel())
     ])),
-    safeInvoke('passive learning close', () => targets.passiveLearning?.close()).finally(() =>
-      safeInvoke('memory ledger close', () => targets.memoryStore.close())
-    ),
     safeInvoke('knowledge usage flush', () => targets.knowledgeUsage.close()),
     safeInvoke('registry shutdown', () => targets.registry.shutdown()),
     safeInvoke('gitnexus shared stop', () => targets.sharedGitnexus.stop()),

@@ -6,7 +6,16 @@ export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
     resolve: { alias: { '@shared': resolve('src/shared') } },
-    build: { minify: 'esbuild', rollupOptions: { output: { format: 'es', entryFileNames: '[name].js' } } }
+    build: {
+      minify: 'esbuild',
+      rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          'sqlite-worker': resolve('src/main/sqlite/worker.ts')
+        },
+        output: { format: 'es', entryFileNames: '[name].js' }
+      }
+    }
   },
   preload: {
     plugins: [externalizeDepsPlugin()],

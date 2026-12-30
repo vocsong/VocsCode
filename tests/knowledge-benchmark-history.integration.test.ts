@@ -124,13 +124,13 @@ async function boot(dir: string, sessions: number) {
     const sessionIds = loaded.map((s) => s.id);
     if (metrics.transcriptReads) expect(reads.mock.calls.map(([id]) => id).sort()).toEqual([...sessionIds].sort());
     for (const [i, probe] of PROBES.entries()) {
-      const hits = index.recall({ q: probe.query, sessionIds, strict: true });
+      const hits = await index.recall({ q: probe.query, sessionIds, strict: true });
       expect(hits).toMatchObject({ available: true, partial: false });
       expect(hits.results.map((hit) => hit.sessionId)).toEqual(probe.kind === 'missing' ? [] : [probeId(i)]);
     }
     return metrics;
   } finally {
-    index.close();
+    await index.close();
   }
 }
 
@@ -297,7 +297,7 @@ it.skipIf(process.env.VOCS_CODE_KNOWLEDGE_BENCH !== '1')('benchmarks production 
     });
     store.hooks = { prepareAppend: (id, item) => passive.prepare(id, item) };
     try {
-      memory.init();
+      await memory.init();
       expect(memory.available, `MemoryStore SQLite unavailable: ${memory.reason}`).toBe(true);
       const session: GatewaySession = { sessionId: 'background-0', projectRoot, cwd: projectRoot, actions: ['read'] };
       const project = await intelligence.project(session);
@@ -306,7 +306,7 @@ it.skipIf(process.env.VOCS_CODE_KNOWLEDGE_BENCH !== '1')('benchmarks production 
       await passive.close();
       expect(failed).not.toHaveBeenCalled();
       expect(reads).not.toHaveBeenCalled();
-      const ledgers = PROBES.map((_probe, i) => memory.forSession(probeId(i)));
+      const ledgers = await Promise.all(PROBES.map((_probe, i) => memory.forSession(probeId(i))));
       for (const [i, records] of ledgers.entries()) {
         const probe = PROBES[i];
         expect(records).toHaveLength(targetNote(probe) || probe.kind === 'foreign' ? 1 : 0);
@@ -354,9 +354,9 @@ it.skipIf(process.env.VOCS_CODE_KNOWLEDGE_BENCH !== '1')('benchmarks production 
         await passive.close();
       } finally {
         try {
-          index.close();
+          await index.close();
         } finally {
-          memory.close();
+          await memory.close();
         }
       }
     }

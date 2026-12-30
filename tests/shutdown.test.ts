@@ -39,6 +39,7 @@ function makeTargets(overrides: Partial<ShutdownTargets> = {}) {
     graphify: { cancel: trackAsync('graphify.cancel') },
     passiveLearning: { close: trackAsync('passiveLearning.close') },
     memoryStore: { close: trackAsync('memoryStore.close') },
+    sqliteWorker: { close: trackAsync('sqliteWorker.close') },
     knowledgeUsage: { close: trackAsync('knowledgeUsage.close') },
     registry: { shutdown: trackAsync('registry.shutdown') },
     sharedGitnexus: { stop: track('sharedGitnexus.stop') },
@@ -76,8 +77,11 @@ describe('runGracefulShutdown', () => {
     expect(order.indexOf('sessions.stopAll')).toBeLessThan(order.indexOf('sessions.flushPendingPersists'));
     expect(order.indexOf('sessions.flushPendingPersists')).toBeLessThan(order.indexOf('analytics.flush'));
 
-    // Passive learning closes before the memory ledger closes.
+    // Passive learning closes before the memory ledger closes, and search/memory close before sqliteWorker closes.
     expect(order.indexOf('passiveLearning.close')).toBeLessThan(order.indexOf('memoryStore.close'));
+    expect(order.indexOf('search.close')).toBeLessThan(order.indexOf('sqliteWorker.close'));
+    expect(order.indexOf('memoryStore.close')).toBeLessThan(order.indexOf('sqliteWorker.close'));
+    expect(order.indexOf('sqliteWorker.close')).toBeLessThan(order.indexOf('diagnostics.close'));
 
     // Every parallel subsystem ran.
     for (const label of [
@@ -131,8 +135,10 @@ describe('runGracefulShutdown', () => {
     expect(order).toContain('sessions.flushPendingPersists');
     expect(order).toContain('analytics.flush');
     expect(order).toContain('memoryStore.close');
+    expect(order).toContain('sqliteWorker.close');
     expect(order).toContain('processes.close');
     expect(order.indexOf('passiveLearning.close')).toBeLessThan(order.indexOf('memoryStore.close'));
+    expect(order.indexOf('memoryStore.close')).toBeLessThan(order.indexOf('sqliteWorker.close'));
     expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('remote host close during shutdown failed: Error: socket boom'));
     expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('session stop during shutdown failed: Error: adapter hang'));
     expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('passive learning close during shutdown failed: Error: passive boom'));

@@ -19,7 +19,7 @@ const ledgers: MemoryStore[] = [];
 const log = () => undefined;
 
 afterEach(async () => {
-  for (const ledger of ledgers.splice(0)) ledger.close();
+  await Promise.all(ledgers.splice(0).map((ledger) => ledger.close()));
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { force: true, recursive: true })));
   vi.restoreAllMocks();
 });
@@ -37,11 +37,11 @@ async function fixture(ports: Partial<Pick<IntelligenceServiceDeps, 'history' | 
   const advance = (days: number) => { time += days * 86_400_000; };
   const factsForRoot = vi.fn(async (cwd: string) => facts.get(normalizeRoot(cwd)) ?? {});
   const registryAt = () => new ProjectRegistry(data, { ...deps, facts: factsForRoot });
-  const open = () => {
+  const open = async () => {
     const registry = registryAt();
     const memory = new MemoryStore(data, deps);
     ledgers.push(memory);
-    memory.init();
+    await memory.init();
     expect(memory.reason).toBeNull(); // Deliberately fail if no real SQLite ledger opened.
     const knowledge = new KnowledgeService({ log, settings: () => settings });
     const service = new IntelligenceService({ ...deps, ...ports, settings: () => settings, registry, memory, knowledge, sessions: () => sessions });
@@ -53,7 +53,7 @@ async function fixture(ports: Partial<Pick<IntelligenceServiceDeps, 'history' | 
     if (projectFacts) facts.set(normalizeRoot(projectRoot), projectFacts);
     return { sessionId: `session-${name}`, projectRoot, cwd: projectRoot };
   };
-  return { ...open(), root, settings, sessions, open, checkout, advance, factsForRoot };
+  return { ...(await open()), root, settings, sessions, open, checkout, advance, factsForRoot };
 }
 
 function member(projectId: string, share: CollectionMember['share'] = 'promoted'): CollectionMember {
@@ -141,7 +141,7 @@ describe('intelligence core on disk', () => {
     expect(await fs.readFile(f.registry.file, 'utf8')).not.toContain('fixture-password');
 
     await f.registry.link(clone.projectRoot, original.id);
-    const restarted = f.open();
+    const restarted = await f.open();
     const lateWorktree = await f.checkout('late-worktree', { commonDir });
     expect((await restarted.service.project(lateWorktree)).id).toBe(original.id);
     expect((await restarted.service.project(clone)).id).toBe(original.id);
@@ -165,8 +165,8 @@ describe('intelligence core on disk', () => {
     const source = await add(f.service, b, 'Quartz quartz quartz: promoted recipe.');
     const copy = await f.service.promote(b, { recordId: source.id, to: 'collection', collectionId: saved.id });
     const local = await add(f.service, a, 'Quartz handling stays inside this checkout.');
-    const sensitive = f.memory.create(pa.id, { title: 'Quartz quartz quartz quartz', text: 'Quartz session-only evidence.', type: 'working', scope: 'session', sessionId: 'private-session' }, 'agent:test')!;
-    const branch = f.memory.create(pa.id, { title: 'Quartz branch record', text: 'Quartz branch-only finding.', type: 'episodic', scope: 'branch', branch: 'feature' }, 'agent:test')!;
+    const sensitive = (await f.memory.create(pa.id, { title: 'Quartz quartz quartz quartz', text: 'Quartz session-only evidence.', type: 'working', scope: 'session', sessionId: 'private-session' }, 'agent:test'))!;
+    const branch = (await f.memory.create(pa.id, { title: 'Quartz branch record', text: 'Quartz branch-only finding.', type: 'episodic', scope: 'branch', branch: 'feature' }, 'agent:test'))!;
     const preferences = await f.service.addRecord(a, { title: 'Quartz preference', text: 'Quartz personal preference.', type: 'preference', scope: 'personal' });
 
     const search = vi.spyOn(f.memory, 'search');
@@ -283,9 +283,9 @@ describe('intelligence core on disk', () => {
     await expect(f.service.forget(b, copy.id, 'agent')).rejects.toThrow();
     await expect(f.service.forget(a, draft.id, 'agent')).rejects.toThrow(/reviewed or shared/);
     await f.service.decide(a, copy.id, 'revoked');
-    expect(f.memory.getAny(copy.id)).toBeNull();
+    expect(await f.memory.getAny(copy.id)).toBeNull();
     expect((await f.service.search(b, { query: 'bastion', ...federation, includeHistorical: true })).results).toEqual([]);
-    expect(f.memory.getAny(draft.id)?.state).toBe('verified');
+    expect((await f.memory.getAny(draft.id))?.state).toBe('verified');
     await expect(f.service.promote(a, { ...input, collectionId: group.id })).rejects.toThrow(/tombstoned/);
   });
 
@@ -326,12 +326,12 @@ describe('intelligence core on disk', () => {
     expect(await f.knowledge.store.deletePage(a, pageA.id)).toBe(true);
     await f.service.retireWikiPromotions(a, pageA.id);
 
-    f.memory.close();
-    const reopened = f.open();
+    await f.memory.close();
+    const reopened = await f.open();
     expect(await reopened.registry.promotions(pa.id)).toEqual([]);
     expect((await reopened.registry.promotions(pb.id)).map((request) => request.id)).toEqual([unrelated.id]);
-    expect(reopened.memory.getAny(shared.id)).toBeNull();
-    expect(reopened.memory.getAny(personal.id)).toBeNull();
+    expect(await reopened.memory.getAny(shared.id)).toBeNull();
+    expect(await reopened.memory.getAny(personal.id)).toBeNull();
     await expect(reopened.service.decidePromotion(a, pending.id, 'approve')).rejects.toThrow(/no longer waiting/);
     expect((await reopened.service.search(b, { query: 'marjoram', ...federation })).results).toEqual([]);
     expect((await reopened.knowledge.store.read(b, pageB.id))?.meta.claim).toBe(pageInput.claim);
@@ -345,9 +345,9 @@ describe('intelligence core on disk', () => {
     expect(episode).toMatchObject({ authority: 'candidate', state: 'candidate' });
     expect(episode.verification).toBeUndefined();
     expect((await f.service.recall(a, { query: 'fennel', includeUnverified: false })).records).toEqual([]);
-    expect(f.memory.getAny(episode.id)?.sources[0].revision).toBe(SHA);
-    expect(() => f.memory.transition(episode.id, 'verified', 'agent')).toThrow(/needs recorded verification/);
-    expect(() => f.memory.transition(episode.id, 'active', 'agent')).toThrow(/Only the user/);
+    expect((await f.memory.getAny(episode.id))?.sources[0].revision).toBe(SHA);
+    await expect(f.memory.transition(episode.id, 'verified', 'agent')).rejects.toThrow(/needs recorded verification/);
+    await expect(f.memory.transition(episode.id, 'active', 'agent')).rejects.toThrow(/Only the user/);
     const reviewed = await f.service.decide(a, episode.id, 'verified');
     expect(reviewed.expiresAt).toBeUndefined();
     expect((await f.service.recall(a, { query: 'fennel', includeUnverified: false })).records).toMatchObject([{ id: episode.id, servable: true }]);
@@ -376,7 +376,7 @@ describe('intelligence core on disk', () => {
     const withdrawn = await add(f.service, a, 'Butterscotch will be withdrawn from the collection.');
     const withdrawnCopy = await f.service.promote(a, { recordId: withdrawn.id, to: 'collection', collectionId: group.id });
     await f.service.decide(a, withdrawn.id, 'revoked');
-    expect(f.memory.getAny(withdrawnCopy.id)).toBeNull();
+    expect(await f.memory.getAny(withdrawnCopy.id)).toBeNull();
     expect((await f.service.search(b, { query: 'butterscotch', ...federation, includeHistorical: true })).results).toEqual([]);
 
     const source = await capture(f.service, a, 'Scarletborage requires an isolated fixture.');
@@ -391,21 +391,21 @@ describe('intelligence core on disk', () => {
     try {
       connection.exec(`CREATE TRIGGER deny_shared_delete BEFORE DELETE ON records WHEN old.scope = 'collection' BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END`);
       await expect(f.service.forget(a, source.id, 'human')).rejects.toThrow(/injected delete failure/);
-      expect(f.memory.getAny(source.id)).not.toBeNull();
-      expect(f.memory.getAny(approved.id)).not.toBeNull();
-      expect(f.memory.isTombstoned(p.id, bundle.records[0].text)).toBe(false);
+      expect(await f.memory.getAny(source.id)).not.toBeNull();
+      expect(await f.memory.getAny(approved.id)).not.toBeNull();
+      expect(await f.memory.isTombstoned(p.id, bundle.records[0].text)).toBe(false);
       connection.exec('DROP TRIGGER deny_shared_delete');
     } finally {
       connection.close();
     }
     expect(await f.service.forget(a, source.id, 'human')).toEqual({ forgotten: true, derived: 1 });
-    f.memory.close();
+    await f.memory.close();
 
-    const resumed = f.open();
+    const resumed = await f.open();
     expect(await resumed.registry.promotions(p.id)).toEqual([]);
     expect(await fs.readFile(resumed.registry.file, 'utf8')).not.toContain('REVIEWPREVIEW');
-    expect(resumed.memory.getAny(source.id)).toBeNull();
-    expect(resumed.memory.getAny(approved.id)).toBeNull();
+    expect(await resumed.memory.getAny(source.id)).toBeNull();
+    expect(await resumed.memory.getAny(approved.id)).toBeNull();
     expect((await resumed.service.search(a, { query: 'scarletborage', providers: ['memory'], includeHistorical: true })).results).toEqual([]);
     expect((await resumed.service.search(b, { query: 'scarletborage', ...federation })).results).toEqual([]);
     const inspector = new DatabaseSync(resumed.memory.file, { readOnly: true });
@@ -418,7 +418,7 @@ describe('intelligence core on disk', () => {
     expect(await capture(resumed.service, a, 'SCARLETBORAGE requires an isolated fixture!')).toMatchObject({ stored: 'none', state: 'rejected' });
     expect(await resumed.service.importMemory(a, bundle)).toEqual({ imported: 0, skipped: 1 });
     expect((await capture(resumed.service, b, 'Scarletborage requires an isolated fixture.')).stored).toBe('memory');
-    expect(JSON.stringify(resumed.memory.auditTrail(p.id))).not.toMatch(/scarletborage|REVIEWPREVIEW/i);
+    expect(JSON.stringify(await resumed.memory.auditTrail(p.id))).not.toMatch(/scarletborage|REVIEWPREVIEW/i);
   });
 
   it('never recaptures rejected text and will not widen or verify an imported untrusted bundle', async () => {
@@ -530,6 +530,6 @@ describe('intelligence core on disk', () => {
       await fs.rename(backup, f.registry.file);
     }
     await expect(f.registry.rename(project.id, 'Committed name')).resolves.toMatchObject({ name: 'Committed name' });
-    expect((await f.open().registry.project(project.id))?.name).toBe('Committed name');
+    expect((await (await f.open()).registry.project(project.id))?.name).toBe('Committed name');
   });
 });

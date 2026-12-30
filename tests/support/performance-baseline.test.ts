@@ -74,7 +74,7 @@ it.each(SESSION_SIZES)('measures S0 session index (%i sessions)', async (size) =
         CREATE TRIGGER perf_update AFTER UPDATE ON session_meta BEGIN INSERT INTO perf_mutations VALUES ('update', new.sessionId); END;
         CREATE TRIGGER perf_delete AFTER DELETE ON session_meta BEGIN INSERT INTO perf_mutations VALUES ('delete', old.sessionId); END;
       `);
-      store.hooks.onRemove = (id) => search.dropSession(id);
+      store.hooks.onRemove = (id) => { void search.dropSession(id); };
       const id = `perf-session-${size / 2}`;
       const target = store.get(id);
       expect(target).toBeDefined();
@@ -93,7 +93,7 @@ it.each(SESSION_SIZES)('measures S0 session index (%i sessions)', async (size) =
         db.exec('DELETE FROM perf_mutations; DELETE FROM perf_attempts');
         await run();
         // Same real search operation as the desktop publication callback, not the publisher itself.
-        search.syncMeta(store.list());
+        await search.syncMeta(store.list());
         const persisted: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
         expect(persisted).toEqual(store.list());
         const metadata = db.prepare('SELECT sessionId, title, goal, context FROM session_meta ORDER BY sessionId').all();
@@ -119,7 +119,7 @@ it.each(SESSION_SIZES)('measures S0 session index (%i sessions)', async (size) =
       read.mockRestore();
       backfill.mockRestore();
       db?.close();
-      search.close();
+      await search.close();
     }
   });
 });

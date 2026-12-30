@@ -568,12 +568,12 @@ describe('session history recall', () => {
     await store.upsert(session('s_c', projectRoot, { archived: true }));
     const search = new SearchIndex(userData, { store, log: () => undefined });
     await search.init();
-    search.syncMeta(store.list());
+    await search.syncMeta(store.list());
     search.indexItem('s_a', { id: 'u1', kind: 'user', ts: 1_700_000_000_001, text: 'the PTY reconnect duplicates tabs; key sk-abcdefghijklmnopqrstuvwx' });
     search.indexItem('s_b', { id: 'u1', kind: 'assistant', ts: 1_700_000_000_002, text: 'PTY reconnect handled in the other project' });
     search.indexItem('s_c', { id: 'u1', kind: 'user', ts: 1_700_000_000_003, text: 'PTY reconnect note in an archived session' });
-    search.flushNow();
-    search.close();
+    await search.flushNow();
+    await search.close();
     const wiki = path.join(projectRoot, '.vocs-code', 'wiki');
     await fs.mkdir(wiki, { recursive: true });
     return { userData, wiki, projectRoot };

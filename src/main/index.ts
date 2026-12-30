@@ -46,6 +46,7 @@ import { RuntimeResolver, which } from './runtime';
 import { HarnessUpdateScheduler, harnessesUsingPackage, modelRefreshTargets } from './harness-update-scheduler';
 import { ModelCatalogCache } from './model-catalog-cache';
 import { SearchIndex } from './search';
+import { SqliteWorkerHost } from './sqlite/host';
 import { SecretStore } from './secrets';
 import { providerSecrets } from './secret-ids';
 import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './vocs-account';
@@ -231,8 +232,10 @@ async function main(): Promise<void> {
     }
   });
 
+  // Shared worker-thread SQLite host owning search.db and intelligence/memory.db off the UI thread.
+  const sqliteWorker = new SqliteWorkerHost({ log: logTo, diagnostics });
   // Deep search index: derived from transcripts, so it lives beside them and rebuilds itself.
-  const search = new SearchIndex(userData, { store, log });
+  const search = new SearchIndex(userData, { store, log, worker: sqliteWorker });
   const searchReady = diagnostics.span({ subsystem: 'sqlite', event: 'boot.search_init' }, () => search.init());
   // Assigned further down; a deleted session takes its capability and its unverified memory with it.
   let intelligence: IntelligenceService | null = null;
@@ -245,15 +248,24 @@ async function main(): Promise<void> {
     onRewrite: (id, replacement) => {
       passiveLearning?.discard(id);
       search.resyncSession(id);
-      if (replacement && intelligence?.onTranscriptRewritten(id, replacement)) {
-        pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: id });
+      if (replacement && intelligence) {
+        void intelligence
+          .onTranscriptRewritten(id, replacement)
+          .then((removed) => {
+            if (removed > 0) pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: id });
+          })
+          .catch((error) => log('warn', `intelligence: transcript rewrite cleanup failed: ${describeError(error)}`));
       }
     },
     onRemove: (id) => {
       passiveLearning?.discard(id);
-      search.dropSession(id);
+      void search.dropSession(id);
       intelligenceGateway?.revoke(id);
-      intelligence?.onSessionRemoved(id);
+      if (intelligence) {
+        void intelligence
+          .onSessionRemoved(id)
+          .catch((error) => log('warn', `intelligence: session removal cleanup failed: ${describeError(error)}`));
+      }
     }
   };
 
@@ -347,16 +359,8 @@ async function main(): Promise<void> {
   const knowledgeUsage = new KnowledgeUsage(intelligenceDir, { log });
   const knowledgeUsageReady = knowledgeUsage.load();
   const projectRegistry = new ProjectRegistry(intelligenceDir, { log, facts: (root) => gitIdentityFacts(root) });
-  const memoryStore = new MemoryStore(intelligenceDir, { log });
-  const memoryInitStart = performance.now();
-  memoryStore.init();
-  diagnostics.emit({
-    level: 'info',
-    subsystem: 'sqlite',
-    event: 'boot.memory_init',
-    durationMs: Math.round(performance.now() - memoryInitStart),
-    ok: memoryStore.available
-  });
+  const memoryStore = new MemoryStore(intelligenceDir, { log, worker: sqliteWorker });
+  const memoryReady = diagnostics.span({ subsystem: 'sqlite', event: 'boot.memory_init' }, () => memoryStore.init());
   const graphPayload = app.isPackaged ? runtime.resource('graphify-runtime') : runtime.resource('graphify-runtime', `${process.platform}-${process.arch}`);
   const graphPython = path.join(graphPayload, 'python', process.platform === 'win32' ? 'python.exe' : 'bin/python3');
   const graphLauncher = path.join(graphPayload, 'launch.py');
@@ -544,7 +548,7 @@ async function main(): Promise<void> {
     },
     pushSessions: (list) => {
       keepAwake.sync(list);
-      search.syncMeta(list);
+      void search.syncMeta(list);
       const reflectionMode = resolveIntelligenceSettings(settings.get().intelligence).reflection;
       const liveIds = new Set<string>();
       for (const session of list) {
@@ -851,6 +855,7 @@ async function main(): Promise<void> {
   await Promise.all([
     analyticsReady,
     searchReady,
+    memoryReady,
     knowledgeUsageReady,
     gatewayReady,
     terminalsReady,
@@ -1014,6 +1019,7 @@ async function main(): Promise<void> {
       graphify,
       passiveLearning,
       memoryStore,
+      sqliteWorker,
       knowledgeUsage,
       registry,
       sharedGitnexus,
