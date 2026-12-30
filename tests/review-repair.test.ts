@@ -69,11 +69,20 @@ describe('files written from a shell', () => {
     expect(see(added, failed, repaired, passed)).toMatchObject({ state: 'confirmed', detail: 'It failed as described, and passed after the repair.', early: [] });
     expect(see(bash(`cat <<"END" > "tests/recover.test.mjs"\n${body}\nEND`), failed)).toMatchObject({ state: 'confirmed' });
   });
+  it('make a file unknown again when a later command may have changed it, or when they failed', () => {
+    expect(see(added, bash('echo x > tests/recover.test.mjs'), failed)).toMatchObject({ state: 'unseen' });
+    expect(see(bash(`cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF`, 'No space left', 'error'), failed)).toMatchObject({ state: 'unseen' });
+    expect(see(added, bash('sort a > recover.mjs'), failed)).toMatchObject({ state: 'unseen', early: ['recover.mjs'] });
+  });
+  it('are no change of the project when they lie outside it', () => {
+    expect(see(added, bash('echo x > /tmp/notes.txt'), failed, repaired, passed)).toMatchObject({ state: 'confirmed', early: [] });
+  });
   it('show a changed check, and a source file that was changed first', () => {
     expect(see(bash(`cat > tests/recover.test.mjs <<'EOF'\n${body.replace('starts, 0', 'starts, 1')}\nEOF`), failed)).toMatchObject({ state: 'unseen', changedTest: { described: body } });
     expect(see(added, repaired, failed)).toMatchObject({ state: 'unseen', early: ['recover.mjs'] });
   });
-  it.each([['no quotes, where the shell fills in', `cat > tests/recover.test.mjs <<EOF\n${body}\nEOF`], ['another folder', `cd other && cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF`], ['no end', `cat > tests/recover.test.mjs <<'EOF'\n${body}`]])('count for nothing with %s', (_name, text) => {
+  it.each([['no quotes, where the shell fills in', `cat > tests/recover.test.mjs <<EOF\n${body}\nEOF`], ['another folder', `cd other && cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF`], ['no end', `cat > tests/recover.test.mjs <<'EOF'\n${body}`],
+    ['another text around it, which writes nothing', `: <<'OUTER'\ncat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF\nOUTER`], ['a condition before it', `false && cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF`], ['more after it', `cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF\necho x > tests/recover.test.mjs`], ['an early end', `cat > tests/recover.test.mjs <<'EOF'\nEOF\n${body}\nEOF`]])('count for nothing with %s', (_name, text) => {
     expect(see(bash(text), failed)).toMatchObject({ state: 'unseen' });
   });
 });

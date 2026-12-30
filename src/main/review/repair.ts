@@ -89,17 +89,21 @@ const excerpt = (output: string, around?: string): string => {
   return truncate(at > 1_200 ? `…${text.slice(at - 1_000)}` : text, 2_500);
 };
 
-/** `cat > file <<'EOF'`, which agents use as often as their file tools. Only with a quoted mark, where the shell changes nothing in the text. */
-function shellWrites(command: string): { file: string; text: string; adds: boolean }[] {
-  // After a `cd` nobody can tell which folder a name is in.
-  if (/(?:^|[\n;&|(]\s*)(?:cd|pushd)\s/.test(command)) return [];
-  const target = String.raw`(>>?)\s*(?:"([^"$\n]+)"|'([^'\n]+)'|([^\s"'<>|;&$]+))`;
-  const mark = String.raw`<<\s*(?:'(\w+)'|"(\w+)")`;
-  const found: { file: string; text: string; adds: boolean }[] = [];
-  const add = (how: string | undefined, name: string | undefined, text: string | undefined) => { if (name && text !== undefined) found.push({ file: name, text: `${text}\n`, adds: how === '>>' }); };
-  for (const [, how, a, b, c, m1, m2, text] of command.matchAll(new RegExp(String.raw`\bcat\s*${target}\s*${mark}[^\n]*\n([\s\S]*?)\n(?:\5\6)(?=\n|$)`, 'g'))) if (m1 ?? m2) add(how, a ?? b ?? c, text);
-  for (const [, m1, m2, how, a, b, c, text] of command.matchAll(new RegExp(String.raw`\bcat\s*${mark}\s*${target}[^\n]*\n([\s\S]*?)\n(?:\1\2)(?=\n|$)`, 'g'))) if (m1 ?? m2) add(how, a ?? b ?? c, text);
-  return found;
+const NAME = String.raw`(?:"([^"$\n]+)"|'([^'\n]+)'|([^\s"'<>|;&$()]+))`;
+const MARK = String.raw`<<\s*(?:'(\w+)'|"(\w+)")`;
+const TO_FILE = new RegExp(String.raw`^\s*(?:mkdir -p [\w./-]+ && )?cat\s*>\s*${NAME}\s*${MARK}[ \t]*\n([\s\S]*)\n(\w+)\s*$`);
+const FROM_MARK = new RegExp(String.raw`^\s*(?:mkdir -p [\w./-]+ && )?cat\s*${MARK}\s*>\s*${NAME}[ \t]*\n([\s\S]*)\n(\w+)\s*$`);
+/**
+ * `cat > file <<'EOF'`, which agents use as often as their file tools. `text` only where the command is that one
+ * write and nothing else, with a quoted mark, so the shell changes nothing in it. Any other that names a file may have changed it.
+ */
+function shellWrites(command: string): { file: string; text?: string }[] {
+  const [, a, b, c, m1, m2, text, end] = TO_FILE.exec(command) ?? [];
+  const [, n1, n2, d, e, f, other, last] = text === undefined ? FROM_MARK.exec(command) ?? [] : [];
+  const file = a ?? b ?? c ?? d ?? e ?? f;
+  const [mark, body, closing] = text === undefined ? [n1 ?? n2, other, last] : [m1 ?? m2, text, end];
+  if (file && mark && body !== undefined && closing === mark && !body.split('\n').includes(mark)) return [{ file, text: `${body}\n` }];
+  return [...command.matchAll(new RegExp(String.raw`>\s*${NAME}`, 'g'))].flatMap(([, x, y, z]) => { const name = x ?? y ?? z; return name && !/^(?:&\d|\/dev\/)/.test(name) ? [{ file: name }] : []; });
 }
 
 /** Follows one file through the edits of a session. Undefined text: it was there before, and only parts were seen. */
@@ -122,12 +126,15 @@ export function seenRepair(items: readonly TranscriptItem[], findings: readonly 
   const nameOf = (target: unknown): string | undefined => {
     if (typeof target !== 'string') return undefined;
     const relative = path.relative(cwd, path.resolve(cwd, target)).replaceAll('\\', '/');
+    // A scratch file elsewhere is no change of the project.
+    if (relative.startsWith('../') || path.isAbsolute(relative)) return undefined;
     return process.platform === 'win32' ? relative.toLowerCase() : relative;
   };
   const key = (file: string) => (process.platform === 'win32' ? file.toLowerCase() : file);
   const tests = new Set(findings.flatMap(({ test }) => (test ? [key(test.file)] : [])));
   const edits = tools.flatMap((item, at): (Edit & { name: string })[] => {
-    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text, adds }) => { const name = nameOf(file); return name ? [{ at, name, apply: (before) => (adds ? before + text : text) }] : []; });
+    // One that failed, or can't be read for sure, leaves nobody knowing what is in the file.
+    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text }) => { const name = nameOf(file); return name ? [{ at, name, apply: () => (item.status === 'done' && text) || '' }] : []; });
     const name = EDITS.has(item.name) && item.status === 'done' ? nameOf((item.input as Record<string, unknown> | undefined)?.file_path) : undefined;
     return name ? [{ at, name, apply: (before) => edited(item, before) }] : [];
   });
