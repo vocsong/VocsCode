@@ -83,7 +83,7 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **You get:** a short report of how long recent jobs took, how often CI ran, which defects were missed and how often you were asked.
 - **Owns:** `scripts/review-baseline.mjs`, `tests/fixtures/review/` (one small change, once correct and once with a planted fault).
 - **Needs:** nothing. **Offers:** the fixtures and the metric definitions of the [overview](2026-12-30-native-review.md#roadmap).
-- **Done when:** the same input gives the same numbers, sample sizes are named, unknown is unknown, and the way back to today's process is written down.
+- **Done when:** the same input gives the same numbers, sample sizes are named, unknown is unknown, and the way back to today's process is written down. See the [baseline](2026-12-30-native-review-baseline.md).
 - **Approval:** none. It only reads.
 
 ## Phase 1 · Review
