@@ -185,6 +185,34 @@ describe('starting work', () => {
     expect(world.jobTurns).toHaveLength(1);
   });
 
+  it('B-06: changes capacity live per bot without preempting active jobs', async () => {
+    const world = await makeWorld();
+    const done = new Map<string, () => void>();
+    world.job = ({ text, say }) => new Promise<void>((resolve) => { done.set(text, () => { say('Done.'); resolve(); }); });
+    const profile = { ...world.profile(), maxWorkingJobs: 1 };
+    const a = await world.service.create(profile);
+    const b = await world.service.create({ ...profile, name: 'Second', maxWorkingJobs: 20 });
+    world.chat = async ({ text, call }) => {
+      for (const prefix of ['Alpha', 'Beta']) if (text.endsWith(prefix)) {
+        for (const n of [1, 2, 3]) await call('start_job', { project: 'repo', title: prefix + n, brief: prefix + n });
+      }
+    };
+    await world.manager.send(a.chatSessionId!, { text: 'Alpha' });
+    await world.manager.send(b.chatSessionId!, { text: 'Beta' });
+    await vi.waitFor(() => expect(done.has('Beta3')).toBe(true), soon);
+    expect(status(world, 'Alpha2')).toBe('queued');
+    await world.service.update(a.id, { ...profile, maxWorkingJobs: 2 });
+    await vi.waitFor(() => expect(done.has('Alpha2')).toBe(true), soon);
+    await world.service.update(a.id, profile);
+    expect(status(world, 'Alpha1')).toBe('working');
+    expect(status(world, 'Alpha2')).toBe('working');
+    done.get('Alpha1')!();
+    await vi.waitFor(() => expect(status(world, 'Alpha1')).not.toBe('working'), soon);
+    expect(status(world, 'Alpha3')).toBe('queued');
+    done.get('Alpha2')!();
+    await vi.waitFor(() => expect(done.has('Alpha3')).toBe(true), soon);
+  });
+
   it('B-06: queues past three, starts the next when one frees, and holds a job behind another', async () => {
     const world = await makeWorld();
     const waiting: (() => void)[] = [];

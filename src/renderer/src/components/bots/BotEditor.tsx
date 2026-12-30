@@ -1,6 +1,6 @@
 /** Making and changing a bot: who it is, what it runs on, where it works and how far it goes alone. */
 import { useEffect, useState } from 'react';
-import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, type Bot, type BotProfile } from '../../../../shared/bots';
+import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotProfile } from '../../../../shared/bots';
 import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
 import type { AppSettings, EffortLevel, PermissionMode } from '../../../../shared/types';
 import { invoke, invokeErrorMessage } from '../../api';
@@ -52,7 +52,10 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
   const info = models.find((entry) => entry.provider === model?.provider && entry.id === model.model);
   const efforts = effortOptionsFor(HARNESS_BY_ID[harness], info);
   const folders = [...new Set([...settings.folders, ...(projects === 'all' ? [] : projects)])];
-  const ready = profile.name.trim() && (projects === 'all' || projects.length > 0);
+  const [limit, setLimit] = useState(String(bot?.maxWorkingJobs ?? WORKING_JOBS.default));
+  const maxWorkingJobs = Number(limit);
+  const validLimit = Number.isInteger(maxWorkingJobs) && maxWorkingJobs >= WORKING_JOBS.min && maxWorkingJobs <= WORKING_JOBS.max;
+  const ready = validLimit && profile.name.trim() && (projects === 'all' || projects.length > 0);
 
   const pickHarness = (next: BotProfile['harness']) => {
     if (next === harness) return;
@@ -67,7 +70,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
     try {
       const { effort, ...rest } = profile;
       // Another model may not have the level that was chosen before.
-      const value = { ...rest, ...(effort && efforts.includes(effort) ? { effort } : {}), name: profile.name.trim(), role: profile.role.trim() };
+      const value = { ...rest, maxWorkingJobs, ...(effort && efforts.includes(effort) ? { effort } : {}), name: profile.name.trim(), role: profile.role.trim() };
       const saved = bot ? await invoke('bots:update', { id: bot.id, profile: value }) : await invoke('bots:create', value);
       onClose();
       if (!bot) {
@@ -143,6 +146,9 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           <ModelPicker models={models} loading={catalog?.loading} error={catalog?.error} selected={model} autoFocus={false} clearOption={{ label: 'Harness default' }}
             onSelect={(next) => { const { model: _old, ...rest } = profile; setProfile(next ? { ...rest, model: { provider: next.provider, model: next.id } } : rest); }} />
         </div>
+        <div className="wide"><Field label="Maximum concurrent jobs" hint={validLimit ? 'Extra jobs wait for a free slot. Lowering this limit won’t stop running jobs.' : `Enter a whole number from ${WORKING_JOBS.min} to ${WORKING_JOBS.max}.`}>
+          <input type="number" min={WORKING_JOBS.min} max={WORKING_JOBS.max} step={1} required aria-invalid={!validLimit} value={limit} onChange={(e) => setLimit(e.target.value)} />
+        </Field></div>
         <Field label="On its own" hint={PROACTIVITY_LABELS[profile.proactivity].description}>
           <select value={profile.proactivity} onChange={(e) => patch({ proactivity: e.target.value as BotProfile['proactivity'] })}>
             {BOT_PROACTIVITY.map((level) => <option key={level} value={level}>{PROACTIVITY_LABELS[level].label}</option>)}
