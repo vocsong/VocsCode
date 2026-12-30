@@ -285,7 +285,15 @@ async function runSharedSkillSmoke(harness: SharedSmokeHarness): Promise<void> {
       store, settings, runtime, analytics, log, getSecret: async () => undefined,
       pushEvent: log, pushSessions: log, notify: log, disposeWaitMs: 10_000
     });
-    teardown.push(async () => { await sessions.stopAll(); await sessions.flushPendingPersists(); await analytics.flush(); });
+    teardown.push(async () => {
+      try {
+        await sessions.stopAll();
+        await sessions.flushPendingPersists();
+      } finally {
+        // Closing also saves. An open store keeps its database locked, so Windows can't remove the folder.
+        await analytics.close();
+      }
+    });
     // Only the unused Electron-facing ports are stubs. This registry resolves a real catalog,
     // starts a real SessionManager adapter and never calls a fixture runtime or an auth handler.
     const registry = createHandlerRegistry({

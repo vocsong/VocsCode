@@ -2,11 +2,11 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AnalyticsStore } from '../src/main/analytics';
 import { emptyUsage } from '../src/main/models/static-models';
 import { buildScope } from '../src/renderer/src/components/analytics/model';
 import { totalTokens } from '../src/shared/usage-rollup';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
+import { openStore, removeStoreDirs } from './support/analytics-stores';
 
 const roots: string[] = [];
 const today = Date.UTC(2026, 8, 20, 12);
@@ -24,14 +24,14 @@ const message = (id: string, tokens: number, ts = today, sessionId = 's_input'):
 async function setup() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-user-input-'));
   roots.push(root);
-  const store = new AnalyticsStore(root, { log });
+  const store = openStore(root, { log });
   await store.load([]);
   return { root, store };
 }
 afterEach(async () => {
   vi.restoreAllMocks();
   log.mockClear();
-  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
+  await removeStoreDirs(roots.splice(0));
 });
 
 describe('user-entered token analytics', () => {
@@ -46,8 +46,8 @@ describe('user-entered token analytics', () => {
     // Provider usage includes assembled context and can be emitted repeatedly or reset.
     store.recordUsage(session, { ...emptyUsage(), inputTokens: 1000, outputTokens: 100, cacheReadTokens: 500, reasoningTokens: 40, costUsd: 2 }, today);
     store.recordUsage(session, { ...emptyUsage(), inputTokens: 1000, outputTokens: 100, cacheReadTokens: 500, reasoningTokens: 40, costUsd: 2 }, today);
-    await store.flush();
-    const fresh = new AnalyticsStore(root, { log });
+    await store.close();
+    const fresh = openStore(root, { log });
     await fresh.load([]);
     fresh.recordUserMessage(session, recent);
     const seven = buildScope(fresh.summary(7, today), 7, today);
@@ -86,17 +86,18 @@ describe('user-entered token analytics', () => {
       if (String(to) === path.join(root, 'analytics.json')) throw new Error('injected analytics write failure');
       return rename(from, to);
     });
-    await store.flush();
+    // Closed while writes still fail: a later close would save the receipt this test has to recover.
+    await store.close();
     expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('injected analytics write failure'));
     vi.restoreAllMocks();
     const transcript = vi.fn(async () => [first, second]);
-    const fresh = new AnalyticsStore(root, { log });
+    const fresh = openStore(root, { log });
     await fresh.load([session, meta('fork')], transcript);
     await fresh.whenBackfilled();
     expect(buildScope(fresh.summary(0, today), 0, today).totals.userInputTokens).toBe(30);
     fresh.recordUserMessage(session, second);
-    await fresh.flush();
-    const again = new AnalyticsStore(root, { log });
+    await fresh.close();
+    const again = openStore(root, { log });
     transcript.mockClear();
     await again.load([session, meta('fork')], transcript);
     await again.whenBackfilled();
@@ -104,7 +105,8 @@ describe('user-entered token analytics', () => {
     expect(buildScope(again.summary(0, today), 0, today).totals.userInputTokens).toBe(30);
     // A crash may persist a new receipt without updating session metadata. Replay still recovers it.
     const third = message('third', 5);
-    const changed = new AnalyticsStore(root, { log });
+    await again.close();
+    const changed = openStore(root, { log });
     await changed.load([session], async () => [first, second, third]);
     await changed.whenBackfilled();
     expect(buildScope(changed.summary(0, today), 0, today).totals.userInputTokens).toBe(35);
@@ -112,12 +114,14 @@ describe('user-entered token analytics', () => {
   });
 
   it('retries an unreadable transcript on the next load instead of marking missing data complete', async () => {
-    const { root } = await setup();
+    const { root, store } = await setup();
+    await store.close();
     const session = meta();
-    const failed = new AnalyticsStore(root, { log });
+    const failed = openStore(root, { log });
     await failed.load([session], async () => { throw new Error('unavailable transcript'); });
     await failed.whenBackfilled();
-    const recovered = new AnalyticsStore(root, { log });
+    await failed.close();
+    const recovered = openStore(root, { log });
     await recovered.load([session], async () => [message('recovered', 7)]);
     await recovered.whenBackfilled();
     expect(buildScope(recovered.summary(0, today), 0, today).totals.userInputTokens).toBe(7);
