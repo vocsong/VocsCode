@@ -187,20 +187,25 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const replies = async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
       .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
     await expect.poll(replies, soon).toBe(1);
+    // One list says where the job stands and what happened to it since you wrote.
+    const listed = win.getByTestId('ongoing-job');
+    const latest = () => listed.locator('.bot-job-latest').getByText('Turn completed', { exact: true });
+    await latest().waitFor();
+    expect(await listed.count()).toBe(1);
+    expect(await listed.innerText()).toContain('Review notes');
+    await listed.locator('ol').getByText('Started', { exact: true }).waitFor();
     const recap = win.getByTestId('job-recap');
-    // The latest step shows on the row; the rest of what happened is behind it.
-    const latest = (at: number) => recap.nth(at).locator('.job-recap-latest').getByText('Turn completed', { exact: true });
-    await latest(0).waitFor();
-    expect(await recap.count()).toBe(1);
-    expect(await recap.innerText()).toContain('Review notes');
+    expect(await recap.count()).toBe(0);
     await say(win, 'Double check');
     await expect.poll(replies, soon).toBe(2);
-    await latest(1).waitFor();
-    expect(await recap.count()).toBe(2);
-    const started = recap.first().getByText('Started', { exact: true });
-    expect(await started.isVisible()).toBe(false);
-    await recap.first().locator('summary').click();
-    await started.waitFor();
+    await latest().waitFor();
+    // What happened before you wrote folds into a line above your message, and nothing of it is lost.
+    await expect.poll(() => recap.count()).toBe(1);
+    expect(await recap.innerText()).toBe('Earlier job updates · 1 job');
+    await recap.locator('summary').first().click();
+    const earlier = recap.getByTestId('job-recap-row');
+    await earlier.locator('summary').click();
+    await earlier.locator('ol').getByText('Started', { exact: true }).waitFor();
     await shot('job-recap');
     expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
   }, 120_000);
@@ -312,7 +317,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       await shot(`effort-${theme}`);
     }
     await strip.getByText('desktop · Started just now').waitFor();
-    expect(await strip.getByRole('button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
+    expect(await strip.locator('.bot-card-actions button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
     await strip.getByRole('button', { name: 'Open session' }).focus();
     await win.keyboard.press('Enter');
     await win.getByTitle('Back to Desktop Dev').waitFor();
@@ -349,7 +354,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await merge.click();
     await card.and(win.locator('[data-status="done"]')).waitFor(soon);
     await win.getByText('Merged and cleaned up.', { exact: true }).waitFor(soon);
-    await strip.waitFor({ state: 'detached' });
+    // The finished job stays listed, with its pull request, until you write again.
+    await strip.and(win.locator('[data-status="done"]')).waitFor(soon);
+    await strip.getByRole('link', { name: /^View PR #/ }).waitFor();
     expect((await world!.github()).prs).toMatchObject([{ state: 'MERGED' }]);
     expect(await there(job!.worktree!.path)).toBe(false);
     expect(worktrees()).toBe(1);
@@ -1130,7 +1137,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await win.getByText('Combine is ready.').first().waitFor();
     expect(await win.getByText('Needs you').count()).toBe(0);
     expect(await win.locator('.segment-dot').count()).toBe(0);
-    expect(await win.getByTestId('ongoing-job').count()).toBe(0);
+    // No open job is left, but what happened to it is still listed until you write again.
+    expect(await win.getByTestId('ongoing-job').evaluateAll((items) => (items as HTMLElement[]).map((item) => item.dataset.status))).toEqual(['kept']);
     await shot('work-kept');
 
     await say(win, 'Tune the balance');
@@ -1141,9 +1149,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
     await expect.poll(() => win.getByText('Needs you', { exact: true }).count()).toBe(0);
-    const tune = win.getByTestId('job-recap').last().getByTestId('job-recap-row').filter({ hasText: 'Tune it' });
+    const tune = win.getByTestId('ongoing-job').filter({ hasText: 'Tune it' });
     await expect.poll(() => tune.getAttribute('data-status'), soon).toBe('kept');
-    await tune.locator('summary').click();
+    // The only job listed starts open.
     await expect.poll(() => tune.locator('ol').innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);

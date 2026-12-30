@@ -64,7 +64,7 @@ const status = () => screen.queryByTestId('bot-status')?.textContent?.trim();
 beforeEach(() => {
   invoke.mockClear();
   useStore.setState({ searchJump: null, showThinking: true, toasts: [], processSummary: null } as never);
-  useBots.setState({ bots: [{ id: 'ada', name: 'Ada', color: 'blue' } as Bot], jobs: [], suggestions: [], restore: [], details: false });
+  useBots.setState({ bots: [{ id: 'ada', name: 'Ada', color: 'blue' } as Bot], jobs: [], suggestions: [], restore: [], recaps: [], details: false });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -264,7 +264,7 @@ describe('while it works', () => {
     for (const name of ['start_job', 'add_session', 'message_job', 'request_merge']) {
       open([you('Go'), bots(name)], live);
       expect(status(), name).toBe('Thinking…');
-      expect(screen.getByTestId('ongoing-jobs').textContent).toMatch(/^Stop the flickerWorking/);
+      expect(screen.getByTestId('ongoing-job').textContent).toMatch(/^Stop the flickerWorking/);
       cleanup();
     }
     // The bot's own background work is no strip of its own, but its jobs stay.
@@ -276,6 +276,26 @@ describe('while it works', () => {
     open([you('Go'), says('On it.'), over()], session());
     expect(status()).toBeUndefined();
     expect(screen.getAllByTestId('ongoing-job')).toHaveLength(1);
+  });
+
+  it('folds the updates from before your message, and leaves the later ones to the jobs list', () => {
+    const [first, second] = [you('Go'), you('Thanks')];
+    const record = (title: string) => [{ jobId: `job_${title}`, title, text: 'Started', state: 'working' as const }];
+    useBots.setState({ recaps: [{ sessionId: 's_chat', before: second.id, rows: record('Earlier') }, { sessionId: 's_chat', rows: record('Later') }] });
+    const items = [first, says('On it.'), over(), second, says('Sure.'), over()];
+    show(items);
+    expect(rows().map((row) => row.split(':')[0])).toEqual(['you', 'bot', 'row', 'you', 'bot']);
+    expect(rows()[2]).toContain('Earlier job updates');
+    const [earlier, ...more] = screen.getAllByTestId('job-recap');
+    expect(more).toEqual([]);
+    expect(earlier!.textContent).toContain('Earlier job updates · 1 jobEarlier');
+    expect(screen.getByTestId('ongoing-jobs').textContent).toContain('Later');
+    expect(screen.getByTestId('ongoing-jobs').textContent).not.toContain('Earlier');
+    cleanup();
+    // An archived chat has no list of jobs, so it keeps the last updates where they were.
+    show(items, session({ archived: true }));
+    expect(screen.getAllByTestId('job-recap')).toHaveLength(2);
+    expect(screen.queryByTestId('ongoing-jobs')).toBeNull();
   });
 
   it('counts a reply that gained a part as new', () => {
