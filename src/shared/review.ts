@@ -8,7 +8,8 @@ import type { EffortLevel, HarnessId, ModelRef } from './harness-types';
 /** What a session of a job is for. A bot's own `role` text is something else. */
 export type SessionRole = 'builder' | 'standards';
 export type ReviewAxis = 'standards';
-export type SettingSource = 'call' | 'job' | 'bot' | 'app' | 'none';
+/** `harness`: a preference in the harness's own settings file. */
+export type SettingSource = 'call' | 'job' | 'bot' | 'app' | 'harness' | 'none';
 export type ModelFamily = 'claude' | 'gpt' | 'gemini' | 'grok' | 'deepseek' | 'qwen' | 'glm' | 'kimi' | 'mistral' | 'llama' | 'minimax' | 'unknown';
 export type ReviewIndependence = 'same' | 'different' | 'unknown';
 

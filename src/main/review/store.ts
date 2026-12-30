@@ -17,7 +17,7 @@ const time = z.number().int().nonnegative();
 const id = z.string().min(1);
 const effort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const model = z.object({ provider: z.string().min(1), model: z.string().min(1) });
-const source = z.enum(['call', 'job', 'bot', 'app', 'none']);
+const source = z.enum(['call', 'job', 'bot', 'app', 'harness', 'none']);
 const v = z.literal(1);
 
 // Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.

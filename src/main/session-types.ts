@@ -20,7 +20,7 @@ import type { LimitedTurn } from '../shared/usage-limit';
 import type { BotRestorePoint } from '../shared/bots';
 import type { AnalyticsStore } from './analytics';
 import type { DiagnosticsLogger } from './diagnostics';
-import type { HarnessAdapter } from './harness/types';
+import type { HarnessAdapter, ReviewContext } from './harness/types';
 import type { WorktreeLeaseManager } from './worktree-leases';
 import type { ResolvedServer } from './mcp/effective';
 import type { RuntimeResolver } from './runtime';
@@ -98,6 +98,8 @@ export type SessionSendSource = 'user' | 'goal' | 'routine' | 'bot';
 export interface SessionBots {
   /** Role, memory and working rules, read at each runtime start. */
   instructions(meta: SessionMeta): string | undefined;
+  /** What bounds a review that is under way. Without it, a review session does not start. */
+  review?(meta: SessionMeta): ReviewContext | undefined;
   /** Changes when the owner edits what those say, so the conversation's next turn starts a runtime that knows. */
   revision(meta: SessionMeta): string;
   /** The conversation's own tools, bound to the runtime that is starting. */

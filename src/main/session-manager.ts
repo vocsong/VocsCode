@@ -635,16 +635,23 @@ export class SessionManager {
     return this.createWithId(req, shortId('s_'));
   }
 
-  /** A bot's conversation or job session. It adds no folder to the sidebar and sends nothing yet. */
-  async createForBot(req: CreateSessionRequest, bot: BotSessionTag): Promise<SessionMeta> {
+  /** A bot's conversation, job session or review, which works in `reviewCopy`. It adds no folder to the sidebar and sends nothing yet. */
+  async createForBot(req: CreateSessionRequest, bot: BotSessionTag, reviewCopy?: string): Promise<SessionMeta> {
     if (req.initialPrompt !== undefined || req.goal !== undefined) throw new Error('A bot session starts with a bot turn');
-    return this.createWithId(req, shortId('s_'), undefined, undefined, undefined, bot);
+    if ((bot.role === 'review') !== !!reviewCopy) throw new Error('A review needs its own copy');
+    return this.createWithId(req, shortId('s_'), undefined, undefined, undefined, bot, reviewCopy);
   }
 
   /** The bot decides when its sessions end; the generic session actions must not do it underneath. */
   private assertNotBotOwned(id: string): void {
+    this.assertNoReview(id);
     const bot = this.get(id)?.bot;
     if (bot) throw new Error(bot.role === 'chat' ? 'Change this in the bot’s settings.' : 'A bot manages this session. Stop or drop its job instead.');
+  }
+
+  /** Nobody writes to a reviewer or changes it: it would no longer be the review that was started. */
+  private assertNoReview(id: string): void {
+    if (this.get(id)?.bot?.role === 'review') throw new Error('This is a review. It can be read here, and stopped on its job’s card.');
   }
 
   /** Stops a bot's session and files it away, or brings a conversation back. Its folder is the bot's to clean up. */
@@ -723,7 +730,7 @@ export class SessionManager {
 
   private async createWithId(
     req: CreateSessionRequest, id: string, controlCreation?: SessionMeta['controlCreation'], confineTo?: string,
-    shared?: { text: string; resolve: SharedSkillResolver; revision: string }, bot?: BotSessionTag
+    shared?: { text: string; resolve: SharedSkillResolver; revision: string }, bot?: BotSessionTag, reviewCopy?: string
   ): Promise<SessionMeta> {
     if (req.config.fastMode !== undefined && typeof req.config.fastMode !== 'boolean') throw new Error('Fast mode must be a boolean');
     const settings = this.settings();
@@ -740,7 +747,7 @@ export class SessionManager {
       const support = fastModeSupport(cfg.harness, cfg.model ?? (sdk ? undefined : settings.defaultModelByHarness[cfg.harness]), settings.providers);
       if (!support.supported || cfg.codexModelProvider) throw new Error(support.reason ?? 'Fast mode is not supported by this custom Codex provider.');
     }
-    let cwd = cfg.projectRoot;
+    let cwd = reviewCopy ?? cfg.projectRoot;
     let worktreeBranch: string | undefined;
     let createdWorktree: { projectRoot: string; path: string; branch: string; createdBranch: boolean } | undefined;
     let sharedWithSession: SessionMeta | undefined;
@@ -840,7 +847,7 @@ export class SessionManager {
         queued: 0
       };
       seedSessionPreamble(meta);
-      if (this.deps.knowledgeDigest && bot?.role !== 'chat' && this.settings().knowledge?.prime !== false) await this.preamble.primeKnowledge(meta);
+      if (this.deps.knowledgeDigest && bot?.role !== 'chat' && bot?.role !== 'review' && this.settings().knowledge?.prime !== false) await this.preamble.primeKnowledge(meta);
       if (nativeGoal) {
         meta.nativeGoal = nativeGoal;
       } else if (objective) {
@@ -1398,6 +1405,10 @@ export class SessionManager {
     const session = () => this.get(id) ?? meta;
     const readCachedCodex = this.deps.cachedCodexModels;
     const conversationOnly = meta.bot?.role === 'chat';
+    const review = meta.bot?.role === 'review' ? this.deps.bots?.review?.(meta) : undefined;
+    if (meta.bot?.role === 'review' && !review) throw new Error('This review is over.');
+    // No other adapter knows the gate.
+    if (review && meta.config.harness !== 'claude') throw new Error('This harness can’t keep a reviewer inside its copy.');
     return {
       sessionId: id,
       session,
@@ -1407,10 +1418,11 @@ export class SessionManager {
       tempDir: sessionTempDir(sessionDir),
       // A session saved before its harness's tiers were enforced may carry one it does not offer;
       // the adapter runs the closest stricter tier, never a looser one.
-      permissionMode: () => conversationOnly ? 'plan' : closestPermissionMode(session().config.harness, session().config.permissionMode),
+      permissionMode: () => conversationOnly || review ? 'plan' : closestPermissionMode(session().config.harness, session().config.permissionMode),
       ...(conversationOnly ? { conversationOnly } : {}),
       ...(meta.bot?.role === 'job' ? { reportsToBot: true } : {}),
-      ...(this.deps.appInstructions || meta.bot ? {
+      ...(review ? { review } : {}),
+      ...(!review && (this.deps.appInstructions || meta.bot) ? {
         appInstructions: async () => [await this.deps.appInstructions?.(session().config.harness), this.deps.bots?.instructions(session())].filter(Boolean).join('\n\n') || undefined
       } : {}),
       ...(readCachedCodex ? { cachedCodexModels: () => readCachedCodex() } : {}),
@@ -1427,6 +1439,7 @@ export class SessionManager {
         const available = () => current() && runtime?.()?.tearingDown !== true;
         if (!available()) throw new Error('Session runtime is no longer current');
         const m = session();
+        if (review) return [];
         // A conversation gets the bot's own tools and nothing that could reach a project around them.
         if (conversationOnly) return await this.deps.bots?.tools(id, available) ?? [];
         const servers = await resolveForSession(
@@ -2008,6 +2021,7 @@ export class SessionManager {
   private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, receipt?: HostReceipt): Promise<void> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    if (source !== 'bot') this.assertNoReview(id);
     // Cleanup can remove the worktree while its transcript is still open. Reject before
     // recording input so the composer keeps the draft and no harness starts in a stale cwd.
     if (meta.archived && meta.bot?.role === 'job') {
@@ -2174,6 +2188,7 @@ export class SessionManager {
 
   /** Replaces a sent prompt only when its adapter can restore a durable pre-message checkpoint. */
   async editAndResend(id: string, userItemId: string, input: UserInput): Promise<TranscriptItem[]> {
+    this.assertNoReview(id);
     const meta = this.get(id);
     if (meta) this.deps.bots?.typed(meta, { item: userItemId, text: input.text });
     try {
@@ -2592,6 +2607,7 @@ export class SessionManager {
   }
 
   async setEffort(id: string, effort: EffortLevel): Promise<SessionMeta> {
+    this.assertNoReview(id);
     return this.withoutControlled(id, () => this.setEffortUncontrolled(id, effort));
   }
 
@@ -2609,6 +2625,7 @@ export class SessionManager {
   }
 
   async setFastMode(id: string, enabled: boolean): Promise<SessionMeta> {
+    this.assertNoReview(id);
     this.assertNotControlled(id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
@@ -3465,8 +3482,8 @@ export class SessionManager {
   }
 
   async fork(id: string, harness?: HarnessId): Promise<SessionMeta | null> {
-    // A job can be forked into a session of the user's own; a conversation has no workspace to fork.
-    if (this.get(id)?.bot?.role === 'chat') this.assertNotBotOwned(id);
+    // A job can be forked into a session of the user's own; a conversation and a review have no workspace to fork.
+    if (this.get(id)?.bot?.role !== 'job') this.assertNotBotOwned(id);
     this.assertNotSwitchingHarness(id);
     return this.withConfigDispatch(id, () =>
       forkSession(

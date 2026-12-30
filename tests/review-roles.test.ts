@@ -1,6 +1,9 @@
 /** One resolver for every session of a job, and what may be said about independence (N15, R03, R05). */
-import { describe, expect, it } from 'vitest';
-import { independence, modelFamily, resolveRoleSession } from '../src/main/review/roles';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { claudeFileSettings, independence, modelFamily, resolveRoleSession } from '../src/main/review/roles';
 import { botEffort, type Bot, type BotJob } from '../src/shared/bots';
 import type { AppSettings, EffortLevel, ModelRef } from '../src/shared/types';
 
@@ -55,5 +58,36 @@ describe('model families', () => {
     expect(independence('gpt-6.2', 'claude-opus-5-6')).toBe('different');
     expect(independence('scripted', 'scripted')).toBe('unknown');
     expect(independence('claude-opus-5-6', undefined)).toBe('unknown');
+  });
+});
+
+describe('a sign-in in Claude Code’s own settings files, which a reviewer doesn’t load', () => {
+  const dirs: string[] = [];
+  afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true }))); });
+  async function ask(files: Record<string, unknown>, sources = ['user', 'project', 'local']) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-review-signin-'));
+    dirs.push(dir);
+    for (const [name, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+      await fs.writeFile(path.join(dir, name), typeof content === 'string' ? content : JSON.stringify(content));
+    }
+    return claudeFileSettings(sources, path.join(dir, 'project'), { CLAUDE_CONFIG_DIR: path.join(dir, 'home') });
+  }
+  it.each([[{ apiKeyHelper: 'x' }, 'apiKeyHelper'], [{ env: { ANTHROPIC_AUTH_TOKEN: 'secret-value' } }, 'ANTHROPIC_AUTH_TOKEN'], [{ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, 'CLAUDE_CODE_USE_BEDROCK'], [{ awsAuthRefresh: 'x' }, 'awsAuthRefresh']])('holds the review and names it: %j', async (settings, name) => {
+    for (const file of ['home/settings.json', 'project/.claude/settings.json', 'project/.claude/settings.local.json']) {
+      const { held } = await ask({ [file]: settings });
+      expect(held).toContain(name);
+      expect(held).not.toContain('secret-value');
+    }
+  });
+  it('is no concern where jobs don’t load that file either', async () => {
+    expect(await ask({ 'project/.claude/settings.json': { apiKeyHelper: 'x' } }, ['user'])).toEqual({});
+  });
+  it('holds it if a file can’t be read, since nobody can tell', async () => {
+    expect((await ask({ 'home/settings.json': '{' })).held).toMatch(/can’t be read/);
+  });
+  it('passes model and effort on, so the reviewer runs as the job does', async () => {
+    expect(await ask({ 'home/settings.json': { model: 'opus', effortLevel: 'high', env: { FOO: '1' }, hooks: {} }, 'project/.claude/settings.json': { model: 'sonnet' } })).toEqual({ model: 'sonnet', effort: 'high' });
+    expect(await ask({})).toEqual({});
   });
 });

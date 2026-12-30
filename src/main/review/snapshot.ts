@@ -163,7 +163,7 @@ export class ReviewCopies {
 
   private async fill(root: string, { id, repo, head, mergeBase, brief, earlier }: CopyRequest): Promise<ReviewCopy> {
     const work = [
-      tree(repo, head), tree(repo, mergeBase), changedFiles(repo, mergeBase, head), patch(repo, mergeBase, head), earlier ? patch(repo, earlier.head, head) : undefined
+      tree(repo, head), tree(repo, mergeBase), changedFiles(repo, mergeBase, head), patch(repo, mergeBase, head), earlier ? patch(repo, earlier.head, head) : Promise.resolve(undefined)
     ] as const;
     await Promise.allSettled(work);
     const [source, base, changed, diff, since] = await Promise.all(work);
