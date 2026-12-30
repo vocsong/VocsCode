@@ -37,6 +37,10 @@ describe('N03', () => {
   });
   it('does not take a run of nothing for a passing test', () => {
     expect(proof(write(), run(failure, 'error'), fix, run('Tests  1 skipped (1)', 'done'))).not.toHaveProperty('passed');
+    expect(proof(write(), run(failure, 'error'), fix, run('ℹ tests 1\nℹ pass 0\nℹ skipped 1', 'done'))).not.toHaveProperty('passed');
+  });
+  it.each(['ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0', '# tests 10\n# pass 10\n# skipped 0', 'Tests  1 passed | 1 skipped (2)', '=== 1 skipped, 1 passed in 0.1s ==='])('takes a summary that also counts skipped ones for a pass: %s', (output) => {
+    expect(proof(write(), run(failure, 'error'), fix, run(output, 'done'))).toHaveProperty('passed');
   });
 });
 

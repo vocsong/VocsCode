@@ -32,7 +32,7 @@ describe('round one', () => {
     expect(reviewOf(world)).toMatchObject({ used: 1, most: 4, repair: false, rounds: [{ round: 1, why: 'first', head, independence: 'same', settings: { reported: { model: OPUS }, source: { model: 'bot', effort: 'bot' } } }] });
     // Nothing of it stays behind, and the job is as it was.
     await eventually(() => expect(world.manager.get(turn!.meta.id)?.archived).toBe(true));
-    expect(await there(turn!.meta.cwd)).toBe(false);
+    await vi.waitFor(async () => { expect(await there(turn!.meta.cwd)).toBe(false); }, { timeout: 5000 });
     expect(world.jobOf(TITLE)).toMatchObject({ sessionIds: job.sessionIds, builderSessionId: job.builderSessionId, autoTurns: 0 });
     expect(await quiet(world)).toMatchObject({ held: 'This commit has been reviewed already.' });
     await world.manager.send(chat, { text: 'How is it going?' });
@@ -176,7 +176,7 @@ describe('round one', () => {
     await eventually(() => expect(statuses(world)).toEqual(['stopped']));
     await aWhile();
     expect(seen).toMatchObject({ packets: [], reviews: { length: 1 } });
-    expect(await there(seen.reviews[0]!.meta.cwd)).toBe(false);
+    await vi.waitFor(async () => { expect(await there(seen.reviews[0]!.meta.cwd)).toBe(false); }, { timeout: 5000 });
   });
 
   it('N16: holds a review on a harness it can’t bound, and never takes another', async () => {

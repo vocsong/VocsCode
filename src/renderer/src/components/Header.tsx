@@ -55,7 +55,7 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
   return (
     <header className="header" ref={ref} data-width={width}>
       <div className="header-title">
-        {owner?.role === 'job' && bot && <button type="button" className="header-path" title={`Back to ${bot.name}`} onClick={() => void openBot(bot.id).catch(toastError)}><Icon name="arrowLeft" size={12} /> <BotAvatar bot={bot} small /> <span>{bot.name}</span></button>}
+        {owner && !chat && bot && <button type="button" className="header-path" title={`Back to ${bot.name}`} onClick={() => void openBot(bot.id).catch(toastError)}><Icon name="arrowLeft" size={12} /> <BotAvatar bot={bot} small /> <span>{bot.name}</span></button>}
         {chat && bot && <BotAvatar bot={bot} small />}
         <StatusDot status={dotStatus} />
         <SessionTitle session={session} className="header-name" nameTestId="session-title" />

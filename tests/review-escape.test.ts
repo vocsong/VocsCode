@@ -83,10 +83,12 @@ async function attempt(steps: { tool: string; args: object }[], before?: (adapte
 
 describe('through the real Claude Code', () => {
   it('reads and searches the copy, with nothing else on offer', async () => {
-    const { tools, seen, turns, meta, servers } = await attempt([
+    const { tools, seen, turns, meta, servers, events } = await attempt([
       { tool: 'Read', args: { file_path: path.join(root, 'source', 'a.ts') } }, { tool: 'Grep', args: { pattern: 'inside', output_mode: 'content' } }, { tool: 'Glob', args: { pattern: '**/*.ts' } }
     ]);
     expect(tools.map(({ name, status }) => [name, status])).toEqual([['Read', 'done'], ['Grep', 'done'], ['Glob', 'done']]);
+    // The settled answer still says which model gave it.
+    expect(events.findLast((event) => event.type === 'item.upsert' && event.item.kind === 'assistant')).toMatchObject({ item: { text: 'Done', streaming: false, model: 'claude-opus-5-6' } });
     for (const tool of tools) expect(tool.output).toContain(tool.name === 'Glob' ? 'a.ts' : INSIDE);
     expect(seen).not.toContain(OUTSIDE);
     // Claude Code also makes small requests of its own, which offer no tool at all.

@@ -409,8 +409,17 @@ export class ReviewService {
     if (run.cut) ending = run.cut;
     if (run.sessionId) await sessions.archiveForBot(run.sessionId).catch(this.warn(`${run.sessionId} could not be put away`));
     delete run.context;
-    if (copy) await this.copies.remove(copy.id).catch(this.warn(`${copy.id} copy`));
+    if (copy) void this.discard(copy.id);
     await this.settle(run, attempt, scope, ending, ending.status === 'completed' ? report : undefined, said);
+  }
+
+  /** Windows keeps the folder until the reviewer's process is gone, which can take a while. What still stays goes at the next start. */
+  private async discard(id: string): Promise<void> {
+    for (const wait of [0, 500, 2_000, 10_000, 60_000]) {
+      if (wait) await new Promise<void>((resolve) => { setTimeout(resolve, wait).unref?.(); });
+      if (this.closed) return;
+      try { await this.copies.remove(id); return; } catch (error) { if (wait === 60_000) this.warn(`${id} copy`)(error); }
+    }
   }
 
   private edit(id: string, change: (attempt: ReviewAttempt) => void): Promise<void> { return this.update((draft) => { for (const attempt of draft.attempts) if (attempt.id === id) change(attempt); }); }

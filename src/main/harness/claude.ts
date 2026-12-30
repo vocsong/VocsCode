@@ -96,7 +96,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   /** Built-in MCP servers this process was handed through `options.mcpServers`; only their
    * read-only tools run on every tier. */
   private builtinServers = new Map<string, 'dynamic' | 'sdk'>();
-  private currentAssistant: { id: string; text: string; thinking: string } | null = null;
+  private currentAssistant: { id: string; text: string; thinking: string; model?: string } | null = null;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private fileSnapshots = new Map<string, string | null>();
   private currentPlanId: string | null = null;
@@ -514,6 +514,7 @@ export class ClaudeAdapter implements HarnessAdapter {
             if (!block.text && !this.currentAssistant) continue;
             const a = this.ensureAssistant();
             if (block.text && block.text.length >= a.text.length) a.text = block.text;
+            a.model = msg.message.model;
             this.ctx.emit({ type: 'item.upsert', item: { id: a.id, kind: 'assistant', ts: Date.now(), text: a.text, thinking: a.thinking || undefined, model: msg.message.model, streaming: true } });
           } else if (block.type === 'thinking' && !msg.parent_tool_use_id) {
             if (!block.thinking && !this.currentAssistant) continue;
@@ -708,7 +709,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     }
   }
 
-  private ensureAssistant(): { id: string; text: string; thinking: string } {
+  private ensureAssistant(): NonNullable<ClaudeAdapter['currentAssistant']> {
     if (!this.currentAssistant) {
       this.currentAssistant = { id: shortId('a_'), text: '', thinking: '' };
       this.ctx.emit({ type: 'item.upsert', item: { id: this.currentAssistant.id, kind: 'assistant', ts: Date.now(), text: '', streaming: true } });
@@ -722,7 +723,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     this.currentAssistant = null;
     // Settle it even when empty: ensureAssistant already announced it as streaming, and a row left
     // streaming keeps its turn's "Working…" header spinning after the turn has ended.
-    this.ctx.emit({ type: 'item.upsert', item: { id: a.id, kind: 'assistant', ts: Date.now(), text: a.text, thinking: a.thinking || undefined, model, streaming: false } });
+    this.ctx.emit({ type: 'item.upsert', item: { id: a.id, kind: 'assistant', ts: Date.now(), text: a.text, thinking: a.thinking || undefined, model: model ?? a.model, streaming: false } });
   }
 
   /** The CLI can begin a turn on its own — queued/steered messages (e.g. right after an interrupt)

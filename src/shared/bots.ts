@@ -364,7 +364,7 @@ export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly 
       if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
       return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
     }
-    default: return line('The bot decides what comes next', leftLine(job.live), lastActivity(job, now), then);
+    default: return line(job.live?.reviewing ? 'Its commit is being reviewed' : 'The bot decides what comes next', leftLine(job.live), lastActivity(job, now), then);
   }
 }
 
@@ -373,6 +373,7 @@ export function jobPhase(job: BotJob, status: BotJobStatus, sessions: readonly S
   if (status === 'working' || status === 'background') return livePhase(job, status, sessions, now);
   if (status === 'kept') return job.cleanup?.why === 'shared' || job.cleanup?.why === 'branch' ? 'Still in use' : undefined;
   if (status === 'needs-you') return job.ended || job.attention || isPaused(job) || sessions.some((session) => session.status === 'awaiting') ? undefined : 'Ready to merge';
+  if (status === 'deciding' && job.live?.reviewing) return 'Reviewing';
   if (status !== 'review') return undefined;
   if (job.pr?.checks === 'failed') return 'Checks failed';
   return job.pr?.checks === 'running' ? 'Checks running' : undefined;

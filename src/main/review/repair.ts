@@ -54,7 +54,9 @@ const EDITS = new Set(['Write', 'Edit', 'MultiEdit']);
 const RUNNER = /^(?:npx|npm|pnpm|yarn|bunx?|deno|node|vitest|jest|mocha|ava|playwright|tap|pytest|python3?|py|uv|poetry|tox|go|cargo|dotnet|gradle|gradlew|mvn|mvnw|rspec|bundle|ruby|rake|phpunit|php|composer|ctest|make|swift|mix|sbt|flutter|dart)(?:\.(?:cmd|exe|bat|ps1))?$/i;
 /** The test never got as far as checking anything. */
 const BROKEN = /SyntaxError|ReferenceError: \w+ is not defined|Cannot find (?:module|package)|Failed to (?:load|resolve|collect|parse)|No test (?:files?|suite) found|no tests? (?:found|ran|to run)|Transform failed|error TS\d+|ModuleNotFoundError|ImportError|ERROR collecting|collected 0 items|could not compile|Compilation (?:failed|error)|command not found|is not recognized|Missing script|ENOENT/i;
-const NOTHING_RAN = /No test (?:files?|suite) found|no tests? (?:found|ran|to run|files)|collected 0 items|\b0 (?:tests?|passed)\b|(?:Tests?|passed)\s*:?\s+0\b|\bskipped\b(?!.*\bpassed\b)/i;
+const EMPTY_RUN = /No test (?:files?|suite) found|no tests? (?:found|ran|to run|files)|collected 0 items|\b0 (?:tests?|passed)\b|\b(?:tests?|pass(?:ed)?)\s*:?\s+0\b/i;
+/** Runners also name what they skipped beside what passed, and Node's names a zero every time. */
+const nothingRan = (output: string): boolean => EMPTY_RUN.test(output) || output.split('\n').some((entry) => /\b[1-9]\d* skipped\b/i.test(entry) && !/\bpass(?:ed)?\b/i.test(entry));
 
 const squeeze = (text: string): string => text.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
 const lines = (text: string): string[] => text.split('\n').map(squeeze).filter(Boolean);
@@ -134,11 +136,11 @@ function prove(test: DescribedTest, tools: readonly ToolItem[], edits: readonly 
   const seen = { run: shown(run), ...(changedTest ? { changedTest } : {}) };
   if (!asDescribed) {
     if (run.item.status === 'error') return { state: 'not-failing', detail: BROKEN.test(run.output) ? 'The test could not be run, which confirms nothing.' : 'The test failed in another way than described.', ...seen };
-    return { state: 'not-failing', detail: NOTHING_RAN.test(run.output) ? 'The command ran no test, which confirms nothing.' : 'The described test passed, so there is nothing to repair.', ...seen };
+    return { state: 'not-failing', detail: nothingRan(run.output) ? 'The command ran no test, which confirms nothing.' : 'The described test passed, so there is nothing to repair.', ...seen };
   }
   if (changedTest) return { state: 'unseen', detail: 'The builder ran another check than the one described.', ...seen };
   const lastEdit = edits.at(-1)?.at ?? 0;
-  const passed = attempts.findLast(({ at, item, output }) => at > Math.max(run.at, lastEdit) && item.status === 'done' && !NOTHING_RAN.test(output));
+  const passed = attempts.findLast(({ at, item, output }) => at > Math.max(run.at, lastEdit) && item.status === 'done' && !nothingRan(output));
   return { state: 'confirmed', detail: passed ? 'It failed as described, and passed after the repair.' : 'It failed as described. The app saw no passing run after the repair.', ...seen, ...(passed ? { passed: { command: truncate(redactSecrets(commandOf(passed.item)), 500), output: excerpt(passed.output) } } : {}) };
 }
 
