@@ -27,7 +27,11 @@ it.each(['pi', 'claude'] as const)('delivers coordination rules to %s through fo
   for (const prompt of [conversation, loaded(chat)]) {
     expect(prompt).toContain(role);
     expect(prompt).toContain('Before start_job');
-    expect(prompt).toContain('whole job');
+    expect(prompt).toContain('independent work in parallel within capacity');
+    expect(prompt).toContain('Use after only when the whole job must wait');
+    expect(prompt).toContain('gate only the conflicting step');
+    expect(prompt).toContain('Land prerequisites first');
+    expect(prompt).toContain('revalidate against those changes');
     expect(prompt).toContain('same-folder');
     expect(prompt).toContain('message_job');
     expect(prompt).toContain('merge order');
