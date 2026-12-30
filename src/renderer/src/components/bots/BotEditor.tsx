@@ -3,8 +3,9 @@ import { useEffect, useState } from 'react';
 import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotProfile } from '../../../../shared/bots';
 import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
 import type { AppSettings, EffortLevel, PermissionMode } from '../../../../shared/types';
-import { invoke, invokeErrorMessage } from '../../api';
+import { canInvoke, invoke, invokeErrorMessage } from '../../api';
 import { basename } from '../../format';
+import { addProjectFolder } from '../../sessionActions';
 import { toastError, useStore } from '../../store';
 import { openBot, useBots } from '../../store/bots';
 import { modelCatalogKey } from '../../store/types';
@@ -63,6 +64,15 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
     const remembered = settings.defaultModelByHarness[next];
     setProfile({ ...rest, harness: next, ...(remembered ? { model: remembered } : {}), permissionMode: closestPermissionMode(profile.jobHarness ?? next, permissionMode) });
   };
+  const addProject = async () => {
+    try {
+      const root = await addProjectFolder();
+      // On "All projects" the new one is covered already.
+      if (root) setProfile((current) => current.projects === 'all' || current.projects.includes(root) ? current : { ...current, projects: [...current.projects, root] });
+    } catch (cause) {
+      setError(invokeErrorMessage(cause));
+    }
+  };
   const save = async () => {
     if (!ready || busy) return;
     setBusy(true);
@@ -116,12 +126,13 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             {folders.map((root) => <label key={root} className="bot-check" title={root}>
               <input type="checkbox" checked={projects.includes(root)} onChange={(e) => patch({ projects: e.target.checked ? [...projects, root] : projects.filter((entry) => entry !== root) })} /><span>{basename(root)}</span>
             </label>)}
-            {!folders.length && <span className="muted small">Add a folder in the sidebar first.</span>}
+            {!folders.length && <span className="muted small">No projects yet.</span>}
           </div>}
+          {canInvoke('app:pickFolder') && <Button variant="ghost" size="sm" icon="plus" style={{ alignSelf: 'flex-start' }} onClick={() => void addProject()}>Add project</Button>}
         </div>
-        <div className="field wide">
+        <div className="field">
           <span className="field-label">Harness</span>
-          <div className="segmented" role="group" aria-label="Harness">
+          <div className="segmented" role="group" aria-label="Harness" style={{ alignSelf: 'flex-start' }}>
             {BOT_HARNESSES.map((id) => <button key={id} type="button" className={`segment${harness === id ? ' active' : ''}`} aria-pressed={harness === id} onClick={() => pickHarness(id)}>{HARNESS_BY_ID[id].name}</button>)}
           </div>
           <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : harness === 'antigravity' ? 'Sign in with agy login. Vocs Code only sends direct user messages to this conversation.' : 'Used for the bot’s conversation.'}</span>
