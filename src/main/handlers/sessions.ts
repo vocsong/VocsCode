@@ -104,6 +104,13 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     const { items, seq } = await sessions.transcriptSnapshot(req.id);
     return { ...transcriptPage(items, req), seq };
   });
+  handle('sessions:readToolOutputBlob', async (req) => {
+    const { sessionId, hash } = z
+      .strictObject({ sessionId: sessionIdSchema, hash: z.string().regex(/^[a-f0-9]{64}$/) })
+      .parse(req);
+    sessionFor(sessionId);
+    return sessions.readToolOutputBlob(sessionId, hash);
+  });
 
   handle('subagents:list', ({ id }) => sessions.subagentRuns(id));
   handle('subagents:get', ({ id, runId }) => sessions.subagentRun(id, runId));

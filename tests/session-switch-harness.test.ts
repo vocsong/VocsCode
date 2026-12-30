@@ -111,7 +111,7 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
   cleanups.push(async () => {
     await manager.stopAll();
     await manager.flushPendingPersists();
-    await analytics.flush();
+    await analytics.close();
   });
   return { dir, store, analytics, settings, manager, events, pushed };
 }

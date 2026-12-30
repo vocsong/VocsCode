@@ -21,7 +21,7 @@ const stores: { store: AnalyticsStore; dir: string }[] = [];
 
 afterAll(async () => {
   for (const { store, dir } of stores) {
-    await store.flush();
+    await store.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

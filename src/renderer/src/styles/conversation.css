@@ -2064,6 +2064,33 @@
 .shell-foot-failed {
   color: var(--red);
 }
+.tool-blob-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.tool-blob-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tool-blob-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.tool-blob-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
 
 /* Approval: a decision card. An amber halo marks it as the thing the turn is waiting on. */
 .approval {

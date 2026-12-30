@@ -1,28 +1,58 @@
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
+import type { TranscriptPage } from '../shared/transcript-page';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { DiagnosticsLogger } from './diagnostics';
 import type { Logger } from './log';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import {
   buildTranscriptIndex,
+  buildTranscriptIndexFromLines,
+  computeLiveTranscriptBytes,
   finalizeTranscriptPage,
   legacyExecReader,
   readIndexedSpans,
+  readPersistedTranscriptIndex,
   readPrefixIds,
   recordIndexedAppend,
   resolvePageBounds,
   sameStamp,
   statTranscriptFile,
+  transcriptIndexPath,
+  writePersistedTranscriptIndex,
   type ByteSpan,
   type TranscriptIndexData
 } from './transcript-index';
-import type { TranscriptPage } from '../shared/transcript-page';
-import { promises as fs } from 'node:fs';
 
 type PendingTranscriptItem = { item: TranscriptItem; afterPersist?: () => void };
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]+$/;
+const BLOB_HASH_RE = /^[a-f0-9]{64}$/;
+
+/** Tool outputs strictly above 256 KiB UTF-8 are externalized to `sessions/<id>/blobs/<sha256>.txt`. */
+export const TOOL_OUTPUT_BLOB_THRESHOLD = 256 * 1024;
+/** Target UTF-8 byte ceiling for inline previews kept in `transcript.jsonl` beside `outputBlob`. */
+export const TOOL_OUTPUT_PREVIEW_BYTES = 16 * 1024;
+/** Compact `transcript.jsonl` when raw file size exceeds 2x live deduplicated bytes... */
+export const COMPACT_WASTE_RATIO = 2;
+/** ...or when wasted bytes exceed 1 MiB. */
+export const COMPACT_WASTE_BYTES = 1024 * 1024;
+const SIDECAR_DEBOUNCE_MS = 250;
+
+export interface CompactTranscriptResult {
+  compacted: boolean;
+  bytesBefore: number;
+  bytesAfter: number;
+  items: number;
+  removedBlobs: number;
+}
+
+export interface PruneArchivedPiLogsResult {
+  removedFiles: number;
+  savedBytes: number;
+}
 
 function isValidSessionId(id: unknown): id is string {
   return typeof id === 'string' && SESSION_ID_RE.test(id);
@@ -30,6 +60,61 @@ function isValidSessionId(id: unknown): id is string {
 
 function assertValidSessionId(id: string): void {
   if (!isValidSessionId(id)) throw new Error('Invalid session ID');
+}
+
+function isValidBlobHash(hash: unknown): hash is string {
+  return typeof hash === 'string' && BLOB_HASH_RE.test(hash);
+}
+
+/** Slices the leading prefix of `text` fitting within `maxBytes` UTF-8 bytes without splitting surrogates. */
+function sliceUtf8Head(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let lo = 0;
+  let hi = Math.min(text.length, maxBytes);
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(text.slice(0, mid), 'utf8') <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  // Avoid ending on an unpaired high surrogate.
+  if (lo > 0 && text.charCodeAt(lo - 1) >= 0xd800 && text.charCodeAt(lo - 1) <= 0xdbff) {
+    lo--;
+  }
+  return text.slice(0, lo);
+}
+
+/** Slices the trailing suffix of `text` fitting within `maxBytes` UTF-8 bytes without splitting surrogates. */
+function sliceUtf8Tail(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let lo = Math.max(0, text.length - maxBytes);
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (Buffer.byteLength(text.slice(mid), 'utf8') <= maxBytes) hi = mid;
+    else lo = mid + 1;
+  }
+  // Avoid starting on an unpaired low surrogate.
+  if (lo < text.length && text.charCodeAt(lo) >= 0xdc00 && text.charCodeAt(lo) <= 0xdfff) {
+    lo++;
+  }
+  return text.slice(lo);
+}
+
+/**
+ * Builds a bounded head+tail UTF-8 inline preview for an externalized tool output so both leading
+ * context and trailing exit/error summaries remain immediately readable and searchable inline.
+ */
+export function buildToolOutputPreview(output: string, maxBytes = TOOL_OUTPUT_PREVIEW_BYTES): string {
+  const totalBytes = Buffer.byteLength(output, 'utf8');
+  if (totalBytes <= maxBytes) return output;
+  const marker = `\n… [output externalized: ${totalBytes.toLocaleString('en-US')} bytes; expand to load full output] …\n`;
+  const markerBytes = Buffer.byteLength(marker, 'utf8');
+  const budget = Math.max(128, maxBytes - markerBytes);
+  const headBudget = Math.floor(budget / 2);
+  const tailBudget = budget - headBudget;
+  return `${sliceUtf8Head(output, headBudget)}${marker}${sliceUtf8Tail(output, tailBudget)}`;
 }
 
 /**
@@ -54,6 +139,10 @@ export class SessionStore {
   private transcriptWrites = new Map<string, Promise<void>>();
   /** Disposable byte-offset indices for paged transcript reads (bounded LRU). */
   private transcriptIndices = new Map<string, TranscriptIndexData>();
+  /** Debounced atomic `.idx.json` sidecar persist timers per session. */
+  private sidecarTimers = new Map<string, NodeJS.Timeout>();
+  /** In-flight `.idx.json` sidecar persist promises per session. */
+  private sidecarWrites = new Map<string, Promise<void>>();
   /** First positions not yet written, including the failed prefix of an earlier append. */
   private pendingTranscript = new Map<string, Map<string, PendingTranscriptItem>>();
   private damagedTranscriptTail = new Map<string, Error>();
@@ -183,7 +272,8 @@ export class SessionStore {
         const dir = this.sessionDir(meta.id);
         await this.queueTranscriptWrite(meta.id, async () => {
           try {
-            await writeText(path.join(dir, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+            const prepared = await this.externalizeTranscriptItems(meta.id, items);
+            await writeText(path.join(dir, 'transcript.jsonl'), prepared.map((item) => JSON.stringify(item)).join('\n') + '\n');
             await writeText(path.join(dir, 'fork-context.md'), context);
             // Do not expose the new metadata to concurrent snapshots until its index write succeeds.
             const publish = this.writeQueue.then(async () => {
@@ -198,7 +288,7 @@ export class SessionStore {
             await rmrf(dir).catch(() => undefined);
             throw error;
           }
-          this.clearTranscriptWriteState(meta.id);
+          await this.clearTranscriptWriteState(meta.id, true);
           this.hooks.onRewrite?.(meta.id);
         });
       });
@@ -249,7 +339,7 @@ export class SessionStore {
       // changed, so re-reading a transcript that can run to tens of megabytes would buy nothing.
       // Atomic, because a transcript interrupted mid-write is a session's history lost.
       await writeText(file, rewritten.join('\n'));
-      this.transcriptIndices.delete(id);
+      await this.invalidateTranscriptSidecar(id);
       return changed;
     });
   }
@@ -275,8 +365,9 @@ export class SessionStore {
         throw error;
       }
       await this.queueTranscriptWrite(id, async () => {
+        this.cancelSidecarWrite(id);
         await rmrf(this.sessionDir(id));
-        this.clearTranscriptWriteState(id);
+        await this.clearTranscriptWriteState(id, false);
         this.hooks.onRemove?.(id);
       });
     });
@@ -395,7 +486,9 @@ export class SessionStore {
     this.assertTranscriptTail(id);
     const pending = this.pendingItems(id);
     for (const [key, entry] of pending) {
-      await this.appendTranscriptRow(id, file, entry.item.id, JSON.stringify(entry.item));
+      const persisted = await this.externalizeToolItem(id, entry.item);
+      entry.item = persisted;
+      await this.appendTranscriptRow(id, file, persisted.id, JSON.stringify(persisted));
       pending.delete(key);
       if (!pending.size) this.pendingTranscript.delete(id);
       this.observeTranscriptAppend(id, entry);
@@ -416,7 +509,7 @@ export class SessionStore {
     try {
       await appendLine(file, line);
     } catch (error) {
-      this.transcriptIndices.delete(id);
+      await this.invalidateTranscriptSidecar(id);
       // appendFile can reject after writing part of the row. Restore just this write's tail
       // under the same queue so the next append cannot concatenate a retry onto broken JSON.
       try {
@@ -436,8 +529,9 @@ export class SessionStore {
       const nextStamp = await statTranscriptFile(file);
       if (nextStamp && existing.indexedBytes === startOffset) {
         recordIndexedAppend(existing, itemId, startOffset, Buffer.byteLength(line, 'utf8'), nextStamp);
+        this.scheduleSidecarWrite(id, file, existing);
       } else {
-        this.transcriptIndices.delete(id);
+        await this.invalidateTranscriptSidecar(id);
       }
     }
   }
@@ -447,10 +541,186 @@ export class SessionStore {
     if (failure) throw failure;
   }
 
-  private clearTranscriptWriteState(id: string): void {
+  private cancelSidecarWrite(id: string): void {
+    const timer = this.sidecarTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.sidecarTimers.delete(id);
+    }
+  }
+
+  private scheduleSidecarWrite(id: string, transcriptFile: string, index: TranscriptIndexData): void {
+    this.cancelSidecarWrite(id);
+    const timer = setTimeout(() => {
+      this.sidecarTimers.delete(id);
+      if (this.transcriptIndices.get(id) !== index) return;
+      void this.persistSidecarNow(id, transcriptFile, index);
+    }, SIDECAR_DEBOUNCE_MS);
+    timer.unref?.();
+    this.sidecarTimers.set(id, timer);
+  }
+
+  private persistSidecarNow(id: string, transcriptFile: string, index: TranscriptIndexData): Promise<void> {
+    const sidecarFile = transcriptIndexPath(transcriptFile);
+    const job = writePersistedTranscriptIndex(sidecarFile, index).catch((error) => {
+      this.log('debug', `could not persist transcript sidecar for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    this.sidecarWrites.set(id, job);
+    void job.finally(() => {
+      if (this.sidecarWrites.get(id) === job) this.sidecarWrites.delete(id);
+    });
+    return job;
+  }
+
+  /** Flushes any debounced `.idx.json` sidecar update for `id` immediately. */
+  async flushTranscriptIndex(id: string): Promise<void> {
+    assertValidSessionId(id);
+    await (this.transcriptWrites.get(id) ?? Promise.resolve());
+    const hadTimer = this.sidecarTimers.has(id);
+    this.cancelSidecarWrite(id);
+    const cached = this.transcriptIndices.get(id);
+    if (hadTimer && cached) {
+      const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+      await this.persistSidecarNow(id, file, cached);
+    }
+    await (this.sidecarWrites.get(id) ?? Promise.resolve());
+  }
+
+  /** Flushes all debounced `.idx.json` sidecars across sessions. */
+  async flushTranscriptIndices(): Promise<void> {
+    const ids = new Set([...this.sidecarTimers.keys(), ...this.sidecarWrites.keys()]);
+    await Promise.all([...ids].map((id) => this.flushTranscriptIndex(id).catch((error) => {
+      this.log('debug', `transcript sidecar flush skipped for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+    })));
+  }
+
+  private async invalidateTranscriptSidecar(id: string): Promise<void> {
+    this.cancelSidecarWrite(id);
+    this.transcriptIndices.delete(id);
+    const sidecarFile = transcriptIndexPath(path.join(this.sessionDir(id), 'transcript.jsonl'));
+    await removeWrittenFile(sidecarFile).catch((error) => {
+      this.log('debug', `transcript sidecar removal skipped for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+
+  private async clearTranscriptWriteState(id: string, removeSidecar = true): Promise<void> {
     this.pendingTranscript.delete(id);
     this.damagedTranscriptTail.delete(id);
+    if (removeSidecar) {
+      await this.invalidateTranscriptSidecar(id);
+    } else {
+      this.cancelSidecarWrite(id);
+      this.transcriptIndices.delete(id);
+    }
+  }
+
+  private cacheTranscriptIndex(id: string, index: TranscriptIndexData): void {
     this.transcriptIndices.delete(id);
+    if (this.transcriptIndices.size >= 64) {
+      const oldest = this.transcriptIndices.keys().next().value;
+      if (oldest !== undefined) this.transcriptIndices.delete(oldest);
+    }
+    this.transcriptIndices.set(id, index);
+  }
+
+  /** Externalizes a tool item's raw output (>256 KiB UTF-8) into `sessions/<id>/blobs/<sha256>.txt`. */
+  private async externalizeToolItem(id: string, item: TranscriptItem): Promise<TranscriptItem> {
+    if (item.kind !== 'tool' || typeof item.output !== 'string' || item.outputBlob) return item;
+    const bytes = Buffer.byteLength(item.output, 'utf8');
+    if (bytes <= TOOL_OUTPUT_BLOB_THRESHOLD) return item;
+    const hash = createHash('sha256').update(item.output, 'utf8').digest('hex');
+    const blobFile = path.join(this.sessionDir(id), 'blobs', `${hash}.txt`);
+    if (!(await exists(blobFile))) {
+      await writeText(blobFile, item.output);
+    }
+    const preview = buildToolOutputPreview(item.output, TOOL_OUTPUT_PREVIEW_BYTES);
+    const previewBytes = Buffer.byteLength(preview, 'utf8');
+    this.diagnostics?.emit({
+      level: 'debug',
+      subsystem: 'storage',
+      event: 'store.blob_externalize',
+      sessionId: id,
+      ok: true,
+      meta: { itemId: item.id, hash: hash.slice(0, 12), bytes, previewBytes }
+    });
+    return {
+      ...item,
+      output: preview,
+      outputBlob: { hash, bytes, previewBytes }
+    };
+  }
+
+  private async externalizeTranscriptItems(id: string, items: readonly TranscriptItem[]): Promise<TranscriptItem[]> {
+    const out: TranscriptItem[] = [];
+    for (const item of items) {
+      out.push(await this.externalizeToolItem(id, item));
+    }
+    return out;
+  }
+
+  /** Reads an externalized tool output blob by validated SHA-256 hash, or returns null when absent. */
+  async readToolOutputBlob(id: string, hash: string): Promise<string | null> {
+    assertValidSessionId(id);
+    if (!isValidBlobHash(hash)) throw new Error('Invalid blob hash');
+    const blobFile = path.join(this.sessionDir(id), 'blobs', `${hash}.txt`);
+    try {
+      return await fs.readFile(blobFile, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  /** Hydrates externalized tool outputs on a list of transcript items (used for export). */
+  async hydrateTranscriptToolBlobs(id: string, items: readonly TranscriptItem[]): Promise<TranscriptItem[]> {
+    assertValidSessionId(id);
+    const out: TranscriptItem[] = [];
+    for (const item of items) {
+      if (item.kind === 'tool' && item.outputBlob && isValidBlobHash(item.outputBlob.hash)) {
+        const full = await this.readToolOutputBlob(id, item.outputBlob.hash).catch((error) => {
+          this.log('debug', `tool output blob hydration skipped for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+          return null;
+        });
+        if (full !== null) {
+          out.push({ ...item, output: full });
+          continue;
+        }
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  /** Removes blob files in `sessions/<id>/blobs/` not referenced by any surviving transcript item. */
+  private async pruneUnreferencedBlobs(id: string, items: readonly TranscriptItem[]): Promise<number> {
+    const blobsDir = path.join(this.sessionDir(id), 'blobs');
+    let entries: string[];
+    try {
+      entries = await fs.readdir(blobsDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+      return 0;
+    }
+    const keep = new Set<string>();
+    for (const item of items) {
+      if (item.kind === 'tool' && item.outputBlob && isValidBlobHash(item.outputBlob.hash)) {
+        keep.add(`${item.outputBlob.hash}.txt`);
+      }
+    }
+    let removed = 0;
+    for (const name of entries) {
+      if (keep.has(name)) continue;
+      await fs.rm(path.join(blobsDir, name), { force: true }).catch((error) => {
+        this.log('debug', `blob cleanup skipped for ${id}/${name}: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      removed++;
+    }
+    if (keep.size === 0) {
+      await fs.rmdir(blobsDir).catch((error) => {
+        this.log('debug', `empty blobs dir cleanup skipped for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
+    return removed;
   }
 
   /** Capture the existing JSONL prefix before any later appends, without reading the history. */
@@ -476,19 +746,38 @@ export class SessionStore {
       this.transcriptIndices.delete(id);
       return null;
     }
+    const legacyExec = this.hasExecHistory(id);
     const cached = this.transcriptIndices.get(id);
-    if (cached && sameStamp(cached.stamp, stamp)) {
-      this.transcriptIndices.delete(id);
-      this.transcriptIndices.set(id, cached);
+    if (cached && sameStamp(cached.stamp, stamp) && Boolean(cached.legacyExec) === legacyExec) {
+      this.cacheTranscriptIndex(id, cached);
       return cached;
     }
-    const tBuild = performance.now();
-    const built = await buildTranscriptIndex(file, this.log, this.hasExecHistory(id));
+
+    const tLoad = performance.now();
+    const sidecarFile = transcriptIndexPath(file);
+    const persisted = await readPersistedTranscriptIndex(sidecarFile, stamp, legacyExec);
+    if (persisted) {
+      const loadMs = Math.round(performance.now() - tLoad);
+      this.diagnostics?.emit({
+        level: 'debug',
+        subsystem: 'storage',
+        event: 'store.transcript_index',
+        sessionId: id,
+        durationMs: loadMs,
+        ok: true,
+        meta: { hit: 'sidecar', items: persisted.orderedIds.length, bytes: persisted.indexedBytes }
+      });
+      this.cacheTranscriptIndex(id, persisted);
+      return persisted;
+    }
+
+    const built = await buildTranscriptIndex(file, this.log, legacyExec);
     if (!built) {
       this.transcriptIndices.delete(id);
       return null;
     }
-    const buildMs = Math.round(performance.now() - tBuild);
+    const buildMs = Math.round(performance.now() - tLoad);
+    await this.persistSidecarNow(id, file, built);
     this.diagnostics?.emit({
       level: buildMs >= 50 ? 'info' : 'debug',
       subsystem: 'storage',
@@ -496,14 +785,161 @@ export class SessionStore {
       sessionId: id,
       durationMs: buildMs,
       ok: true,
-      meta: { items: built.orderedIds.length, bytes: built.indexedBytes }
+      meta: { hit: 'rebuild', items: built.orderedIds.length, bytes: built.indexedBytes }
     });
-    if (this.transcriptIndices.size >= 64) {
-      const oldest = this.transcriptIndices.keys().next().value;
-      if (oldest !== undefined) this.transcriptIndices.delete(oldest);
-    }
-    this.transcriptIndices.set(id, built);
+    this.cacheTranscriptIndex(id, built);
     return built;
+  }
+
+  /**
+   * Cheap read-only check for whether `transcript.jsonl` currently exceeds the compaction waste
+   * thresholds (`>2x` live byte size or `>1 MiB` wasted bytes), reusing the `.idx.json` sidecar.
+   */
+  async needsTranscriptCompaction(id: string): Promise<boolean> {
+    assertValidSessionId(id);
+    if (this.pendingTranscript.get(id)?.size || this.damagedTranscriptTail.has(id)) return false;
+    const index = await this.getTranscriptIndex(id);
+    if (!index || index.orderedIds.length === 0) return false;
+    const bytesBefore = index.stamp.size;
+    const liveBytes = computeLiveTranscriptBytes(index);
+    const wastedBytes = Math.max(0, bytesBefore - liveBytes);
+    return (liveBytes > 0 && bytesBefore > liveBytes * COMPACT_WASTE_RATIO) || wastedBytes > COMPACT_WASTE_BYTES;
+  }
+
+  /**
+   * Lazily collapses superseded streaming upsert rows in `transcript.jsonl` when file waste
+   * exceeds `>2x` live byte size OR `>1 MiB` wasted bytes (unless `force` is set).
+   *
+   * Serialized under `queueTranscriptWrite(id, ...)`, written atomically via temp+fsync+rename,
+   * refreshes the `.idx.json` sidecar, and cleans up unreferenced blobs. Never rewrites while
+   * pending streaming appends are buffered.
+   */
+  async compactTranscript(
+    id: string,
+    options: { reason?: 'idle' | 'archive' | 'manual'; force?: boolean } = {}
+  ): Promise<CompactTranscriptResult> {
+    assertValidSessionId(id);
+    const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+    return this.queueTranscriptWrite(id, async () => {
+      this.assertTranscriptTail(id);
+      if (this.pendingTranscript.get(id)?.size) {
+        return { compacted: false, bytesBefore: 0, bytesAfter: 0, items: 0, removedBlobs: 0 };
+      }
+      const stampBefore = await statTranscriptFile(file);
+      if (!stampBefore || stampBefore.size === 0) {
+        return { compacted: false, bytesBefore: 0, bytesAfter: 0, items: 0, removedBlobs: 0 };
+      }
+      const t0 = performance.now();
+      const legacyExec = this.hasExecHistory(id);
+      const sidecarFile = transcriptIndexPath(file);
+      let index = this.transcriptIndices.get(id);
+      if (!index || !sameStamp(index.stamp, stampBefore) || Boolean(index.legacyExec) !== legacyExec) {
+        index = (await readPersistedTranscriptIndex(sidecarFile, stampBefore, legacyExec))
+          ?? (await buildTranscriptIndex(file, this.log, legacyExec))
+          ?? undefined;
+      }
+      if (!index || index.orderedIds.length === 0) {
+        return { compacted: false, bytesBefore: stampBefore.size, bytesAfter: stampBefore.size, items: 0, removedBlobs: 0 };
+      }
+
+      const bytesBefore = stampBefore.size;
+      const liveBytes = computeLiveTranscriptBytes(index);
+      const wastedBytes = Math.max(0, bytesBefore - liveBytes);
+      const exceedsRatio = liveBytes > 0 && bytesBefore > liveBytes * COMPACT_WASTE_RATIO;
+      const exceedsBytes = wastedBytes > COMPACT_WASTE_BYTES;
+      if (!options.force && !exceedsRatio && !exceedsBytes) {
+        return { compacted: false, bytesBefore, bytesAfter: bytesBefore, items: index.orderedIds.length, removedBlobs: 0 };
+      }
+
+      const liveItems = await readIndexedSpans(file, index.spans);
+      const compactedItems = await this.externalizeTranscriptItems(id, liveItems);
+      const serialized = compactedItems.map((item) => ({ id: item.id, json: JSON.stringify(item) }));
+      const payload = serialized.length ? `${serialized.map((l) => l.json).join('\n')}\n` : '';
+      const bytesAfter = Buffer.byteLength(payload, 'utf8');
+      if (!options.force && bytesAfter >= bytesBefore) {
+        return { compacted: false, bytesBefore, bytesAfter: bytesBefore, items: compactedItems.length, removedBlobs: 0 };
+      }
+
+      this.cancelSidecarWrite(id);
+      await writeText(file, payload);
+      const stampAfter = await statTranscriptFile(file);
+      if (stampAfter) {
+        const nextIndex = buildTranscriptIndexFromLines(serialized, stampAfter, legacyExec);
+        this.cacheTranscriptIndex(id, nextIndex);
+        await this.persistSidecarNow(id, file, nextIndex);
+      } else {
+        await this.invalidateTranscriptSidecar(id);
+      }
+      const removedBlobs = await this.pruneUnreferencedBlobs(id, compactedItems);
+      const durationMs = Math.round(performance.now() - t0);
+      this.diagnostics?.emit({
+        level: 'info',
+        subsystem: 'storage',
+        event: 'store.transcript_compact',
+        sessionId: id,
+        durationMs,
+        ok: true,
+        meta: {
+          bytesBefore,
+          bytesAfter,
+          savedBytes: Math.max(0, bytesBefore - bytesAfter),
+          items: compactedItems.length,
+          removedBlobs,
+          reason: options.reason ?? 'idle'
+        }
+      });
+      return { compacted: true, bytesBefore, bytesAfter, items: compactedItems.length, removedBlobs };
+    });
+  }
+
+  /**
+   * Safely prunes stale native Pi session logs inside `sessions/<id>/pi/` for an archived session
+   * without removing `activePiSessionFile` (preserving resume state if the user unarchives) or
+   * `subagents/` run logs.
+   */
+  async pruneArchivedPiLogs(id: string, activePiSessionFile?: string): Promise<PruneArchivedPiLogsResult> {
+    assertValidSessionId(id);
+    const piDir = path.join(this.sessionDir(id), 'pi');
+    let entries: import('node:fs').Dirent[];
+    try {
+      entries = await fs.readdir(piDir, { withFileTypes: true });
+    } catch {
+      return { removedFiles: 0, savedBytes: 0 };
+    }
+    const keepResolved = activePiSessionFile ? path.resolve(activePiSessionFile) : null;
+    let removedFiles = 0;
+    let savedBytes = 0;
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.join(piDir, entry.name);
+      if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        if (keepResolved && path.resolve(fullPath) === keepResolved) continue;
+        try {
+          const st = await fs.lstat(fullPath);
+          await fs.rm(fullPath, { force: true });
+          removedFiles++;
+          savedBytes += st.size;
+        } catch {
+          continue;
+        }
+      } else if (entry.isDirectory() && entry.name.startsWith('prompt-')) {
+        await rmrf(fullPath).catch((error) => {
+          this.log('debug', `archived pi prompt dir cleanup skipped for ${id}/${entry.name}: ${error instanceof Error ? error.message : String(error)}`);
+        });
+        removedFiles++;
+      }
+    }
+    if (removedFiles > 0) {
+      this.diagnostics?.emit({
+        level: 'info',
+        subsystem: 'storage',
+        event: 'store.pi_logs_pruned',
+        sessionId: id,
+        ok: true,
+        meta: { removedFiles, savedBytes }
+      });
+    }
+    return { removedFiles, savedBytes };
   }
 
   /** Reads only the requested logical page using the disposable byte-offset index. */
@@ -591,10 +1027,12 @@ export class SessionStore {
     const file = path.join(this.sessionDir(id), 'transcript.jsonl');
     // Behind the append chain: a pending append flushing after the rewrite would resurrect a cleared item.
     // Atomic (temp file, fsync, rename): a crash or failed write mid-rewrite keeps the old transcript.
-    const replacement = structuredClone(items);
+    const snapshot = structuredClone(items);
     await this.queueTranscriptWrite(id, async () => {
+      const replacement = await this.externalizeTranscriptItems(id, snapshot);
       await writeText(file, replacement.map((i) => JSON.stringify(i)).join('\n') + (replacement.length ? '\n' : ''));
-      this.clearTranscriptWriteState(id);
+      await this.pruneUnreferencedBlobs(id, replacement);
+      await this.clearTranscriptWriteState(id, true);
       this.hooks.onRewrite?.(id, replacement);
     });
   }
@@ -613,10 +1051,11 @@ export class SessionStore {
       });
       const pending = this.pendingTranscript.get(id);
       const prefix = [...(pending?.values() ?? [])].map(({ item }) => item);
-      const suffix = [...prefix, ...snapshot].map((item) => JSON.stringify(item)).join('\n');
+      const prepared = await this.externalizeTranscriptItems(id, [...prefix, ...snapshot]);
+      const suffix = prepared.map((item) => JSON.stringify(item)).join('\n');
       await writeText(file, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + (suffix ? suffix + '\n' : ''));
       this.pendingTranscript.delete(id);
-      this.transcriptIndices.delete(id);
+      await this.invalidateTranscriptSidecar(id);
       for (const entry of pending?.values() ?? []) this.observeTranscriptAppend(id, entry);
       this.hooks.onRewrite?.(id);
     });

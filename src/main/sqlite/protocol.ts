@@ -18,6 +18,7 @@ import {
   type MemoryType,
   type MemoryVerification
 } from '../../shared/intelligence';
+import type { ExecutionRecord, TurnRecord } from '../../shared/analytics/records';
 import type { SearchCategory, SearchResult } from '../../shared/types';
 
 export type SqlitePriority = 'interactive' | 'write' | 'background';
@@ -131,6 +132,48 @@ export function memoryMatchQuery(terms: string[], mode: 'all' | 'any'): string |
   const quoted = terms.filter((t) => t.length > 1).slice(0, 12).map((t) => `"${t.replace(/"/g, '""')}"`);
   if (!quoted.length) return null;
   return quoted.join(mode === 'all' ? ' ' : ' OR ');
+}
+
+export type StoredTurnRecord = TurnRecord & { userItemId?: string; turnItemId?: string };
+
+export interface AnalyticsExecutionMeta {
+  version: number;
+  classifierVersion: number;
+  backfilled: Record<string, number>;
+  migratedFromJsonl?: boolean;
+}
+
+export interface AnalyticsRetentionPolicy {
+  maxRecords: number;
+  maxDays: number;
+}
+
+export interface AnalyticsExecutionQueryParams {
+  ids?: string[];
+  signature?: string;
+  sessionId?: string;
+  days?: number;
+  limit?: number;
+  nowMs: number;
+}
+
+export interface AnalyticsOpenResult {
+  available: true;
+  meta: AnalyticsExecutionMeta;
+  executionCount: number;
+  turnCount: number;
+  retainedFirstTs: number | null;
+  pruned: number;
+  reclassified: number;
+  turns: StoredTurnRecord[];
+  /** Populated when `executionCount <= eagerLimit`; `null` when deferred to keep cold-boot RSS low. */
+  records: ExecutionRecord[] | null;
+}
+
+export interface AnalyticsMigrateResult extends Omit<AnalyticsOpenResult, 'available'> {
+  importedExecutions: number;
+  importedTurns: number;
+  skippedLines: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -320,6 +363,54 @@ export interface SqliteOpMap {
   'memory.auditTrail': {
     params: { dbPath: string; projectId: string; limit: number };
     result: IntelligenceAuditEntry[];
+  };
+
+  /* Analytics executions DB operations */
+  'analytics.open': {
+    params: {
+      dbPath: string;
+      nowMs: number;
+      retention: AnalyticsRetentionPolicy;
+      classifierVersion: number;
+      eagerLimit: number;
+    };
+    result: AnalyticsOpenResult;
+  };
+  'analytics.close': {
+    params: { dbPath: string };
+    result: { closed: boolean };
+  };
+  'analytics.migrateJsonl': {
+    params: {
+      dbPath: string;
+      jsonlPath: string;
+      metaPath?: string;
+      nowMs: number;
+      retention: AnalyticsRetentionPolicy;
+      classifierVersion: number;
+      eagerLimit: number;
+    };
+    result: AnalyticsMigrateResult;
+  };
+  'analytics.appendBatch': {
+    params: {
+      dbPath: string;
+      executions: ExecutionRecord[];
+      turns: StoredTurnRecord[];
+    };
+    result: { insertedExecutions: number; upsertedTurns: number };
+  };
+  'analytics.setBackfilled': {
+    params: { dbPath: string; sessionId: string; count: number };
+    result: { ok: true };
+  };
+  'analytics.query': {
+    params: { dbPath: string } & AnalyticsExecutionQueryParams;
+    result: { records: ExecutionRecord[] };
+  };
+  'analytics.loadAll': {
+    params: { dbPath: string };
+    result: { records: ExecutionRecord[]; turns: StoredTurnRecord[]; retainedFirstTs: number | null };
   };
 }
 
