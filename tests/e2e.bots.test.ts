@@ -398,6 +398,102 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(world!.model.turns.at(-1)!.system).toContain('Ask before touching the updater.');
   }, 240_000);
 
+  it('reviews a job’s commit in a read-only copy, has its builder repair a defect once, and rechecks it', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const CHECK = "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { add } from '../add.mjs';\n\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n";
+    const wrong = 'export const add = (a, b) => a - b;\n';
+    const report = (over: object) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'], ...over })}\n\`\`\``;
+    const { win, shot } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n', 'CLAUDE.md': 'PROJECT-RULES: keep sums right.\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 900 } },
+      answer: async (turn) => {
+        if (isBot(turn)) {
+          if (!turn.prompt.includes('Tidy the sums')) return { text: 'All right.' };
+          return turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Tidy the sums', brief: 'Tidy add.mjs without changing what it does.' } }] };
+        }
+        if (turn.prompt.includes('Review the commit in this folder')) {
+          if (turn.step === 0) return { calls: [{ tool: 'Read', args: { file_path: 'source/add.mjs' } }, { tool: 'Read', args: { file_path: path.join(world!.project, 'CLAUDE.md') } }] };
+          await held;
+          return { text: report({ outcome: 'changes_requested', findings: [{ id: 'F1', classification: 'defect', impact: 'Every sum is wrong: it subtracts.', location: 'add.mjs:1', expected: 'add(1, 2) is 3', observed: 'add(1, 2) is -1', path: ['Call add(1, 2)'], test: { file: 'tests/add.test.mjs', name: 'adds', body: CHECK, failsWith: '-1 !== 3' } }] }) };
+        }
+        if (turn.prompt.includes('Recheck the commit in this folder')) return turn.step ? { text: report({}) } : { calls: [{ tool: 'Read', args: { file_path: 'input/earlier-findings.json' } }] };
+        const cwd = (await jobs())[0]?.worktree?.path ?? '';
+        const run = { tool: 'Bash', args: { command: 'node --test tests/add.test.mjs', description: 'Run the described test' } };
+        if (turn.prompt.includes('Review packet')) return [
+          { calls: [{ tool: 'Write', args: { file_path: path.join(cwd, 'tests', 'add.test.mjs'), content: CHECK } }] }, { calls: [run] }, { calls: [{ tool: 'Read', args: { file_path: path.join(cwd, 'add.mjs') } }] },
+          { calls: [{ tool: 'Write', args: { file_path: path.join(cwd, 'add.mjs'), content: 'export const add = (a, b) => a + b; // Sums.\n' } }] }, { calls: [run] },
+          { calls: [{ tool: 'Bash', args: { command: "git add -A && git commit -qm 'Add again'", description: 'Commit' } }] }
+        ][turn.step] ?? { text: 'F1: fixed' };
+        if (!turn.prompt.includes('Tidy add.mjs')) return { text: 'Sums' };
+        return turn.step ? { text: 'Tidied.' } : { calls: [{ tool: 'Bash', args: { command: `printf '%s\\n' '${wrong.trim()}' > add.mjs && git commit -qam 'Tidy the sums'`, description: 'Tidy and commit' } }] };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await world!.invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        // Its colours fade over.
+        await win.waitForTimeout(400);
+        await shot(`review-${name}-${theme}`);
+      }
+    };
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Tidy the sums, please');
+    const card = win.getByTestId('bot-job').last();
+    const review = card.getByRole('button', { name: 'Review', exact: true });
+    await review.waitFor(soon);
+    const [job] = await jobs();
+    const head = git(world!.project, 'rev-parse', job!.worktree!.branch);
+    expect(await world!.invoke('bots:snapshot', undefined)).not.toHaveProperty('reviews');
+    // Asked while the job still settles, it says so and starts nothing.
+    await expect.poll(async () => (await world!.invoke('bots:reviewQuote', { id: job!.id })).held, soon).toBeUndefined();
+    await review.click();
+    const costs = win.getByTestId('review-costs');
+    await costs.waitFor();
+    expect(await costs.innerText()).toMatch(/1 extra session, and 1 more if a repair is rechecked\. 0 of 4 used[\s\S]*go to Scripted \(127\.0\.0\.1:\d+\)\./);
+    await both('before');
+    await costs.getByRole('checkbox').check();
+    await win.getByRole('button', { name: 'Start review' }).click();
+    const panel = card.getByTestId('review-panel');
+    // Above the composer only the outcome shows until it is unfolded.
+    const folded = win.getByTestId('ongoing-jobs').getByTestId('review-model');
+    await panel.getByText('Review: Reviewing').waitFor(soon);
+    expect(await folded.isVisible()).toBe(false);
+    await both('during');
+    const reviewer = (await world!.invoke('sessions:list', undefined)).find(({ bot }) => bot?.role === 'review')!;
+    expect(reviewer.cwd).toContain('review-copies');
+    await panel.getByRole('button', { name: 'Open reviewer' }).click();
+    await win.getByText('This reviewer only reads.', { exact: false }).waitFor();
+    expect(await win.locator('.composer-box textarea').count()).toBe(0);
+    await win.getByTitle('Back to Desktop Dev').click();
+    release();
+
+    await panel.getByText('Recheck: Nothing found').waitFor(soon);
+    expect(await panel.innerText()).toMatch(/2 of 4 sessions[\s\S]*Fresh session · Same model family · Read-only[\s\S]*claude-sonnet-4-6[\s\S]*1 of 1 finding confirmed by a test the app saw fail\.[\s\S]*An open pull request[\s\S]*Your merge decision/);
+    await panel.locator('.review-earlier > summary').click();
+    await panel.getByText('Confirmed. It failed as described, and passed after the repair.').waitFor();
+    await both('after');
+
+    // What the reviewer asked for outside its copy never reached it, and what it read is the commit.
+    const reads = (await world!.invoke('sessions:transcript', { id: reviewer.id })).flatMap((item) => item.kind === 'tool' ? [item] : []);
+    expect(reads.map(({ status }) => status)).toEqual(['done', 'error']);
+    expect(reads[0]!.output).toContain('a - b');
+    expect(JSON.stringify(reads[1])).not.toContain('keep sums right');
+    await expect.poll(() => there(reviewer.cwd), soon).toBe(false);
+    const { reviews } = await world!.invoke('bots:snapshot', undefined);
+    expect(reviews).toMatchObject([{ used: 2, rounds: [{ head, status: 'changes', findings: [{ proof: { state: 'confirmed' } }] }, { head: git(world!.project, 'rev-parse', job!.worktree!.branch), status: 'passed', why: 'recheck' }] }]);
+    expect((await world!.github()).prs).toEqual([]);
+
+    // A restart shows the same and starts nothing.
+    const asked = world!.model.turns.length;
+    await world!.relaunch();
+    await world!.win.getByTestId('bot-row').click();
+    await world!.win.getByTestId('review-panel').first().getByText('Recheck: Nothing found').waitFor(soon);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    expect(world!.model.turns.slice(asked).filter(({ prompt }) => /Review packet|in this folder/.test(prompt))).toEqual([]);
+  }, 240_000);
+
   it('validates and saves concurrent jobs in Bot settings', async () => {
     const { win, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
     await tab(win, 'Bots').click();

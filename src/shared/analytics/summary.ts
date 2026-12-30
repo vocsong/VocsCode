@@ -23,7 +23,7 @@ import type { PullRequestReport } from './pull-requests';
 
 export interface BotUsageRow {
   botId: string;
-  role: 'chat' | 'job';
+  role: 'chat' | 'job' | 'review';
   /** UTC date, or empty for undated historical usage. */
   day: string;
   harness: string;

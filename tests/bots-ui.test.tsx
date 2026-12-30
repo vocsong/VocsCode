@@ -53,7 +53,7 @@ const settings = { folders: ['C:/work/app', 'C:/work/site'], recentProjects: [],
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
   useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [], layout: singlePaneLayout() } as never);
-  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], recaps: [], problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
+  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], recaps: [], reviews: undefined, problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
 }
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
 const layout = (name: string) => within(screen.getByRole('group', { name: 'Session list layout' })).getByRole('button', { name });
@@ -425,6 +425,11 @@ it('keeps up with the host, and a slow first answer never undoes a newer push', 
   act(() => pushes.get('push:botsChanged')!({ bots: [bot({ name: 'Pushed' })], jobs: [], suggestions: [], restore: [] }));
   await act(async () => { answer({ bots: [], jobs: [], suggestions: [], restore: [] }); });
   expect(useBots.getState()).toMatchObject({ loaded: true, bots: [{ name: 'Pushed' }] });
+  // A review that is gone leaves with the next push, which doesn't name it.
+  const empty = { bots: [], jobs: [], suggestions: [], restore: [] };
+  act(() => pushes.get('push:botsChanged')!({ ...empty, reviews: [{ jobId: 'x' }] }));
+  act(() => pushes.get('push:botsChanged')!(empty));
+  expect(useBots.getState().reviews).toBeUndefined();
   off();
 });
 
@@ -502,7 +507,7 @@ describe('cards', () => {
     expect(text()).toContain('PR 12 · asks you when its checks pass');
     // Once it asks you, its card has the answer.
     rerender(<JobCard job={job({ pr: { ...pr, checks: 'passed' }, mergeRequest: { ...mergeRequest, cardId: 'merge_1' } })} />);
-    expect(buttons()).toEqual(['Open session', 'PR 12', 'Drop']);
+    expect(buttons()).toEqual(['Open session', 'PR 12', 'Review', 'Drop']);
 
     // A bot that merges by itself, unless this job was told to ask. A plain folder has nothing to merge.
     act(() => world({ bots: [bot({ merge: 'auto' })] }, quiet));
@@ -602,6 +607,87 @@ it('folds what the app told a bot into one line, and marks what a bot told its j
   expect(screen.queryByRole('button', { name: 'Edit and rerun message' })).toBeNull();
 });
 
+describe('a review on a job’s card', () => {
+  const free = { ...work, status: 'idle' as const };
+  const quote = { jobId: 'job_aaaaaa', head: 'a'.repeat(40), target: 'main', harness: 'claude', model: { provider: 'anthropic', model: 'claude-opus-5-6' }, effort: 'high', sendsTo: 'Anthropic', agreement: 'b'.repeat(64), round: 1, used: 0, sessions: { planned: 2, most: 4 } };
+  const round = { id: 'rev_1', round: 1, why: 'first' as const, status: 'changes' as const, head: 'a'.repeat(40), target: { name: 'main', sha: 'b' }, independence: 'same' as const,
+    settings: { harness: 'claude' as const, asked: {}, source: { harness: 'bot' as const, model: 'bot' as const, effort: 'bot' as const }, reported: { model: 'claude-opus-5-6' } },
+    findings: [{ id: 'f', ref: 'F1', classification: 'defect' as const, impact: 'Wrong sums', location: 'a.ts:1', expected: '3', observed: '-1', path: ['add'], actionable: true }] };
+  const show = () => render(<><JobCard job={job()} /><ConfirmHost /></>);
+
+  it('says what it costs before anything starts, and repairs only when ticked', async () => {
+    world({}, [chat, free]);
+    answers['bots:reviewQuote'] = () => quote;
+    answers['bots:review'] = () => ({ message: 'Review started' });
+    show();
+    const open = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); }); };
+    await open();
+    expect(screen.getByTestId('review-costs').textContent).toMatch(/aaaaaaaa.*1 extra session, and 1 more.*0 of 4 used.*anthropic\/claude-opus-5-6, high effort.*go to Anthropic/);
+    await act(async () => { confirm('Cancel'); });
+    expect(calls('bots:review')).toEqual([]);
+    await open();
+    await act(async () => { confirm('Start review'); });
+    expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'start', head: quote.head, agreement: quote.agreement, repair: false }]);
+    await open();
+    fireEvent.click(screen.getByRole('checkbox'));
+    await act(async () => { confirm('Start review'); });
+    expect(calls('bots:review').at(-1)).toMatchObject({ repair: true });
+  });
+
+  it('N16: shows why a job can’t be reviewed, and starts nothing', async () => {
+    world({}, [chat, free]);
+    answers['bots:reviewQuote'] = () => ({ ...quote, held: 'Waiting for a supported review session. Not reviewed.' });
+    show();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); });
+    expect(screen.getByTestId('review-held').textContent).toContain('Not reviewed.');
+    expect(calls('bots:review')).toEqual([]);
+  });
+
+  it('offers none while the job works, in a plain folder or once it ended', () => {
+    for (const [over, session] of [[{}, work], [{ plain: true }, free], [{ ended: { outcome: 'finished', summary: 'x', at: 1 }, cleanup: { state: 'done', at: 1 } }, free]] as const) {
+      world({ jobs: [job(over as Partial<BotJob>)] }, [chat, session]);
+      render(<JobCard job={job(over as Partial<BotJob>)} />);
+      expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('shows the result, the real model, its family and what the pull request still lacks', async () => {
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 4, rounds: [round] }] }, [chat, free]);
+    show();
+    const text = screen.getByTestId('review-panel').textContent;
+    for (const part of ['Review: Changes needed', '1 of 4 sessions', 'Fresh session · Same model family · Read-only', 'claude-opus-5-6', 'Wrong sums', 'A clean review of the latest commit', 'An open pull request', 'Your merge decision']) expect(text).toContain(part);
+    answers['bots:review'] = () => ({ message: 'ok' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send findings to the builder' })); });
+    expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'repair' }]);
+  });
+
+  it('says beside a confirmed finding whose run that was, and only there', () => {
+    const [finding] = round.findings;
+    const shown = (state: 'confirmed' | 'unseen') => {
+      world({ reviews: [{ jobId: 'job_aaaaaa', repair: true, used: 1, most: 4, rounds: [{ ...round, findings: [{ ...finding!, proof: { state, detail: 'It failed as described.' } }] }] }] }, [chat, free]);
+      show();
+      const text = screen.getByTestId('review-finding').textContent;
+      cleanup();
+      return text;
+    };
+    expect(shown('confirmed')).toContain('Seen in the builder’s session, not run by the app.');
+    expect(shown('unseen')).not.toContain('Seen in the builder’s session');
+  });
+
+  it('names a newer commit, and offers only to stop while it runs', () => {
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 4, rounds: [round], outdated: true }] }, [chat, free]);
+    show();
+    expect(screen.getByTestId('review-panel').textContent).toContain('This result is about an older one.');
+    expect(screen.queryByRole('button', { name: 'Send findings to the builder' })).toBeNull();
+    cleanup();
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 4, rounds: [{ ...round, status: 'running', findings: [] }] }] }, [chat, free]);
+    show();
+    expect(screen.getByRole('button', { name: 'Stop review' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+  });
+});
+
 describe('the jobs above a bot’s composer', () => {
   const rows = () => screen.queryAllByTestId('ongoing-job').map((row) => `${row.dataset.status}: ${row.querySelector('.ongoing-desc')?.textContent}`);
 
@@ -644,7 +730,7 @@ describe('the jobs above a bot’s composer', () => {
     const ended = { outcome: 'landed', summary: '', at: 1 } as const;
     const states: [Partial<BotJob>, SessionMeta['status'], string[]][] = [
       [{}, 'running', ['Open session', 'Stop', 'Merge when ready', 'Drop']],
-      [{ mayMerge: true, pr }, 'idle', ['Open session', 'PR 12', 'Ask me first', 'Drop']],
+      [{ mayMerge: true, pr }, 'idle', ['Open session', 'PR 12', 'Review', 'Ask me first', 'Drop']],
       [{ sessionIds: [] }, 'idle', ['Merge when ready', 'Drop']],
       [{ sessionIds: [], attention: { kind: 'start', text: 'No worktree.', at: 1 } }, 'idle', ['Merge when ready', 'Try again', 'Drop']],
       [{ ended, cleanup: { state: 'blocked', reason: 'A file is open.', at: 1 } }, 'idle', ['Open session', 'Clean up again']],

@@ -1,0 +1,143 @@
+/**
+ * What the app keeps of reviews: one file beside `bots.json`, which gets no field from them, because an older app
+ * version drops the fields it doesn't know and leaves a file it doesn't know alone. Written only once a job is reviewed.
+ */
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import { FINDING_CLASSES, REVIEW_STATUSES, type ReviewState } from '../../shared/review';
+import { BOT_HARNESSES } from '../../shared/bots';
+import { REVIEW_STORE_FILENAME } from '../bots/private-files';
+import type { Logger } from '../log';
+import { errorMessage } from '../util/async';
+import { exists, writeJson, writeText } from '../util/fs';
+
+const time = z.number().int().nonnegative();
+const id = z.string().min(1);
+const effort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const model = z.object({ provider: z.string().min(1), model: z.string().min(1) });
+const source = z.enum(['call', 'job', 'bot', 'app', 'harness', 'none']);
+const v = z.literal(1);
+
+// Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.
+const scope = z.looseObject({
+  v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(), route: z.string().optional(),
+  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time })).min(1), createdAt: time, updatedAt: time
+});
+const candidate = z.looseObject({
+  v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time
+});
+const attempt = z.looseObject({
+  v, id, scopeId: id, candidateId: id, axis: z.enum(['standards']), round: z.number().int().positive(), why: z.enum(['first', 'recheck', 'replacement']), generation: z.number().int().positive(),
+  sessionId: z.string().optional(),
+  settings: z.object({
+    harness: z.enum(BOT_HARNESSES), asked: z.object({ model: model.optional(), effort: effort.optional() }), source: z.object({ harness: source, model: source, effort: source }),
+    reported: z.object({ model: z.string().optional(), effort: effort.optional() }).optional()
+  }).optional(),
+  builderModel: z.string().optional(), independence: z.enum(['same', 'different', 'unknown']).optional(), manifest: z.string().optional(), status: z.enum(REVIEW_STATUSES), detail: z.string().optional(),
+  report: z.string().optional(), inspected: z.array(z.string()).optional(), limitations: z.array(z.string()).optional(), corrected: z.boolean().optional(),
+  createdAt: time, startedAt: time.optional(), endedAt: time.optional()
+});
+const finding = z.looseObject({
+  v, id, attemptId: id, ref: z.string(), classification: z.enum(FINDING_CLASSES), impact: z.string(), location: z.string(), expected: z.string(), observed: z.string(), path: z.array(z.string()),
+  test: z.object({ file: z.string(), name: z.string(), body: z.string(), failsWith: z.string() }).optional(), actionable: z.boolean(),
+  proof: z.object({
+    state: z.enum(['confirmed', 'not-failing', 'unseen']), detail: z.string(), run: z.object({ command: z.string(), exitCode: z.number().optional(), output: z.string() }).optional(),
+    passed: z.object({ command: z.string(), output: z.string() }).optional(), changedTest: z.object({ described: z.string(), actual: z.string() }).optional()
+  }).optional(),
+  answer: z.object({ said: z.enum(['fixed', 'not-confirmed', 'disputed']), reason: z.string() }).optional()
+});
+const operation = z.looseObject({
+  v, id, scopeId: id, attemptId: id, action: z.enum(['start-review', 'send-repair']), generation: z.number().int().positive(), head: id, state: z.enum(['intent', 'sent', 'done', 'held', 'failed']),
+  detail: z.string().optional(), at: time, settledAt: time.optional()
+});
+const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation) });
+
+const emptyState = (): ReviewState => ({ version: 1, scopes: [], candidates: [], attempts: [], findings: [], operations: [] });
+const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+export class ReviewStore {
+  readonly file: string;
+  private readonly artifacts: string;
+  private state = emptyState();
+  private loaded?: Promise<void>;
+  private chain: Promise<unknown> = Promise.resolve();
+  /** Why reviews are off. The file is left as it is, and bots work on. */
+  problem?: string;
+
+  constructor(userData: string, private readonly log: Logger = () => undefined) {
+    this.file = path.join(userData, REVIEW_STORE_FILENAME);
+    this.artifacts = path.join(userData, 'review-artifacts');
+  }
+
+  load(): Promise<void> { return this.loaded ??= this.read(); }
+
+  private async read(): Promise<void> {
+    try {
+      const raw: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
+      const parsed = stateSchema.safeParse(raw);
+      if (parsed.success) this.state = parsed.data;
+      else this.problem = 'Saved reviews are in a format this version cannot read, so reviews are off. They have not been changed.';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.problem = 'Saved reviews could not be read, so reviews are off. They have not been changed.';
+      this.log('warn', `reviews: ${this.file} could not be read: ${errorMessage(error)}`);
+    }
+  }
+
+  /** The live state; callers must not mutate it. */
+  get current(): Readonly<ReviewState> { return this.state; }
+
+  async flush(): Promise<void> { await this.chain; }
+
+  /** Serialized. A change is visible only once it is on disk. */
+  update<T>(change: (draft: ReviewState) => T): Promise<T> {
+    const run = this.chain.then(async () => {
+      await this.load();
+      if (this.problem) throw new Error(this.problem);
+      const draft = structuredClone(this.state);
+      const result = change(draft);
+      await writeJson(this.file, draft, { mode: 0o600 });
+      this.state = draft;
+      return result;
+    });
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  /** Reports and other long texts are kept by their hash, outside the file. */
+  async keep(text: string): Promise<string> {
+    const name = digest(text);
+    const file = path.join(this.artifacts, name);
+    if (!await exists(file)) await writeText(file, text);
+    return name;
+  }
+
+  /** Undefined if it is gone or no longer what was kept. */
+  async kept(name: string): Promise<string | undefined> {
+    if (!/^[0-9a-f]{64}$/.test(name)) return undefined;
+    const text = await fs.readFile(path.join(this.artifacts, name), 'utf8').catch((error: unknown) => {
+      this.log('warn', `reviews: a kept report could not be read: ${errorMessage(error)}`);
+      return undefined;
+    });
+    return text !== undefined && digest(text) === name ? text : undefined;
+  }
+
+  /** Forget everything about these jobs, and the texts nothing else points to. */
+  async forget(scopes: readonly string[]): Promise<void> {
+    if (!scopes.length) return;
+    const gone = await this.update((draft) => {
+      const of = ({ scopeId }: { scopeId: string }) => scopes.includes(scopeId);
+      const attempts = new Set(draft.attempts.filter(of).map((entry) => entry.id));
+      const reports = draft.attempts.filter(of).flatMap(({ report }) => report ?? []);
+      draft.scopes = draft.scopes.filter((entry) => !scopes.includes(entry.id));
+      draft.candidates = draft.candidates.filter((entry) => !of(entry));
+      draft.operations = draft.operations.filter((entry) => !of(entry));
+      draft.attempts = draft.attempts.filter((entry) => !of(entry));
+      draft.findings = draft.findings.filter((entry) => !attempts.has(entry.attemptId));
+      return reports.filter((name) => !draft.attempts.some(({ report }) => report === name));
+    });
+    await Promise.all(gone.map((name) => fs.rm(path.join(this.artifacts, name), { force: true })));
+  }
+}

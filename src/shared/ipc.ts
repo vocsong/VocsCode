@@ -4,6 +4,7 @@ import type { ControlGrantInput, ControlOwnerState } from './control';
 import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
 import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
+import type { ReviewAction, ReviewQuote } from './review';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
@@ -264,6 +265,9 @@ export interface IpcContract {
   'bots:memory': [{ id: string; memoryId?: string; text: string }, void];
   /** `clean` retries a cleanup that was held up; `keep` leaves what an ended job still holds for good, and `remove` takes it away behind a restore point; `start` stops waiting and tries again; `continue` and `hold` are about a usage limit. */
   'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove'; agreed?: string[] }, { message: string }];
+  /** What a review of this job would cost, or why it can't be reviewed now. Starts nothing. */
+  'bots:reviewQuote': [{ id: string }, ReviewQuote];
+  'bots:review': [{ id: string } & ReviewAction, { message: string }];
   /** What an ended job still holds right now. */
   'bots:jobWork': [{ id: string }, BotJobWork];
   /** The same two for the bot itself, whose jobs are decided on one by one. */

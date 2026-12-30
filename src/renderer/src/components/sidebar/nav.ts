@@ -154,7 +154,7 @@ export function sidebarNavStart(model: SidebarNavFolder[], sessions: readonly Se
   const tag = sessions.find((s) => s.id === activeId)?.bot;
   const group = tag && model.find((f) => f.root === tag.botId);
   if (!group || !activeId || group.sessionIds.includes(activeId)) return activeId;
-  const siblings = (tag.role === 'job' && jobs.find((job) => job.id === tag.jobId)?.sessionIds) || [];
+  const siblings = (tag.role !== 'chat' && jobs.find((job) => job.id === tag.jobId)?.sessionIds) || [];
   return group.sessionIds.find((id) => siblings.includes(id)) ?? group.sessionIds[0] ?? activeId;
 }
 

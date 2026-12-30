@@ -149,6 +149,8 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
             <div className="composer"><div className="composer-handoff" role="status">
               Native loop is retired. Choose another harness in the header to continue. You can discard the handoff before sending.
             </div></div>
+          ) : session.bot?.role === 'review' ? (
+            <div className="composer"><div className="composer-handoff" role="status">This reviewer only reads. Its result is on the job’s card, and nobody can write to it.</div></div>
           ) : <Composer key={session.id} session={session} attachRef={attach} />}
         </>
       ) : split ? (

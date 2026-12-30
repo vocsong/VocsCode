@@ -162,7 +162,7 @@ The rule: **a reviewer can read its review copy and nothing else, and can change
 
 **The review copy.** `<app data>/review-copies/<attempt>/`, outside every project and session folder:
 
-- `source/`: the candidate's tracked files, written from the commit through a temporary Git index (as `src/main/bots/worktrees.ts` already does for restore points) with symbolic links turned into plain text files. No `.git`, no ignored files, no `node_modules`. `git archive` isn't used, because it leaves out files marked `export-ignore`.
+- `source/`: the candidate's tracked files, read from the commit with `git ls-tree` and `git cat-file` (a temporary Git index, as for restore points, would run the project's own filters, such as Git LFS) with symbolic links turned into plain text files. No `.git`, no ignored files, no `node_modules`. `git archive` isn't used, because it leaves out files marked `export-ignore`.
 - `input/`: brief revision, diff, the base version of each changed file, the rules **as they are on the base**, earlier findings in round 2, and a manifest with hashes. Submodule and Git LFS contents are missing and listed as limitations.
 
 A linked worktree isn't used: it shares Git data with every other checkout and would show later commits. The copy is checked against its manifest before and after the review, and deleted afterwards. If it changed, the review counts for nothing.
@@ -277,6 +277,7 @@ The app checks the format, axis, that every criterion is covered, that paths lie
 - It fails with the described assertion: **confirmed**. The builder repairs it in the same turn, and the test must pass afterwards.
 - It passes, or can't be made to run: **not confirmed**. The builder changes nothing for it and says why. Setup, compile and collection errors confirm nothing.
 - The proof is the command, exit code and output the app sees in the session's own tool events, not the builder's summary. Without them the finding stays unconfirmed.
+- The card says beside each confirmed finding: "Seen in the builder's session, not run by the app." A builder that deliberately fakes its commands or output could still get there, until the runner in S12 runs the tests.
 - If no test is possible (a visual fault, say), the reviewer gives exact steps and the builder records what it saw.
 - The builder may not weaken the test. A changed assertion is shown next to the described one.
 
@@ -538,7 +539,7 @@ Work, evidence, merge right and delivery are four separate dimensions. A job can
 
 Why: an older version parses `bots.json` with `z.object`, drops what it doesn't know, and writes the rest back at the next change. New fields there would be lost for good. It never touches a file it doesn't know. Making the schema pass unknown fields through would only help versions that aren't released yet, and raising the version would lock the older app out of its own bots.
 
-- **Links.** Records name bot, job, sessions and generation. The builder session id is saved in the scope too, because the field the other job adds to `bots.json` can be dropped by an older version. If it is missing there, it is restored from here; without either, the builder counts as known only if the job has exactly one session. Never by position.
+- **Links.** Records name bot, job, sessions and generation. The builder session id is saved in the scope too, because the field the other job adds to `bots.json` can be dropped by an older version. If it is missing there, it is restored from here. Without either, the first of `sessionIds` is the builder: sessions are only ever added at the end, so that is the one the job began with (`builderSessionId` and `ctx.builderOf(job)`, [VocsCode · PR 1038](https://github.com/vocsong/VocsCode/pull/1038)). `UNKNOWN_BUILDER` means nobody can tell. A builder that is gone or unknown holds the repair with the reason, also after `add_session` opened another session: findings never go to a different one.
 - **Order.** The companion is written first, then the effect, then `bots.json` if needed. At start they are compared before anything is sent. Records of a job that is gone are kept as history and do nothing.
 - **Large things** such as reports, diffs and logs are files under `<app data>/review-artifacts/`, named by hash.
 - **Same care as `bots.json`.** Atomic and in sequence, mode 0600, never replaced when unreadable, and refused to agents by the private-file guard, which covers only `bots.json` now.

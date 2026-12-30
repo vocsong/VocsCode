@@ -75,6 +75,25 @@
   .bot-removes > ul { padding-left: 18px; }
   .bot-removes .mono { overflow-wrap: anywhere; }
   .bot-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+  .review-panel { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--fg-muted); font-size: 12.5px; min-width: 0; overflow-wrap: anywhere; }
+  .review-body > :not(summary) { margin-top: 5px; }
+  .review-head { display: flex; align-items: center; gap: 6px; list-style: none; }
+  .review-head::-webkit-details-marker { display: none; }
+  .review-body[open] > .review-head > svg:last-child { transform: rotate(90deg); }
+  .review-head b { color: var(--fg); font-weight: 600; }
+  .review-panel[data-status='passed'] .review-head b { color: var(--green); }
+  .review-panel[data-status='changes'] .review-head b, .review-warns { color: var(--amber); }
+  .review-panel ul { margin: 2px 0 0; padding-left: 18px; }
+  .review-panel summary { cursor: pointer; }
+  .review-panel pre { max-height: 180px; margin: 4px 0; padding: 6px 8px; overflow: auto; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: 11.5px; white-space: pre-wrap; }
+  .review-class { color: var(--fg); font-weight: 600; }
+  .review-proof[data-state='confirmed'] { color: var(--fg); }
+  .review-held { color: var(--fg-muted); font-size: 12.5px; }
+  .review-costs { font-size: 13px; line-height: 1.5; }
+  .review-costs > :is(p, ul) { margin: 0 0 8px; }
+  .review-costs > ul { padding-left: 18px; }
+  .review-repair { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+  .review-repair input { flex: none; width: auto; margin-top: 3px; }
   .bot-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 5px; background: var(--bg-hover); color: var(--fg-muted); font-size: 11px; font-weight: 600; }
   .bot-pill:is([data-status='working'], [data-status='background']) { background: var(--blue-soft); color: var(--blue); }
   .bot-pill[data-status='needs-you'] { background: var(--amber-soft); color: var(--amber); }

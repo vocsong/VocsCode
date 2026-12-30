@@ -1,4 +1,5 @@
 /** The adapter contract every harness implements, plus the dangerous-command patterns they all gate on. */
+import type { ReviewGate } from '../review/gate';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -21,6 +22,9 @@ import type { ResolvedServer } from '../mcp/effective';
 export type ApprovalDraft = Omit<ApprovalRequest, 'id' | 'sessionId' | 'harness' | 'createdAt'>;
 
 /** Everything an adapter needs from the host. No Electron types so adapters stay testable in Node. */
+/** `route`: the address the user agreed the code may go to. A launch that would use another one fails. */
+export interface ReviewContext { gate: ReviewGate; prompt: string; route: string }
+
 export interface HarnessContext {
   readonly sessionId: string;
   /** Live snapshot of the session metadata (read-only for adapters). */
@@ -36,6 +40,8 @@ export interface HarnessContext {
   readonly conversationOnly?: boolean;
   /** A bot's job: its questions go in its reply, for the bot to answer, so it has no tool to ask the user with. */
   readonly reportsToBot?: boolean;
+  /** A review: every tool call goes through this gate, whatever the permission mode, and it is told only this. Nothing of the user, the project or the app is added. */
+  readonly review?: ReviewContext;
   /**
    * The app's own instruction layer for this session's harness: the shared file plus this
    * harness family's addition. Read live, so a new session picks up an edit without a restart.

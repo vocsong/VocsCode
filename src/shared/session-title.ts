@@ -2,7 +2,7 @@ import type { HarnessId, PiRuntime } from './types';
 
 export interface SessionTitleMeta {
   title: string;
-  bot?: { role: 'chat' | 'job' };
+  bot?: { role: 'chat' | 'job' | 'review' };
   config: {
     harness: string;
     piRuntime?: PiRuntime;

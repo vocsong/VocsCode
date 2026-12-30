@@ -4,7 +4,10 @@ import path from 'node:path';
 import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan, userTurnsOnly } from '../../shared/bots';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
+import type { ReviewAction, ReviewQuote } from '../../shared/review';
+import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
+import { ReviewService } from '../review/service';
 import { SessionEndpoints } from '../mcp/session-endpoints';
 import { which } from '../runtime';
 import type { SessionBots } from '../session-types';
@@ -36,6 +39,7 @@ export class BotService implements SessionBots {
   private readonly jobs: BotJobs;
   private readonly tool: BotTools;
   private readonly spare: Leftovers;
+  private readonly reviews: ReviewService;
   private readonly lanes = new Lanes();
   /** How often the owner edited each bot since the app started. */
   private readonly edits = new Map<string, number>();
@@ -55,6 +59,7 @@ export class BotService implements SessionBots {
     this.limits = new BotLimits(this.ctx, () => this.goOn());
     this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
+    this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news));
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
@@ -75,6 +80,7 @@ export class BotService implements SessionBots {
       if (this.deps.store.problem) return;
       await this.wakes.reconcile();
       await this.tellUnread();
+      await this.reviews.start();
       await this.jobs.recover();
       await this.prune();
       this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
@@ -115,7 +121,8 @@ export class BotService implements SessionBots {
     this.limits.close();
     this.wakes.close();
     this.jobs.close();
-    return this.deps.store.close();
+    this.reviews.close();
+    return Promise.all([this.deps.store.close(), this.reviews.store.flush()]).then(() => undefined);
   }
 
   /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
@@ -136,17 +143,20 @@ export class BotService implements SessionBots {
     const expired = restore.filter((point) => point.expiresAt <= now);
     for (const point of expired) await dropRestorePoint(point);
     const old = jobs.filter((job) => !isOpenJob(job) && now - (job.ended?.at ?? now) > KEEP_ENDED_MS);
-    if (!expired.length && !old.length) return;
-    await this.ctx.update((draft) => {
+    if (expired.length || old.length) await this.ctx.update((draft) => {
       draft.restore = draft.restore.filter((point) => !expired.some((gone) => gone.id === point.id));
       draft.jobs = draft.jobs.filter((job) => !old.some((gone) => gone.id === job.id));
     });
+    await this.reviews.prune();
   }
 
   snapshot(): BotsSnapshot {
     if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
     const { bots, jobs, suggestions, restore, recaps } = this.ctx.state;
+    const reviews = this.reviews.views();
+    const { problem } = this.reviews.store;
     return structuredClone({
+      ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}),
       recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
       jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
@@ -169,7 +179,7 @@ export class BotService implements SessionBots {
 
   instructions(meta: SessionMeta): string | undefined {
     const bot = this.botOf(meta);
-    if (!bot) return;
+    if (!bot || meta.bot?.role === 'review') return;
     if (meta.bot?.role !== 'job') {
       this.outdated.delete(bot.id);
       return this.chatText(bot);
@@ -177,6 +187,8 @@ export class BotService implements SessionBots {
     const job = this.ctx.findJob(meta.bot.jobId);
     return job && jobInstructions(bot, job);
   }
+
+  review(meta: SessionMeta): ReviewContext | undefined { return this.reviews.context(meta); }
 
   private chatText(bot: Bot): string { return chatInstructions(bot, botProjects(bot, this.deps.settings().folders)); }
 
@@ -222,7 +234,7 @@ export class BotService implements SessionBots {
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
   typed({ bot, id }: SessionMeta, { item, text }: { item: string; text: string }): void {
-    if (!bot) return;
+    if (!bot || bot.role === 'review') return;
     const { botId } = bot;
     const failed = this.warn(`${botId} message`);
     const jobId = bot.role === 'job' ? bot.jobId : undefined;
@@ -250,7 +262,7 @@ export class BotService implements SessionBots {
 
   userTurn(meta: SessionMeta, { item, withState }: { item: string; withState: boolean }): string | undefined {
     const bot = this.botOf(meta);
-    if (!bot) return;
+    if (!bot || meta.bot?.role === 'review') return;
     if (meta.bot?.role === 'job') {
       const first = withState ? this.jobs.lookFirst(meta.bot.jobId) : undefined;
       return first && `<vocs-code-state>\n${first}\n</vocs-code-state>`;
@@ -263,7 +275,7 @@ export class BotService implements SessionBots {
   }
 
   delivered({ bot }: SessionMeta, item: string): void {
-    if (!bot) return;
+    if (!bot || bot.role === 'review') return;
     this.settle(bot.botId, item);
     if (bot.role === 'job') { this.jobs.userWroteTo(bot.jobId, item, true); return; }
     this.wakes.delivered(bot.botId, item);
@@ -274,7 +286,7 @@ export class BotService implements SessionBots {
   }
 
   undelivered({ bot }: SessionMeta, item: string): void {
-    if (!bot) return;
+    if (!bot || bot.role === 'review') return;
     this.settle(bot.botId, item);
     if (bot.role === 'job') this.jobs.userWroteTo(bot.jobId, item, false);
     else this.wakes.undelivered(bot.botId, item);
@@ -282,6 +294,7 @@ export class BotService implements SessionBots {
 
   /** Stopping a bot also stops what it was asking for, and one of its jobs is not what it called ready any more. */
   halted({ id, bot }: SessionMeta): void {
+    if (bot?.role === 'review') { this.reviews.halted(id); return; }
     this.ctx.forgetBackground(id);
     const turn = this.turning.get(id);
     if (turn) turn.stopped = true;
@@ -293,10 +306,12 @@ export class BotService implements SessionBots {
 
   /** A job reports through its bot, and a bot with nothing to say stays quiet. So does one that only has to wait for a usage limit. */
   quietTurn(meta: SessionMeta, turn: Parameters<SessionBots['quietTurn']>[1]): boolean {
-    return meta.bot?.role === 'job' || !!usageLimitOf(turn) || !!meta.bot && this.wakes.isSilent(meta.bot.botId);
+    return meta.bot?.role === 'job' || meta.bot?.role === 'review' || !!usageLimitOf(turn) || !!meta.bot && this.wakes.isSilent(meta.bot.botId);
   }
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
+    const reviewer = this.deps.sessions.get(sessionId);
+    if (reviewer?.bot?.role === 'review') { this.reviews.onEvent(reviewer, event); return; }
     this.jobs.onEvent(sessionId, event);
     if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
     const meta = this.deps.sessions.get(sessionId);
@@ -364,6 +379,7 @@ export class BotService implements SessionBots {
   }
 
   onSessionsChanged(): void {
+    this.reviews.soon();
     this.jobs.onSessionsChanged();
     this.endCutTurns();
     this.wakes.retryAll();
@@ -462,6 +478,7 @@ export class BotService implements SessionBots {
       draft.unread = draft.unread.filter(other);
       delete draft.checkIns[botId];
     });
+    await this.reviews.forgetBot(botId);
     await removeTree(this.home(botId));
   }
 
@@ -477,6 +494,19 @@ export class BotService implements SessionBots {
         draft.memory.push({ id: newId('mem'), text: text.trim(), by: 'you', at: this.ctx.now() });
       }
     }));
+  }
+
+  reviewQuote(jobId: string): Promise<ReviewQuote> { return this.reviews.quote(jobId); }
+
+  /** `head`: the commit the user was shown before they agreed to it. */
+  async reviewAction(jobId: string, input: ReviewAction): Promise<string> {
+    this.ctx.job(jobId);
+    switch (input.action) {
+      case 'start': return this.reviews.request(jobId, input);
+      case 'stop': return this.reviews.stop(jobId);
+      case 'repair': return this.reviews.allowRepair(jobId, true);
+      case 'no-repair': return this.reviews.allowRepair(jobId, false);
+    }
   }
 
   async jobAction(jobId: string, action: JobAction, agreed?: string[]): Promise<string> {
