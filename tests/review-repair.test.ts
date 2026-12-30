@@ -53,9 +53,34 @@ describe('N03', () => {
   });
 });
 
+describe('files written from a shell', () => {
+  // The steps of the first real builder, in the trial of 30 December 2026.
+  const body = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { recover } from '../recover.mjs';\n\ntest('starts once', async () => {\n  let starts = 0;\n  await recover({ id: 'job-1' }, { find: async () => 'unknown', start: async () => { starts += 1; } });\n\n  assert.equal(starts, 0, `started again: ${starts} start(s)`);\n});";
+  const described: DescribedTest = { file: 'tests/recover.test.mjs', name: 'starts once', body, failsWith: 'started again: 1 start(s)' };
+  const bash = (text: string, output = '', status: 'done' | 'error' = 'done') => tool('Bash', { command: text }, status, output);
+  const node = 'node --test tests/recover.test.mjs';
+  const failed = bash(node, "Exit code 1\nTAP version 13\nnot ok 1 - starts once\n  failureType: 'testCodeFailure'\n  error: |-\n    started again: 1 start(s)\n\n    1 !== 0", 'error');
+  const passed = bash(node, 'TAP version 13\nok 1 - starts once\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0');
+  const added = bash(`mkdir -p tests && cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF`);
+  const repaired = bash("cat > recover.mjs <<'EOF'\nexport async function recover() {}\nEOF");
+  const see = (...items: TranscriptItem[]) => { const seen = seenRepair(items, [{ ref: 'F1', test: described }], cwd); return { ...seen.proofs.get('F1'), early: seen.early }; };
+
+  it('count like those of the file tools', () => {
+    expect(see(added, failed, repaired, passed)).toMatchObject({ state: 'confirmed', detail: 'It failed as described, and passed after the repair.', early: [] });
+    expect(see(bash(`cat <<"END" > "tests/recover.test.mjs"\n${body}\nEND`), failed)).toMatchObject({ state: 'confirmed' });
+  });
+  it('show a changed check, and a source file that was changed first', () => {
+    expect(see(bash(`cat > tests/recover.test.mjs <<'EOF'\n${body.replace('starts, 0', 'starts, 1')}\nEOF`), failed)).toMatchObject({ state: 'unseen', changedTest: { described: body } });
+    expect(see(added, repaired, failed)).toMatchObject({ state: 'unseen', early: ['recover.mjs'] });
+  });
+  it.each([['no quotes, where the shell fills in', `cat > tests/recover.test.mjs <<EOF\n${body}\nEOF`], ['another folder', `cd other && cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF`], ['no end', `cat > tests/recover.test.mjs <<'EOF'\n${body}`]])('count for nothing with %s', (_name, text) => {
+    expect(see(bash(text), failed)).toMatchObject({ state: 'unseen' });
+  });
+});
+
 describe('N04', () => {
   it('believes nothing the app did not see', () => {
-    expect(proof()).toMatchObject({ state: 'unseen', detail: 'The builder did not add the described test.' });
+    expect(proof()).toMatchObject({ state: 'unseen', detail: 'The app did not see the builder add the described test.' });
     expect(proof(write())).toMatchObject({ state: 'unseen', detail: 'The app saw no run of the test.' });
     expect(proof(write(), fix, run(failure, 'error'))).toMatchObject({ state: 'unseen', detail: expect.stringContaining('after other files') });
     expect(proof(write(), { id: 'a', kind: 'assistant', ts: 0, text: `I ran ${command}: ${failure}` })).toMatchObject({ state: 'unseen' });
