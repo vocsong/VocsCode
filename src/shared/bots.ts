@@ -248,7 +248,15 @@ export interface BotSuggestion {
   at: number;
 }
 
+export interface JobRecap {
+  sessionId: string;
+  /** The real chat message that closed this interval, absent while growing. */
+  before?: string;
+  rows: { jobId: string; title: string; text: string; url?: string; source?: string }[];
+}
+
 export interface BotsSnapshot {
+  recaps?: JobRecap[];
   bots: Bot[];
   jobs: BotJob[];
   suggestions: BotSuggestion[];
