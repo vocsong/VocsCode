@@ -102,16 +102,16 @@ function launchRequest(text) {
   try {
     const request = JSON.parse(text);
     if ('appendSystemPrompt' in request) throw new Error();
+    // A review takes no saved conversation, no other extension, no added prompt, and names its model.
+    if (request.review !== undefined && (request.mode !== 'session' || !Array.isArray(request.review?.tools) || !request.review.tools.length ||
+        !request.review.tools.every((tool) => typeof tool === 'string') || !request.model?.provider ||
+        [request.sessionFile, request.extensionPaths, request.appendSystemPromptFiles].some((value) => value !== undefined))) throw new Error();
     if (request.mode === 'catalog' && request.appendSystemPromptFiles === undefined &&
         (request.supplement === undefined || (Array.isArray(request.supplement) && request.supplement.every((ref) =>
           typeof ref?.provider === 'string' && typeof ref.model === 'string')))) return request;
     if (request.mode === 'check' && request.appendSystemPromptFiles === undefined) return request;
     const absolute = (p) => typeof p === 'string' && path.isAbsolute(p);
     const absolutePaths = (paths) => paths === undefined || (Array.isArray(paths) && paths.every(absolute));
-    // A review takes no saved conversation, no other extension, no added prompt, and names its model.
-    if (request.review !== undefined && (request.mode !== 'session' || !Array.isArray(request.review?.tools) || !request.review.tools.length ||
-        !request.review.tools.every((tool) => typeof tool === 'string') || !request.model?.provider ||
-        [request.sessionFile, request.extensionPaths, request.appendSystemPromptFiles].some((value) => value !== undefined))) throw new Error();
     if (request.mode === 'session' && absolute(request.sessionDir) &&
         (request.sessionFile === undefined || absolute(request.sessionFile)) &&
         absolutePaths(request.extensionPaths) && absolutePaths(request.appendSystemPromptFiles)) {
