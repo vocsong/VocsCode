@@ -32,8 +32,10 @@ it.each(['pi', 'claude'] as const)('delivers coordination rules to %s through fo
     expect(prompt).toContain('gate only the conflicting step');
     expect(prompt).toContain('Land prerequisites first');
     expect(prompt).toContain('revalidate against those changes');
-    expect(prompt).toContain('same-folder');
-    expect(prompt).toContain('message_job');
+    expect(prompt).toContain('Distinguish capacity queues, same-folder serialization and actual dependencies from reported state');
+    expect(prompt).toContain('never guess or override the scheduler');
+    expect(prompt).toContain('avoid circular waits');
+    expect(prompt).toContain('use message_job when allowed to sequence or clear that step');
     expect(prompt).toContain('merge order');
     expect(prompt).toContain('never replaces');
   }
@@ -41,6 +43,7 @@ it.each(['pi', 'claude'] as const)('delivers coordination rules to %s through fo
     expect(prompt).toContain(role);
     expect(prompt).toContain('clearance before');
     expect(prompt).toContain('unrelated work');
+    expect(prompt).toContain('end the turn with the question rather than polling or holding a slot');
     expect(prompt).toContain('never replaces');
     expect(prompt).not.toContain('message_job');
   }
