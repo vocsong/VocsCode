@@ -17,8 +17,10 @@ import {
   type SqlitePriority
 } from './sqlite/protocol';
 
-/** Per-item text cap: tool output can be megabytes; search does not need all of it. */
+/** Per-item text cap for prose items (user/assistant/info). */
 const MAX_ITEM_TEXT = 50_000;
+/** Tighter FTS5 cap for tool outputs so huge command/file dumps do not bloat search.db. */
+export const MAX_TOOL_OUTPUT_SEARCH_CHARS = 8_000;
 /** Debounce for incremental transcript appends before they hit the index. */
 const FLUSH_MS = 400;
 
@@ -37,6 +39,12 @@ export interface SearchIndexDeps {
   worker?: SqliteWorkerHost;
 }
 
+function capToolOutputForSearch(output: string | undefined): string | undefined {
+  if (!output || output.length <= MAX_TOOL_OUTPUT_SEARCH_CHARS) return output;
+  const half = Math.floor(MAX_TOOL_OUTPUT_SEARCH_CHARS / 2);
+  return `${output.slice(0, half)}\n${output.slice(output.length - half)}`;
+}
+
 /**
  * Builds the searchable text for one transcript item. Kinds that never carry user-meaningful
  * prose (turn footers, approval cards, plan state) are skipped.
@@ -48,7 +56,7 @@ export function itemText(item: TranscriptItem): { kind: SearchResult['kind']; te
     case 'assistant':
       return { kind: 'assistant', text: item.text };
     case 'tool':
-      return { kind: 'tool', text: [item.name, item.title, item.summary, item.output].filter((t): t is string => !!t).join('\n') };
+      return { kind: 'tool', text: [item.name, item.title, item.summary, capToolOutputForSearch(item.output)].filter((t): t is string => !!t).join('\n') };
     case 'info':
       return { kind: 'info', text: item.text };
     default:

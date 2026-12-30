@@ -148,6 +148,8 @@ export class SessionManager {
    * they never block the session itself. */
   private retiring = new Map<string, Set<ActiveSession>>();
   private listeners = new Set<(env: SessionEventEnvelope) => void>();
+  /** Prevents overlapping background transcript compaction for the same session. */
+  private compactingTranscripts = new Set<string>();
   // Builders are app-owned, so they can outlive a harness runtime or precede its startup.
   private builderItems = new Map<string, OngoingItem[]>();
   private persistTimers = new Map<string, NodeJS.Timeout>();
@@ -417,6 +419,7 @@ export class SessionManager {
         return meta ? this.deps.store.upsert(meta).catch((e) => this.deps.log('warn', `[${id}] meta persist during shutdown failed: ${errorMessage(e)}`)) : Promise.resolve();
       })
     );
+    await this.deps.store.flushTranscriptIndices?.();
   }
 
   async importChats(chats: ParsedChatImport[], options: { repairOnly?: boolean } = {}): Promise<{ imported: SessionMeta[]; skipped: number }> {
@@ -919,6 +922,10 @@ export class SessionManager {
       await this.cleanupRoutines(id);
       this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
       this.pushSessions();
+      this.scheduleTranscriptCompaction(id, 'archive');
+      void this.deps.store.pruneArchivedPiLogs?.(id, meta.harnessRef.piSessionFile).catch((e) =>
+        this.deps.log('debug', `[${id}] archived pi log cleanup skipped: ${errorMessage(e)}`)
+      );
       return removed;
     } finally {
       this.housekeepArchives.delete(id);
@@ -957,7 +964,13 @@ export class SessionManager {
     // Retry while still archived so a stale routine cannot fire during a successful cleanup.
     if (!archived && meta.archived) await this.cleanupRoutines(id);
     const updated = await this.patch(id, { archived });
-    if (archived) await this.cleanupRoutines(id);
+    if (archived) {
+      await this.cleanupRoutines(id);
+      this.scheduleTranscriptCompaction(id, 'archive');
+      void this.deps.store.pruneArchivedPiLogs?.(id, updated.harnessRef.piSessionFile).catch((e) =>
+        this.deps.log('debug', `[${id}] archived pi log cleanup skipped: ${errorMessage(e)}`)
+      );
+    }
     return updated;
   }
 
@@ -2211,6 +2224,9 @@ export class SessionManager {
         await this.trackControlledWrite(id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `[${id}] meta persist on stop failed: ${errorMessage(e)}`));
       }
       this.pushSessions();
+      if (!this.active.has(id) && !this.retiring.get(id)?.size) {
+        this.scheduleTranscriptCompaction(id, 'idle');
+      }
     }).finally(() => {
       active.disposal = null;
     });
@@ -2642,13 +2658,18 @@ export class SessionManager {
             if (active) {
               if (event.status === 'idle' && !active.turnPending && !active.adapter.busy && !active.uncertain) active.sharedSkillTurn = undefined;
               // A harness that exited will never finish its streaming answer; save what it said.
-              void this.stream.flushLive(sessionId, active, event.status === 'stopped').catch((e) => this.deps.log('warn', `[${sessionId}] live flush failed: ${errorMessage(e)}`));
+              const flushed = this.stream.flushLive(sessionId, active, event.status === 'stopped').catch((e) => this.deps.log('warn', `[${sessionId}] live flush failed: ${errorMessage(e)}`));
+              if (event.status === 'idle') {
+                void flushed.then(() => this.scheduleTranscriptCompaction(sessionId, 'idle'));
+              }
               if (event.status === 'stopped') {
                 this.dropHeld(sessionId);
                 // The harness exited on its own: pending approvals would hang forever and the
                 // adapter must be disposed, mirroring the fatal-error path.
                 void this.disposeRuntime(sessionId, active).catch((e) => this.deps.log('warn', `[${sessionId}] dispose after harness stop failed: ${errorMessage(e)}`));
               }
+            } else if (event.status === 'idle') {
+              this.scheduleTranscriptCompaction(sessionId, 'idle');
             }
             this.schedulePersist(meta);
           }
@@ -3198,8 +3219,59 @@ export class SessionManager {
     );
   }
 
+  async readToolOutputBlob(id: string, hash: string): Promise<{ content: string | null; bytes?: number }> {
+    if (!this.get(id)) throw new Error('Session not found');
+    const content = await this.deps.store.readToolOutputBlob(id, hash);
+    if (content === null) return { content: null };
+    return { content, bytes: Buffer.byteLength(content, 'utf8') };
+  }
+
+  /**
+   * Triggers background transcript compaction only when the session is quiescent (never during an
+   * active streaming turn or controlled lease). When a mounted runtime is idle with all live items
+   * already flushed, resets its live-overlay prefix so byte offsets stay aligned post-compaction.
+   */
+  private scheduleTranscriptCompaction(id: string, reason: 'idle' | 'archive'): void {
+    if (typeof this.deps.store.compactTranscript !== 'function') return;
+    if (this.compactingTranscripts.has(id) || this.controlled.has(id)) return;
+    const meta = this.get(id);
+    if (!meta) return;
+    if (meta.status === 'running' || meta.status === 'starting' || meta.status === 'awaiting' || meta.queued) return;
+    const active = this.active.get(id);
+    if (active) {
+      if (active.adapter.busy || active.turnPending || active.tearingDown || active.dirty.size > 0 || active.approvals.size > 0) {
+        return;
+      }
+      for (const item of active.liveItems.values()) {
+        if ((item.kind === 'assistant' && item.streaming) || (item.kind === 'tool' && item.status === 'running') || (item.kind === 'approval' && !item.decision)) {
+          return;
+        }
+      }
+      // Every settled item is already persisted; clear live overlay before queueing compaction so
+      // `transcriptPrefixBytes` re-anchors cleanly behind the compacted file.
+      active.liveItems.clear();
+      active.firstUpsertSeq?.clear();
+      active.itemRevisions?.clear();
+      active.persistedRevisions?.clear();
+    }
+    this.compactingTranscripts.add(id);
+    const task = this.deps.store.compactTranscript(id, { reason });
+    if (active && this.active.get(id) === active) {
+      active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
+    }
+    void task
+      .catch((error) => this.deps.log('debug', `[${id}] transcript compaction skipped: ${errorMessage(error)}`))
+      .finally(() => {
+        this.compactingTranscripts.delete(id);
+      });
+  }
+
   async exportMarkdown(id: string): Promise<string> {
-    return exportSessionMarkdown(this.get(id), await this.transcript(id));
+    const items = await this.transcript(id);
+    const hydrated = this.deps.store.hydrateTranscriptToolBlobs
+      ? await this.deps.store.hydrateTranscriptToolBlobs(id, items)
+      : items;
+    return exportSessionMarkdown(this.get(id), hydrated);
   }
 
   async projectRootFor(cwd: string): Promise<string | null> {

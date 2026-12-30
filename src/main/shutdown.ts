@@ -19,7 +19,7 @@ export interface ShutdownTargets {
     stopAll(): Promise<void>;
     flushPendingPersists(): Promise<void>;
   } | null;
-  analytics: { flush(): Promise<void> };
+  analytics: { flush(): Promise<void>; close?(): Promise<void> | void };
   terminals?: {
     list(): unknown[];
     shutdown(deadline: number): Promise<void>;
@@ -99,9 +99,11 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
   const drainSessions = safeInvoke('session stop', () => targets.sessions?.stopAll()).then(async () => {
     await safeInvoke('session persist flush', () => targets.sessions?.flushPendingPersists());
     await safeInvoke('analytics flush', () => targets.analytics.flush());
+    await safeInvoke('analytics close', () => targets.analytics.close?.());
   });
 
   const drainSqlite = Promise.all([
+    safe('session drain', drainSessions),
     safeInvoke('search close', () => targets.search?.close()),
     safeInvoke('passive learning close', () => targets.passiveLearning?.close()).finally(() =>
       safeInvoke('memory ledger close', () => targets.memoryStore.close())
@@ -114,7 +116,6 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
   );
 
   const shutdown = Promise.all([
-    safe('session drain', drainSessions),
     safeInvoke('terminal shutdown', () => targets.terminals?.shutdown(deadline)),
     safe('sqlite drain', drainSqlite),
     safeInvoke('intelligence gateway close', () => targets.intelligenceGateway?.close()),

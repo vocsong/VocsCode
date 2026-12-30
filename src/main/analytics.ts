@@ -44,6 +44,8 @@ import {
   type Attribution,
   type StoredPullRequests
 } from './analytics-migrations';
+import type { DiagnosticsLogger } from './diagnostics';
+import type { SqliteWorkerHost } from './sqlite/host';
 import type { ForkInheritance } from './util/usage-repair';
 import { readJson, writeJson } from './util/fs';
 
@@ -256,8 +258,18 @@ export function toolCallFromItem(item: Extract<TranscriptItem, { kind: 'tool' }>
 
 export interface AnalyticsDeps {
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
+  /** Shared main-process SQLite worker host for `analytics-executions.db`. */
+  worker?: SqliteWorkerHost;
+  diagnostics?: Pick<DiagnosticsLogger, 'emit'>;
   /** Test hooks for the execution log's environment stamp and retention. */
-  executionLog?: { platform?: string; release?: string; arch?: string; retention?: { maxRecords: number; maxDays: number } };
+  executionLog?: {
+    platform?: string;
+    release?: string;
+    arch?: string;
+    retention?: { maxRecords: number; maxDays: number };
+    disableSqlite?: boolean;
+    eagerHydrateLimit?: number;
+  };
 }
 
 /** Reads back a session's transcript so sessions predating the store can be backfilled. */
@@ -327,7 +339,12 @@ export class AnalyticsStore {
 
   constructor(userData: string, private readonly deps: AnalyticsDeps) {
     this.file = path.join(userData, 'analytics.json');
-    this.executions = new ExecutionLog(userData, { log: deps.log, ...deps.executionLog });
+    this.executions = new ExecutionLog(userData, {
+      log: deps.log,
+      worker: deps.worker,
+      diagnostics: deps.diagnostics,
+      ...deps.executionLog
+    });
   }
 
   /**
@@ -583,6 +600,16 @@ export class AnalyticsStore {
   /** Representative executions for a dashboard drill-down. */
   queryExecutions(query: ExecutionQuery, now = Date.now()): ExecutionRecord[] {
     return this.executions.query(query, now);
+  }
+
+  /** Indexed async drill-down query executed in the SQLite worker when available. */
+  queryExecutionsAsync(query: ExecutionQuery, now = Date.now()): Promise<ExecutionRecord[]> {
+    return this.executions.queryAsync(query, now);
+  }
+
+  /** Ensures full retained execution records are loaded before computing synchronous reports. */
+  ensureExecutionsHydrated(): Promise<void> {
+    return this.executions.ensureHydrated();
   }
 
   /** Aggregates completed tool calls from an old transcript into the store, one-time per session. */
@@ -904,6 +931,12 @@ export class AnalyticsStore {
     return strict ? write : this.writeQueue;
   }
 
+  /** Flushes pending writes and closes the execution log's SQLite handle cleanly. */
+  async close(): Promise<void> {
+    await this.flush();
+    await this.executions.close();
+  }
+
   pullRequestScope(accountId: string): Readonly<Record<string, string[]>> {
     const stored = this.data.pullRequests;
     return stored?.accountId === accountId ? stored.reposByOrigin : {};
@@ -1010,6 +1043,7 @@ export class AnalyticsStore {
    * something else filled it meanwhile.
    */
   async snapshotAsync(meta: Omit<AnalyticsSnapshotMeta, 'generatedAt'>, now = Date.now(), pause: () => Promise<void> = () => new Promise((resolve) => setImmediate(resolve))): Promise<AnalyticsSnapshot> {
+    await this.executions.ensureHydrated();
     const inputs: ReportInputs = { ...this.reportInputs(), turns: this.executions.allTurns().map((t) => ({ ...t })) };
     inputs.records = [...inputs.records];
     const version = this.executions.version;

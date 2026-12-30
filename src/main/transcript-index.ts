@@ -6,6 +6,7 @@
  * decode only the requested window instead of reading and parsing the entire file.
  */
 import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import {
   TRANSCRIPT_PAGE_DEFAULT,
   TRANSCRIPT_PAGE_MAX,
@@ -15,6 +16,10 @@ import {
 } from '../shared/transcript-page';
 import type { TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
+import { writeJson } from './util/fs';
+
+export const TRANSCRIPT_INDEX_VERSION = 1;
+export const TRANSCRIPT_INDEX_FILENAME = 'transcript.idx.json';
 
 export interface TranscriptFileStamp {
   size: number;
@@ -64,6 +69,179 @@ export interface TranscriptIndexData {
   /** Logical IDs that appeared within a specific prefix byte boundary, if queried. */
   prefixCache?: { bytes: number; ids: Set<string> };
   legacyExec?: boolean;
+}
+
+export interface PersistedTranscriptIndex {
+  version: number;
+  stamp: TranscriptFileStamp;
+  orderedIds: string[];
+  spans: ByteSpan[];
+  indexedBytes: number;
+  legacyExec?: boolean;
+}
+
+export function transcriptIndexPath(transcriptFile: string): string {
+  return path.join(path.dirname(transcriptFile), TRANSCRIPT_INDEX_FILENAME);
+}
+
+export function serializeTranscriptIndex(index: TranscriptIndexData): PersistedTranscriptIndex {
+  return {
+    version: TRANSCRIPT_INDEX_VERSION,
+    stamp: index.stamp,
+    orderedIds: index.orderedIds,
+    spans: index.spans,
+    indexedBytes: index.indexedBytes,
+    ...(index.legacyExec ? { legacyExec: true } : {})
+  };
+}
+
+function isValidStamp(value: unknown): value is TranscriptFileStamp {
+  if (!value || typeof value !== 'object') return false;
+  const s = value as Record<string, unknown>;
+  return (
+    typeof s.size === 'number' &&
+    Number.isInteger(s.size) &&
+    s.size >= 0 &&
+    typeof s.mtimeMs === 'number' &&
+    Number.isFinite(s.mtimeMs) &&
+    typeof s.ctimeMs === 'number' &&
+    Number.isFinite(s.ctimeMs)
+  );
+}
+
+function isValidSpan(value: unknown, fileSize: number): value is ByteSpan {
+  if (!value || typeof value !== 'object') return false;
+  const span = value as Record<string, unknown>;
+  if (
+    typeof span.offset !== 'number' ||
+    !Number.isInteger(span.offset) ||
+    span.offset < 0 ||
+    typeof span.length !== 'number' ||
+    !Number.isInteger(span.length) ||
+    span.length < 0 ||
+    span.offset + span.length > fileSize
+  ) {
+    return false;
+  }
+  if (span.recovered !== undefined) {
+    if (!span.recovered || typeof span.recovered !== 'object') return false;
+    const rec = span.recovered as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id || typeof rec.ts !== 'number' || !Number.isFinite(rec.ts)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Loads and validates a persisted `.idx.json` sidecar against `expectedStamp` and `legacyExec`.
+ * Returns `null` on missing file, corrupt JSON, schema mismatch, or stamp mismatch so callers
+ * transparently rebuild from `transcript.jsonl`.
+ */
+export async function readPersistedTranscriptIndex(
+  sidecarFile: string,
+  expectedStamp: TranscriptFileStamp,
+  legacyExec = false
+): Promise<TranscriptIndexData | null> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(sidecarFile, 'utf8');
+  } catch {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const data = parsed as Record<string, unknown>;
+  if (data.version !== TRANSCRIPT_INDEX_VERSION) return null;
+  if (!isValidStamp(data.stamp) || !sameStamp(data.stamp, expectedStamp)) return null;
+  if (Boolean(data.legacyExec) !== legacyExec) return null;
+  if (
+    typeof data.indexedBytes !== 'number' ||
+    !Number.isInteger(data.indexedBytes) ||
+    data.indexedBytes < 0 ||
+    data.indexedBytes > expectedStamp.size
+  ) {
+    return null;
+  }
+  if (!Array.isArray(data.orderedIds) || !Array.isArray(data.spans)) return null;
+  if (data.orderedIds.length !== data.spans.length) return null;
+
+  const slotById = new Map<string, number>();
+  const orderedIds: string[] = [];
+  const spans: ByteSpan[] = [];
+  for (let i = 0; i < data.orderedIds.length; i++) {
+    const id = data.orderedIds[i];
+    const span = data.spans[i];
+    if (typeof id !== 'string' || !id || slotById.has(id) || !isValidSpan(span, expectedStamp.size)) {
+      return null;
+    }
+    slotById.set(id, i);
+    orderedIds.push(id);
+    spans.push(span);
+  }
+  return {
+    orderedIds,
+    spans,
+    slotById,
+    stamp: data.stamp,
+    indexedBytes: data.indexedBytes,
+    skipped: 0,
+    legacyExec
+  };
+}
+
+/** Atomically writes the disposable byte-offset sidecar alongside `transcript.jsonl`. */
+export async function writePersistedTranscriptIndex(sidecarFile: string, index: TranscriptIndexData): Promise<void> {
+  const payload = serializeTranscriptIndex(index);
+  await writeJson(sidecarFile, payload, { serialized: JSON.stringify(payload) });
+}
+
+/** Builds a fresh in-memory index directly from freshly serialized compacted JSONL lines. */
+export function buildTranscriptIndexFromLines(
+  lines: readonly { id: string; json: string }[],
+  stamp: TranscriptFileStamp,
+  legacyExec = false
+): TranscriptIndexData {
+  const orderedIds: string[] = [];
+  const spans: ByteSpan[] = [];
+  const slotById = new Map<string, number>();
+  let offset = 0;
+  for (const line of lines) {
+    const length = Buffer.byteLength(line.json, 'utf8');
+    const span: ByteSpan = { offset, length };
+    const existing = slotById.get(line.id);
+    if (existing !== undefined) {
+      spans[existing] = span;
+    } else {
+      slotById.set(line.id, orderedIds.length);
+      orderedIds.push(line.id);
+      spans.push(span);
+    }
+    offset += length + 1; // +1 for trailing '\n'
+  }
+  return {
+    orderedIds,
+    spans,
+    slotById,
+    stamp,
+    indexedBytes: offset,
+    skipped: 0,
+    legacyExec
+  };
+}
+
+/** Total UTF-8 byte length of the live deduplicated records (including trailing newlines). */
+export function computeLiveTranscriptBytes(index: TranscriptIndexData): number {
+  let bytes = 0;
+  for (const span of index.spans) {
+    bytes += span.length + 1;
+  }
+  return bytes;
 }
 
 /** Merge nearby byte spans into a single positioned read to minimize syscalls. */

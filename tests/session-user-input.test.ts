@@ -101,7 +101,10 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const f of fixtures) await settle(f);
+  for (const f of fixtures) {
+    await settle(f);
+    await f.analytics.close();
+  }
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -342,6 +345,7 @@ it.each(['edit', 'clear', 'delete'] as const)('preserves unflushed receipts befo
   await first.manager.send(meta.id, { text: 'abcdefgh' });
   const [original] = await users(first, meta.id);
   await settle(first);
+  await first.analytics.close();
   fixtures.splice(fixtures.indexOf(first), 1); // The previous process no longer retries writes.
   await fs.writeFile(path.join(root, 'analytics.json'), baseline);
   let release!: () => void;

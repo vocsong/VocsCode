@@ -219,7 +219,9 @@ async function main(): Promise<void> {
   // The app's own instruction layer (Settings → Instructions), shared by the session manager and
   // the settings handlers so both read the same files.
   const appInstructions = new AppInstructions(userData, logTo);
-  const analytics = new AnalyticsStore(userData, { log: logTo });
+  // Shared worker-thread SQLite host owning search.db, intelligence/memory.db, and analytics-executions.db off the UI thread.
+  const sqliteWorker = new SqliteWorkerHost({ log: logTo, diagnostics });
+  const analytics = new AnalyticsStore(userData, { log: logTo, worker: sqliteWorker, diagnostics });
   const providers = settings.get().providers;
   const analyticsReady = diagnostics.span({ subsystem: 'boot', event: 'boot.analytics_load' }, async () => {
     await analytics.load(store.list(), (id) => store.readTranscript(id), providers, {
@@ -232,8 +234,6 @@ async function main(): Promise<void> {
     }
   });
 
-  // Shared worker-thread SQLite host owning search.db and intelligence/memory.db off the UI thread.
-  const sqliteWorker = new SqliteWorkerHost({ log: logTo, diagnostics });
   // Deep search index: derived from transcripts, so it lives beside them and rebuilds itself.
   const search = new SearchIndex(userData, { store, log, worker: sqliteWorker });
   const searchReady = diagnostics.span({ subsystem: 'sqlite', event: 'boot.search_init' }, () => search.init());
