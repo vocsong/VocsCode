@@ -1,5 +1,6 @@
 # Develop PRs run a compact reviewed test gate and are the only runs with the Windows Builder
-# lifecycle (offline) job. Every other run (pushes to develop or master, PRs into master, manual
+# lifecycle (offline) job. A develop PR that changes only documents (scripts/document-only-scope.mjs)
+# runs just the PR text and documentation link checks, in the `scope` job. Every other run (pushes to develop or master, PRs into master, manual
 # dispatch) runs the release tier: full offline suite, no-provider E2E, Windows recovery and
 # packaged smoke. The release tag gate exempts only the skipped Windows Builder lifecycle (offline)
 # job on master pushes and manual dispatches. Nothing waits on the release tier after a develop
@@ -25,10 +26,45 @@ concurrency:
   cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/develop') }}
 
 jobs:
+  # Decides whether a develop PR changes only documents and, if so, runs the only checks it needs.
+  # Every other run passes straight through: the release tag gate accepts no skipped job but the
+  # Builder one, so this job always runs and the document checks are steps, not a job of their own.
+  scope:
+    name: change scope · document checks
+    runs-on: ubuntu-latest
+    outputs:
+      document_only: ${{ steps.documents.outputs.document_only || 'false' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        with:
+          # The merge base and the PR text check need history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        with:
+          node-version: 22
+      - name: Check document scope
+        id: documents
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/document-only-scope.mjs origin/develop "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Document PR text
+        if: steps.documents.outputs.document_only == 'true'
+        run: node scripts/check-pr-text.mjs --github-event
+      # The same check tests/repo-rules.test.ts runs in the full tier.
+      - name: Documentation links
+        if: steps.documents.outputs.document_only == 'true'
+        run: node scripts/check-doc-links.mjs
+
   # Typecheck, lint, the workerd relay suite and the production build run beside the offline test
   # shards rather than before and after them.
   static:
     name: typecheck · lint · build (ubuntu)
+    needs: scope
+    if: needs.scope.outputs.document_only == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -63,6 +99,8 @@ jobs:
   # suites get exercised.
   offline-tests:
     name: offline tests (ubuntu ${{ matrix.shard }}/3)
+    needs: scope
+    if: needs.scope.outputs.document_only == 'false'
     runs-on: ubuntu-latest
     strategy:
       # Let every shard finish so one run shows every failure, as the single serial run did.
@@ -111,22 +149,31 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The required check: passes only when the static job and every offline shard passed. always() makes
-  # a failed or cancelled need fail this job instead of skipping it, since a skipped required check
+  # The required check: passes only when the scope job passed and so did the static job and every
+  # offline shard, or the scope job said document-only and both were skipped for it. always() makes a
+  # failed or cancelled need fail this job instead of skipping it, since a skipped required check
   # counts as passing.
   gate:
     name: typecheck · test · build (ubuntu)
-    needs: [static, offline-tests]
+    needs: [scope, static, offline-tests]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require every part to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          SCOPE: ${{ needs.scope.result }}
+          DOCUMENT_ONLY: ${{ needs.scope.outputs.document_only }}
+          STATIC: ${{ needs.static.result }}
+          OFFLINE: ${{ needs.offline-tests.result }}
         run: |
-          echo "Results: $RESULTS"
-          [ -n "$RESULTS" ] || exit 1
-          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
+          echo "Scope: $SCOPE, document-only: $DOCUMENT_ONLY, static: $STATIC, offline tests: $OFFLINE"
+          [ "$SCOPE" = success ] || exit 1
+          case "$DOCUMENT_ONLY" in
+            true) expected=skipped ;;
+            false) expected=success ;;
+            *) exit 1 ;;
+          esac
+          [ "$STATIC" = "$expected" ] && [ "$OFFLINE" = "$expected" ] || exit 1
 
   # Full no-provider Electron coverage runs on Windows in the release tier, in four serial shards.
   e2e-shards:
@@ -252,7 +299,8 @@ jobs:
 
   windows-builders:
     name: Windows Builder lifecycle (offline)
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+    needs: scope
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && needs.scope.outputs.document_only == 'false'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

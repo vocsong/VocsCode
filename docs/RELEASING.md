@@ -6,7 +6,7 @@ How a merged change becomes an installable installer on the [Releases page](http
 
 Ordinary PRs land on `develop` squash-merged. Release sync-back is the [rebase exception](#shipping-a-release).
 
-The branch rulesets require `typecheck · test · build (ubuntu)` on `develop` and `master`, plus `e2e, no provider credit (windows)`, `Windows ownership and recovery (offline)` and `Windows packaged-app smoke (offline)` on `master`. `tests/ci-workflow.test.ts` ties these names to `ci.yml`.
+The branch rulesets require `typecheck · test · build (ubuntu)` on `develop` and `master`, plus `e2e, no provider credit (windows)`, `Windows ownership and recovery (offline)` and `Windows packaged-app smoke (offline)` on `master`. `tests/ci-workflow.test.ts` ties these names to `ci.yml`. On a document-only `develop` PR the required check covers only the [PR text and link checks](TESTING.md#verification-tiers).
 
 ## Merging integration PRs
 
@@ -25,7 +25,7 @@ Use the policy on the target base branch.
 
 ### Follow required CI through to merge
 
-For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --required --watch`). Also wait for **Windows Builder lifecycle (offline)** when it runs on the PR: use `gh pr checks <n> --watch`, then confirm that job concluded `success` before merging. Treat a failure like a required check failure even though GitHub does not enforce it. Adding the job to the develop ruleset's required checks is recommended and is a repository owner action.
+For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --required --watch`). Also wait for **Windows Builder lifecycle (offline)** when it runs on the PR (document-only PRs skip it): use `gh pr checks <n> --watch`, then confirm that job concluded `success` before merging. Treat a failure like a required check failure even though GitHub does not enforce it. Adding the job to the develop ruleset's required checks is recommended and is a repository owner action.
 
 A red check is a recovery step, not a reason by itself to hand the PR back:
 
