@@ -144,6 +144,9 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           <ModelPicker models={models} loading={catalog?.loading} error={catalog?.error} selected={model} autoFocus={false} clearOption={{ label: 'Harness default' }}
             onSelect={(next) => { const { model: _old, ...rest } = profile; setProfile(next ? { ...rest, model: { provider: next.provider, model: next.id } } : rest); }} />
         </div>
+        <div className="wide"><Field label="Maximum concurrent jobs" hint={validLimit ? 'Extra jobs wait for a free slot. Lowering this limit won’t stop running jobs.' : `Enter a whole number from ${WORKING_JOBS.min} to ${WORKING_JOBS.max}.`}>
+          <input type="number" min={WORKING_JOBS.min} max={WORKING_JOBS.max} step={1} required aria-invalid={!validLimit} value={limit} onChange={(e) => setLimit(e.target.value)} />
+        </Field></div>
         <Field label="On its own" hint={PROACTIVITY_LABELS[profile.proactivity].description}>
           <select value={profile.proactivity} onChange={(e) => patch({ proactivity: e.target.value as BotProfile['proactivity'] })}>
             {BOT_PROACTIVITY.map((level) => <option key={level} value={level}>{PROACTIVITY_LABELS[level].label}</option>)}
@@ -155,9 +158,6 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             <option value="auto">Merge when checks pass</option>
           </select>
         </Field>
-        <div className="wide"><Field label="Maximum concurrent jobs" hint={validLimit ? 'Extra jobs wait for a free slot. Lowering this limit won’t stop running jobs.' : `Enter a whole number from ${WORKING_JOBS.min} to ${WORKING_JOBS.max}.`}>
-          <input type="number" min={WORKING_JOBS.min} max={WORKING_JOBS.max} step={1} required aria-invalid={!validLimit} value={limit} onChange={(e) => setLimit(e.target.value)} />
-        </Field></div>
         <Field label="What its jobs may do" hint={permissionModeHint(harness, permissionMode)}>
           <select value={permissionMode} onChange={(e) => patch({ permissionMode: e.target.value as PermissionMode })}>
             {HARNESS_BY_ID[harness].capabilities.permissionModes.filter((mode) => mode !== 'plan').map((mode) => <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode].label}</option>)}
