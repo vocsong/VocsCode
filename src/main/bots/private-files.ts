@@ -20,7 +20,7 @@ function pathKey(target: string): string {
 
 function reserved(name: string): boolean {
   // Match writeJson's adjacent atomic temporary namespace, including files from an interrupted write.
-  return name === BOT_STORE_FILENAME || /^bots\.json\.\d+\.\d+\.\d+\.tmp$/.test(name);
+  return /^bots\.json(?:\.(?:last-good|damaged-\d+)\.tmp)?(?:\.\d+\.\d+\.\d+\.tmp)?$/.test(name);
 }
 
 export const PRIVATE_FILE_ERROR = 'Private file is not available.';

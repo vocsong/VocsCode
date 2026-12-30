@@ -403,6 +403,17 @@ it('keeps up with the host, and a slow first answer never undoes a newer push', 
   off();
 });
 
+it('says once that the bots came from an older copy, until that is clicked away', async () => {
+  useStore.setState({ toasts: [] });
+  answers['bots:snapshot'] = () => ({ bots: [bot()], jobs: [], suggestions: [], restore: [], notice: 'Your saved bots were damaged.' });
+  const off = connectBots();
+  await act(async () => undefined);
+  expect(useStore.getState().toasts).toEqual([{ id: 'bots-notice', kind: 'error', text: 'Your saved bots were damaged.' }]);
+  expect(useBots.getState()).not.toHaveProperty('notice');
+  useStore.getState().dismissToast('bots-notice');
+  off();
+});
+
 describe('cards', () => {
   const buttons = () => within(screen.getByRole('article')).getAllByRole('button').map((button) => button.textContent);
 

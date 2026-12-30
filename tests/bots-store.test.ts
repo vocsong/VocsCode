@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordDecision } from '../src/main/bots/recaps';
-import { BotStore, emptyState, profileSchema } from '../src/main/bots/store';
+import { BotStore, COPY_EVERY_MS, emptyState, profileSchema } from '../src/main/bots/store';
 import type { BotProfile } from '../src/shared/bots';
 import { closeWorlds, git, makeWorld, there, withJob } from './support/bots';
 import { injectDiskFull } from './support/disk-full';
@@ -104,6 +104,126 @@ describe('the saved file', () => {
     expect(store.problem).toContain('have not been changed');
     await expect(addSchedule(store, 'r_1')).rejects.toThrow('have not been changed');
     expect(await fs.readFile(store.file, 'utf8')).toBe(text);
+  });
+
+  describe('and its last good copy', () => {
+    const minute = 60_000;
+    const files = async (dir: string) => (await fs.readdir(dir)).map((name) => name.replace(/\d{6,}/, 'N')).sort();
+    const copyOf = async (dir: string) => JSON.parse(await fs.readFile(path.join(dir, 'bots.json.last-good.tmp'), 'utf8')) as { savedAt: number; schedules: string[] };
+    /** A saved file and a copy of an hour ago, then whatever happened to the file. */
+    async function damaged(text: string, copy?: string): Promise<{ dir: string; store: BotStore; log: ReturnType<typeof vi.fn> }> {
+      const dir = await home();
+      await fs.writeFile(path.join(dir, 'bots.json'), text);
+      await fs.writeFile(path.join(dir, 'bots.json.last-good.tmp'), copy ?? JSON.stringify({ ...emptyState(), schedules: ['r_old'], savedAt: Date.now() - 60 * minute }));
+      const log = vi.fn();
+      return { dir, store: new BotStore(dir, log), log };
+    }
+
+    it('follows the file at most every few minutes, and once more when the app closes', async () => {
+      const dir = await home();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const store = new BotStore(dir);
+        for (let n = 0; n < 5; n++) await addSchedule(store, `r_${n}`);
+        expect(await files(dir), 'no save waits for a second write').toEqual(['bots.json']);
+        await vi.advanceTimersByTimeAsync(COPY_EVERY_MS);
+        await vi.waitFor(async () => { expect((await copyOf(dir)).schedules).toHaveLength(5); });
+        await addSchedule(store, 'r_last');
+        expect((await copyOf(dir)).schedules).toHaveLength(5);
+        await store.close();
+        const copy = await copyOf(dir);
+        expect(copy.schedules.at(-1)).toBe('r_last');
+        expect(Math.abs(copy.savedAt - Date.now())).toBeLessThan(minute);
+        if (process.platform !== 'win32') expect((await fs.stat(path.join(dir, 'bots.json.last-good.tmp'))).mode & 0o777).toBe(0o600);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('never holds a state that could not be saved, and survives a write that fails', async () => {
+      const dir = await home();
+      const store = new BotStore(dir);
+      await addSchedule(store, 'r_1');
+      await injectDiskFull();
+      await expect(addSchedule(store, 'r_2')).rejects.toThrow('injected disk full');
+      await store.close();
+      expect((await copyOf(dir)).schedules).toEqual(['r_1']);
+    });
+
+    it.each([['cut short', '{"version":2,"bots":[{"na'], ['empty', ''], ['only zeros', '\0'.repeat(64)]])('takes the place of a file that is %s, which is kept', async (_name, text) => {
+      const { dir, store, log } = await damaged(text);
+      await store.load();
+      expect(store.problem).toBeUndefined();
+      expect(store.current.schedules).toEqual(['r_old']);
+      expect(store.current.notice).toMatch(/last good copy \(.+, 1h old\)\. Newer changes may be missing/);
+      expect(await files(dir)).toEqual(['bots.json', 'bots.json.damaged-N.tmp', 'bots.json.last-good.tmp']);
+      const aside = (await fs.readdir(dir)).find((name) => name.includes('damaged'))!;
+      expect(await fs.readFile(path.join(dir, aside), 'utf8')).toBe(text);
+      expect(log).toHaveBeenCalledWith('warn', expect.stringContaining(aside));
+      await addSchedule(store, 'r_new');
+      const again = new BotStore(dir);
+      await again.load();
+      expect(again.current.schedules).toEqual(['r_old', 'r_new']);
+      expect(await files(dir), 'nothing is recovered twice').toHaveLength(3);
+    });
+
+    it.each([['a newer format', '{"version":9}'], ['a wrong shape', '{"version":2,"bots":[{}]}']])('leaves a file with %s alone', async (_name, text) => {
+      const { dir, store } = await damaged(text);
+      await store.load();
+      await store.close();
+      expect(store.problem).toContain('format this version cannot read');
+      expect(await fs.readFile(store.file, 'utf8')).toBe(text);
+      expect((await copyOf(dir)).schedules).toEqual(['r_old']);
+      expect(await files(dir)).toHaveLength(2);
+    });
+
+    it.each(['EBUSY', 'EACCES', 'EPERM'])('leaves a file alone that cannot be opened (%s)', async (code) => {
+      const { dir, store } = await damaged('{oops');
+      const read = fs.readFile.bind(fs);
+      vi.spyOn(fs, 'readFile').mockImplementation(async (file, options) => {
+        if (file === store.file) throw Object.assign(new Error(code), { code });
+        return read(file, options);
+      });
+      await store.load();
+      expect(store.problem).toContain('could not be read');
+      await expect(addSchedule(store, 'r_1')).rejects.toThrow('have not been changed');
+      await store.close();
+      vi.restoreAllMocks();
+      expect(await fs.readFile(store.file, 'utf8')).toBe('{oops');
+      expect(await files(dir)).toHaveLength(2);
+    });
+
+    it.each([['damaged too', '{no'], ['from a newer version', JSON.stringify({ version: 9, savedAt: 1 })], ['without its time', JSON.stringify(emptyState())]])('changes neither file when the copy is %s', async (_name, copy) => {
+      const { dir, store } = await damaged('{oops', copy);
+      await store.load();
+      await expect(addSchedule(store, 'r_1')).rejects.toThrow('have not been changed');
+      await store.close();
+      expect(await fs.readFile(store.file, 'utf8')).toBe('{oops');
+      expect(await fs.readFile(path.join(dir, 'bots.json.last-good.tmp'), 'utf8')).toBe(copy);
+      expect(await files(dir)).toHaveLength(2);
+    });
+
+    it('changes nothing when the damaged file cannot be put aside or replaced', async () => {
+      const { dir, store } = await damaged('{oops');
+      await injectDiskFull();
+      await store.load();
+      expect(store.problem).toContain('have not been changed');
+      expect(await fs.readFile(store.file, 'utf8')).toBe('{oops');
+      expect(await files(dir)).toEqual(['bots.json', 'bots.json.last-good.tmp']);
+    });
+
+    it('takes a short read for what it is when the next one is whole', async () => {
+      const { dir, store } = await damaged(JSON.stringify({ ...emptyState(), schedules: ['r_now'] }));
+      const read = fs.readFile.bind(fs);
+      let first = true;
+      vi.spyOn(fs, 'readFile').mockImplementation(async (file, options) => {
+        const whole = await read(file, options);
+        if (!first || file !== store.file) return whole;
+        first = false;
+        return whole.slice(0, 9);
+      });
+      await store.load();
+      expect(store.current.schedules).toEqual(['r_now']);
+      expect(await files(dir)).toHaveLength(2);
+    });
   });
 
   it('takes a job that an earlier version saved as stopped for stopped', async () => {
