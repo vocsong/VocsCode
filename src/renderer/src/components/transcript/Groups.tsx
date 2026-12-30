@@ -73,7 +73,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       ) : chunk.kind === 'group' ? (
         <ToolGroup entries={chunk.entries} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} />
       ) : chunk.kind === 'recap' ? (
-        <JobRecapList rows={chunk.rows} newest={chunk.newest} />
+        <JobRecapList rows={chunk.rows} />
       ) : chunk.kind === 'reply' ? (
         <BotReply parts={chunk.parts} sessionId={sessionId} onImageExpand={onImageExpand} />
       ) : chunk.kind === 'note' ? (

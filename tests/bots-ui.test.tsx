@@ -2,7 +2,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Bot, BotJob, BotsSnapshot } from '../src/shared/bots';
+import type { Bot, BotJob, BotsSnapshot, JobRecap } from '../src/shared/bots';
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
 
 const { answers, invoke, pushes } = vi.hoisted(() => {
@@ -53,7 +53,7 @@ const settings = { folders: ['C:/work/app', 'C:/work/site'], recentProjects: [],
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
   useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [], layout: singlePaneLayout() } as never);
-  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
+  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], recaps: [], problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
 }
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
 const layout = (name: string) => within(screen.getByRole('group', { name: 'Session list layout' })).getByRole('button', { name });
@@ -79,25 +79,50 @@ describe('job updates', () => {
     { jobId: 'job_aaaaaa', title: 'Stop the flicker', text: 'Needs your input: start', state: 'needs-you' as const },
     { jobId: 'job_old', title: 'From before', text: 'Started' }
   ];
-  const shown = () => screen.getAllByTestId('job-recap-row').map((row) => [row.querySelector('.job-recap-title')!.textContent, row.getAttribute('data-status'), row.querySelector('.bot-pill')?.textContent ?? null]);
+  const shown = (testId: string, title: string) => screen.getAllByTestId(testId).map((row) => [row.querySelector(title)!.textContent, row.getAttribute('data-status'), row.querySelector('.bot-pill')?.textContent ?? null]);
+  const listed = () => shown('ongoing-job', '.ongoing-desc');
+  const happened = (over: Partial<JobRecap> = {}): JobRecap => ({ sessionId: 's_chat', rows, ...over });
 
-  it('gives each job one row, those that want you first, with every event and the PR behind it', () => {
-    world({ jobs: [] });
-    render(<JobRecapList rows={rows} newest />);
-    expect(shown()).toEqual([['Stop the flicker', 'needs-you', 'Needs you'], ['From before', null, null], ['Cache the icons', 'done', 'Done']]);
-    const recap = screen.getByTestId('job-recap');
-    expect(recap.textContent).toContain('3 jobs1 needs you');
-    expect([...recap.querySelectorAll('ol li')].map((line) => line.textContent)).toEqual(['Started', 'Needs your input: start', 'Started', 'Queued', 'Cleanup complete']);
+  it('lists a job once, with what happened to it since you wrote: finished jobs and their PR stay, those that need you lead', () => {
+    world({ recaps: [happened()] });
+    render(<OngoingActivityStrip session={chat} />);
+    expect(listed()).toEqual([['Stop the flicker', 'working', 'Working'], ['From before', null, null], ['Cache the icons', 'done', 'Done']]);
+    const list = screen.getByTestId('ongoing-jobs');
+    expect(list.textContent).toContain('Jobs35 updates since you wrote');
     expect(screen.getByRole('link', { name: 'View PR #7' }).getAttribute('href')).toBe(url);
-    expect(recap.querySelector('details[open]')).toBeNull();
+    const [open, , done] = screen.getAllByTestId('ongoing-job');
+    expect(open!.querySelector('.bot-job-latest')?.textContent).toBe('Needs your input: start');
+    expect(open!.querySelector('ol'), 'the history is behind the row').toBeNull();
+    fireEvent.click(within(open!).getByRole('button', { expanded: false }));
+    expect([...open!.querySelectorAll('ol li')].map((line) => line.textContent)).toEqual(['Started', 'Needs your input: start']);
+    expect(within(open!).getByRole('button', { name: 'Drop' })).toBeTruthy();
+    // A job deleted since has no card left, only what was recorded.
+    fireEvent.click(done!.querySelector('.bot-job-head')!);
+    expect([...done!.querySelectorAll('ol li')].map((line) => line.textContent)).toEqual(['Queued', 'Cleanup complete']);
+    expect(within(done!).queryByRole('button', { name: 'Drop' })).toBeNull();
+    // The link goes where it says and does not toggle its row.
+    fireEvent.click(screen.getByRole('link', { name: 'View PR #7' }));
+    expect(done!.querySelector('ol')).not.toBeNull();
   });
 
-  it('follows the live job in the newest recap only', () => {
-    render(<JobRecapList rows={rows} newest />);
-    expect(shown()[0]).toEqual(['Stop the flicker', 'working', 'Working']);
-    cleanup();
-    render(<JobRecapList rows={rows} newest={false} />);
-    expect(shown()[0]).toEqual(['Stop the flicker', 'needs-you', 'Needs you']);
+  it('keeps open jobs listed with how they stand once you wrote and nothing happened since, and flags failed checks', () => {
+    const pr = { url, number: 7, state: 'open', head: 'a', base: 'main', checks: 'failed', merge: 'blocked' } as const;
+    world({ jobs: [job({ pr }), job({ id: 'job_b', title: 'Waits its turn', sessionIds: [] })], recaps: [happened({ before: 'u1' })] });
+    render(<OngoingActivityStrip session={chat} />);
+    expect(listed().map(([title]) => title)).toEqual(['Stop the flicker', 'Waits its turn']);
+    const list = screen.getByTestId('ongoing-jobs');
+    expect(list.textContent).toContain('Nothing new since you wrote');
+    expect(screen.getAllByTestId('ongoing-job')[0]!.textContent).toMatch(/Working · PR 7.*Checks failed#7Working/);
+  });
+
+  it('records updates from before something you wrote, folded, as they stood then', () => {
+    render(<JobRecapList rows={rows} />);
+    const recap = screen.getByTestId('job-recap');
+    expect(recap.querySelector(':scope > summary')!.textContent).toBe('Earlier job updates · 3 jobs');
+    expect(recap.hasAttribute('open')).toBe(false);
+    expect(shown('job-recap-row', '.job-recap-title')).toEqual([['Cache the icons', 'done', 'Done'], ['Stop the flicker', 'needs-you', 'Needs you'], ['From before', null, null]]);
+    expect([...recap.querySelectorAll('ol li')].map((line) => line.textContent)).toEqual(['Queued', 'Cleanup complete', 'Started', 'Needs your input: start', 'Started']);
+    expect(screen.getByRole('link', { name: 'View PR #7' }).getAttribute('href')).toBe(url);
   });
 });
 
@@ -606,7 +631,7 @@ describe('the jobs above a bot’s composer', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(toggle);
     expect(rows()).toEqual([]);
-    expect(toggle.textContent).toBe('3 open jobs1 needs you');
+    expect(toggle.textContent).toBe('Jobs31 needs youNothing new since you wrote');
     rerender(<OngoingActivityStrip session={{ ...chat, id: 's_other', bot: { botId: 'other', role: 'chat' } }} />);
     expect(rows(), 'folding one bot’s jobs folds no other’s').toHaveLength(2);
   });

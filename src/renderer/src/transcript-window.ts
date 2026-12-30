@@ -12,7 +12,7 @@ import type { TranscriptItem } from '../../shared/types';
  * assistant message included, renders alone.
  */
 export type RenderChunk =
-  | { kind: 'recap'; id: string; rows: JobRecap['rows']; newest: boolean }
+  | { kind: 'recap'; id: string; rows: JobRecap['rows'] }
   | { kind: 'single'; item: TranscriptItem }
   | { kind: 'group'; id: string; entries: TranscriptItem[] }
   | {
@@ -40,7 +40,8 @@ export function chunkKey(chunk: RenderChunk): string {
 export function estimateChunkHeight(chunk: RenderChunk): number {
   if (chunk.kind === 'work') return 32;
   if (chunk.kind === 'group') return 60;
-  if (chunk.kind === 'reply' || chunk.kind === 'recap') return 100;
+  if (chunk.kind === 'reply') return 100;
+  if (chunk.kind === 'recap') return 30;
   if (chunk.kind === 'note') return 28;
   switch (chunk.item.kind) {
     case 'assistant':
