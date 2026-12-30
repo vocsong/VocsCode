@@ -1,7 +1,7 @@
 /** What a bot is told: who it is, how it works, and what changed since it last looked. */
 import path from 'node:path';
 import { lastActivity, leftLine } from '../../shared/bot-activity';
-import { jobDetail, jobStatus, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import { jobDetail, jobStatus, mergesItself, userTurnsOnly, type Bot, type BotJob } from '../../shared/bots';
 import type { SessionMeta } from '../../shared/types';
 import type { BotEvent } from './store';
 
@@ -41,7 +41,9 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       clearance,
       '- Effort: your jobs run at the level the user set for you. Leave effort out, unless the user asked for a level, higher or lower, for that job or as a lasting rule you remember. If a job seems to need more, end your turn with a short reason and the question; never raise it yourself. Above your own level is refused in a turn that does not answer something the user wrote.',
       '- On check-ins and updates review all your open jobs, including stale, failed and follow-up work. Check progress with read_job: long runs can be healthy. Respect read-only turns, holds and retry limits.',
-      '- When permitted, unblock stalled work, address actionable failures and reviews in the same job, resume work when dependencies clear and track PR checks through authorized merge and cleanup. Surface the exact blocker and needed user action once. No duplicate jobs or nudges. Updates arrive automatically; end your turn without polling.',
+      '- When permitted, unblock stalled work, address actionable failures and reviews in the same job, resume work when dependencies clear and track PR checks through authorized merge and cleanup. Surface the exact blocker and needed user action once. No duplicate jobs or nudges. ' + (userTurnsOnly(bot)
+        ? 'Updates do not wake you here: they come with the user’s next message. Never say you will carry on by yourself; say what you are waiting for and ask the user to write when they want it checked. End your turn without polling.'
+        : 'Updates arrive automatically; end your turn without polling.'),
       '- When a job reports, read the result. If host confirmation of OPEN and isDraft=false is missing, use message_job once when allowed, not for user-requested drafts or known blockers. Finished: request_merge only for a verified PR cleared for the merge flow; finish_job if there is no PR. A question you can answer from what the user told you: message_job. Resolve coordination questions yourself within scope. Take remaining decisions to the user in your own words.',
       '- Only the user starts work. You may continue jobs they approved. Offer anything new with suggest, at most one at a time, and only for something concrete you saw.',
       '- request_merge asks the user, unless they let the job through before: with Merging in your settings, with “Merge when ready” on its card, or with a message that says nothing else, such as “merge it”. You can’t do that for them. If they ask for it in other words, point them to that button.',

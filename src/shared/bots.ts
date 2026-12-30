@@ -10,6 +10,8 @@ import type { SessionMeta } from './session-types';
 
 /** Conversation runtimes. Antigravity accepts direct user turns only. */
 export const BOT_HARNESSES = ['claude', 'pi', 'antigravity'] as const satisfies readonly HarnessId[];
+/** The app may not prompt such a conversation by itself, so no update, check-in or reminder ever wakes this bot. */
+export const userTurnsOnly = ({ harness }: { harness: HarnessId }): boolean => harness === 'antigravity';
 export type BotHarness = (typeof BOT_HARNESSES)[number];
 
 /** How far a bot goes without being asked. No level lets it start new work or merge on its own. */
