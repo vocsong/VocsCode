@@ -1079,7 +1079,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await ended.getByText('Not merged: 3 commits are kept in its folder and branch.').waitFor();
     expect(await ended.getByRole('button').allTextContents()).toEqual(['Open session', 'Remove kept work']);
     await win.getByText('Combine is ready.').first().waitFor();
-    expect(await win.getByText('Needs you').count()).toBe(0);
+    // Match the live status, not the historical “Cleanup blocked — needs your input” recap.
+    const needsYou = win.getByText(/\bNeeds you\b/i);
+    expect(await needsYou.count()).toBe(0);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(await win.getByTestId('ongoing-job').count()).toBe(0);
     await shot('work-kept');
@@ -1091,7 +1093,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(() => row.getAttribute('data-status')).toBe('awaiting');
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
-    await expect.poll(() => win.getByText('Needs you').count()).toBe(0);
+    await expect.poll(() => needsYou.count()).toBe(0);
+    await expect.poll(() => win.getByTestId('job-recap').last().innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);
 
