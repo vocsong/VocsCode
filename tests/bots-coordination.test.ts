@@ -1,0 +1,43 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { closeWorlds, eventually, makeWorld, withJob } from './support/bots';
+
+vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
+afterEach(closeWorlds);
+
+it.each(['pi', 'claude'] as const)('delivers coordination rules to %s through follow-up and restart', async (harness) => {
+  const world = await makeWorld();
+  const role = 'Check accessibility first.';
+  const workers: (string | undefined)[] = [];
+  let conversation: string | undefined;
+  world.job = async ({ ctx, say }) => {
+    workers.push(await ctx.appInstructions?.());
+    say('Shared interface needs clearance.');
+  };
+  world.chat = async ({ ctx, call, text }) => {
+    conversation = await ctx.appInstructions?.();
+    if (text.includes('Continue integration')) {
+      expect(await call('message_job', { job: world.jobOf('Fix contrast').id, text: 'Interface landed. Recheck.' })).toMatchObject({ ok: true });
+    }
+  };
+  const { chat, job } = await withJob(world, 'Fix contrast', { harness, role });
+  await world.manager.send(chat, { text: 'Continue integration' });
+  await eventually(() => expect(workers).toHaveLength(2));
+  const again = await world.restart();
+  const loaded = (id: string) => again.service.instructions(again.manager.get(id)!);
+  for (const prompt of [conversation, loaded(chat)]) {
+    expect(prompt).toContain(role);
+    expect(prompt).toContain('Before start_job');
+    expect(prompt).toContain('whole job');
+    expect(prompt).toContain('same-folder');
+    expect(prompt).toContain('message_job');
+    expect(prompt).toContain('merge order');
+    expect(prompt).toContain('never replaces');
+  }
+  for (const prompt of [...workers, loaded(job.sessionIds[0]!)]) {
+    expect(prompt).toContain(role);
+    expect(prompt).toContain('clearance before');
+    expect(prompt).toContain('unrelated work');
+    expect(prompt).toContain('never replaces');
+    expect(prompt).not.toContain('message_job');
+  }
+});
