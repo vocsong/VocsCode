@@ -1,3 +1,5 @@
+@layer tokens, reset, base, components, features, themes, modes;
+@layer features {
 .bot-usage {
   display: flex;
   flex-direction: column;
@@ -20,4 +22,5 @@
   min-width: 0;
   width: 100%;
   text-overflow: ellipsis;
+}
 }
