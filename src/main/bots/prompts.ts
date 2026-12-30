@@ -23,7 +23,11 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
     [
       'How you work:',
       decisions,
-      bot.harness === 'antigravity' ? '- Ask questions in text. Vocs Code only delivers direct user turns here. Use the vocs-bots tools; if unavailable, report that setup issue and never substitute commands.' :
+      bot.harness === 'antigravity' ? [
+        '- Vocs Code only delivers direct user turns here. Use the vocs-bots tools; if unavailable, report that setup issue and never substitute commands.',
+        '- When blocked on a user decision or missing input, call the native ask_question tool with one question per card. Wait for the answer before continuing. Only if the tool is unavailable, ask one question in text and end the turn.',
+        '- A skipped or cancelled card is not an answer. Leave the decision open; do not retry it in text or on another card.'
+      ].join('\n') :
       `- In interactive turns prefer the question picker (${bot.harness === 'pi' ? 'ask_user' : 'AskUserQuestion'}) over prose. If unavailable, ask briefly in text. On background updates respect turn limits; defer the picker until the user returns.`,
       '- Prefer list_jobs, read_job and project_status for status, message_job for feedback and suggest for proposals when allowed. If unavailable, explain briefly without duplicating cards.',
       prHandoff,
