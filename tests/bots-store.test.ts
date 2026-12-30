@@ -88,11 +88,24 @@ describe('what the owner can change', () => {
     const world = await makeWorld();
     const good = world.profile();
     expect(profileSchema.safeParse(good).success).toBe(true);
+    for (const maxWorkingJobs of [1, 20]) expect(profileSchema.parse({ ...good, maxWorkingJobs }).maxWorkingJobs).toBe(maxWorkingJobs);
     const bad: Partial<Record<keyof BotProfile, unknown>>[] = [
+      ...[0, 21, 1.5, '2', null, true, NaN, Infinity].map((maxWorkingJobs) => ({ maxWorkingJobs })),
       { name: ' ' }, { name: 'two\nlines' }, { harness: 'cursor' }, { projects: [] }, { hours: { from: 9, to: 9 } }, { merge: 'always' }, { proactivity: 'max' }, { permissionMode: 'root' }
     ];
     for (const patch of bad) expect(profileSchema.safeParse({ ...good, ...patch }).success, JSON.stringify(patch)).toBe(false);
     expect(profileSchema.safeParse({ ...good, chatSessionId: 's_other' }).success).toBe(false);
+  });
+
+  it('reloads legacy and customized job limits together', async () => {
+    const world = await makeWorld();
+    const legacy = await world.service.create(world.profile());
+    const custom = await world.service.create({ ...world.profile(), name: 'Custom', maxWorkingJobs: 20 });
+    const dir = await home();
+    const store = new BotStore(dir);
+    await fs.writeFile(store.file, JSON.stringify({ ...emptyState(), bots: [legacy, custom] }));
+    await store.load();
+    expect(store.current.bots.map((bot) => bot.maxWorkingJobs ?? 3)).toEqual([3, 20]);
   });
 
   it('applies a new name, harness and model to the conversation, and an unset model really clears', async () => {

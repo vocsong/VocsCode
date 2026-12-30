@@ -283,6 +283,30 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(world!.model.turns.at(-1)!.system).toContain('Ask before touching the updater.');
   }, 240_000);
 
+  it('validates and saves concurrent jobs in Bot settings', async () => {
+    const { win, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Helper');
+    const edit = win.getByRole('button', { name: 'Bot settings' });
+    await edit.click();
+    const settings = win.getByRole('dialog', { name: 'Helper settings' });
+    const limit = settings.getByLabel('Maximum concurrent jobs');
+    const save = settings.getByRole('button', { name: 'Save' });
+    expect(await limit.inputValue()).toBe('3');
+    for (const invalid of ['', '0', '21', '1.5']) {
+      await limit.fill(invalid);
+      expect(await save.isDisabled()).toBe(true);
+    }
+    await limit.fill('20');
+    await save.click();
+    await settings.waitFor({ state: 'detached' });
+    expect((await invoke('bots:snapshot', undefined)).bots[0]?.maxWorkingJobs).toBe(20);
+    await edit.click();
+    expect(await limit.inputValue()).toBe('20');
+    await limit.scrollIntoViewIfNeeded();
+    await shot('concurrent-jobs');
+  });
+
   it('B-12, B-15, B-21: suggests, merges by itself when allowed, and keeps dropped work restorable', async () => {
     const ideas: Record<string, { title: string; file: string }> = {
       first: { title: 'Cache the toolbar icons', file: 'icons.ts' }, second: { title: 'Rewrite it in another framework', file: 'none.ts' }, third: { title: 'Speed up the slowest test', file: 'speed.ts' }

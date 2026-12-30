@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_LIMITS, BOT_PROACTIVITY, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
+import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
 import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
@@ -55,6 +55,7 @@ const permissionMode = z.enum(['ask', 'accept-edits', 'plan', 'auto', 'full-auto
 export const profileSchema = z.strictObject({
   name: text(BOT_LIMITS.name).trim().min(1).regex(/^[^\r\n]+$/),
   role: text(BOT_LIMITS.role),
+  maxWorkingJobs: z.number().int().min(WORKING_JOBS.min).max(WORKING_JOBS.max).optional(),
   color: z.enum(BOT_COLORS),
   harness: z.enum(BOT_HARNESSES),
   jobHarness: z.literal('antigravity').optional(),

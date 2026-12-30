@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { inTurn, type BotJobLive } from '../../shared/bot-activity';
 import {
-  attentionText, botEffort, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, MAX_WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint
+  attentionText, botEffort, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
@@ -436,7 +436,8 @@ export class BotJobs {
   /** Whether this job has to wait: for a place among the ones that work at once, or for the one in its folder. */
   private mustWait(job: BotJob): boolean {
     if (this.isWorking(job)) return false;
-    if (this.openJobs(job.botId).filter((other) => this.isWorking(other)).length >= MAX_WORKING_JOBS) return true;
+    const limit = this.ctx.bot(job.botId).maxWorkingJobs ?? WORKING_JOBS.default;
+    if (this.openJobs(job.botId).filter((other) => this.isWorking(other)).length >= limit) return true;
     // Without worktrees to keep them apart, jobs in one folder take turns, whichever bot they belong to.
     return !!job.plain && this.ctx.state.jobs.some((other) => other.plain && !other.ended && samePath(other.projectRoot, job.projectRoot) && this.isWorking(other));
   }
