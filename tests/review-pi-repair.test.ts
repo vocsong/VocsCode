@@ -103,6 +103,31 @@ describe('N03: what Pi accepts in other words', () => {
     expect(see(written, tool('edit', { path: `@${described.file}`, edits: [{ oldText: 'starts(), 0', newText: 'starts(), 5' }] }), failed)).toMatchObject({ state: 'unseen', detail: expect.stringContaining('another check') });
     if (process.platform === 'win32') expect(see(written, tool('write', { path: `/${CWD[0]!.toLowerCase()}/${CWD.slice(3).replaceAll('\\', '/')}/${described.file}`, content: 'x' }), failed)).toMatchObject({ state: 'unseen' });
   });
+  it('sees what its other shell writes and runs', () => {
+    const broken = tool('powershell', { command: `echo "throw new Error('${FAILS}')" > ${described.file}` });
+    expect(see(written, broken, failed)).toMatchObject({ state: 'unseen', detail: expect.stringContaining('can’t tell what was in the test') });
+    expect(see(written, { ...failed, name: 'powershell' })).toMatchObject({ state: 'confirmed' });
+  });
+  it.each([['a tool nobody knows', tool('format_files', {})], ['a subagent', tool('Agent', { prompt: 'x' })], ['a command that names the test', tool('bash', { command: `sed -i s/0/5/ ${described.file}` })]])('confirms nothing after %s, which may have changed the test', (_name, between) => {
+    expect(see(written, between, failed)).toMatchObject({ state: 'unseen' });
+    expect(see(between, written, failed)).toMatchObject({ state: 'confirmed' });
+    expect(see(written, tool('read', { path: described.file }), failed)).toMatchObject({ state: 'confirmed' });
+  });
+  const assertion = 'assert.equal(starts(), 0, `started again: ${starts()} start(s)`);';
+  it('follows an edit as Pi makes it: line ends and look-alikes count as the same, and all steps at once', () => {
+    const wrote = (content: string) => tool('write', { path: described.file, content });
+    const edit = (...edits: { oldText: string; newText: string }[]) => tool('edit', { path: described.file, edits });
+    const thrown = `throw new Error('${FAILS}');`;
+    const lines = `() => {\n  ${assertion}`;
+    expect(see(wrote(body.replaceAll('\n', '\r\n')), edit({ oldText: lines, newText: `() => {\n  ${thrown}` }), failed)).toMatchObject({ state: 'unseen', changedTest: { actual: expect.stringContaining(thrown) } });
+    expect(see(wrote(body.replace('starts once', 'starts “once”')), edit({ oldText: "test('starts \"once\"'", newText: "test.skip('x'" }), failed)).toMatchObject({ state: 'unseen', detail: expect.stringContaining('can’t tell') });
+    expect(see(wrote(`if (false) { /* slot */ }\n${body}`), edit({ oldText: '/* slot */', newText: assertion }, { oldText: assertion, newText: thrown }), failed)).toMatchObject({ state: 'unseen', changedTest: { actual: expect.stringContaining(thrown) } });
+  });
+  it('takes a test added to a file it has not read, until an edit touches what it saw', () => {
+    const add = tool('edit', { path: described.file, edits: [{ oldText: '// more', newText: body }] });
+    expect(see(add, failed)).toMatchObject({ state: 'confirmed' });
+    expect(see(add, tool('edit', { path: described.file, edits: [{ oldText: `  ${assertion}\n});\n// end`, newText: '});' }] }), failed)).toMatchObject({ state: 'unseen' });
+  });
   it('begins every command in the project', () => { expect(see(written, tool('bash', { command: 'cd elsewhere' }), failed)).toMatchObject({ state: 'confirmed' }); });
   it.each([{ edits: '[{"oldText":"a","newText":"b"}]' }, { edits: [] }, { edits: [{ oldText: 1, newText: 'b' }] }, { oldText: 'a', newText: 'b' }, { edits: [{ oldText: 'start', newText: 'b' }] }])('knows no longer what is in a file after an edit it can’t follow: %j', (input) => {
     expect(see(written, tool('edit', { path: described.file, ...input }), failed)).toMatchObject({ state: 'unseen', detail: expect.stringContaining('can’t tell what was in the test') });

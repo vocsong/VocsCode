@@ -4,7 +4,7 @@ import { canReview, criterionId, type DescribedTest, type FindingProof, type Rev
 import type { HarnessId, TranscriptItem } from '../../shared/types';
 import { redactSecrets } from '../log';
 import { truncate } from '../util/async';
-import { KEEPS_FOLDER, readTool, type SeenTool, type ToolItem } from './seen-tools';
+import { KEEPS_FOLDER, NAMING_IS_DOUBT, readTool, type SeenTool, type ToolItem } from './seen-tools';
 
 type Finding = Pick<ReviewFinding, 'ref' | 'classification' | 'impact' | 'location' | 'expected' | 'observed' | 'path' | 'test' | 'fails'> & { axis?: ReviewAxis };
 
@@ -155,24 +155,32 @@ export function seenRepair(items: readonly TranscriptItem[], findings: readonly 
   const homes = tools.map((item) => { const before = home; if (keepsFolder && SHELLS.has(item.name) && !shellWrites(commandOf(item)).some(({ text }) => text !== undefined)) home = staysIn(cwd, home, commandOf(item)); return before; });
   const edits = tools.flatMap((item, at): (Edit & { name: string })[] => {
     // One that failed, or can't be read for sure, leaves nobody knowing what is in the file.
-    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text }) => { const name = nameOf(file); return name ? [{ at, name, sure: item.status === 'done' && text !== undefined && homes[at] === true, apply: () => text }] : []; });
+    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text }) => { const name = nameOf(file); return name ? [{ at, name, sure: item.status === 'done' && text !== undefined && homes[at] === true, whole: text !== undefined, apply: () => text }] : []; });
     const name = EDITS.has(item.name) && item.status === 'done' ? nameOf((item.input as Record<string, unknown> | undefined)?.file_path) : undefined;
-    const { unreadable, once = [] } = seen[at] ?? {};
-    return name ? [{ at, name, sure: !unreadable, apply: (before) => before !== undefined && once.some((old) => before.split(old).length > 2) ? undefined : edited(item, before) }] : [];
+    const { unreadable, apply } = seen[at] ?? {};
+    return name ? [{ at, name, sure: !unreadable, whole: item.name === 'Write', apply: apply ?? ((before) => edited(item, before)) }] : [];
   });
   const firstChange = edits.find(({ name }) => !tests.has(name))?.at ?? Infinity;
-  const proofs = new Map(findings.map(({ ref, test }) => [ref, test ? prove(test, seen.map(({ item, code, cut }, at) => ({ item, at, code, cut, ran: SHELLS.has(item.name) && runs(commandOf(item), test.file, cwd, homes[at] === true) })), edits.filter(({ name }) => name === key(test.file)), firstChange) : { state: 'unseen', detail: 'No test was described, so the app can’t confirm it.' } satisfies FindingProof]));
+  const proofs = new Map(findings.map(({ ref, test }) => {
+    if (!test) return [ref, { state: 'unseen', detail: 'No test was described, so the app can’t confirm it.' } satisfies FindingProof];
+    const steps = seen.map(({ item, code, cut }, at) => ({ item, at, code, cut, ran: SHELLS.has(item.name) && runs(commandOf(item), test.file, cwd, homes[at] === true) }));
+    const own = edits.filter(({ name }) => name === key(test.file));
+    const names = canReview(harness) && NAMING_IS_DOUBT[harness] ? path.posix.basename(key(test.file)) : undefined;
+    const doubts = steps.flatMap(({ item, at, ran }) => (seen[at]?.blind || names && !ran && SHELLS.has(item.name) && key(commandOf(item)).includes(names) && !own.some((edit) => edit.at === at) ? [at] : []));
+    return [ref, prove(test, steps, own, firstChange, doubts)];
+  }));
   const confirmed = [...proofs.values()].some(({ state }) => state === 'confirmed');
   return { proofs, early: confirmed ? [] : [...new Set(edits.flatMap(({ name }) => (tests.has(name) ? [] : [name])))] };
 }
 
 /** One change of a file, as a step from what it held before. Not `sure`: it may have happened, with whatever text. */
-interface Edit { at: number; sure: boolean; apply: (before: string | undefined) => string | undefined }
+interface Edit { at: number; sure: boolean; /** Its text is all of the file. */ whole: boolean; apply: (before: string | undefined, whole: boolean) => string | undefined }
 const commandOf = ({ input }: ToolItem): string => { const { command } = (input ?? {}) as { command?: unknown }; return typeof command === 'string' ? command : ''; };
 
-function prove(test: DescribedTest, tools: readonly (Pick<SeenTool, 'item' | 'code' | 'cut'> & { at: number; ran: boolean })[], edits: readonly Edit[], firstChange: number): FindingProof {
+function prove(test: DescribedTest, tools: readonly (Pick<SeenTool, 'item' | 'code' | 'cut'> & { at: number; ran: boolean })[], edits: readonly Edit[], firstChange: number, doubts: readonly number[]): FindingProof {
   const attempts = tools.flatMap(({ item, at, code, cut, ran }) => (ran ? [{ item, at, code, cut, output: item.output ?? '' }] : []));
-  const written = (until: number) => edits.filter(({ at }) => at < until).reduce<string | undefined>((text, { sure, apply }) => (sure ? apply(text) : undefined), '');
+  const steps = [...edits, ...doubts.map((at): Edit => ({ at, sure: false, whole: false, apply: () => undefined }))].sort((one, other) => one.at - other.at);
+  const written = (until: number) => steps.filter(({ at }) => at < until).reduce<{ text: string | undefined; whole: boolean }>(({ text, whole }, step) => ({ text: step.sure ? step.apply(text, whole) : undefined, whole: whole || step.whole }), { text: '', whole: false }).text;
   const first = edits.find(({ sure }) => sure);
   if (!first) return { state: 'unseen', detail: 'The app did not see the builder add the described test.' };
   const early = attempts.filter(({ at }) => at > first.at && at < firstChange);

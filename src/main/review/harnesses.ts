@@ -7,8 +7,8 @@ import { CopyGate, type ReviewGate } from './gate';
 import { claudeFileSettings, managedHooks, sendsTo } from './roles';
 
 interface Reviewer {
-  /** `model`: the one chosen in the app, if any. Settings only fill in what the app leaves open. `held`: why no review can run with them. */
-  settings(app: AppSettings, model: ModelRef | undefined, builder: { cwd: string; piRuntime?: PiRuntime }): Promise<{ held?: string; model?: ModelRef; effort?: EffortLevel }>;
+  /** `roots`: the builder's folder first, then the project's. `model`: the one chosen in the app, if any. Settings only fill in what the app leaves open. `held`: why no review can run with them. */
+  settings(app: AppSettings, model: ModelRef | undefined, builder: { roots: readonly [string, ...string[]]; piRuntime?: PiRuntime }): Promise<{ held?: string; model?: ModelRef; effort?: EffortLevel }>;
   /** In words, and the address a launch is held to. */
   sendsTo(app: AppSettings, model: ModelRef | undefined): Promise<{ held?: string; name: string; route: string }>;
   gate(root: string): ReviewGate;
@@ -16,7 +16,7 @@ interface Reviewer {
 
 export const REVIEWERS: Record<ReviewHarness, Reviewer> = {
   claude: {
-    settings: async (app, _model, { cwd }) => {
+    settings: async (app, _model, { roots: [cwd] }) => {
       const { model, ...file } = await claudeFileSettings(app.claude.settingSources, cwd);
       const held = file.held ?? await managedHooks();
       return { ...file, ...(held ? { held } : {}), ...(model ? { model: { provider: 'anthropic', model } } : {}) };
@@ -25,7 +25,7 @@ export const REVIEWERS: Record<ReviewHarness, Reviewer> = {
     gate: (root) => new CopyGate(root)
   },
   pi: {
-    settings: (app, model, { cwd, piRuntime }) => piReviewSettings(app, piRuntime, model, cwd),
+    settings: (app, model, { roots, piRuntime }) => piReviewSettings(app, piRuntime, model, roots),
     // Without a model it is held already.
     sendsTo: async (app, model) => model ? piSendsTo(app, model) : { name: '', route: '' },
     gate: (root) => new PiCopyGate(root)

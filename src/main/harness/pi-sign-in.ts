@@ -2,7 +2,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { ModelRef } from '../../shared/types';
-import { expandTilde, piAgentDir, userHome } from '../harness-homes';
+import { piAgentDir } from '../harness-homes';
+import { piPath } from './pi-path';
 
 type Json = Record<string, unknown>;
 export const record = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -28,16 +29,29 @@ export const readProjectSettings = (projectRoot: string): Promise<Json> => readJ
 
 const ownModel = (provider: Json, id: string): Json => list(provider.models).map(record).findLast((entry) => entry.id === id) ?? {};
 
-/** The address Pi's own models file gives this model, if any. */
-export async function statedAddress(model: ModelRef, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+/** The address of this model: the user's own, else the one in the model list Pi keeps. Undefined: nobody can name it before Pi runs. */
+async function addressOf(model: ModelRef, env: NodeJS.ProcessEnv): Promise<string | undefined> {
   const provider = record(record((await readPiFile('models.json', env)).providers)[model.provider]);
-  return text(ownModel(provider, model.model).baseUrl) ?? text(provider.baseUrl);
+  return text(ownModel(provider, model.model).baseUrl) ?? text(provider.baseUrl)
+    ?? text(ownModel(record((await readPiFile('models-store.json', env))[model.provider]), model.model).baseUrl);
+}
+
+const PROXIES = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY'];
+
+/** Where a request for this model goes, and through which proxy. `route` is what a review is held to. */
+export async function piRoute(model: ModelRef, env: NodeJS.ProcessEnv): Promise<{ address?: string; proxy?: string; route: string }> {
+  const [address, settings] = await Promise.all([addressOf(model, env), readPiFile('settings.json', env)]);
+  const set = PROXIES.map((name) => Object.entries(env).find(([key, value]) => key.toUpperCase() === name && value)?.[1] ?? '');
+  const own = text(settings.httpProxy)?.trim() ?? '';
+  const proxy = [...set.slice(0, 3), own].find(Boolean);
+  return { ...(address ? { address } : {}), ...(proxy ? { proxy } : {}), route: ['pi', model.provider, address ?? '', ...(proxy ? [JSON.stringify([...set, own])] : [])].join(' ') };
 }
 
 /** Pi puts the address of these together from the sign-in or the environment, so nobody can name it before it runs. */
 const MADE_UP_LATER = /^(?:github-copilot|azure|amazon-bedrock|google-vertex|cloudflare|radius|llama)/;
 const MADE_UP_API = /azure|bedrock|vertex/;
-const isCommand = (value: unknown): boolean => typeof value === 'string' && value.startsWith('!');
+/** A value Pi gets by running a command. It does so for every provider as it starts, whichever model it is to use. */
+const hasCommand = (value: unknown): boolean => typeof value === 'string' ? value.startsWith('!') : !!value && typeof value === 'object' && Object.values(value).some(hasCommand);
 
 const CODE = /\.[cm]?[jt]sx?$/;
 const REGISTERS = /registerProvider/g;
@@ -65,8 +79,8 @@ async function setsUp(target: string, provider: string, seen = { files: 0 }): Pr
 }
 
 /** The files and folders of the extensions one settings file and the folder beside it bring along. */
-function extensionsOf(settings: Json, base: string): string[] {
-  const own = (entry: string) => path.resolve(base, expandTilde(entry, userHome()));
+function extensionsOf(settings: Json, base: string, env: NodeJS.ProcessEnv): string[] {
+  const own = (entry: string) => path.resolve(base, piPath(entry, env));
   return [
     path.join(base, 'extensions'),
     ...list(settings.extensions).flatMap((entry) => { const file = text(entry); return file && !/^[!+-]/.test(file) ? [own(file.replace(/[\\/]?[^\\/]*[*?].*$/, '') || '.')] : []; }),
@@ -80,28 +94,31 @@ function extensionsOf(settings: Json, base: string): string[] {
 }
 
 /** Why a reviewer can't be sure to sign in, and send the code, where this setup would. Undefined: it can. */
-export async function piSignInHold(model: ModelRef, projectRoot: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+export async function piSignInHold(model: ModelRef, projectRoots: readonly string[], env: NodeJS.ProcessEnv): Promise<string | undefined> {
   const { provider } = model;
   const unknown = `Pi puts the address of ${provider} together from your sign-in or environment, so the app can’t tell beforehand who would get the code.`;
   if (MADE_UP_LATER.test(provider)) return unknown;
   if (provider.startsWith('kimi') && (env.KIMI_CODE_OAUTH_HOST || env.KIMI_OAUTH_HOST)) return 'An environment variable changes where Pi signs in to Kimi, so the app can’t tell who would get the sign-in.';
   let stated: Json;
   let signIn: Json;
+  let command: string | undefined;
   try {
-    stated = record(record((await readPiFile('models.json', env)).providers)[provider]);
-    signIn = record((await readPiFile('auth.json', env))[provider]);
+    const [providers, signIns] = [record((await readPiFile('models.json', env)).providers), await readPiFile('auth.json', env)];
+    stated = record(providers[provider]);
+    signIn = record(signIns[provider]);
+    command = Object.entries({ ...providers, ...signIns }).map(([name]) => name).find((name) => hasCommand(providers[name]) || hasCommand(signIns[name]));
   } catch {
     return 'Pi’s models.json or auth.json can’t be read, so the app can’t tell how you sign in.';
   }
   const own = ownModel(stated, model.model);
   if (MADE_UP_API.test(text(own.api) ?? text(stated.api) ?? '') || stated.oauth) return unknown;
-  const headers = [stated.headers, own.headers, record(record(stated.modelOverrides)[model.model]).headers].flatMap((entry) => Object.values(record(entry)));
-  if ([stated.apiKey, signIn.key, ...headers].some(isCommand)) return `Pi signs in to ${provider} by running a command of yours. A reviewer runs nothing, so it can’t sign in that way.`;
+  if (command) return `Pi signs in to ${command} by running a command of yours, and does so in every session. A reviewer may run nothing, so it can’t start.`;
   if (Object.keys(record(signIn.env)).length || text(signIn.baseUrl) || text(signIn.enterpriseUrl)) return `Pi’s saved sign-in for ${provider} can change the address, so the app can’t tell beforehand who would get the code.`;
   const base = profileOf(env);
   try {
-    const project = path.join(projectRoot, '.pi');
-    for (const target of [...extensionsOf(await readPiFile('settings.json', env), base), ...extensionsOf(await readProjectSettings(projectRoot), project)]) {
+    const targets = extensionsOf(await readPiFile('settings.json', env), base, env);
+    for (const root of projectRoots) targets.push(...extensionsOf(await readProjectSettings(root), path.join(root, '.pi'), env));
+    for (const target of new Set(targets)) {
       if (await setsUp(target, provider)) return `A Pi extension in ${target} can set up ${provider}: its address or how Pi signs in. A reviewer loads no extensions, so it can’t follow that.`;
     }
   } catch {

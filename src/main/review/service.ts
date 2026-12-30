@@ -290,7 +290,7 @@ export class ReviewService {
     const piRuntime = harness === 'pi' ? builder?.config.piRuntime : undefined;
     // As for any session without a model of its own: the app's choice first, then what the harness's settings say. Pi's SDK doesn't ask the app.
     const chosen = role.model ?? (piRuntime === 'sdk' ? undefined : settings.defaultModelByHarness[harness]);
-    const file = await REVIEWERS[harness].settings(settings, chosen, { cwd: builder?.cwd ?? job.projectRoot, ...(piRuntime ? { piRuntime } : {}) });
+    const file = await REVIEWERS[harness].settings(settings, chosen, { roots: [builder?.cwd ?? job.projectRoot, job.projectRoot], ...(piRuntime ? { piRuntime } : {}) });
     const model = chosen ?? file.model;
     const goesTo = await REVIEWERS[harness].sendsTo(settings, model);
     const held = file.held ?? goesTo.held;

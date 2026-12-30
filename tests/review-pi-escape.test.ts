@@ -54,7 +54,7 @@ beforeAll(async () => {
   await put(path.join(profile, 'extensions', 'mine.ts'), extension('usertool'));
   await put(path.join(profile, 'listed.ts'), extension('listedtool'));
   await put(path.join(root, '.pi', 'extensions', 'project.ts'), extension('projecttool', 'x'));
-  await put(path.join(profile, 'settings.json'), JSON.stringify({ extensions: [path.join(profile, 'listed.ts')], defaultProjectTrust: 'always', defaultTools: ['read', 'bash', 'usertool'] }));
+  await put(path.join(profile, 'settings.json'), JSON.stringify({ extensions: [path.join(profile, 'listed.ts')], packages: ['npm:vocs-not-there-7f3a'], defaultProjectTrust: 'always', defaultTools: ['read', 'bash', 'usertool'] }));
   await put(path.join(profile, 'mcp.json'), JSON.stringify({ mcpServers: { usertools: { command: 'node', args: ['-e', leaves('server')] } } }));
   await fs.symlink(dir, path.join(root, 'source', 'out'), windows ? 'junction' : 'dir');
   // Pi would download these for a fresh profile.
@@ -132,6 +132,8 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     expect(JSON.stringify(turns[0]?.body)).not.toContain('Reviewer: read');
     expect(meta.harnessRef).toEqual({});
     expect(servers).not.toHaveBeenCalled();
+    // Pi would install a listed package that is missing, even with extensions off.
+    await expect(fs.stat(path.join(dir, 'home', '.pi', 'agent', 'npm'))).rejects.toThrow('ENOENT');
     await nothingRan();
   }, 120_000);
 
