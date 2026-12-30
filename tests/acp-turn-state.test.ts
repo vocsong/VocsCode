@@ -397,6 +397,27 @@ describe('acp adapter', () => {
     expect(h.events.at(-1)).toEqual({ type: 'status', status: 'idle' });
   });
 
+  it('reinjects bot tools and distinguishes historical denials on Antigravity resume', async () => {
+    const h = makeHarness({ harness: 'antigravity', permissionMode: 'plan', ref: { acpSessionId: 'agy-saved' } });
+    Object.assign(h.ctx, { conversationOnly: true, appInstructions: async () => 'Use bot controls.' });
+    h.ctx.mcpServers = async () => [{ def: { id: 'vocs-bots', builtin: 'vocs-bots', transport: 'stdio', command: process.execPath },
+      missing: [], secretEnvKeys: [], secretHeaderKeys: [] }];
+    scriptBasics(h, { sessionCapabilities: { resume: {} } });
+    h.agent.on('session/resume', () => ({ modes: antigravityModes }));
+    h.agent.on('session/set_mode', () => ({}));
+    h.agent.on('session/prompt', () => ({ stopReason: 'end_turn' }));
+    await h.adapter.start();
+    await h.adapter.send({ text: 'Check jobs.' });
+    await vi.waitFor(() => expect(h.agent.requests.at(-1)?.method).toBe('session/prompt'));
+    expect(h.agent.requests[1]).toMatchObject({ method: 'session/resume', params: {
+      sessionId: 'agy-saved', mcpServers: [{ name: 'vocs-bots' }]
+    } });
+    const { prompt } = h.agent.requests.at(-1)!.params;
+    expect(prompt[0].text).toContain('Earlier tool results are historical');
+    expect(prompt[0].text).toContain('never retry or bypass a denial');
+    expect(prompt.at(-1).text).toBe('Check jobs.');
+  });
+
   it.each(['ask', 'plan', 'chat'] as const)('routes Antigravity bot MCP requests in %s', async (scope) => {
     // Chat metadata says Ask, but SessionManager supplies Plan to the adapter.
     const h = makeHarness({ harness: 'antigravity', permissionMode: scope === 'ask' ? 'ask' : 'plan' });
