@@ -544,7 +544,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       case 'result': {
         this.finishAssistant();
         this._busy = false;
-        const { usage, turnCost } = this.usage.settleResult(msg as {
+        const { usage, turnCost, coverage } = this.usage.settleResult(msg as {
           modelUsage?: Record<string, ModelUsage>;
           total_cost_usd?: number;
           num_turns?: number;
@@ -578,6 +578,7 @@ export class ClaudeAdapter implements HarnessAdapter {
             status,
             durationMs: wallMs || msg.duration_ms,
             costUsd: turnCost,
+            coverage,
             usage,
             error: isError ? `${msg.subtype}${'result' in msg && msg.result ? `: ${msg.result}` : ''}` : undefined,
             ...(limit ? { limit } : {})
@@ -697,7 +698,7 @@ export class ClaudeAdapter implements HarnessAdapter {
    */
   private closeOpenTurn(): void {
     if (!this._busy) return;
-    const { usage, costUsd } = this.usage.settleInterrupted();
+    const { usage, costUsd, coverage } = this.usage.settleInterrupted();
     this.ctx.emit({
       type: 'item.upsert',
       item: {
@@ -707,6 +708,7 @@ export class ClaudeAdapter implements HarnessAdapter {
         status: 'interrupted',
         durationMs: this.turnStartedAt > 0 ? Math.max(0, Date.now() - this.turnStartedAt) : 0,
         costUsd,
+        coverage,
         usage
       }
     });

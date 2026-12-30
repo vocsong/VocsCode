@@ -31,10 +31,11 @@ function optionalPositive(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-function piStreamUsage(value: unknown): PiStreamUsage | null {
+function piStreamUsage(value: unknown, tracker: TurnUsageTracker): PiStreamUsage | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   const cost = raw.cost && typeof raw.cost === 'object' && !Array.isArray(raw.cost) ? (raw.cost as Record<string, unknown>) : undefined;
+  tracker.observe([raw.input, raw.output, raw.cacheRead, raw.cacheWrite, raw.reasoning], cost?.total);
   return {
     input: finiteCounter(raw.input),
     output: finiteCounter(raw.output),
@@ -138,7 +139,7 @@ export class PiUsageAndFastMode {
 
   /** Applies the latest per-assistant usage snapshot and publishes a throttled live session update. */
   reportUsage(raw: unknown, final = false): void {
-    const current = piStreamUsage(raw);
+    const current = piStreamUsage(raw, this.usage);
     if (!current) return;
     // Price the completed request, not growing partial input (long-context rates can differ).
     // Pi exposes no response tier; this is a requested-service estimate, not confirmed billing.
@@ -153,6 +154,7 @@ export class PiUsageAndFastMode {
         : current.cost * PI_FAST_FALLBACK_MULTIPLIER;
       const premium = Math.max(0, estimate - current.cost);
       current.cost += premium;
+      if (premium > 0) this.usage.observe([], premium);
       this.fastModeCostAdjustment += premium;
       if (!hasFastRates) {
         const key = `${model.provider}/${model.model}`;
@@ -185,6 +187,7 @@ export class PiUsageAndFastMode {
     contextUsage?: { tokens?: number | null; contextWindow?: number | null } | null;
   }): void {
     const t = stats.tokens ?? {};
+    this.usage.observe([t.input, t.output, t.cacheRead, t.cacheWrite], stats.cost);
     const contextTokens = optionalNonNegative(stats.contextUsage?.tokens);
     const contextWindow = optionalPositive(stats.contextUsage?.contextWindow);
     this.usage.setCumulative({
@@ -219,7 +222,7 @@ export class PiUsageAndFastMode {
     this.reporter.flush();
   }
 
-  finishTurn(subagentCostByModel: SubagentCost[] | undefined): { turnCost: number; turnUsage: Partial<UsageTotals> | undefined } {
+  finishTurn(subagentCostByModel: SubagentCost[] | undefined): { turnCost: number; turnUsage: Partial<UsageTotals> | undefined; coverage: TurnUsageTracker['coverage'] } {
     const completed = this.usage.finishTurn();
     this.reporter.report(completed.totals, subagentCostByModel);
     this.reporter.flush();
@@ -228,7 +231,7 @@ export class PiUsageAndFastMode {
     // what it cost and how fast it ran. A turn with neither a streamed sample nor a stats snapshot
     // has no measured usage at all, so the row stays unknown instead of claiming a measured zero.
     const turnUsage = completed.usage && Object.values(completed.usage).some((value) => (value ?? 0) > 0) ? completed.usage : undefined;
-    return { turnCost, turnUsage };
+    return { turnCost, turnUsage, coverage: this.usage.coverage };
   }
 
   handleFastModeNotification(payload: Record<string, unknown>): void {

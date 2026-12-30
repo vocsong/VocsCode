@@ -182,7 +182,7 @@ export class ExecutionLog {
     return this.records;
   }
 
-  allTurns(): readonly TurnRecord[] {
+  allTurns(): readonly StoredTurn[] {
     return this.turns;
   }
 

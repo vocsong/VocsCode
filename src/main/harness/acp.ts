@@ -589,6 +589,7 @@ export class AcpAdapter implements HarnessAdapter {
         let cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
         // vh leaves out a cost of zero. Its first total after a resume is the baseline, so that has to be
         // said, or the next one is compared with what other harnesses spent in this session.
+        this.usage.observe([], cost);
         if (this.resumeUsage) cost ??= 0;
         this.resumeUsage?.resolve();
         this.resumeUsage = undefined;
@@ -718,14 +719,18 @@ export class AcpAdapter implements HarnessAdapter {
         if (item.status === 'running') this.ctx.emit({ type: 'item.upsert', item: { ...item, status: 'error' } });
       }
     }
-    if (reported) this.usage.addUsage({ ...reported, costUsd: this.estimateTurnCost(reported) });
+    if (reported) {
+      const costUsd = this.estimateTurnCost(reported);
+      this.usage.observe(Object.values(reported), costUsd);
+      this.usage.addUsage({ ...reported, costUsd });
+    }
     const completed = this.usage.finishTurn(count);
     // A failed turn isn't counted, but tokens it reported still belong in the session totals.
     if (count || reported) this.ctx.emit({ type: 'usage', totals: completed.totals });
     // Only a turn the agent reported tokens for carries them, so an agent that reports none never
     // shows a 0-token turn or contributes a speed sample.
     const usage = reported ? completed.usage : undefined;
-    this.ctx.emit({ type: 'item.upsert', item: { id: shortId('turn_'), kind: 'turn', ts: Date.now(), status, durationMs: Date.now() - turn.startedAt, usage, costUsd: usage?.costUsd, error } });
+    this.ctx.emit({ type: 'item.upsert', item: { id: shortId('turn_'), kind: 'turn', ts: Date.now(), status, durationMs: Date.now() - turn.startedAt, usage, coverage: this.usage.coverage, costUsd: this.usage.coverage.cost && this.ctx.session().bot ? completed.usage?.costUsd : usage?.costUsd, error } });
     this.prompt = null;
     this.ongoing.emitTasks();
     if (this.compaction) {
