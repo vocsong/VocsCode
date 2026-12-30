@@ -104,6 +104,50 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await shot(`agy-dispatch-${harness}`);
   }, 120_000);
 
+  it('adds a project from the New bot dialog, with Effort beside Harness', async () => {
+    const { win, app, dir, project, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
+    const added = path.join(dir, 'website');
+    await fs.mkdir(added);
+    await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, added);
+    await tab(win, 'Bots').click();
+    await win.getByTestId('new-bot').click();
+    const editor = win.getByRole('dialog', { name: 'New bot' });
+    await editor.getByLabel('Name', { exact: true }).fill('Site keeper');
+    await editor.getByRole('button', { name: 'Only these' }).click();
+    await editor.getByRole('button', { name: 'Add project' }).click();
+    await expect.poll(() => editor.getByRole('checkbox', { name: 'website' }).isChecked(), soon).toBe(true);
+    expect(await editor.getByLabel('Name', { exact: true }).inputValue()).toBe('Site keeper');
+    expect((await invoke('settings:get', undefined)).folders).toEqual([project, added]);
+
+    const harness = editor.getByRole('group', { name: 'Harness' });
+    const effort = editor.getByLabel(/^Effort/);
+    const boxes = async () => ({ harness: (await harness.boundingBox())!, effort: (await effort.boundingBox())! });
+    await editor.getByRole('button', { name: /Antigravity/ }).click();
+    /** No harness button is cut off or wrapped onto a second line. */
+    const whole = () => harness.locator('button').evaluateAll((buttons) => (buttons as HTMLElement[]).every((button) => button.scrollWidth <= button.clientWidth && button.offsetTop === (buttons[0] as HTMLElement).offsetTop));
+    const wide = await boxes();
+    expect(wide.effort.x).toBeGreaterThan(wide.harness.x + wide.harness.width);
+    expect(Math.abs(wide.effort.y - wide.harness.y)).toBeLessThan(12);
+    expect(await whole()).toBe(true);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project');
+
+    // Just above where the form turns into one column, both columns are at their tightest.
+    await win.setViewportSize({ width: 648, height: 760 });
+    expect(await whole()).toBe(true);
+    expect((await harness.locator('button').last().boundingBox())!.x + (await harness.locator('button').last().boundingBox())!.width).toBeLessThan((await effort.boundingBox())!.x);
+    expect((await harness.locator('button').first().boundingBox())!.height).toBeLessThan(36);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project-tight');
+
+    await win.setViewportSize({ width: 620, height: 760 });
+    const narrow = await boxes();
+    expect(narrow.effort.y).toBeGreaterThan(narrow.harness.y + narrow.harness.height);
+    expect(await whole()).toBe(true);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project-narrow');
+  }, 120_000);
+
   it('keeps Claude chat while dispatching a saved Antigravity job runtime to agy', async () => {
     const brief = 'Check notes.txt for outdated release instructions.';
     let jobId = '';
@@ -144,14 +188,19 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
     await expect.poll(replies, soon).toBe(1);
     const recap = win.getByTestId('job-recap');
-    await recap.getByText('Turn completed', { exact: true }).waitFor();
+    // The latest step shows on the row; the rest of what happened is behind it.
+    const latest = (at: number) => recap.nth(at).locator('.job-recap-latest').getByText('Turn completed', { exact: true });
+    await latest(0).waitFor();
     expect(await recap.count()).toBe(1);
     expect(await recap.innerText()).toContain('Review notes');
     await say(win, 'Double check');
     await expect.poll(replies, soon).toBe(2);
-    await recap.nth(1).getByText('Turn completed', { exact: true }).waitFor();
+    await latest(1).waitFor();
     expect(await recap.count()).toBe(2);
-    expect(await recap.first().innerText()).toContain('Started');
+    const started = recap.first().getByText('Started', { exact: true });
+    expect(await started.isVisible()).toBe(false);
+    await recap.first().locator('summary').click();
+    await started.waitFor();
     await shot('job-recap');
     expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
   }, 120_000);
@@ -1079,9 +1128,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await ended.getByText('Not merged: 3 commits are kept in its folder and branch.').waitFor();
     expect(await ended.getByRole('button').allTextContents()).toEqual(['Open session', 'Remove kept work']);
     await win.getByText('Combine is ready.').first().waitFor();
-    // Match the live status, not the historical “Cleanup blocked — needs your input” recap.
-    const needsYou = win.getByText(/\bNeeds you\b/i);
-    expect(await needsYou.count()).toBe(0);
+    expect(await win.getByText('Needs you').count()).toBe(0);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(await win.getByTestId('ongoing-job').count()).toBe(0);
     await shot('work-kept');
@@ -1093,8 +1140,11 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(() => row.getAttribute('data-status')).toBe('awaiting');
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
-    await expect.poll(() => needsYou.count()).toBe(0);
-    await expect.poll(() => win.getByTestId('job-recap').last().innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
+    await expect.poll(() => win.getByText('Needs you', { exact: true }).count()).toBe(0);
+    const tune = win.getByTestId('job-recap').last().getByTestId('job-recap-row').filter({ hasText: 'Tune it' });
+    await expect.poll(() => tune.getAttribute('data-status')).toBe('kept');
+    await tune.locator('summary').click();
+    await expect.poll(() => tune.locator('ol').innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);
 
@@ -1115,6 +1165,39 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(() => git(world!.project, 'branch', '--list', worktree!.branch), soon).toContain(worktree!.branch);
     expect(git(world!.project, 'show', `${worktree!.branch}:part3.txt`)).toBe('3');
   }, 180_000);
+
+  it('B-49: loads the last good copy when the saved bots are damaged, says so once, and starts nothing', async () => {
+    const { win, dir, project, shot } = await open({ answer: () => ({ text: 'Hello.' }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Keeper');
+    const file = path.join(dir, 'data', BOT_STORE_FILENAME);
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { bots: { id: string }[]; jobs: object[] };
+    const waiting = { id: 'job_aaaaaa', botId: saved.bots[0]!.id, title: 'Fix the sidebar', brief: 'Fix it.', projectRoot: project, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} };
+    await world!.app.close();
+    // As it closed, the app brought the copy up to date.
+    expect(JSON.parse(await fs.readFile(`${file}.last-good.tmp`, 'utf8'))).toMatchObject({ bots: [{ name: 'Keeper' }] });
+    await fs.writeFile(`${file}.last-good.tmp`, JSON.stringify({ ...saved, jobs: [waiting], savedAt: Date.now() - 3 * 60 * 60_000 }));
+    await fs.writeFile(file, '');
+    await world!.relaunch({ closed: true });
+    const { win: next } = world!;
+    const toast = next.locator('.toast', { hasText: 'Your saved bots were damaged' });
+    await toast.waitFor(soon);
+    expect(await toast.innerText()).toMatch(/3h old\)\. Newer changes may be missing/);
+    await tab(next, 'Bots').click();
+    await next.getByTestId('bot-tree').getByText('Keeper').waitFor(soon);
+    await next.screenshot({ path: path.join(shots, 'bots-last-good.png') });
+    expect(await jobs()).toMatchObject([{ id: 'job_aaaaaa', sessionIds: [], attention: { kind: 'start' } }]);
+    expect(worktrees()).toBe(1);
+    expect((await fs.readdir(path.join(dir, 'data'))).filter((name) => name.includes('damaged'))).toHaveLength(1);
+    await toast.click();
+    await toast.waitFor({ state: 'detached' });
+
+    await world!.relaunch();
+    await tab(world!.win, 'Bots').click();
+    await world!.win.getByTestId('bot-tree').getByText('Keeper').waitFor(soon);
+    expect(await world!.win.locator('.toast', { hasText: 'damaged' }).count()).toBe(0);
+    await shot('last-good-later');
+  }, 120_000);
 
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });

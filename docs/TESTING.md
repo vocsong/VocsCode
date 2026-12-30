@@ -10,6 +10,17 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 [`develop-release-signal.yml`](../.github/workflows/develop-release-signal.yml), pinned by
 `tests/ci-workflow.test.ts`.
 
+- A `develop` PR that changes only documents runs just the PR text and documentation link checks; the
+  required check still reports pass or fail. The [scope script](../scripts/document-only-scope.mjs)
+  holds the list: `README.md`, `CHANGELOG.md` and `docs/**/*.md`, except documents another check reads
+  and agent instructions. Anything else in the diff runs the full PR tier. When a test or script
+  starts to read a document, take that document off the list. Every job reads the scope itself, so
+  nothing waits for that answer; the required check fails if a job stopped early on any other PR.
+- A `develop` PR that changes bot code, or a file the bots E2E test depends on, runs
+  `tests/e2e.bots.test.ts` on Windows before merge, in **Windows bots E2E (offline)**. The
+  [scope script](../scripts/bots-e2e-scope.mjs) finds those files from the imports and runs the test
+  when it can't tell. On other `develop` PRs the job says "not applicable" and builds nothing. Every
+  other run covers the test in its E2E shards.
 - Before pushing a code or tooling patch to a PR branch (including a draft or CI fix), run the full
   `npm run lint` and fix lint failures first.
 - Verify the final patch before marking the PR ready for review, except for checks covered by a
@@ -106,7 +117,7 @@ Coverage these areas must retain:
   jobs run at the bot's own effort, and only a turn that answers you can go above it;
   what still runs in the background is shown on the job and holds nothing up; a job that stands still wakes its bot once, and a quiet one that works never does; a usage
   limit makes everything on that account wait and go on by itself, a job you stopped never does, and one that waits for a limit is never called stuck; a finished job that
-  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point. `tests/e2e.bots.test.ts` runs real
+  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point; bots loaded from the last good copy are all there, and nothing starts, is sent or merges until you say so. `tests/e2e.bots.test.ts` runs real
   Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey and the usage limit on an installed Pi.
 - **Closing with work running:** closing asks first while anything is at work, and never holds up Windows, an update or
   an automated run. E2E runs (`VOCS_CODE_E2E_UI`, `HARNESS_E2E`) skip the question unless `VOCS_CODE_CLOSE_WARNING=1`,
@@ -160,6 +171,9 @@ Opt-in runs:
   A final bounds check alone cannot detect a transient flash or focus change.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
   [KNOWLEDGE-BENCHMARK.md](KNOWLEDGE-BENCHMARK.md).
+- **Before and after speed comparison:** `node scripts/benchmark-abba.mjs --plan <plan.json>` compares two
+  prebuilt versions ([guide](ABBA-BENCHMARK.md)). `tests/benchmark-abba.test.ts` checks it with made-up
+  timings and measures nothing.
 
 ### Platform-gated tests
 

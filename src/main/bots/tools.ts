@@ -1,7 +1,7 @@
 /** What a bot's own tools do. Every call is checked against the bot, its projects and whose turn it is. */
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_LIMITS, botEffort, botProjects, isOpenJob, mergesItself, type Bot, type BotJob } from '../../shared/bots';
+import { BOT_LIMITS, botEffort, botProjects, isOpenJob, mergesItself, type Bot, type BotJob, userTurnsOnly } from '../../shared/bots';
 import { EFFORT_LEVELS } from '../../shared/harness-meta';
 import { ROUTINE_ID } from '../../shared/routines';
 import type { EffortLevel } from '../../shared/types';
@@ -138,7 +138,7 @@ export class BotTools {
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
     message_job: async (bot, { job, text, effort: wanted, mode }) => {
       const target = this.own(bot, job);
-      if ((this.ctx.sessionsOf(target)[0]?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.byUser(bot)) throw new Error('Only the user can request an Antigravity follow-up. Ask in chat.');
+      if ((this.ctx.builderOf(target)?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.byUser(bot)) throw new Error('Only the user can request an Antigravity follow-up. Ask in chat.');
       return this.jobs.message(target.id, text, { ...this.level(bot, wanted), ...(mode ? { mode } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
@@ -180,10 +180,12 @@ export class BotTools {
     },
     follow_up: async (bot, { in: spec, note }) => {
       if (Number(spec.slice(0, -1)) * (spec.endsWith('h') ? 60 : 1) > 24 * 60) throw new Error('Follow up within 24 hours.');
+      this.canBeWoken(bot);
       await this.ctx.deps.routines.add(this.chat(bot), { name: 'Follow-up', kind: 'in', spec, prompt: `You asked to be woken to check on this: ${note}` });
       return `You’ll be woken in ${spec}.`;
     },
     schedule: async (bot, { name, every, at, task }) => {
+      this.canBeWoken(bot);
       const routine = await this.ctx.deps.routines.add(this.chat(bot), { name, kind: every ? 'every' : 'at', spec: every ?? at ?? '', prompt: task });
       await this.ctx.update((draft) => { draft.schedules.push(routine.id); });
       return `Set up ${routine.id}. The user can pause or remove it under Routines.`;
@@ -222,6 +224,11 @@ export class BotTools {
   };
 
   private byUser(bot: Bot): boolean { return this.wakes.origin(bot.id) === 'user'; }
+
+  /** A reminder or routine for a conversation the app may not prompt would be skipped, so none is set. */
+  private canBeWoken(bot: Bot): void {
+    if (userTurnsOnly(bot)) throw new Error('Nothing can wake this conversation: Antigravity takes only the user’s own messages. Tell the user to write when they want it checked.');
+  }
 
   /** The user's message this turn answers. */
   private async said(bot: Bot): Promise<Said | undefined> {

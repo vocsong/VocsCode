@@ -10,6 +10,8 @@ import type { SessionMeta } from './session-types';
 
 /** Conversation runtimes. Antigravity accepts direct user turns only. */
 export const BOT_HARNESSES = ['claude', 'pi', 'antigravity'] as const satisfies readonly HarnessId[];
+/** The app may not prompt such a conversation by itself, so no update, check-in or reminder ever wakes this bot. */
+export const userTurnsOnly = ({ harness }: { harness: HarnessId }): boolean => harness === 'antigravity';
 export type BotHarness = (typeof BOT_HARNESSES)[number];
 
 /** How far a bot goes without being asked. No level lets it start new work or merge on its own. */
@@ -73,6 +75,8 @@ export interface Bot extends BotProfile {
   memory: BotMemory[];
   /** A usage limit stopped it, and the user wants to write before it goes on. */
   held?: boolean;
+  /** It was loaded from an older copy, so nothing reaches it until the user writes. */
+  restored?: boolean;
   /** Added to a snapshot while a usage limit keeps it waiting. Never saved. */
   limit?: BotLimit;
 }
@@ -180,6 +184,8 @@ export interface BotJob {
   from?: string;
   /** In the order they were opened; the first created the worktree. Empty while queued. */
   sessionIds: string[];
+  /** The session that does the work. Follow-ups go to it and to no other, even once it is gone. Always the first of `sessionIds`, so a file that an older version saved without this still says which it is. */
+  builderSessionId?: string;
   /** What each of its sessions is to start on, until that has reached it. */
   briefs?: Record<string, string>;
   /** The project is a plain folder: its jobs work in it directly, one at a time. */
@@ -252,7 +258,8 @@ export interface JobRecap {
   sessionId: string;
   /** The real chat message that closed this interval, absent while growing. */
   before?: string;
-  rows: { jobId: string; title: string; text: string; url?: string; source?: string }[];
+  /** `state`: where the job stood when the row was written. Rows from before it was recorded have none. */
+  rows: { jobId: string; title: string; text: string; url?: string; source?: string; state?: BotJobStatus }[];
 }
 
 export interface BotsSnapshot {
@@ -263,12 +270,15 @@ export interface BotsSnapshot {
   restore: BotRestorePoint[];
   /** Set when saved bots could not be read; nothing is changed until it is fixed. */
   problem?: string;
+  /** What a window that has just opened has to tell the user. Given out once. */
+  notice?: string;
 }
 
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export type BotJobStatus = 'queued' | 'working' | 'background' | 'paused' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'kept' | 'done' | 'dropped';
+export const BOT_JOB_STATUSES = ['queued', 'working', 'background', 'paused', 'deciding', 'idle', 'review', 'needs-you', 'cleaning', 'kept', 'done', 'dropped'] as const;
+export type BotJobStatus = (typeof BOT_JOB_STATUSES)[number];
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 

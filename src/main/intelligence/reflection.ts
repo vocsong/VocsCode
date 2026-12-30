@@ -43,7 +43,7 @@ export async function runReflection(
   if (!deps.memory.available) return { ok: false, captured: 0, candidates: 0, error: `Memory records are unavailable: ${deps.memory.reason ?? 'the ledger is not open'}` };
   const project = await resolveProject(deps, ctx);
   // One automatic reflection per session: a second archive must not capture the same episode again.
-  if (trigger === 'auto' && deps.memory.forSession(ctx.sessionId).some((r) => r.kind === 'episode' && r.origin === 'agent:reflect')) return { ok: true, captured: 0, candidates: 0, detail: 'this session was already reflected on' };
+  if (trigger === 'auto' && (await deps.memory.forSession(ctx.sessionId)).some((r) => r.kind === 'episode' && r.origin === 'agent:reflect')) return { ok: true, captured: 0, candidates: 0, detail: 'this session was already reflected on' };
   const beforeRead = reflectionBlock(deps, ctx, trigger);
   if (beforeRead) return beforeRead;
   const raw = await deps.transcript?.(ctx.sessionId);
@@ -61,7 +61,7 @@ export async function runReflection(
   const episodeText = [`Asked: ${clip(asked, 400)}`, outcome ? `Outcome: ${clip(outcome, 500)}` : 'Outcome: the session ended without a final answer.', failures ? `${failures} step(s) failed along the way.` : ''].filter(Boolean).join('\n');
   const sessionSource: EvidenceSource = { type: 'session', ref: ctx.sessionId };
   let captured = 0;
-  const episode = deps.memory.create(
+  const episode = await deps.memory.create(
     project.id,
     { type: 'episodic', kind: 'episode', scope: 'project', state: 'captured', title: clip(`Session: ${sessionTitle}`, 180), text: episodeText, sessionId: ctx.sessionId, ...(ctx.branch ? { branch: ctx.branch } : {}), sources: [sessionSource] },
     'agent:reflect'
@@ -96,11 +96,11 @@ export async function runReflection(
       }
       if (reflectionBlock(deps, ctx, trigger)) break;
       // A model's reading of a session is a candidate, whatever it cites: verifying it is a separate act.
-      const record = deps.memory.create(project.id, { type: kind === 'procedure' ? 'procedural' : 'episodic', kind, scope: 'project', state: 'candidate', title: clip(title, 180), text, sessionId: ctx.sessionId, sources }, 'agent:reflect');
+      const record = await deps.memory.create(project.id, { type: kind === 'procedure' ? 'procedural' : 'episodic', kind, scope: 'project', state: 'candidate', title: clip(title, 180), text, sessionId: ctx.sessionId, sources }, 'agent:reflect');
       if (record) candidates++;
     }
   }
-  deps.memory.audit({ action: 'memory.reflect', actor: `agent:reflect (${trigger})`, projectId: project.id, ref: ctx.sessionId, detail: `${captured} episode, ${candidates} candidate lesson(s)` });
+  await deps.memory.audit({ action: 'memory.reflect', actor: `agent:reflect (${trigger})`, projectId: project.id, ref: ctx.sessionId, detail: `${captured} episode, ${candidates} candidate lesson(s)` });
   deps.log('info', `intelligence: reflected on ${ctx.sessionId}: ${captured} episode, ${candidates} candidate lesson(s)`);
   return { ok: true, captured, candidates, detail: `captured ${captured} episode and ${candidates} candidate lesson(s)${modelAllowed ? '' : ' (no configured utility model: lessons were not extracted)'}` };
 }

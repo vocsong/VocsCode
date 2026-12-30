@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -25,12 +26,14 @@ const runs = {
 type Run = keyof typeof runs;
 const releaseTierRuns: Run[] = ['a push to develop', 'a PR into master', 'a push to master', 'a manual dispatch'];
 
-/** Evaluate a one-line Actions condition over `github.event_name/ref/base_ref` and `always()`. */
-function evaluate(condition: string, run: Run): boolean {
+/** Evaluate a one-line Actions condition over `github.event_name/ref/base_ref`, a job's own
+ *  `document_only` answer (`''` when its scope step gave none) and `always()`. */
+function evaluate(condition: string, run: Run, documentOnly: boolean | '' = false): boolean {
   const expr = condition.trim().replace(/^\$\{\{\s*([^]*?)\s*\}\}$/, '$1').replace(/^"([^]*)"$/, '$1');
   const ctx = runs[run];
   const js = expr
     .replace(/github\.(event_name|base_ref|ref)\b/g, (_, field: keyof typeof ctx) => JSON.stringify(ctx[field]))
+    .replace(/steps\.documents\.outputs\.document_only\b/g, JSON.stringify(String(documentOnly)))
     .replace(/always\(\)/g, 'true')
     .replace(/([!=])=/g, '$1==');
   expect(js, `only github.* comparisons in: ${condition}`).toMatch(/^[\s"'\w/.!&|()=-]*$/);
@@ -86,6 +89,8 @@ describe('CI tier boundaries', () => {
     for (const run of Object.keys(runs) as Run[]) {
       expect(evaluate(conditionOf(builders)!, run), run).toBe(run === 'a PR into develop');
     }
+    // Its own scope step decides, so it starts at once.
+    expect(needsOf(builders)).toEqual([]);
     expect(builders).toContain('fetch-depth: 0');
     const scope = stepOf(builders, 'Check Builder lifecycle scope');
     expect(scope).toContain('id: scope');
@@ -99,6 +104,37 @@ describe('CI tier boundaries', () => {
     expect(tests).toContain('node scripts/builder-lifecycle-scope.mjs --files');
     expect(tests).toContain('npx vitest run "${suites[@]}" --no-file-parallelism --reporter=default --reporter=json --outputFile="$report"');
     expect(tests).toContain('node scripts/test-report-check.mjs "$report" "${suites[@]}"');
+  });
+
+  it('runs the Windows bots E2E test through the guard for develop PRs in scope, and never passes on an unknown scope', () => {
+    const bots = job('windows-bots');
+    // No job condition: the release tag gate rejects a skipped job other than the Builder one.
+    expect(conditionOf(bots)).toBeUndefined();
+    expect(needsOf(bots)).toEqual([]);
+    expect(bots).not.toContain('continue-on-error');
+    const runsOn = /^ {4}runs-on: \$\{\{ (.+) && 'windows-latest' \|\| 'ubuntu-latest' \}\}$/m.exec(bots)?.[1];
+    for (const run of Object.keys(runs) as Run[]) {
+      const developPr = run === 'a PR into develop';
+      expect(evaluate(runsOn!, run), run).toBe(developPr);
+      expect(evaluate(conditionOf(bots, 'Check bots E2E scope')!, run), run).toBe(developPr);
+      expect(evaluate(conditionOf(bots, 'Covered by the E2E shards')!, run), run).toBe(!developPr);
+    }
+    // Those other runs do run the suite, in the E2E shards.
+    const scripts = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts as Record<string, string>;
+    expect(scripts['test:e2e:ci'].split(' ')).toContain('tests/e2e.bots.test.ts');
+
+    expect(bots).toContain('fetch-depth: 0');
+    const scope = stepOf(bots, 'Check bots E2E scope');
+    expect(scope).toContain('id: scope');
+    expect(scope).toContain('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}');
+    expect(scope).toContain('run: node scripts/bots-e2e-scope.mjs origin/develop "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"');
+    expect(conditionOf(bots, 'Bots E2E not applicable')).toBe("steps.scope.outputs.run == 'false'");
+    // Setup, install, build and test: everything but a clear "false" runs them all.
+    const steps = bots.split(/^ {6}- /m).slice(1);
+    const run = steps.slice(steps.findIndex((step) => step.startsWith('name: Bots E2E not applicable')) + 1, -1);
+    expect(run.map((step) => /^ {8}if: (.+)$/m.exec(step)?.[1])).toEqual(Array(4).fill("steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'"));
+    expect(run.join('')).toMatch(/npm ci --include=dev[^]*npm run build[^]*node scripts\/e2e-guard\.mjs tests\/e2e\.bots\.test\.ts\n/);
+    expect(prFiles).toContain('tests/bots-e2e-scope.test.ts');
   });
 
   it('lets an in-flight develop release tier finish but cancels superseded runs elsewhere', () => {
@@ -174,6 +210,119 @@ describe('CI tier boundaries', () => {
   });
 });
 
+describe('document-only develop PRs', () => {
+  const developPr = "github.event_name == 'pull_request' && github.base_ref == 'develop'";
+  const documentOnly = "steps.documents.outputs.document_only == 'true'";
+
+  it('decides the scope from the PR head against develop, and defaults to the full tier', () => {
+    const scope = job('scope');
+    // No job condition: the release tag gate accepts no skipped job but the Builder one.
+    expect(conditionOf(scope)).toBeUndefined();
+    expect(needsOf(scope)).toEqual([]);
+    expect(scope).not.toContain('continue-on-error');
+    expect(scope).toContain("document_only: ${{ steps.documents.outputs.document_only || 'false' }}");
+    expect(scope).toContain('fetch-depth: 0');
+    const decide = stepOf(scope, 'Check document scope');
+    expect(decide).toContain('id: documents');
+    expect(decide).toContain('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}');
+    expect(decide).toContain('run: node scripts/document-only-scope.mjs origin/develop "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"');
+    expect(conditionOf(scope, 'Check document scope')).toBe(developPr);
+  });
+
+  it('runs only the PR text and link checks for them, and nothing in the scope job on other runs', () => {
+    const steps = job('scope').split(/^ {6}- /m).slice(1);
+    const conditions = steps.map((step) => /^ {8}if: (.+)$/m.exec(step)?.[1]);
+    expect(conditions).toEqual([developPr, developPr, developPr, documentOnly, documentOnly]);
+    expect(stepOf(job('scope'), 'Document PR text')).toMatch(/^ {8}run: node scripts\/check-pr-text\.mjs --github-event$/m);
+    expect(stepOf(job('scope'), 'Documentation links')).toMatch(/^ {8}run: node scripts\/check-doc-links\.mjs$/m);
+  });
+
+  it('makes only the gate and the packaged smoke wait for another job', () => {
+    const waiting = [...jobsOf('ci.yml')].filter(([, body]) => needsOf(body).length > 0).map(([name]) => name);
+    expect(waiting).toEqual(['gate', 'e2e', 'packaged-smoke']);
+  });
+
+  it.each(['static', 'offline-tests'])('%s starts at once, reads the scope itself and stops there only for documents', (name) => {
+    const body = job(name);
+    expect(needsOf(body)).toEqual([]);
+    expect(conditionOf(body)).toBeUndefined();
+    expect(body).not.toContain('continue-on-error');
+    // The same step as the scope job, so the answers match.
+    expect(stepOf(body, 'Check document scope').replace(/\n {6}#[^]*$/, '\n')).toBe(stepOf(job('scope'), 'Check document scope'));
+    const steps = body.split(/^ {6}- /m).slice(1);
+    expect(steps[0]).toMatch(/^uses: actions\/checkout@/);
+    expect(steps[1]).toMatch(/^name: Check document scope\n/);
+    const starts = (step: string, run: Run, documentOnly: boolean | '') => evaluate(/^ {8}if: (.+)$/m.exec(step)?.[1] ?? 'true', run, documentOnly);
+    for (const step of steps.slice(2)) {
+      expect(starts(step, 'a PR into develop', true), step).toBe(false);
+      // No answer runs everything, as "false" does; the other runs never ask.
+      expect(starts(step, 'a PR into develop', ''), step).toBe(starts(step, 'a PR into develop', false));
+    }
+    for (const run of Object.keys(runs) as Run[]) {
+      const tests = steps.filter((step) => /run: npm run (?:typecheck|lint|build|test:relay-do|test:pr)\n|npm test --/.test(step) && starts(step, run, ''));
+      expect(tests, run).toHaveLength(name === 'static' ? 4 : 1);
+    }
+  });
+
+  it('feeds the gate the real result of every job it stands for', () => {
+    const gate = job('gate');
+    expect(needsOf(gate)).toEqual(['scope', 'static', 'offline-tests']);
+    // A skipped required check counts as passing, so the gate must run after a failed need.
+    expect(conditionOf(gate)).toBe('always()');
+    expect(gate).not.toContain('continue-on-error');
+    expect(gate).toContain('SCOPE: ${{ needs.scope.result }}');
+    expect(gate).toContain('DOCUMENT_ONLY: ${{ needs.scope.outputs.document_only }}');
+    expect(gate).toContain('STATIC: ${{ needs.static.result }}');
+    expect(gate).toContain('OFFLINE: ${{ needs.offline-tests.result }}');
+    expect(gate).toContain(`PARTS: \${{ needs.static.outputs.document_only }} ${[1, 2, 3].map((shard) => `\${{ needs.offline-tests.outputs.document_only_${shard} }}`).join(' ')}\n`);
+    const answer = "steps.documents.outputs.document_only || 'false'";
+    expect(job('static')).toContain(`      document_only: \${{ ${answer} }}\n`);
+    // One per shard: with a shared output the last shard would hide the others.
+    for (const shard of [1, 2, 3]) expect(job('offline-tests')).toContain(`      document_only_${shard}: \${{ matrix.shard == ${shard} && (${answer}) || '' }}\n`);
+  });
+
+  // Run the gate's own shell script. On Windows use Git's bash, never the WSL launcher on PATH.
+  const bash = process.platform === 'win32'
+    ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
+  const gateScript = stepOf(job('gate'), 'Require every part to pass').split('run: |\n')[1].replace(/^ {10}/gm, '');
+
+  const ran = 'false false false false';
+  const stopped = 'true true true true';
+  it.each([
+    ['success', 'false', 'success', 'success', ran, true],
+    ['success', 'true', 'success', 'success', stopped, true],
+    // A part that ran everything on a document-only change did more than it had to.
+    ['success', 'true', 'success', 'success', ran, true],
+    // Scope failed, was cancelled or gave no answer: never green, whatever the parts did.
+    ['failure', 'true', 'success', 'success', stopped, false],
+    ['failure', 'false', 'success', 'success', ran, false],
+    ['failure', '', 'success', 'success', ran, false],
+    ['cancelled', '', 'success', 'success', ran, false],
+    ['skipped', '', 'success', 'success', ran, false],
+    ['success', '', 'success', 'success', ran, false],
+    ['success', '', 'success', 'success', stopped, false],
+    // A part that stopped early, or did not say, when the change is not document-only.
+    ['success', 'false', 'success', 'success', 'true false false false', false],
+    ['success', 'false', 'success', 'success', 'false false true false', false],
+    ['success', 'false', 'success', 'success', 'false false  false', false],
+    ['success', 'false', 'success', 'success', '   ', false],
+    // Every part has to succeed, on either kind of change.
+    ['success', 'false', 'skipped', 'skipped', '   ', false],
+    ['success', 'false', 'success', 'skipped', 'false   ', false],
+    ['success', 'false', 'failure', 'success', ran, false],
+    ['success', 'false', 'success', 'cancelled', ran, false],
+    ['success', 'true', 'skipped', 'skipped', '   ', false],
+    ['success', 'true', 'failure', 'success', stopped, false],
+    ['success', 'true', 'success', 'cancelled', stopped, false],
+    ['', '', '', '', '', false]
+  ])('gate with scope=%j document_only=%j static=%j offline=%j parts=%j passes: %s', (SCOPE, DOCUMENT_ONLY, STATIC, OFFLINE, PARTS, passes) => {
+    const result = spawnSync(bash, ['-e', '-c', gateScript], { encoding: 'utf8', env: { ...process.env, SCOPE, DOCUMENT_ONLY, STATIC, OFFLINE, PARTS } });
+    expect(result.error).toBeUndefined();
+    expect(result.stdout).toContain(`Scope: ${SCOPE}, document-only: ${DOCUMENT_ONLY}`);
+    expect(result.status).toBe(passes ? 0 : 1);
+  });
+});
+
 describe('sharded suites keep the required checks', () => {
   /** The status checks the branch rulesets require, by CI display name. */
   const required = ['typecheck · test · build (ubuntu)', 'e2e, no provider credit (windows)', 'Windows ownership and recovery (offline)', 'Windows packaged-app smoke (offline)'];
@@ -185,7 +334,6 @@ describe('sharded suites keep the required checks', () => {
   });
 
   it.each([
-    ['gate', ['static', 'offline-tests']],
     ['e2e', ['e2e-shards']]
   ])('%s passes only when every job it stands for passed, and never skips because one failed', (name, parts) => {
     const body = job(name);
@@ -436,7 +584,7 @@ describe('develop release-tier signal', () => {
       const condition = conditionOf(body);
       return !condition || evaluate(condition, 'a push to develop');
     });
-    expect(releaseJobs.map(([name]) => name)).toEqual(['static', 'offline-tests', 'gate', 'e2e-shards', 'e2e', 'packaged-smoke', 'windows-offline']);
+    expect(releaseJobs.map(([name]) => name)).toEqual(['scope', 'static', 'offline-tests', 'gate', 'e2e-shards', 'e2e', 'packaged-smoke', 'windows-offline', 'windows-bots']);
   });
 
   it('reports only develop pushes that finished, never PR or cancelled runs', () => {

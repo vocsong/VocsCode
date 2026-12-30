@@ -1,25 +1,21 @@
-/** Deep session search: an FTS5 index (node:sqlite) over transcript items and session meta.
+/** Deep session search: an FTS5 index (node:sqlite in the shared SQLite worker) over transcript
+ *  items and session meta.
  *
  * The index is derived state: `sessions/<id>/transcript.jsonl` stays the source of truth, and
  * deleting search.db just triggers a rebuild on the next boot. Text per transcript item is
  * extracted (user/assistant text, tool name/summary/output, info lines); titles, status labels,
  * project roots and goal objectives go into a second, title-boosted tier.
  */
-import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { SearchFilters, SearchResponse, SearchResult, SessionMeta, TranscriptItem } from '../shared/types';
-
-const require_ = createRequire(import.meta.url);
-
-/** node:sqlite is experimental-but-present on Node 22+; degrade to a disabled search when missing. */
-const DatabaseSync: typeof import('node:sqlite').DatabaseSync | null = (() => {
-  try {
-    return require_('node:sqlite').DatabaseSync;
-  } catch {
-    return null;
-  }
-})();
+import { SqliteWorkerHost } from './sqlite/host';
+import {
+  isSqliteWorkerError,
+  type SearchIndexedItem,
+  type SearchMetaRow,
+  type SqlitePriority
+} from './sqlite/protocol';
 
 /** Per-item text cap: tool output can be megabytes; search does not need all of it. */
 const MAX_ITEM_TEXT = 50_000;
@@ -37,6 +33,8 @@ export interface SearchStore {
 export interface SearchIndexDeps {
   store: SearchStore;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
+  /** Shared main-process SQLite worker host; when omitted, SearchIndex manages its own worker. */
+  worker?: SqliteWorkerHost;
 }
 
 /**
@@ -76,6 +74,26 @@ export function ftsQuery(q: string): string | null {
   return out.length ? out.join(' ') : null;
 }
 
+function toIndexedItems(items: Iterable<TranscriptItem>): SearchIndexedItem[] {
+  const out: SearchIndexedItem[] = [];
+  for (const item of items) {
+    const t = itemText(item);
+    if (t) {
+      out.push({ itemId: item.id, kind: t.kind, ts: item.ts, text: t.text.slice(0, MAX_ITEM_TEXT) });
+    }
+  }
+  return out;
+}
+
+function metaRowFor(s: SessionMeta): SearchMetaRow {
+  return {
+    sessionId: s.id,
+    title: s.title,
+    goal: s.goal?.objective ?? '',
+    context: s.statusLabel ? `${s.statusLabel}\n${s.config.projectRoot}` : s.config.projectRoot
+  };
+}
+
 type TranscriptCoverage = {
   validated: boolean;
   version: number;
@@ -85,7 +103,11 @@ type TranscriptCoverage = {
 };
 
 export class SearchIndex {
-  private db: InstanceType<typeof import('node:sqlite').DatabaseSync> | null = null;
+  readonly dbPath: string;
+  private host: SqliteWorkerHost | null = null;
+  private ownsWorker = false;
+  private opened = false;
+  private generation = 0;
   /** Queued item upserts per session, drained on a debounce. */
   private pending = new Map<string, Map<string, TranscriptItem>>();
   /** Rewrites and removals invalidate the identity held by in-flight reads and stats. */
@@ -93,127 +115,103 @@ export class SearchIndex {
   /** Sessions whose transcript changed wholesale (rewrite/clear); re-synced from disk. */
   private resync = new Set<string>();
   private flushTimer: NodeJS.Timeout | null = null;
-  private statements = new Map<string, unknown>();
   /** Last synced metadata per session, so unchanged pushes execute zero SQL statements. */
   private metaCache = new Map<string, { title: string; goal: string; context: string }>();
-  private inInitTransaction = false;
+  /** Foreground mutation promises (syncMeta/dropSession/resync/flush) awaited by reads & close. */
+  private inFlightMutations = new Set<Promise<unknown>>();
+  /** Async coverage stamp updates awaited by close() so warm restarts don't miss them. */
+  private inFlightCoverage = new Set<Promise<unknown>>();
 
   constructor(
     private readonly userData: string,
     private readonly deps: SearchIndexDeps
-  ) {}
+  ) {
+    this.dbPath = path.join(this.userData, 'search.db');
+  }
 
   get available(): boolean {
-    return this.db !== null;
+    return this.opened && this.host !== null && !this.host.degraded && this.host.state !== 'closed';
   }
 
-  /** Opens the database and kicks off (non-blocking) backfill of not-yet-indexed transcripts. */
+  /** Opens the database in the SQLite worker and kicks off non-blocking background backfill. */
   async init(): Promise<void> {
-    if (!DatabaseSync) {
-      this.deps.log('warn', 'node:sqlite unavailable; deep session search is disabled');
-      return;
-    }
+    if (this.available) return;
+    const host = this.deps.worker ?? new SqliteWorkerHost({ log: this.deps.log });
+    const owns = !this.deps.worker;
+    this.host = host;
+    this.ownsWorker = owns;
+
     try {
-      this.db = new DatabaseSync(path.join(this.userData, 'search.db'));
-      this.db.exec('PRAGMA journal_mode = WAL');
-      this.db.exec('PRAGMA synchronous = NORMAL');
-      this.db.exec('BEGIN');
-      // Rebuild just the derived metadata tier when upgrading from the single text column.
-      // Transcript rows and their coverage stamps are unchanged.
-      if (this.db.prepare("SELECT 1 FROM pragma_table_info('session_meta') WHERE name = 'text'").get()) {
-        this.db.exec('DROP TABLE session_meta; DROP TABLE meta_fts;');
-      }
-      this.db.exec(`
-        CREATE TABLE IF NOT EXISTS items (
-          id INTEGER PRIMARY KEY,
-          sessionId TEXT NOT NULL,
-          itemId TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          ts INTEGER NOT NULL,
-          text TEXT NOT NULL,
-          UNIQUE(sessionId, itemId)
-        );
-        CREATE INDEX IF NOT EXISTS items_session ON items(sessionId);
-        CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
-          text, content='items', content_rowid='id', tokenize='porter unicode61'
-        );
-        CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
-          INSERT INTO fts(rowid, text) VALUES (new.id, new.text);
-        END;
-        CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
-          INSERT INTO fts(fts, rowid, text) VALUES ('delete', old.id, old.text);
-        END;
-        CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN
-          INSERT INTO fts(fts, rowid, text) VALUES ('delete', old.id, old.text);
-          INSERT INTO fts(rowid, text) VALUES (new.id, new.text);
-        END;
-        CREATE TABLE IF NOT EXISTS session_meta (
-          id INTEGER PRIMARY KEY,
-          sessionId TEXT UNIQUE NOT NULL,
-          title TEXT NOT NULL,
-          goal TEXT NOT NULL,
-          context TEXT NOT NULL
-        );
-        CREATE VIRTUAL TABLE IF NOT EXISTS meta_fts USING fts5(
-          title, goal, context, content='session_meta', content_rowid='id', tokenize='porter unicode61'
-        );
-        CREATE TRIGGER IF NOT EXISTS meta_ai AFTER INSERT ON session_meta BEGIN
-          INSERT INTO meta_fts(rowid, title, goal, context) VALUES (new.id, new.title, new.goal, new.context);
-        END;
-        CREATE TRIGGER IF NOT EXISTS meta_ad AFTER DELETE ON session_meta BEGIN
-          INSERT INTO meta_fts(meta_fts, rowid, title, goal, context) VALUES ('delete', old.id, old.title, old.goal, old.context);
-        END;
-        CREATE TRIGGER IF NOT EXISTS meta_au AFTER UPDATE ON session_meta BEGIN
-          INSERT INTO meta_fts(meta_fts, rowid, title, goal, context) VALUES ('delete', old.id, old.title, old.goal, old.context);
-          INSERT INTO meta_fts(rowid, title, goal, context) VALUES (new.id, new.title, new.goal, new.context);
-        END;
-        CREATE TABLE IF NOT EXISTS files (
-          sessionId TEXT PRIMARY KEY,
-          mtime INTEGER NOT NULL,
-          size INTEGER NOT NULL
-        );
-      `);
-      this.inInitTransaction = true;
-      try {
-        this.metaCache.clear();
-        for (const row of this.db.prepare('SELECT sessionId, title, goal, context FROM session_meta').all() as Array<{
-          sessionId: string;
-          title: string;
-          goal: string;
-          context: string;
-        }>) {
-          this.metaCache.set(row.sessionId, { title: row.title, goal: row.goal, context: row.context });
-        }
-        this.syncMeta(this.deps.store.list());
-      } finally {
-        this.inInitTransaction = false;
-      }
-      this.db.exec('COMMIT');
-    } catch (e) {
-      this.db?.close();
-      this.db = null;
+      const initialMeta = this.collectInitialMeta(this.deps.store.list());
+      const opened = await host.call('search.open', { dbPath: this.dbPath, initialMeta }, 'write');
       this.metaCache.clear();
-      this.statements.clear();
-      this.deps.log('warn', `search index failed to open: ${e instanceof Error ? e.message : String(e)}`);
+      for (const row of opened.existingMeta) {
+        this.metaCache.set(row.sessionId, { title: row.title, goal: row.goal, context: row.context });
+      }
+      this.opened = true;
+      this.generation++;
+    } catch (e) {
+      this.opened = false;
+      this.metaCache.clear();
+      if (isSqliteWorkerError(e) && e.code === 'SQLITE_UNAVAILABLE') {
+        this.deps.log('warn', 'node:sqlite unavailable; deep session search is disabled');
+      } else {
+        this.deps.log('warn', `search index failed to open: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (owns) {
+        await host.close().catch((err) => {
+          this.deps.log('debug', `search worker cleanup after failed init: ${err instanceof Error ? err.message : String(err)}`);
+        });
+        this.host = null;
+        this.ownsWorker = false;
+      }
       return;
     }
+
     // Backfill runs in the background; the window must not wait on a first-run full scan.
-    void this.backfill();
+    const gen = this.generation;
+    void this.backfill(gen);
   }
 
-  close(): void {
-    this.flushNow();
-    this.db?.close();
-    this.db = null;
+  async close(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    const host = this.host;
+    const owns = this.ownsWorker;
+    if (this.opened && host && !host.degraded && host.state !== 'closing' && host.state !== 'closed') {
+      await this.flushNow();
+      await this.drainMutations();
+      await this.drainCoverage();
+    }
+    this.opened = false;
+    this.generation++;
+    this.pending.clear();
+    this.coverage.clear();
+    this.resync.clear();
     this.metaCache.clear();
-    this.statements.clear();
+    if (host && !host.degraded && host.state !== 'closing' && host.state !== 'closed') {
+      try {
+        await host.call('search.close', { dbPath: this.dbPath }, 'write');
+      } catch (e) {
+        if (!isSqliteWorkerError(e) || (e.code !== 'SHUTDOWN' && e.code !== 'WORKER_CRASHED')) {
+          this.deps.log('debug', `search index close error: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    }
+    if (owns && host) {
+      await host.close();
+      this.host = null;
+      this.ownsWorker = false;
+    }
   }
 
   // -- incremental updates -------------------------------------------------
 
   /** Queues one transcript item (last write wins per item id); drained on a debounce. */
   indexItem(sessionId: string, item: TranscriptItem): void {
-    if (!this.db) return;
+    if (!this.available) return;
     let coverage = this.coverage.get(sessionId);
     if (!coverage) {
       // Existing transcripts are registered before startup backfill yields. A new session has
@@ -235,128 +233,117 @@ export class SearchIndex {
 
   /** A transcript was rewritten (clear, fork); re-sync that session from disk after a beat. */
   resyncSession(sessionId: string): void {
-    if (!this.db) return;
+    if (!this.available) return;
+    const host = this.host;
+    if (!host) return;
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
-    this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
     this.resync.add(sessionId);
+    void this.trackMutation(
+      host.call('search.deleteFileCoverage', { dbPath: this.dbPath, sessionId }, 'write').catch((e) => {
+        this.deps.log('warn', `search coverage clear failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
+      })
+    );
     this.scheduleFlush();
   }
 
   /** Session deleted: drop everything indexed for it. */
-  dropSession(sessionId: string): void {
-    if (!this.db) return;
+  dropSession(sessionId: string): Promise<void> {
+    if (!this.available) return Promise.resolve();
+    const host = this.host;
+    if (!host) return Promise.resolve();
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
     this.resync.delete(sessionId);
     this.metaCache.delete(sessionId);
-    this.stmt('DELETE FROM items WHERE sessionId = ?').run(sessionId);
-    this.stmt('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
-    this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
+    return this.trackMutation(
+      host
+        .call('search.dropSession', { dbPath: this.dbPath, sessionId }, 'write')
+        .then(() => undefined)
+        .catch((e) => {
+          this.deps.log('warn', `search dropSession failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
+        })
+    );
   }
 
   /** Keeps the meta tier in sync with the current session list (called on every pushSessions). */
-  syncMeta(list: SessionMeta[]): void {
-    if (!this.db) return;
+  syncMeta(list: SessionMeta[]): Promise<void> {
+    if (!this.available) return Promise.resolve();
+    const host = this.host;
+    if (!host) return Promise.resolve();
     const alive = new Set<string>();
-    const toUpsert: Array<{ id: string; title: string; goal: string; context: string }> = [];
+    const toUpsert: SearchMetaRow[] = [];
     for (const s of list) {
       alive.add(s.id);
-      const title = s.title;
-      const goal = s.goal?.objective ?? '';
-      const context = s.statusLabel ? `${s.statusLabel}\n${s.config.projectRoot}` : s.config.projectRoot;
+      const row = metaRowFor(s);
       const cached = this.metaCache.get(s.id);
-      if (cached && cached.title === title && cached.goal === goal && cached.context === context) continue;
-      toUpsert.push({ id: s.id, title, goal, context });
+      if (cached && cached.title === row.title && cached.goal === row.goal && cached.context === row.context) continue;
+      toUpsert.push(row);
     }
     const toDelete: string[] = [];
     for (const id of this.metaCache.keys()) {
       if (!alive.has(id)) toDelete.push(id);
     }
-    if (!toUpsert.length && !toDelete.length) return;
-    const upsert = this.stmt(
-      `INSERT INTO session_meta(sessionId, title, goal, context) VALUES (?, ?, ?, ?)
-       ON CONFLICT(sessionId) DO UPDATE SET title = excluded.title, goal = excluded.goal, context = excluded.context
-       WHERE title <> excluded.title OR goal <> excluded.goal OR context <> excluded.context`
-    );
-    const remove = this.stmt('DELETE FROM session_meta WHERE sessionId = ?');
-    const useTx = !this.inInitTransaction && toUpsert.length + toDelete.length > 1;
-    if (useTx) this.db.exec('BEGIN');
-    try {
-      for (const row of toUpsert) {
-        upsert.run(row.id, row.title, row.goal, row.context);
-        this.metaCache.set(row.id, { title: row.title, goal: row.goal, context: row.context });
-      }
-      for (const id of toDelete) {
-        remove.run(id);
-        this.metaCache.delete(id);
-      }
-      if (useTx) this.db.exec('COMMIT');
-    } catch (e) {
-      if (useTx) {
-        try {
-          this.db.exec('ROLLBACK');
-        } catch (rollbackError) {
-          this.deps.log('debug', `search meta rollback skipped: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
-        }
-      }
-      throw e;
+    if (!toUpsert.length && !toDelete.length) {
+      return this.drainMutations();
     }
+    for (const row of toUpsert) {
+      this.metaCache.set(row.sessionId, { title: row.title, goal: row.goal, context: row.context });
+    }
+    for (const id of toDelete) {
+      this.metaCache.delete(id);
+    }
+    return this.trackMutation(
+      host
+        .call('search.syncMeta', { dbPath: this.dbPath, upsert: toUpsert, removeIds: toDelete }, 'write')
+        .then(() => undefined)
+        .catch((e) => {
+          // Invalidate affected cache entries so the next push retries them if the worker recovers.
+          for (const row of toUpsert) this.metaCache.delete(row.sessionId);
+          this.deps.log('warn', `search syncMeta failed: ${e instanceof Error ? e.message : String(e)}`);
+        })
+    );
   }
 
   // -- querying ------------------------------------------------------------
 
-  search({ q, filters, limit }: { q: string; filters?: SearchFilters; limit?: number }): SearchResponse {
-    if (!this.db) return { available: false, results: [] };
+  async search({ q, filters, limit }: { q: string; filters?: SearchFilters; limit?: number }): Promise<SearchResponse> {
+    if (!this.available) return { available: false, results: [] };
+    const host = this.host;
+    if (!host) return { available: false, results: [] };
     const match = ftsQuery(q ?? '');
     if (!match) return { available: true, results: [] };
     const cap = Math.min(Math.max(0, Math.trunc(limit ?? 60) || 0), 200);
     const ids = [...this.sessionScope(filters)];
     if (!ids.length || cap === 0) return { available: true, results: [] };
     const category = filters?.category ?? 'all';
-    const results: SearchResult[] = [];
-    const sessionParams = ids.map(() => '?').join(',');
 
-    // Tier 1: select the FTS column before ranking, or search all metadata columns.
-    if (category === 'all' || category === 'title' || category === 'goal') {
-      const metaMatch = category === 'all' ? match : `${category} : (${match})`;
-      const metaRows = this.db
-        .prepare(
-          `SELECT m.sessionId AS sessionId, snippet(meta_fts, ?, char(1), char(2), char(8230), 24) AS snip
-           FROM meta_fts JOIN session_meta m ON m.id = meta_fts.rowid
-           WHERE meta_fts MATCH ? AND m.sessionId IN (${sessionParams})
-           ORDER BY bm25(meta_fts) LIMIT ?`
-        )
-        .all(category === 'title' ? 0 : category === 'goal' ? 1 : -1, metaMatch, ...ids, category === 'all' ? Math.min(cap, 40) : cap) as { sessionId: string; snip: string }[];
+    await this.drainMutations();
+    if (!this.available) return { available: false, results: [] };
+
+    try {
+      const { metaRows, bodyRows } = await host.call(
+        'search.query',
+        { dbPath: this.dbPath, match, sessionIds: ids, category, limit: cap },
+        'interactive'
+      );
+      const results: SearchResult[] = [];
       for (const r of metaRows) {
         const s = this.deps.store.get(r.sessionId);
         results.push({ sessionId: r.sessionId, kind: 'meta', ts: s?.updatedAt ?? 0, snippet: r.snip });
       }
-    }
-    if (results.length >= cap || (category !== 'all' && category !== 'transcript' && category !== 'tool')) {
+      for (const r of bodyRows) {
+        results.push({ sessionId: r.sessionId, itemId: r.itemId, kind: r.kind, ts: r.ts, snippet: r.snip });
+      }
       return { available: true, results };
+    } catch (e) {
+      if (isSqliteWorkerError(e) && (e.code === 'SQLITE_UNAVAILABLE' || e.code === 'WORKER_CRASHED' || e.code === 'WORKER_TIMEOUT' || e.code === 'SHUTDOWN')) {
+        this.deps.log('warn', `search degraded: ${e.message}`);
+        return { available: false, results: [] };
+      }
+      this.deps.log('warn', `search query failed: ${e instanceof Error ? e.message : String(e)}`);
+      return { available: true, results: [] };
     }
-
-    // Tier 2: narrow before ranking/limiting so tool output cannot exhaust the transcript budget.
-    const kindSql = category === 'transcript' ? " AND i.kind IN ('user', 'assistant')" : category === 'tool' ? " AND i.kind = 'tool'" : '';
-    const bodyRows = this.db
-      .prepare(
-        `SELECT i.sessionId AS sessionId, i.itemId AS itemId, i.kind AS kind, i.ts AS ts,
-                snippet(fts, 0, char(1), char(2), char(8230), 18) AS snip
-         FROM fts JOIN items i ON i.id = fts.rowid
-         WHERE fts MATCH ? AND i.sessionId IN (${sessionParams})${kindSql}
-         ORDER BY bm25(fts) LIMIT 400`
-      )
-      .all(match, ...ids) as { sessionId: string; itemId: string; kind: SearchResult['kind']; ts: number; snip: string }[];
-    const perSession = new Map<string, number>();
-    for (const r of bodyRows) {
-      const n = perSession.get(r.sessionId) ?? 0;
-      if (n >= 3) continue;
-      perSession.set(r.sessionId, n + 1);
-      results.push({ sessionId: r.sessionId, itemId: r.itemId, kind: r.kind, ts: r.ts, snippet: r.snip });
-      if (results.length >= cap) break;
-    }
-    return { available: true, results };
   }
 
   /**
@@ -365,8 +352,20 @@ export class SearchIndex {
    * Every term must match first; unless `strict`, a natural-language question nothing holds in full
    * falls back to any term, and those hits are flagged partial.
    */
-  recall({ q, sessionIds, limit, strict }: { q: string; sessionIds: string[]; limit?: number; strict?: boolean }): { available: boolean; partial: boolean; results: SearchResult[] } {
-    if (!this.db) return { available: false, partial: false, results: [] };
+  async recall({
+    q,
+    sessionIds,
+    limit,
+    strict
+  }: {
+    q: string;
+    sessionIds: string[];
+    limit?: number;
+    strict?: boolean;
+  }): Promise<{ available: boolean; partial: boolean; results: SearchResult[] }> {
+    if (!this.available) return { available: false, partial: false, results: [] };
+    const host = this.host;
+    if (!host) return { available: false, partial: false, results: [] };
     const ids = [...new Set(sessionIds)].slice(0, 2000);
     const terms = (q ?? '')
       .split(/[^\p{L}\p{N}_]+/u)
@@ -374,35 +373,22 @@ export class SearchIndex {
       .slice(0, 8);
     if (!ids.length || !terms.length) return { available: true, partial: false, results: [] };
     const cap = Math.min(Math.max(limit ?? 6, 1), 40);
-    const db = this.db;
-    const run = (match: string): SearchResult[] => {
-      const rows = db
-        .prepare(
-          `SELECT i.sessionId AS sessionId, i.itemId AS itemId, i.kind AS kind, i.ts AS ts,
-                  snippet(fts, 0, char(1), char(2), char(8230), 18) AS snip
-           FROM fts JOIN items i ON i.id = fts.rowid
-           WHERE fts MATCH ? AND i.sessionId IN (${ids.map(() => '?').join(',')})
-           ORDER BY bm25(fts) LIMIT ?`
-        )
-        .all(match, ...ids, cap * 10) as { sessionId: string; itemId: string; kind: SearchResult['kind']; ts: number; snip: string }[];
-      const perSession = new Map<string, number>();
-      const out: SearchResult[] = [];
-      for (const r of rows) {
-        const n = perSession.get(r.sessionId) ?? 0;
-        if (n >= 3) continue;
-        perSession.set(r.sessionId, n + 1);
-        out.push({ sessionId: r.sessionId, itemId: r.itemId, kind: r.kind, ts: r.ts, snippet: r.snip });
-        if (out.length >= cap) break;
-      }
-      return out;
-    };
-    const quoted = terms.map((t) => `"${t.replace(/"/g, '""')}"`);
+
+    await this.drainMutations();
+    if (!this.available) return { available: false, partial: false, results: [] };
+
     try {
-      const all = run(quoted.join(' '));
-      if (all.length || terms.length < 2 || strict) return { available: true, partial: false, results: all };
-      const any = run(quoted.join(' OR '));
-      return { available: true, partial: any.length > 0, results: any };
+      const res = await host.call(
+        'search.recall',
+        { dbPath: this.dbPath, terms, sessionIds: ids, limit: cap, strict: strict === true },
+        'interactive'
+      );
+      return { available: true, partial: res.partial, results: res.results };
     } catch (e) {
+      if (isSqliteWorkerError(e) && (e.code === 'SQLITE_UNAVAILABLE' || e.code === 'WORKER_CRASHED' || e.code === 'WORKER_TIMEOUT' || e.code === 'SHUTDOWN')) {
+        this.deps.log('warn', `search recall degraded: ${e.message}`);
+        return { available: false, partial: false, results: [] };
+      }
       this.deps.log('warn', `search recall failed: ${e instanceof Error ? e.message : String(e)}`);
       return { available: true, partial: false, results: [] };
     }
@@ -423,68 +409,87 @@ export class SearchIndex {
 
   // -- internals -----------------------------------------------------------
 
-  private stmt(sql: string) {
-    let st = this.statements.get(sql);
-    if (!st) {
-      st = this.db!.prepare(sql);
-      this.statements.set(sql, st);
+  protected collectInitialMeta(list: SessionMeta[]): SearchMetaRow[] {
+    return list.map(metaRowFor);
+  }
+
+  private trackMutation<T>(promise: Promise<T>): Promise<T> {
+    this.inFlightMutations.add(promise);
+    const cleanup = (): void => {
+      this.inFlightMutations.delete(promise);
+    };
+    promise.then(cleanup, cleanup);
+    return promise;
+  }
+
+  private async drainMutations(): Promise<void> {
+    while (this.inFlightMutations.size > 0) {
+      await Promise.allSettled([...this.inFlightMutations]);
     }
-    return st as ReturnType<InstanceType<typeof import('node:sqlite').DatabaseSync>['prepare']>;
+  }
+
+  private async drainCoverage(): Promise<void> {
+    while (this.inFlightCoverage.size > 0) {
+      await Promise.allSettled([...this.inFlightCoverage]);
+    }
   }
 
   private scheduleFlush(): void {
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      this.flushNow();
+      void this.flushNow();
     }, FLUSH_MS);
   }
 
   /** Drains queued appends and resyncs; also refreshes the mtime/size coverage rows. */
-  flushNow(): void {
-    if (!this.db) return;
+  async flushNow(): Promise<void> {
+    if (!this.available) return;
+    const host = this.host;
+    if (!host) return;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    for (const id of this.resync) void this.syncSessionFromDisk(id);
+    const gen = this.generation;
+    const resyncIds = [...this.resync];
     this.resync.clear();
-    const db = this.db;
-    for (const [sessionId, byId] of this.pending) {
-      const coverage = this.coverage.get(sessionId);
-      try {
-        db.exec('BEGIN');
-        this.upsertItems(sessionId, byId.values());
-        db.exec('COMMIT');
-        if (coverage?.validated) this.recordCoverage(sessionId, coverage);
-      } catch (e) {
-        if (coverage) coverage.validated = false;
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          /* no open transaction */
-        }
-        this.deps.log('warn', `search index flush failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
-      }
+    for (const id of resyncIds) {
+      void this.syncSessionFromDisk(id, gen, 'write');
     }
-    this.pending.clear();
-  }
 
-  private upsertItems(sessionId: string, items: Iterable<TranscriptItem>): void {
-    const upsert = this.stmt(
-      `INSERT INTO items(sessionId, itemId, kind, ts, text) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(sessionId, itemId) DO UPDATE SET kind = excluded.kind, ts = excluded.ts, text = excluded.text`
-    );
-    for (const item of items) {
-      const t = itemText(item);
-      if (t) upsert.run(sessionId, item.id, t.kind, item.ts, t.text.slice(0, MAX_ITEM_TEXT));
+    const batches = [...this.pending.entries()];
+    this.pending.clear();
+
+    const tasks: Promise<void>[] = [];
+    for (const [sessionId, byId] of batches) {
+      const coverage = this.coverage.get(sessionId);
+      const indexed = toIndexedItems(byId.values());
+      if (indexed.length === 0) continue;
+      const op = this.trackMutation(
+        host
+          .call('search.upsertItems', { dbPath: this.dbPath, sessionId, items: indexed }, 'write')
+          .then(() => {
+            if (coverage?.validated && this.generation === gen) {
+              this.recordCoverage(sessionId, coverage, gen);
+            }
+          })
+          .catch((e) => {
+            if (coverage) coverage.validated = false;
+            this.deps.log('warn', `search index flush failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
+          })
+      );
+      tasks.push(op);
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
   }
 
   /** Validates an existing stamp or reindexes the transcript from disk. */
-  private async syncSessionFromDisk(sessionId: string): Promise<void> {
-    const db = this.db;
-    if (!db) return;
+  private async syncSessionFromDisk(sessionId: string, gen: number, priority: SqlitePriority): Promise<void> {
+    const host = this.host;
+    if (!host || !this.available || this.generation !== gen) return;
     const coverage = this.coverage.get(sessionId) ?? { validated: false, version: 0 };
     if (coverage.loading || coverage.validated) return;
     coverage.loading = true;
@@ -492,33 +497,38 @@ export class SearchIndex {
     try {
       const file = path.join(this.deps.store.sessionDir(sessionId), 'transcript.jsonl');
       const st = await fsStat(file);
-      if (!st || this.db !== db || this.coverage.get(sessionId) !== coverage) return;
-      const covered = this.stmt('SELECT mtime, size FROM files WHERE sessionId = ?').get(sessionId) as { mtime: number; size: number } | undefined;
+      if (!st || this.generation !== gen || !this.available || this.coverage.get(sessionId) !== coverage) return;
+      const covered = await host.call('search.getFileCoverage', { dbPath: this.dbPath, sessionId }, priority);
+      if (this.generation !== gen || !this.available || this.coverage.get(sessionId) !== coverage) return;
       if (covered && covered.mtime === st.mtimeMs && covered.size === st.size) {
         coverage.validated = true;
         return;
       }
       const version = coverage.version;
-      const replay = coverage.replay = new Map<string, TranscriptItem>();
+      const replay = (coverage.replay = new Map<string, TranscriptItem>());
       const items = await this.deps.store.readTranscript(sessionId);
-      if (this.db !== db || this.coverage.get(sessionId) !== coverage) return;
-      db.exec('BEGIN');
-      try {
-        db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
-        this.upsertItems(sessionId, items);
-        // Restore later appends, including those already flushed while the read was in flight.
-        if (replay.size) this.upsertItems(sessionId, replay.values());
-        // Only the pre-read stat is known to be covered. Leave it stale if the file grew.
-        this.stmt('INSERT OR REPLACE INTO files(sessionId, mtime, size) VALUES (?, ?, ?)').run(sessionId, st.mtimeMs, st.size);
-        db.exec('COMMIT');
-      } catch (e) {
-        db.exec('ROLLBACK');
-        throw e;
-      }
+      if (this.generation !== gen || !this.available || this.coverage.get(sessionId) !== coverage) return;
+      // Merge snapshot items with later appends (last write wins per item id).
+      const merged = new Map<string, TranscriptItem>();
+      for (const item of items) merged.set(item.id, item);
+      for (const [itemId, item] of replay) merged.set(itemId, item);
+      await host.call(
+        'search.replaceSessionItems',
+        {
+          dbPath: this.dbPath,
+          sessionId,
+          items: toIndexedItems(merged.values()),
+          coverage: { mtime: st.mtimeMs, size: st.size }
+        },
+        priority
+      );
+      if (this.generation !== gen || this.coverage.get(sessionId) !== coverage) return;
       this.pending.delete(sessionId);
       coverage.validated = coverage.version === version;
     } catch (e) {
-      this.deps.log('warn', `search resync failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
+      if (!isSqliteWorkerError(e) || e.code !== 'SHUTDOWN') {
+        this.deps.log('warn', `search resync failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     } finally {
       delete coverage.replay;
       delete coverage.loading;
@@ -526,41 +536,66 @@ export class SearchIndex {
   }
 
   /** Remembers a transcript stat only for a validated, still-current append batch. */
-  private recordCoverage(sessionId: string, coverage: TranscriptCoverage): void {
+  private recordCoverage(sessionId: string, coverage: TranscriptCoverage, gen: number): void {
     if (this.deps.store.transcriptWritePending(sessionId)) return;
-    const db = this.db;
+    const host = this.host;
+    if (!host) return;
     const version = coverage.version;
-    void (async () => {
+    const job = (async () => {
       try {
         const file = path.join(this.deps.store.sessionDir(sessionId), 'transcript.jsonl');
         const st = await fsStat(file);
-        if (st && this.db === db && this.coverage.get(sessionId) === coverage && coverage.validated && coverage.version === version
-          && !this.deps.store.transcriptWritePending(sessionId)) {
-          this.stmt('INSERT OR REPLACE INTO files(sessionId, mtime, size) VALUES (?, ?, ?)').run(sessionId, st.mtimeMs, st.size);
+        if (
+          st &&
+          this.generation === gen &&
+          this.available &&
+          this.coverage.get(sessionId) === coverage &&
+          coverage.validated &&
+          coverage.version === version &&
+          !this.deps.store.transcriptWritePending(sessionId)
+        ) {
+          await host.call(
+            'search.setFileCoverage',
+            { dbPath: this.dbPath, sessionId, mtime: st.mtimeMs, size: st.size },
+            'background'
+          );
         }
-      } catch {
+      } catch (e) {
         // Coverage is an optimization only; next boot simply re-reads the session.
+        this.deps.log('debug', `search coverage update skipped for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
       }
     })();
+    this.inFlightCoverage.add(job);
+    const cleanup = (): void => {
+      this.inFlightCoverage.delete(job);
+    };
+    job.then(cleanup, cleanup);
   }
 
   /** Boot-time: index sessions missing or stale in the coverage table; drop deleted ones. */
-  private async backfill(): Promise<void> {
-    const db = this.db;
-    if (!db) return;
+  private async backfill(gen: number): Promise<void> {
+    const host = this.host;
+    if (!host || !this.available || this.generation !== gen) return;
     try {
       const alive = new Set(this.deps.store.list().map((s) => s.id));
       for (const id of alive) this.coverage.set(id, { validated: false, version: 0 });
-      const known = db.prepare('SELECT sessionId FROM files').all() as { sessionId: string }[];
-      for (const { sessionId } of known) {
-        if (!alive.has(sessionId)) this.dropSession(sessionId);
+      const { sessionIds: known } = await host.call('search.listCoveredSessions', { dbPath: this.dbPath }, 'background');
+      if (this.generation !== gen || !this.available) return;
+      for (const sessionId of known) {
+        if (!alive.has(sessionId)) {
+          await host.call('search.dropSession', { dbPath: this.dbPath, sessionId }, 'background');
+        }
       }
       for (const id of alive) {
-        if (this.db !== db) return;
-        if (this.deps.store.get(id) && !this.resync.has(id)) await this.syncSessionFromDisk(id);
+        if (this.generation !== gen || !this.available) return;
+        if (this.deps.store.get(id) && !this.resync.has(id)) {
+          await this.syncSessionFromDisk(id, gen, 'background');
+        }
       }
     } catch (e) {
-      this.deps.log('warn', `search backfill failed: ${e instanceof Error ? e.message : String(e)}`);
+      if (!isSqliteWorkerError(e) || e.code !== 'SHUTDOWN') {
+        this.deps.log('warn', `search backfill failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   }
 }

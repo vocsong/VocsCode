@@ -1418,7 +1418,7 @@ describe('handler registry', () => {
 
   it('passes the chosen search category and archive filter through to the index', async () => {
     const response = { available: true, results: [] };
-    const search = vi.fn<SearchIndex['search']>(() => response);
+    const search = vi.fn<SearchIndex['search']>(async () => response);
     const { registry } = stubDeps({ search: { search } as unknown as SearchIndex });
     const request = { q: 'needle', filters: { category: 'transcript', archived: true } };
     expect(await registry.invoke('sessions:search', request)).toEqual(response);

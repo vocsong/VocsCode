@@ -6,6 +6,7 @@ import { useStore } from '../../store';
 import { chunkKey, type RenderChunk } from '../../transcript-window';
 import { Badge, Icon, Spinner } from '../ui';
 import { BotNote, BotReply } from '../bots/BotChat';
+import { JobRecapList } from '../bots/JobRecapList';
 import { JobCardById, SuggestionCard } from '../bots/BotCards';
 import { MergeRequestCard } from './MergeRequestCard';
 import { ApprovalCard } from './ApprovalCard';
@@ -72,17 +73,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       ) : chunk.kind === 'group' ? (
         <ToolGroup entries={chunk.entries} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} />
       ) : chunk.kind === 'recap' ? (
-        <section className="bot-reply" aria-label="Job updates" data-testid="job-recap">
-          <strong>Job updates</strong>
-          {Array.from(Map.groupBy(chunk.rows, (row) => row.jobId), ([id, rows]) => (
-            <div key={id} style={{ marginTop: 8 }}>
-              <strong>{rows[0]?.title}</strong> <small>{id}</small>
-              {rows.map(({ text, url }, index) => (
-                <div key={index}>{text}{url && url !== rows[index - 1]?.url && <> · <a href={url}>View PR</a></>}</div>
-              ))}
-            </div>
-          ))}
-        </section>
+        <JobRecapList rows={chunk.rows} newest={chunk.newest} />
       ) : chunk.kind === 'reply' ? (
         <BotReply parts={chunk.parts} sessionId={sessionId} onImageExpand={onImageExpand} />
       ) : chunk.kind === 'note' ? (

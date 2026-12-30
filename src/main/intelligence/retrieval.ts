@@ -80,7 +80,7 @@ export async function searchIntelligence(
       // Filter provider and authorized scope before FTS ranking/limit; private matches must not
       // crowd out authorized hits. Personal preferences are available through recall, not project search.
       const filter = { states, limit, includeExpired: request.includeHistorical === true, ...(!wants('memory') ? { scopes: ['collection' as const] } : {}) };
-      for (const hit of deps.memory.search({ ...visibility, personal: false }, terms, filter)) {
+      for (const hit of await deps.memory.search({ ...visibility, personal: false }, terms, filter)) {
         const record = hit.record;
         const provider: EvidenceProvider = record.scope === 'collection' ? 'collection' : 'memory';
         const grant = record.collectionId ? grants.find((g) => g.collectionId === record.collectionId) : undefined;
@@ -113,7 +113,7 @@ export async function searchIntelligence(
 
   if (wants('history') && !ctx.restricted) {
     if (deps.history) {
-      const recall = scopedHistory(deps, ctx, project, text, Math.min(limit, 8), { includeArchived: request.includeHistorical === true });
+      const recall = await scopedHistory(deps, ctx, project, text, Math.min(limit, 8), { includeArchived: request.includeHistorical === true });
       if (!recall.available) missing.push('Session history is unavailable: the transcript index is not open.');
       recall.results.forEach((hit, index) => {
         candidates.push({
@@ -158,8 +158,8 @@ export async function searchIntelligence(
     scopeInfo.collections = live.grants.filter((grant) => grants.some((previous) => previous.collectionId === grant.collectionId)).map((grant) => grant.collectionName);
     for (let index = candidates.length - 1; index >= 0; index--) {
       const item = candidates[index];
-      if (item.provider !== 'collection') continue;
-      const current = deps.memory.available ? deps.memory.get(item.ref, live.visibility) : null;
+      if (!item || item.provider !== 'collection') continue;
+      const current = deps.memory.available ? await deps.memory.get(item.ref, live.visibility) : null;
       if (!current || !isServableState(current.state)) candidates.splice(index, 1);
     }
     candidates.push(...federated.filter((item) => item.collectionId && byId.get(item.collectionId)?.wikiProjectIds.includes(item.projectId)));
@@ -167,7 +167,7 @@ export async function searchIntelligence(
   ctx.signal?.throwIfAborted();
   // Check the live opt-out and source session visibility after all async providers are done.
   if (wants('memory')) {
-    for (const { record, score } of passiveMatches(deps, ctx, project, terms, limit, request.includeHistorical)) {
+    for (const { record, score } of await passiveMatches(deps, ctx, project, terms, limit, request.includeHistorical)) {
       candidates.push({
         provider: 'memory', projectId: project.id, projectName: project.name, ref: record.id, localLearning: true,
         title: redactSecrets(record.title), text: redactSecrets(record.text), kind: record.kind,
@@ -455,7 +455,7 @@ export async function historySearchIntelligence(
 ): Promise<{ available: boolean; sessions: number; results: MemoryRecallResult['history'] }> {
   if (!deps.history || ctx.restricted) return { available: false, sessions: 0, results: [] };
   const project = await resolveProject(deps, ctx);
-  const { available, sessions, results } = scopedHistory(deps, ctx, project, query, Math.max(1, Math.min(opts.limit ?? 6, 20)), opts);
+  const { available, sessions, results } = await scopedHistory(deps, ctx, project, query, Math.max(1, Math.min(opts.limit ?? 6, 20)), opts);
   return { available, sessions, results: results.map(({ sessionId, title, kind, at, snippet }) => ({ sessionId, session: title, kind, at, snippet })) };
 }
 
@@ -476,15 +476,15 @@ export async function recallMemory(
   if (deps.memory.available) {
     const filter = { states, ...(request.types?.length ? { types: request.types } : {}), limit };
     if (terms.length) {
-      for (const hit of deps.memory.search(visibility, terms, filter)) records.push({ ...hit.record, servable: isServableState(hit.record.state), snippet: hit.snippet });
+      for (const hit of await deps.memory.search(visibility, terms, filter)) records.push({ ...hit.record, servable: isServableState(hit.record.state), snippet: hit.snippet });
     } else {
-      for (const record of deps.memory.list(visibility, filter)) records.push({ ...record, servable: isServableState(record.state) });
+      for (const record of await deps.memory.list(visibility, filter)) records.push({ ...record, servable: isServableState(record.state) });
     }
   }
-  const rawHistory = terms.length ? scopedHistory(deps, ctx, project, terms.join(' '), Math.min(limit, 8)).results : [];
+  const rawHistory = terms.length ? (await scopedHistory(deps, ctx, project, terms.join(' '), Math.min(limit, 8))).results : [];
   const history = rawHistory.map(({ sessionId, title, kind, at, snippet }) => ({ sessionId, session: title, kind, at, snippet }));
   if (includeUnverified && (!request.types?.length || request.types.includes('episodic'))) {
-    for (const { record } of passiveMatches(deps, ctx, project, terms, limit - records.length)) {
+    for (const { record } of await passiveMatches(deps, ctx, project, terms, limit - records.length)) {
       records.push({ ...record, title: redactSecrets(record.title), text: redactSecrets(record.text), servable: false });
     }
   }

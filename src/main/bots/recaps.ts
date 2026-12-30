@@ -1,4 +1,4 @@
-import type { BotJob } from '../../shared/bots';
+import { jobStatus, type BotJob, type BotJobStatus } from '../../shared/bots';
 import type { BotState } from './store';
 
 /** Compare committed facts, not wake attempts. Never copy a prompt, report, review, error or tool output. */
@@ -40,9 +40,11 @@ export function collectRecaps(previous: BotState, draft: BotState): void {
     if (!sessionId) continue;
     const old = jobs.get(job.id);
     const lines = milestones(old, job);
+    let turnOver = false;
     for (const event of news) {
       if (event.jobId !== job.id || event.botId !== job.botId) continue;
       const key = event.key;
+      turnOver ||= key.startsWith('turn:') || key.startsWith('closed:');
       if (key.startsWith('turn:') && !job.ended && !job.paused && !Object.values(old?.seenTurns ?? {}).includes(key.slice(5))) {
         lines.push(event.turnStatus ? `Turn ${event.turnStatus}` : 'Session interrupted');
       } else if (key.startsWith('review.')) lines.push(event.text.startsWith('Changes were requested') ? 'Changes requested' : 'New review comments');
@@ -51,8 +53,22 @@ export function collectRecaps(previous: BotState, draft: BotState): void {
       else if (key.startsWith('typed:')) lines.push('Message not delivered');
       else if (key.startsWith('closed:')) lines.push('Work interrupted by shutdown');
     }
-    if (lines.length) append(draft, sessionId, job, lines.join(' · '));
+    if (lines.length) append(draft, sessionId, job, lines.join(' · '), rowState(draft, sessionId, old, job, turnOver));
   }
+}
+
+/**
+ * Where the job stands as a row is written. A write knows nothing of its sessions, so a job that was set going
+ * reads as working until a turn of it ends.
+ */
+function rowState(draft: BotState, sessionId: string, old: BotJob | undefined, job: BotJob, turnOver: boolean): BotJobStatus {
+  const status = jobStatus(job, []);
+  if (turnOver || job.stopped || (status !== 'deciding' && status !== 'idle' && status !== 'review')) return status;
+  const began = job.sessionIds.length > (old?.sessionIds.length ?? 0) || job.autoTurns > (old?.autoTurns ?? 0) ||
+    !!old?.stopped || !!old?.paused || !!old?.ended;
+  const was = draft.recaps?.findLast((entry) => entry.sessionId === sessionId && entry.rows.some((row) => row.jobId === job.id))
+    ?.rows.findLast((row) => row.jobId === job.id)?.state;
+  return began || was === 'working' ? 'working' : status;
 }
 
 export function recordDecision(draft: BotState, jobId: string, item: string, resolved: boolean): void {
@@ -61,13 +77,14 @@ export function recordDecision(draft: BotState, jobId: string, item: string, res
   if (!sessionId || !job || job.ended) return;
   const source = `${item}:${resolved ? 'closed' : 'open'}`;
   if (draft.recaps?.some((entry) => entry.sessionId === sessionId && entry.rows.some((row) => row.jobId === jobId && row.source === source))) return;
-  append(draft, sessionId, job, resolved ? 'Decision request closed' : 'Decision needed in job session', source);
+  const state = resolved && jobStatus(job, []) !== 'needs-you' ? 'working' : 'needs-you';
+  append(draft, sessionId, job, resolved ? 'Decision request closed' : 'Decision needed in job session', state, source);
 }
 
-function append(draft: BotState, sessionId: string, job: BotJob, text: string, source?: string): void {
+function append(draft: BotState, sessionId: string, job: BotJob, text: string, state: BotJobStatus, source?: string): void {
   const recaps = draft.recaps ??= [];
   let recap = recaps.findLast((entry) => entry.sessionId === sessionId && !entry.before);
   if (!recap) recaps.push(recap = { sessionId, rows: [] });
   const url = job.pr?.url;
-  recap.rows.push({ jobId: job.id, title: job.title, text, source, ...(url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url) ? { url } : {}) });
+  recap.rows.push({ jobId: job.id, title: job.title, text, source, state, ...(url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url) ? { url } : {}) });
 }

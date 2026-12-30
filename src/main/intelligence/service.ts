@@ -192,7 +192,7 @@ export class IntelligenceService {
     await this.withPromotionChange(async () => {
       const project = await this.project(ctx);
       ctx.signal?.throwIfAborted();
-      if (this.deps.memory.available) this.deps.memory.retireWikiPromotions(project.id, pageId);
+      if (this.deps.memory.available) await this.deps.memory.retireWikiPromotions(project.id, pageId);
       await this.deps.registry.removeWikiPromotions(project.id, pageId);
     });
   }
@@ -203,7 +203,7 @@ export class IntelligenceService {
       const record = await visibleRecord(this.deps, ctx, id);
       ctx.signal?.throwIfAborted();
       const verification: KnowledgeVerification | undefined = to === 'verified' ? { method: 'human-review', at: stampOf(this.deps), by: 'human', ...(opts.note ? { note: clip(redactSecrets(opts.note), 200) } : {}) } : undefined;
-      const changed = this.deps.memory.transition(record.id, to, 'human', { ...(verification ? { verification } : {}), by: 'human' });
+      const changed = await this.deps.memory.transition(record.id, to, 'human', { ...(verification ? { verification } : {}), by: 'human' });
       if (to === 'revoked' || to === 'rejected') await this.deps.registry.removeRecordPromotions(id);
       return changed;
     });
@@ -218,7 +218,7 @@ export class IntelligenceService {
     return this.withPromotionChange(async () => {
       const record = await visibleRecord(this.deps, ctx, id, actor === 'human');
       ctx.signal?.throwIfAborted();
-      if (actor === 'agent' && (!record.origin.startsWith('agent:') || record.verification?.method === 'human-review' || this.deps.memory.derivedFrom(record.id).length)) {
+      if (actor === 'agent' && (!record.origin.startsWith('agent:') || record.verification?.method === 'human-review' || (await this.deps.memory.derivedFrom(record.id)).length)) {
         throw new Error('This record was written, reviewed or shared by a person; only the user can forget it.');
       }
       // A queued request has a copy of the claim even though it was never published.
@@ -261,7 +261,7 @@ export class IntelligenceService {
     if (result.rejected || !result.id) throw new Error('That claim is tombstoned in this wiki; remove the rejection first.');
     await this.deps.knowledge.review(scope, result.id, 'accept', { by: 'human' });
     // Keep a promoted record as the provenance of any snapshots that still cite its id.
-    if (!this.deps.memory.derivedFrom(record.id).length) this.deps.memory.purge([record.id], 'human', `applied to wiki page ${result.id}`);
+    if (!(await this.deps.memory.derivedFrom(record.id)).length) await this.deps.memory.purge([record.id], 'human', `applied to wiki page ${result.id}`);
     return { pageId: result.id };
   }
 
@@ -270,7 +270,7 @@ export class IntelligenceService {
     if (!this.deps.memory.available) throw new Error(`Memory records are unavailable: ${this.deps.memory.reason ?? 'the ledger is not open'}`);
     const project = await this.project(ctx);
     ctx.signal?.throwIfAborted();
-    const record = this.deps.memory.create(
+    const record = await this.deps.memory.create(
       input.scope === 'personal' ? null : project.id,
       {
         type: input.type,
@@ -285,7 +285,7 @@ export class IntelligenceService {
       'human'
     );
     if (!record) throw new Error('This was forgotten before and is tombstoned.');
-    this.deps.memory.audit({ action: 'memory.add', actor: 'human', projectId: project.id, ref: record.id, detail: `${record.scope} ${record.type}` });
+    await this.deps.memory.audit({ action: 'memory.add', actor: 'human', projectId: project.id, ref: record.id, detail: `${record.scope} ${record.type}` });
     return record;
   }
 
@@ -308,14 +308,14 @@ export class IntelligenceService {
   }
 
   /** An edit/clear can remove the only cited answer. Reuse the saved replacement, never reread disk. */
-  onTranscriptRewritten(sessionId: string, replacement: readonly TranscriptItem[]): number {
+  async onTranscriptRewritten(sessionId: string, replacement: readonly TranscriptItem[]): Promise<number> {
     if (!this.deps.memory.available) return 0;
     try {
-      const local = this.deps.memory.forSession(sessionId).filter((r) => r.origin === LOCAL_LEARNING_ORIGIN && r.state !== 'verified');
+      const local = (await this.deps.memory.forSession(sessionId)).filter((r) => r.origin === LOCAL_LEARNING_ORIGIN && r.state !== 'verified');
       if (!local.length) return 0;
       const remaining = new Set(replacement.filter((item) => item.kind === 'assistant').map((item) => `${sessionId}#${item.id}`));
       const removed = local.filter((r) => !r.sources.some((s) => s.type === 'transcript' && remaining.has(s.ref))).map((r) => r.id);
-      return this.deps.memory.purge(removed, 'app', 'the source reply was removed from the transcript');
+      return await this.deps.memory.purge(removed, 'app', 'the source reply was removed from the transcript');
     } catch {
       this.deps.log('warn', 'intelligence: could not clean up notes after a transcript rewrite');
       return 0;
@@ -323,15 +323,14 @@ export class IntelligenceService {
   }
 
   /** A deleted session takes its unverified leftovers with it; verified lessons stand on their own. */
-  onSessionRemoved(sessionId: string): number {
+  async onSessionRemoved(sessionId: string): Promise<number> {
     if (!this.deps.memory.available) return 0;
     try {
-      this.deps.memory.dropLocalTurnReceipts(sessionId);
-      const doomed = this.deps.memory
-        .forSession(sessionId)
+      await this.deps.memory.dropLocalTurnReceipts(sessionId);
+      const doomed = (await this.deps.memory.forSession(sessionId))
         .filter((r) => r.scope === 'session' || (r.state !== 'verified' && r.sources.every((s) => (s.type === 'session' || s.type === 'transcript') && s.ref.startsWith(sessionId))))
         .map((r) => r.id);
-      return doomed.length ? this.deps.memory.purge(doomed, 'app', 'the session it came from was deleted') : 0;
+      return doomed.length ? await this.deps.memory.purge(doomed, 'app', 'the session it came from was deleted') : 0;
     } catch (e) {
       this.deps.log('warn', `intelligence: could not clean up memory for ${sessionId}: ${errorMessage(e)}`);
       return 0;
@@ -366,7 +365,7 @@ export class IntelligenceService {
   async saveCollection(input: { id?: string; name: string; description?: string; members: CollectionMember[] }): Promise<ProjectCollection> {
     return this.withPromotionChange(async () => {
       const saved = await this.deps.registry.saveCollection(input);
-      this.deps.memory.audit({ action: input.id ? 'collection.update' : 'collection.create', actor: 'human', ref: saved.id, detail: `${saved.members.length} member(s)` });
+      await this.deps.memory.audit({ action: input.id ? 'collection.update' : 'collection.create', actor: 'human', ref: saved.id, detail: `${saved.members.length} member(s)` });
       return saved;
     });
   }
@@ -375,8 +374,8 @@ export class IntelligenceService {
   async deleteCollection(id: string): Promise<boolean> {
     return this.withPromotionChange(async () => {
       const removed = await this.deps.registry.deleteCollection(id);
-      if (removed && this.deps.memory.available) this.deps.memory.removeCollection(id, 'human');
-      if (removed) this.deps.memory.audit({ action: 'collection.delete', actor: 'human', ref: id });
+      if (removed && this.deps.memory.available) await this.deps.memory.removeCollection(id, 'human');
+      if (removed) await this.deps.memory.audit({ action: 'collection.delete', actor: 'human', ref: id });
       return removed;
     });
   }
@@ -421,7 +420,7 @@ export class IntelligenceService {
     const settings = this.settings();
     const available = this.deps.memory.available;
     const states: MemoryState[] = ['captured', 'candidate', 'verified', 'active', 'uncertain', 'superseded', 'expired', 'revoked', 'rejected'];
-    const all = available ? this.deps.memory.list({ ...visibility, personal: !ctx.restricted }, { states, includeExpired: true, limit: 400 }) : [];
+    const all = available ? await this.deps.memory.list({ ...visibility, personal: !ctx.restricted }, { states, includeExpired: true, limit: 400 }) : [];
     return {
       available,
       ...(available ? {} : { reason: this.deps.memory.reason ?? 'The memory ledger is not open.' }),
@@ -435,7 +434,7 @@ export class IntelligenceService {
       promotions: (await this.deps.registry.promotions(project.id)).map(({ binding: _binding, ...request }) => request),
       graph: await this.graphStatus(ctx),
       gateway: { enabled: settings.gateway, ...(this.deps.gatewayState?.() ?? { listening: false, sessions: 0 }) },
-      audit: this.deps.memory.auditTrail(project.id, 30)
+      audit: await this.deps.memory.auditTrail(project.id, 30)
     };
   }
 
@@ -443,7 +442,7 @@ export class IntelligenceService {
   async exportMemory(ctx: IntelligenceContext): Promise<MemoryExportBundle> {
     const project = await this.project(ctx);
     const records = this.deps.memory.available
-      ? this.deps.memory.list({ projectId: project.id, collectionIds: [], personal: false, ...(ctx.branch ? { branch: ctx.branch } : {}) }, { states: ['captured', 'candidate', 'verified', 'active', 'uncertain'], limit: 500 })
+      ? await this.deps.memory.list({ projectId: project.id, collectionIds: [], personal: false, ...(ctx.branch ? { branch: ctx.branch } : {}) }, { states: ['captured', 'candidate', 'verified', 'active', 'uncertain'], limit: 500 })
       : [];
     return {
       format: 'vocs-memory-export',

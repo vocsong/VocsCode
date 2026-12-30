@@ -21,7 +21,7 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
       return run(deps.bots, input.data);
     }) as Parameters<typeof handle<K>>[1]);
 
-  on('bots:snapshot', z.undefined(), (bots) => bots.snapshot());
+  on('bots:snapshot', z.undefined(), (bots) => bots.openingSnapshot());
   on('bots:create', profileSchema, (bots, profile) => bots.create(profile));
   on('bots:update', z.strictObject({ id, profile: profileSchema }), (bots, input) => bots.update(input.id, input.profile));
   on('bots:open', one, async (bots, input) => ({ sessionId: await bots.openChat(input.id) }));

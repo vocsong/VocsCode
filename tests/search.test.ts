@@ -11,7 +11,7 @@ import type { SearchCategory, SessionMeta, TranscriptItem } from '../src/shared/
 const dirs: string[] = [];
 
 afterAll(async () => {
-  for (const i of indexes) i.close();
+  await Promise.all(indexes.map((i) => i.close()));
   await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
 });
 
@@ -62,17 +62,17 @@ function wire(store: SessionStore, index: SearchIndex): void {
   store.hooks = {
     onAppend: (id, item) => index.indexItem(id, item),
     onRewrite: (id) => index.resyncSession(id),
-    onRemove: (id) => index.dropSession(id)
+    onRemove: (id) => { void index.dropSession(id); }
   };
 }
 
 const indexes: SearchIndex[] = [];
 
 /** Waits until the predicate holds (backfill and flushes run in the background). */
-async function waitFor<T>(fn: () => T | undefined, ms = 5000): Promise<T> {
+async function waitFor<T>(fn: () => Promise<T | undefined> | T | undefined, ms = 5000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
-    const v = fn();
+    const v = await fn();
     if (v !== undefined) return v;
     if (Date.now() > end) throw new Error('waitFor timed out');
     await new Promise((r) => setTimeout(r, 25));
@@ -100,9 +100,9 @@ async function expectRestart(dir: string, hits: [q: string, id: string][], rebui
     await index.init();
     await backfill.mock.results[0].value;
     expect(reads.mock.calls).toEqual(rebuilds.map((id) => [id]));
-    for (const [q, id] of hits) expect(index.search({ q }).results.map((r) => r.itemId)).toEqual([id]);
+    for (const [q, id] of hits) expect((await index.search({ q })).results.map((r) => r.itemId)).toEqual([id]);
   } finally {
-    index.close();
+    await index.close();
   }
 }
 
@@ -170,9 +170,9 @@ describe('SearchIndex', () => {
       expect(index.available).toBe(true);
       await statEntered.reached;
       await store.appendTranscript(id, appended);
-      index.flushNow();
-      expect(index.search({ q: 'ocelot' }).results.map((r) => r.itemId)).toEqual([appended.id]);
-      expect(index.search({ q: 'marmot' }).results).toEqual([]);
+      await index.flushNow();
+      expect((await index.search({ q: 'ocelot' })).results.map((r) => r.itemId)).toEqual([appended.id]);
+      expect((await index.search({ q: 'marmot' })).results).toEqual([]);
       // Let any append-triggered stat and its SQLite write finish before boot can sample the file.
       await Promise.all(stat.mock.results.slice(1).map((r) => r.value));
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -182,10 +182,10 @@ describe('SearchIndex', () => {
       stat.mockRestore();
     }
 
-    expect(index.search({ q: 'marmot' }).results.map((r) => r.itemId)).toEqual([old.id]);
-    expect(index.search({ q: 'ocelot' }).results.map((r) => r.itemId)).toEqual([appended.id]);
+    expect((await index.search({ q: 'marmot' })).results.map((r) => r.itemId)).toEqual([old.id]);
+    expect((await index.search({ q: 'ocelot' })).results.map((r) => r.itemId)).toEqual([appended.id]);
     expect(reads.mock.calls).toEqual([[id]]);
-    index.close();
+    await index.close();
     await expectRestart(dir, [['marmot', old.id], ['ocelot', appended.id]]);
   });
 
@@ -214,16 +214,16 @@ describe('SearchIndex', () => {
       expect(index.available).toBe(true);
       await snapshotCaptured.reached;
       await store.appendTranscript(id, updated);
-      index.flushNow();
+      await index.flushNow();
     } finally {
       resumeSnapshot.release();
       await backfill.mock.results[0]?.value;
     }
 
-    expect(index.search({ q: 'ocelot' }).results).toEqual([]);
-    expect(index.search({ q: 'capybara' }).results.map((r) => r.itemId)).toEqual([updated.id]);
+    expect((await index.search({ q: 'ocelot' })).results).toEqual([]);
+    expect((await index.search({ q: 'capybara' })).results.map((r) => r.itemId)).toEqual([updated.id]);
     expect(reads.mock.calls).toEqual([[id]]);
-    index.close();
+    await index.close();
     const hits: [string, string][] = [['marmot', old.id], ['capybara', updated.id]];
     // The changed file gets one conservative revalidation; truly unchanged boots skip it.
     await expectRestart(dir, hits, [id]);
@@ -245,11 +245,11 @@ describe('SearchIndex', () => {
       return result;
     });
     try {
-      index.flushNow();
+      await index.flushNow();
       expect(spy).toHaveBeenCalledTimes(1);
       await persisted.reached;
     } finally { spy.mockRestore(); }
-    index.close();
+    await index.close();
     await expectRestart(dir, [['woodpecker', item.id]]);
   });
 
@@ -259,12 +259,12 @@ describe('SearchIndex', () => {
     expect(index.available).toBe(true);
     const s = meta('s1');
     await store.upsert(s);
-    index.syncMeta([s]);
+    await index.syncMeta([s]);
     await store.appendTranscript('s1', user('please fix the permission gating bug'));
     await store.appendTranscript('s1', assistant('I fixed the permission gating in permissions.ts', 20));
-    index.flushNow();
+    await index.flushNow();
 
-    const r = index.search({ q: 'permission' });
+    const r = await index.search({ q: 'permission' });
     expect(r.available).toBe(true);
     const deep = r.results.filter((x) => x.itemId);
     expect(deep.length).toBeGreaterThan(0);
@@ -272,24 +272,24 @@ describe('SearchIndex', () => {
     // Snippets carry the \u0001/\u0002 highlight markers around the match.
     expect(r.results.some((x) => x.snippet.includes('\u0001permission\u0002'))).toBe(true);
     // Meta tier: title/goal hits come back as kind 'meta'.
-    expect(index.search({ q: 'session' }).results.some((x) => x.kind === 'meta' && x.sessionId === 's1')).toBe(true);
+    expect((await index.search({ q: 'session' })).results.some((x) => x.kind === 'meta' && x.sessionId === 's1')).toBe(true);
   });
 
   it('ranks title matches above body matches and never throws on FTS syntax input', async () => {
     const { store, index } = await setup2();
     const s = meta('s2', { title: 'Terminal rendering fix' });
     await store.upsert(s);
-    index.syncMeta([s]);
+    await index.syncMeta([s]);
     await store.upsert(meta('s3', { title: 'Unrelated work' }));
-    index.syncMeta([s, meta('s3')]);
+    await index.syncMeta([s, meta('s3')]);
     await store.appendTranscript('s3', user('the terminal rendering broke again', 5));
-    index.flushNow();
+    await index.flushNow();
 
-    const r = index.search({ q: 'terminal rendering' });
+    const r = await index.search({ q: 'terminal rendering' });
     expect(r.results[0]).toMatchObject({ sessionId: 's2', kind: 'meta' });
     expect(r.results.some((x) => x.sessionId === 's3' && x.itemId)).toBe(true);
     // Unbalanced syntax must not throw.
-    expect(() => index.search({ q: '")(AND* ' })).not.toThrow();
+    await expect(index.search({ q: '")(AND* ' })).resolves.toMatchObject({ available: true });
   });
 
   it('isolates session names, goals, messages and tool output before applying limits', async () => {
@@ -300,7 +300,7 @@ describe('SearchIndex', () => {
     await store.upsert(meta('context', { statusLabel: 'needle' }));
     await store.upsert(meta('body'));
     for (let i = 0; i < 45; i++) await store.upsert(meta(`archived-${i}`, { title: 'needle', archived: true }));
-    index.syncMeta(store.list());
+    await index.syncMeta(store.list());
 
     // Enough highly ranked tool matches to displace all messages in an unfiltered body query.
     for (let i = 0; i < 410; i++) index.indexItem('body', tool('Read', 'needle needle needle', 'code.ts', i));
@@ -309,18 +309,18 @@ describe('SearchIndex', () => {
     index.indexItem('body', prompt);
     index.indexItem('body', reply);
     index.indexItem('body', { id: 'info', kind: 'info', ts: 1, level: 'info', text: 'needle' });
-    index.flushNow();
+    await index.flushNow();
 
     const q = 'needl*';
-    const find = (category: SearchCategory, limit?: number) =>
-      index.search({ q, filters: { category }, limit }).results;
-    expect(find('title', 1)).toEqual([expect.objectContaining({ sessionId: 'name', snippet: '\u0001needle\u0002 cleanup' })]);
-    expect(find('goal')).toEqual([expect.objectContaining({ sessionId: 'goal', snippet: '\u0001needle\u0002 milestone' })]);
-    expect(find('transcript').map((r) => r.itemId).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual([prompt.id, reply.id].sort());
-    expect(find('tool', 1)).toEqual([expect.objectContaining({ kind: 'tool', sessionId: 'body' })]);
-    expect(find('all', 1)).toHaveLength(1);
-    expect(find('all').some((r) => r.sessionId === 'context')).toBe(true);
-    expect(index.search({ q, filters: { category: 'title', archived: true }, limit: 50 }).results).toHaveLength(46);
+    const find = async (category: SearchCategory, limit?: number) =>
+      (await index.search({ q, filters: { category }, limit })).results;
+    expect(await find('title', 1)).toEqual([expect.objectContaining({ sessionId: 'name', snippet: '\u0001needle\u0002 cleanup' })]);
+    expect(await find('goal')).toEqual([expect.objectContaining({ sessionId: 'goal', snippet: '\u0001needle\u0002 milestone' })]);
+    expect((await find('transcript')).map((r) => r.itemId).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual([prompt.id, reply.id].sort());
+    expect(await find('tool', 1)).toEqual([expect.objectContaining({ kind: 'tool', sessionId: 'body' })]);
+    expect(await find('all', 1)).toHaveLength(1);
+    expect((await find('all')).some((r) => r.sessionId === 'context')).toBe(true);
+    expect((await index.search({ q, filters: { category: 'title', archived: true }, limit: 50 })).results).toHaveLength(46);
   });
 
   it('upgrades a legacy metadata index without rebuilding a covered transcript', async () => {
@@ -332,7 +332,7 @@ describe('SearchIndex', () => {
     const backfill = watchBackfill(index);
     await index.init();
     await backfill.mock.results[0].value;
-    index.close();
+    await index.close();
 
     // Put back the pre-category schema, without touching transcript rows or coverage.
     const db = new DatabaseSync(path.join(dir, 'search.db'));
@@ -350,7 +350,10 @@ describe('SearchIndex', () => {
     } finally { db.close(); }
 
     const failed = new SearchIndex(dir, { store, log: () => undefined });
-    vi.spyOn(failed, 'syncMeta').mockImplementationOnce(() => { throw new Error('simulated metadata rebuild failure'); });
+    // Pass an invalid empty sessionId inside the upgrade transaction so SQLite rolls back the DDL drop.
+    vi.spyOn(failed as unknown as { collectInitialMeta(): unknown[] }, 'collectInitialMeta').mockReturnValueOnce([
+      { sessionId: '', title: 'bad', goal: '', context: '' }
+    ]);
     await failed.init();
     expect(failed.available).toBe(false);
     const legacyDb = new DatabaseSync(path.join(dir, 'search.db'), { readOnly: true });
@@ -365,27 +368,27 @@ describe('SearchIndex', () => {
       await upgraded.init();
       await restartBackfill.mock.results[0].value;
       expect(reads).not.toHaveBeenCalled();
-      expect(upgraded.search({ q: 'actual', filters: { category: 'title' } }).results).toEqual([
+      expect((await upgraded.search({ q: 'actual', filters: { category: 'title' } })).results).toEqual([
         expect.objectContaining({ sessionId: session.id, kind: 'meta' })
       ]);
-      expect(upgraded.search({ q: 'obsolete' }).results).toEqual([]);
-      expect(upgraded.search({ q: 'preserved', filters: { category: 'transcript' } }).results).toEqual([
+      expect((await upgraded.search({ q: 'obsolete' })).results).toEqual([]);
+      expect((await upgraded.search({ q: 'preserved', filters: { category: 'transcript' } })).results).toEqual([
         expect.objectContaining({ sessionId: session.id, itemId: prompt.id })
       ]);
-    } finally { upgraded.close(); }
+    } finally { await upgraded.close(); }
   });
 
   it('caps hits per session so one session cannot drown out the rest', async () => {
     const { store, index } = await setup2();
     await store.upsert(meta('a'));
     await store.upsert(meta('b'));
-    index.syncMeta([meta('a'), meta('b')]);
+    await index.syncMeta([meta('a'), meta('b')]);
     for (let i = 0; i < 6; i++) {
       await store.appendTranscript('a', assistant(`widget padding pass ${i}`, i));
       await store.appendTranscript('b', assistant('widget padding noted once', 100 + i));
     }
-    index.flushNow();
-    const r = index.search({ q: 'widget padding' });
+    await index.flushNow();
+    const r = await index.search({ q: 'widget padding' });
     const fromA = r.results.filter((x) => x.sessionId === 'a' && x.itemId).length;
     const fromB = r.results.filter((x) => x.sessionId === 'b' && x.itemId).length;
     expect(fromA).toBeLessThanOrEqual(3);
@@ -395,40 +398,40 @@ describe('SearchIndex', () => {
   it('rebuilds from disk after a transcript rewrite (clear/fork)', async () => {
     const { store, index } = await setup2();
     await store.upsert(meta('s4'));
-    index.syncMeta([meta('s4')]);
+    await index.syncMeta([meta('s4')]);
     await store.appendTranscript('s4', user('obscure kestrel sightings'));
-    index.flushNow();
-    expect(index.search({ q: 'kestrel' }).results.length).toBeGreaterThan(0);
+    await index.flushNow();
+    expect((await index.search({ q: 'kestrel' })).results.length).toBeGreaterThan(0);
 
     // rewriteTranscript fires the onRewrite hook; after a resync the text is gone.
     await store.rewriteTranscript('s4', []);
-    await waitFor(() => (index.search({ q: 'kestrel' }).results.length === 0 ? true : undefined));
+    await waitFor(async () => ((await index.search({ q: 'kestrel' })).results.length === 0 ? true : undefined));
   });
 
   it('drops everything for a deleted session', async () => {
     const { store, index } = await setup2();
     await store.upsert(meta('s5'));
-    index.syncMeta([meta('s5')]);
+    await index.syncMeta([meta('s5')]);
     await store.appendTranscript('s5', user('quantum widget calibration'));
-    index.flushNow();
-    expect(index.search({ q: 'quantum' }).results.length).toBeGreaterThan(0);
-    index.dropSession('s5');
-    expect(index.search({ q: 'quantum' }).results).toEqual([]);
+    await index.flushNow();
+    expect((await index.search({ q: 'quantum' })).results.length).toBeGreaterThan(0);
+    await index.dropSession('s5');
+    expect((await index.search({ q: 'quantum' })).results).toEqual([]);
   });
 
   it('respects the archived filter via the session scope', async () => {
     const { store, index } = await setup2();
     await store.upsert(meta('a1', { archived: true }));
     await store.upsert(meta('a2'));
-    index.syncMeta([meta('a1', { archived: true }), meta('a2')]);
+    await index.syncMeta([meta('a1', { archived: true }), meta('a2')]);
     for (const id of ['a1', 'a2']) {
       await store.appendTranscript(id, user('ferret subnet masking', 1));
     }
-    index.flushNow();
-    expect(index.search({ q: 'ferret', filters: { archived: false } }).results.map((r) => r.sessionId)).toEqual(['a2']);
-    expect(index.search({ q: 'ferret', filters: { archived: true } }).results.length).toBe(2);
+    await index.flushNow();
+    expect((await index.search({ q: 'ferret', filters: { archived: false } })).results.map((r) => r.sessionId)).toEqual(['a2']);
+    expect((await index.search({ q: 'ferret', filters: { archived: true } })).results.length).toBe(2);
     // No filters: archived sessions stay out unless the caller opts in.
-    expect(index.search({ q: 'ferret' }).results.map((r) => r.sessionId)).toEqual(['a2']);
+    expect((await index.search({ q: 'ferret' })).results.map((r) => r.sessionId)).toEqual(['a2']);
   });
 });
 
