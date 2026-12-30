@@ -158,6 +158,7 @@ const RAW_WRITE_ALLOWLIST: Record<string, { count: number; why: string }> = {
   'agent-files.ts': { count: 5, why: 'project agent files and .gitignore lines; follow-up candidate for writeText' },
   'agents/pi-runtime.ts': { count: 3, why: 'Vox Bot launch files regenerated on every start' },
   'claude-agents.ts': { count: 2, why: 'Claude agent files in the project; follow-up candidate for writeText' },
+  'review/snapshot.ts': { count: 2, why: 'review copy of a commit: made once in a new folder, checked by hash, never rewritten' },
   'dictation/local.ts': { count: 1, why: 'install marker in a staging dir that is renamed into place' },
   'handlers/app.ts': { count: 1, why: 'export to a path the user picked in a save dialog' },
   'handlers/sessions.ts': { count: 1, why: 'Markdown export to a path the user picked in a save dialog' },
