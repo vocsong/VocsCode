@@ -20,6 +20,7 @@ import { createAdapter } from '../src/main/harness/registry';
 import { ANTIGRAVITY_CANCEL_GRACE_MS, ANTIGRAVITY_PROMPT_QUIET_MS } from '../src/main/harness/acp';
 import { antigravityPricing } from '../src/main/harness/antigravity';
 import { deferred } from '../src/main/util/async';
+import { chatInstructions } from '../src/main/bots/prompts';
 import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
@@ -395,6 +396,42 @@ describe('acp adapter', () => {
     expect(h.agent.requests[1].params.sessionId).toBe('agy-saved');
     expect(h.meta.harnessRef.acpSessionId).toBe('agy-saved');
     expect(h.events.at(-1)).toEqual({ type: 'status', status: 'idle' });
+  });
+
+  it('routes a resumed Neon decision through one native question card', async () => {
+    const h = makeHarness({ harness: 'antigravity', permissionMode: 'plan', ref: { acpSessionId: 'agy-saved' } });
+    Object.assign(h.ctx, { conversationOnly: true });
+    h.ctx.appInstructions = async () => chatInstructions({
+      id: 'neon', name: 'Neon', role: '', color: 'blue', harness: 'antigravity', jobHarness: 'pi',
+      projects: 'all', permissionMode: 'ask', merge: 'ask', proactivity: 'off', hours: { from: 9, to: 17 },
+      createdAt: 1, updatedAt: 1, chatSessionId: 'chat', memory: []
+    }, []);
+    h.ctx.mcpServers = async () => [{ def: { id: 'vocs-bots', builtin: 'vocs-bots', transport: 'stdio', command: process.execPath },
+      missing: [], secretEnvKeys: [], secretHeaderKeys: [] }];
+    scriptBasics(h, { sessionCapabilities: { resume: {} } });
+    h.agent.on('session/resume', () => ({ modes: antigravityModes }));
+    h.agent.on('session/set_mode', () => ({}));
+    const answer = deferred<{ optionId: string; answers: Record<string, string> }>();
+    const card = vi.fn((_draft: ApprovalDraft) => answer.promise);
+    h.ctx.requestApproval = card;
+    let result: unknown;
+    h.agent.on('session/prompt', async () => {
+      result = (await h.agent.serverRequest('elicitation/create', {
+        sessionId: 'agy-saved', mode: 'form', message: 'Choose a target',
+        requestedSchema: { type: 'object', properties: { target: { type: 'string', title: 'Which target?', enum: ['Web', 'Desktop'] } } }
+      })).result;
+      return { stopReason: 'end_turn' };
+    });
+    await h.adapter.start();
+    await h.adapter.send({ text: 'Ask me which target.' });
+    await vi.waitFor(() => expect(card).toHaveBeenCalledTimes(1));
+    expect(card.mock.calls[0][0]).toMatchObject({ kind: 'question', questions: [{ id: 'target' }] });
+    expect(result).toBeUndefined();
+    answer.resolve({ optionId: 'allow', answers: { target: 'Web' } });
+    await vi.waitFor(() => expect(result).toEqual({ action: 'accept', content: { target: 'Web' } }));
+    const instructions = h.agent.requests.at(-1)!.params.prompt[0].text;
+    expect(instructions).toContain('ask_question');
+    expect(instructions).not.toMatch(/Ask questions in text|ask_user|AskUserQuestion/);
   });
 
   it('reinjects bot tools and distinguishes historical denials on Antigravity resume', async () => {

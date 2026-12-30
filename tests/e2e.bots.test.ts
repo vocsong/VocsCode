@@ -99,6 +99,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect((await invoke('bots:snapshot', undefined)).bots[0]?.model).toBeUndefined();
     const log = await fs.readFile(path.join(dir, 'agy-prompts.jsonl'), 'utf8');
     expect(log).toContain('Check the release checklist first.');
+    expect(log).toContain('native ask_question tool with one question per card');
     expect(log).toContain('"mode":"plan"');
     await shot(`agy-dispatch-${harness}`);
   }, 120_000);
