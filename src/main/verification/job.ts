@@ -76,33 +76,31 @@ const reviewerOf = (axis: ReviewAxis): string => `The app’s ${AXIS_WORDS[axis]
  * The app's own reviews of the job, and who should have reviewed it. One that is not over, or ended without an answer, is
  * no yes. Each question has a reviewer of its own, and only the review that stands for it now decides.
  */
-export function reviewAnswers(review: JobReview | undefined, pr: Pick<PullRequestFacts, 'repository' | 'number' | 'baseBranch' | 'base'>): { decisions: Decision[]; reviewers: NonNullable<VerificationRequest['reviewers']> } {
+export function reviewAnswers(review: JobReview | undefined, pr: Pick<PullRequestFacts, 'repository' | 'number' | 'baseBranch' | 'base' | 'head'>): { decisions: Decision[]; reviewers: NonNullable<VerificationRequest['reviewers']> } {
   if (!review) return { decisions: [], reviewers: [] };
-  // The newest round is of the commit that was handed over last.
-  const head = review.rounds.at(-1)?.head;
-  const now = new Map(review.axes.map(({ axis, id, why }) => {
-    const round = review.rounds.find((entry) => entry.id === id);
-    const stands = why && round?.status === 'passed' && round.head !== head ? round.head : undefined;
-    return [axis, { round, name: reviewerOf(axis), ...(why ? { why } : {}), ...(stands ? { stands } : {}) }] as const;
-  }));
+  const now = new Map(review.axes.map(({ axis, id }) => [axis, review.rounds.find((round) => round.id === id)]));
   const decisions = review.rounds.map((round): Decision => {
-    const current = now.get(round.axis);
-    const isCurrent = current?.round === round;
     const outcome = round.status === 'passed' && round.endedAt !== undefined ? 'given' : round.status === 'changes' ? 'refused' : 'inconclusive';
     const at = new Date(round.endedAt ?? (isLiveReview(round) ? Date.now() : round.startedAt ?? 0)).toISOString();
-    const why = !isCurrent ? 'a later review took its place'
+    const why = now.get(round.axis) !== round ? 'a later review took its place'
       : round.unverifiable ? 'its report is gone or was changed'
         : round.target.name.replace(/^origin\//, '') !== pr.baseBranch ? `it compared the commit with ${round.target.name}`
           // Whether a review survives a moved target is not worked out yet, so it is not assumed.
           : round.target.sha !== pr.base ? `it compared the commit with ${round.target.name} at ${round.target.sha.slice(0, 8)}, not at ${pr.base.slice(0, 8)}` : undefined;
     return {
-      schemaVersion: 1, id: round.id, kind: 'review', subject: { repository: pr.repository, pullRequest: pr.number, head: isCurrent && current.stands && head ? head : round.head }, policySha256: null,
+      schemaVersion: 1, id: round.id, kind: 'review', subject: { repository: pr.repository, pullRequest: pr.number, head: round.head }, policySha256: null,
       who: { name: reviewerOf(round.axis), kind: 'agent', role: 'reviewer' }, source: { kind: 'app' }, outcome,
       independence: { fresh: true, readOnly: true, family: round.independence ?? 'unknown' }, reason: null, risk: null,
-      limits: [`Compared with ${round.target.name} at ${round.target.sha.slice(0, 8)}`, ...(isCurrent && current.stands ? [`Read commit ${round.head.slice(0, 8)}`] : [])], at, ...(why ? { ended: { at, why } } : {})
+      limits: [`Compared with ${round.target.name} at ${round.target.sha.slice(0, 8)}`], at, ...(why ? { ended: { at, why } } : {})
     };
   });
-  return { decisions, reviewers: [...now.values()].map(({ round: _round, ...reviewer }) => reviewer) };
+  const reviewers = review.axes.map(({ axis, id, why }) => {
+    const answer = decisions.find((decision) => decision.id === id);
+    // The app may let a pass of an earlier commit stand. That is said, but it is no review of this one.
+    const stands = why && answer?.outcome === 'given' && !answer.ended && answer.subject.head !== pr.head ? answer.subject.head : undefined;
+    return { name: reviewerOf(axis), ...(why && (!id || stands) ? { why } : {}), ...(stands ? { stands } : {}) };
+  });
+  return { decisions, reviewers };
 }
 
 export async function jobVerification(job: Pick<BotJob, 'pr' | 'plain' | 'projectRoot'>, review: JobReview | undefined, readers: VerificationReaders = { git, gh }): Promise<JobVerification> {

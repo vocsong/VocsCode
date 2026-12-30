@@ -311,21 +311,27 @@ it('lets only the review under the present criteria decide', async () => {
   expect(await under({ status: 'changes' }, {})).toMatchObject({ state: 'met' });
 });
 
-it('takes a pass that stands from an earlier commit where the app says so and why, and shows that', async () => {
+it('shows a pass the app lets stand from an earlier commit as just that: the review of this commit stays open for a person', async () => {
   const kept = 'Not rechecked: the repair changed no file of the reviewed commit, and none that this review had read.';
-  const review = (over: Partial<JobReviewRound> = {}, why: string | undefined = kept): JobReview => {
+  const review = (over: Partial<JobReviewRound> = {}): JobReview => {
     const [one, two] = [round({ head: heads.weak, ...over }), spec({ round: 2, why: 'recheck' })];
-    return { ...reviewed(one, two), axes: [{ axis: 'standards', id: one.id, ...(why ? { why } : {}) }, { axis: 'spec', id: two.id }] };
+    return { ...reviewed(one, two), axes: [{ axis: 'standards', id: one.id, why: kept }, { axis: 'spec', id: two.id }] };
   };
-  const { items, decisions } = await panel({ review: review() });
-  expect(items.review).toMatchObject({ state: 'met', text: expect.stringContaining(`An earlier pass still stands. The app’s Standards reviewer passed commit ${heads.weak.slice(0, 8)}. ${kept}`) });
-  expect(decisions[0]).toContain(`Read commit ${heads.weak.slice(0, 8)}`);
-  // Without the app's word for it, without its report, or against another target it does not.
-  for (const other of [review({}, ''), review({ unverifiable: true }), review({ status: 'inconclusive' }), review({ target: { name: 'develop', sha: heads.weak } })]) expect((await panel({ review: other })).items.review!.state).toBe('open');
-  // It stands for the commit that was handed over, not for whatever came after.
-  const outdated = review();
-  outdated.rounds[1] = spec({ round: 2, head: '9'.repeat(40) });
-  expect((await panel({ review: outdated })).items.review!.state).toBe('open');
+  const { items, sources, decisions } = await panel({ review: review() });
+  expect(items.review).toMatchObject({ actor: 'person', state: 'open' });
+  expect(items.review!.text).toContain(`The app’s Standards reviewer: passed for commit ${heads.weak.slice(0, 8)}. The app sees no need to look again. ${kept} The project asks for a review of this commit.`);
+  expect(sources['People’s decisions']).toContain('0 of 2 given');
+  expect(decisions).toEqual([expect.stringMatching(/^false: .*Standards.*made for another commit/), expect.stringMatching(/^false: .*Spec/)]);
+  // A person's review of this commit settles it, one of the older commit does not.
+  const person = (oid: string) => ({ id: 'r', author: { login: 'reviewer' }, authorAssociation: 'MEMBER', state: 'APPROVED', submittedAt: at, commit: { oid } });
+  expect((await panel({ review: review(), pr: { reviews: [person(heads.feature)] } })).items.review!.state).toBe('met');
+  expect((await panel({ review: review(), pr: { reviews: [person(heads.weak)] } })).items.review!.state).toBe('open');
+  // A pass whose report is gone, or against another target, is not even called one that stands.
+  for (const over of [{ unverifiable: true }, { target: { name: 'develop', sha: heads.weak } }]) {
+    const other = (await panel({ review: review(over) })).items.review!;
+    expect(other).toMatchObject({ actor: 'reviewer', state: 'open' });
+    expect(other.text).not.toContain('no need to look again');
+  }
 });
 
 it('finds the newest records that are about this commit, whatever they are called, and shows an outdated one as outdated', async () => {

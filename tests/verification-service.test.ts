@@ -34,7 +34,7 @@ it('reads the reviews as the app keeps them: a reviewer left out with its reason
   script(world, { reviews: [says(report()), says(spec(['pass'])), says(spec(['pass', 'fail']))] });
   await start(world);
   await eventually(() => expect(statuses(world)).toEqual(['passed']));
-  const answers = () => { const review = reviewOf(world)!; const { name, sha } = review.rounds[0]!.target; return reviewAnswers(review, { repository: 'a/b', number: 7, baseBranch: name, base: sha }); };
+  const answers = () => { const review = reviewOf(world)!; const { target: { name, sha }, head } = review.rounds[0]!; return reviewAnswers(review, { repository: 'a/b', number: 7, baseBranch: name, base: sha, head }); };
   const said = () => answers().decisions.map(({ who, outcome, ended }) => `${who.name}: ${ended?.why ?? outcome}`);
   expect(said()).toEqual(['The app’s Standards reviewer: given']);
   expect(answers().reviewers).toEqual([{ name: 'The app’s Standards reviewer' }, { name: 'The app’s Spec reviewer', why: 'No criteria were given to check it against.' }]);

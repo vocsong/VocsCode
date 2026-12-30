@@ -111,7 +111,7 @@ export const VERIFICATION_REASONS = {
   'review-inconclusive': 'A review has not given a clear result.',
   'review-unanswered': '{} has not given a clear answer for this commit.',
   'review-left-out': 'It was left out. {}',
-  'review-stands': 'An earlier pass still stands. {}',
+  'review-stands': '{} The project asks for a review of this commit.',
   'person-required': 'A person has to do this. An agent is not enough here.',
   'not-fresh': 'The reviewer was not a fresh, separate session.',
   'same-family': 'The reviewer uses the same model family as the builder.',
@@ -213,12 +213,13 @@ export const openRequirements = (view: VerificationView): VerificationRequiremen
   view.requirements.filter((requirement) => requirement.state === 'open');
 
 /** Who can do something about an open requirement. `outside`: nothing in the app can settle it yet. */
-export type VerificationActor = 'job' | 'owner' | 'approver' | 'reviewer' | 'verifier' | 'github' | 'outside';
+export type VerificationActor = 'job' | 'owner' | 'approver' | 'person' | 'reviewer' | 'verifier' | 'github' | 'outside';
 
 /** What each of them can do, in the order it is shown. */
 export const VERIFICATION_ACTORS: Record<VerificationActor, { name: string; can: string }> = {
   job: { name: 'the job', can: 'It can fix this or supply what is missing.' },
   reviewer: { name: 'a separate reviewer', can: 'It has to be a fresh one that did not build this.' },
+  person: { name: 'a person', can: 'A person’s review of this commit settles it, or the owner’s.' },
   verifier: { name: 'an independent verifier', can: 'Someone other than the builder has to repeat the proof.' },
   owner: { name: 'the repository’s owner', can: 'Only they can approve, allow or waive it.' },
   approver: { name: 'a second person', can: 'It can’t be the reviewer, and an agent is not enough.' },
@@ -235,7 +236,7 @@ const REASON_ACTORS: Record<VerificationReasonCode, VerificationActor | null> = 
   'no-tests-run': 'job', 'tests-unknown': 'job', 'tests-skipped': 'job', 'checklist-blocks': 'job', 'checklist-needs-evidence': 'job', 'checklist-contradiction': 'job',
   'skips-unreviewed': 'outside', 'skip-list-incomplete': 'job', 'skip-other-platform': 'job', 'skip-new': 'job', 'skip-affected': 'job', 'skip-unexplained': 'job',
   'advisory-not-run': null, 'wrong-producer': 'job', 'ci-missing': 'github', 'ci-pending': 'github', 'ci-not-successful': 'job', 'ci-base-unknown': 'outside',
-  'ci-other-base': 'job', 'ci-retried': null, 'review-missing': 'reviewer', 'review-refused': 'job', 'review-inconclusive': 'reviewer', 'review-unanswered': 'reviewer', 'review-left-out': 'reviewer', 'review-stands': null, 'person-required': 'approver',
+  'ci-other-base': 'job', 'ci-retried': null, 'review-missing': 'reviewer', 'review-refused': 'job', 'review-inconclusive': 'reviewer', 'review-unanswered': 'reviewer', 'review-left-out': 'reviewer', 'review-stands': 'person', 'person-required': 'approver',
   'not-fresh': 'reviewer', 'same-family': null, 'family-required': 'reviewer', 'family-unknown': null, 'read-only-review': null, 'verification-missing': 'verifier',
   'same-person': 'approver', 'approval-missing': 'owner', 'approval-refused': 'owner', 'changes-unknown': 'outside', 'decision-other-pull-request': null,
   'decision-other-commit': null, 'decision-ended': null, 'decision-unused': null, 'decision-other-policy': null, 'waiver-not-owner': null, 'waiver-no-check': null, 'waiver-not-allowed': null,

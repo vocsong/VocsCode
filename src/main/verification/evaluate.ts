@@ -41,7 +41,7 @@ export interface VerificationInput {
   runs?: unknown[];
   decisions?: unknown[];
   skips?: unknown[];
-  /** The app's own reviewers for this change. Each answers another question. `why`: it was left out; `stands`: its pass is from this earlier commit. */
+  /** The app's own reviewers for this change. Each answers another question. `why`: it was not asked for this commit; `stands`: it passed this earlier one, which the app finds enough and the merge rules don't. */
   reviewers?: Array<{ name: string; why?: string; stands?: string }> | undefined;
   /** Holds only a person can name, such as "wait for me". Each needs its own approval. */
   holds?: Array<{ id: string; title: string }>;
@@ -551,9 +551,9 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   for (const { name, why: left, stands } of ofApp.values()) {
     const answer = standing.find((decision) => decision.source.kind === 'app' && decision.who.name === name && (isYes(decision) || isNo(decision)));
     if (!answer) silent = true;
-    if (!answer && left) review.reasons.push(why('review-left-out', `${name}: ${left}`));
+    if (!answer && left && stands) review.reasons.push(why('review-stands', `${name}: passed for commit ${stands.slice(0, 8)}. The app sees no need to look again. ${left}`));
+    else if (!answer && left) review.reasons.push(why('review-left-out', `${name}: ${left}`));
     else if (!answer && review.decisions.length) review.reasons.push(why('review-unanswered', name));
-    else if (answer && stands && left) review.reasons.push(why('review-stands', `${name} passed commit ${stands.slice(0, 8)}. ${left}`));
   }
   // Somebody else's yes is about the whole change and needs none of them.
   const complete = !silent || standing.some((decision) => decision.source.kind !== 'app' && review.decisions.includes(decision.id));
