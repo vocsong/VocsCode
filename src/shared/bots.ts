@@ -254,7 +254,8 @@ export interface JobRecap {
   sessionId: string;
   /** The real chat message that closed this interval, absent while growing. */
   before?: string;
-  rows: { jobId: string; title: string; text: string; url?: string; source?: string }[];
+  /** `state`: where the job stood when the row was written. Rows from before it was recorded have none. */
+  rows: { jobId: string; title: string; text: string; url?: string; source?: string; state?: BotJobStatus }[];
 }
 
 export interface BotsSnapshot {
@@ -270,7 +271,8 @@ export interface BotsSnapshot {
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export type BotJobStatus = 'queued' | 'working' | 'background' | 'paused' | 'deciding' | 'idle' | 'review' | 'needs-you' | 'cleaning' | 'kept' | 'done' | 'dropped';
+export const BOT_JOB_STATUSES = ['queued', 'working', 'background', 'paused', 'deciding', 'idle', 'review', 'needs-you', 'cleaning', 'kept', 'done', 'dropped'] as const;
+export type BotJobStatus = (typeof BOT_JOB_STATUSES)[number];
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
 

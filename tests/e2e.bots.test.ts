@@ -188,14 +188,19 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
     await expect.poll(replies, soon).toBe(1);
     const recap = win.getByTestId('job-recap');
-    await recap.getByText('Turn completed', { exact: true }).waitFor();
+    // The latest step shows on the row; the rest of what happened is behind it.
+    const latest = (at: number) => recap.nth(at).locator('.job-recap-latest').getByText('Turn completed', { exact: true });
+    await latest(0).waitFor();
     expect(await recap.count()).toBe(1);
     expect(await recap.innerText()).toContain('Review notes');
     await say(win, 'Double check');
     await expect.poll(replies, soon).toBe(2);
-    await recap.nth(1).getByText('Turn completed', { exact: true }).waitFor();
+    await latest(1).waitFor();
     expect(await recap.count()).toBe(2);
-    expect(await recap.first().innerText()).toContain('Started');
+    const started = recap.first().getByText('Started', { exact: true });
+    expect(await started.isVisible()).toBe(false);
+    await recap.first().locator('summary').click();
+    await started.waitFor();
     await shot('job-recap');
     expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
   }, 120_000);

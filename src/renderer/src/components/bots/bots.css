@@ -81,6 +81,40 @@
   .bot-pill[data-status='review'] { background: var(--purple-soft); color: var(--purple); }
   .bot-pill[data-status='done'] { background: var(--green-soft); color: var(--green); }
 
+  /* Job updates: one row a job, its history behind it. */
+  .job-recap { container-type: inline-size; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); overflow: hidden; }
+  .job-recap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  .job-recap-count { color: var(--fg-faint); }
+  .job-recap-needs { color: var(--amber); font-weight: 600; }
+  .job-recap ul, .job-recap ol { margin: 0; padding: 0; list-style: none; }
+  .job-recap > ul > li + li { border-top: 1px solid var(--border); }
+  .job-recap > ul > li[data-status='needs-you'] { background: var(--amber-soft); box-shadow: inset 3px 0 0 var(--amber); }
+  .job-recap summary { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 12px; cursor: pointer; list-style: none; }
+  .job-recap summary::-webkit-details-marker { display: none; }
+  .job-recap summary:hover { background: var(--bg-hover); }
+  .job-recap summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .job-recap details[open] .job-recap-chevron { transform: rotate(90deg); }
+  .job-recap-chevron { flex: none; color: var(--fg-faint); }
+  .job-recap-mark { display: grid; place-content: center; flex: none; width: 16px; color: var(--fg-muted); }
+  .job-recap li:is([data-status='working'], [data-status='background']) .job-recap-mark { color: var(--blue); }
+  .job-recap li[data-status='needs-you'] .job-recap-mark { color: var(--amber); }
+  .job-recap li[data-status='review'] .job-recap-mark { color: var(--purple); }
+  .job-recap li[data-status='done'] .job-recap-mark { color: var(--green); }
+  .job-recap-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+  .job-recap-title, .job-recap-latest { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job-recap-title { font-weight: 600; }
+  .job-recap-latest { color: var(--fg-muted); font-size: 12px; }
+  .job-recap li[data-status='needs-you'] .job-recap-latest { white-space: normal; overflow-wrap: anywhere; color: var(--fg); }
+  .job-recap-pr { display: inline-flex; align-items: center; gap: 3px; flex: none; font-size: 11.5px; }
+  .job-recap ol { margin: 0 12px 8px 36px; padding-left: 10px; border-left: 1px solid var(--border-strong); color: var(--fg-muted); font-size: 12px; }
+  .job-recap ol li { padding: 1px 0; overflow-wrap: anywhere; }
+  /* Narrow: a title takes the lines it needs beside its link and state. */
+  @container (max-width: 420px) {
+    .job-recap-title, .job-recap-latest { white-space: normal; overflow-wrap: anywhere; }
+    .job-recap-mark { display: none; }
+    .job-recap ol { margin-left: 12px; }
+  }
+
   /* What the app told the bot: one quiet line that opens. */
   .bot-update { color: var(--fg-muted); font-size: 12px; }
   .bot-update > summary { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; list-style: none; }

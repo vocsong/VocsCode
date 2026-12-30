@@ -12,7 +12,7 @@ import type { TranscriptItem } from '../../shared/types';
  * assistant message included, renders alone.
  */
 export type RenderChunk =
-  | { kind: 'recap'; id: string; rows: JobRecap['rows'] }
+  | { kind: 'recap'; id: string; rows: JobRecap['rows']; newest: boolean }
   | { kind: 'single'; item: TranscriptItem }
   | { kind: 'group'; id: string; entries: TranscriptItem[] }
   | {
