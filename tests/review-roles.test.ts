@@ -108,8 +108,8 @@ describe('who gets the code', () => {
   const provider = (over: object) => ({ providers: [{ id: 'p', kind: 'anthropic', name: 'Gateway', baseUrl: 'https://gateway.example.invalid/v1', enabled: true, hasApiKey: false, models: [], ...over }] }) as unknown as AppSettings;
   it('is named as the launch would work it out', () => {
     const model: ModelRef = { provider: 'p', model: 'm' };
-    expect(sendsTo(provider({}), model, {})).toBe('Gateway (gateway.example.invalid)');
-    expect(sendsTo(provider({ baseUrl: '' }), model, {})).toBe('Anthropic');
-    expect(sendsTo({ providers: [] } as unknown as AppSettings, undefined, { ANTHROPIC_BASE_URL: 'https://proxy.example.invalid' })).toBe('proxy.example.invalid');
+    expect(sendsTo(provider({}), model, {})).toEqual({ name: 'Gateway (gateway.example.invalid)', route: 'https://gateway.example.invalid/v1' });
+    expect(sendsTo(provider({ baseUrl: '' }), model, {}).name).toBe('Anthropic');
+    expect(sendsTo({ providers: [] } as unknown as AppSettings, undefined, { ANTHROPIC_BASE_URL: 'https://proxy.example.invalid' }).name).toBe('proxy.example.invalid');
   });
 });

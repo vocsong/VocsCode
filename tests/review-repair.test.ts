@@ -41,7 +41,7 @@ describe('N03', () => {
     expect(seen.proofs.get('F1')).toMatchObject({ state: 'not-failing' });
     expect(proof(write(), run('expected 2 to be 1', 'error'))).toMatchObject({ state: 'not-failing' });
   });
-  it.each(['cd other && npx vitest run a.test.ts', `${command} -t "something else"`])('does not take another run for the same test passing: %s', (other) => {
+  it.each(['cd other && npx vitest run a.test.ts', `${command} -t "something else"`, `${command}  `.replace('run tests', 'run  tests')])('does not take another run for the same test passing: %s', (other) => {
     expect(proof(write(), run(failure, 'error'), fix, run(success, 'done', other))).not.toHaveProperty('passed');
   });
   it('does not take a run of nothing for a passing test', () => {

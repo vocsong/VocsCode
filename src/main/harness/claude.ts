@@ -13,7 +13,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { isBuiltinReadOnlyMcpName } from '../../shared/builtin-tools';
 import { fastModeSupport } from '../../shared/fast-mode';
-import { isClaudeGatewayProvider } from '../../shared/providers';
+import { ANTHROPIC_DEFAULT_BASE_URL, isClaudeGatewayProvider } from '../../shared/providers';
 import { subagentSupport, type AgentTypeInfo } from '../../shared/subagents';
 import type { ObservedSubscriptionWindow } from '../../shared/subscription-usage';
 import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
@@ -267,6 +267,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       options.env = { ...(options.env ?? {}), ...overlay };
       auth = overlay.ANTHROPIC_BASE_URL ? 'configured-endpoint' : 'stored-key';
     }
+    if (this.ctx.review && (options.env?.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL) !== this.ctx.review.route) throw new Error('Where the code would go has changed since you agreed to this review. Start it again.');
     options.env = withSessionEnv({ ...options.env, ...(this.ctx.review ? {} : await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId, this.ctx.tempDir);
     this.ctx.log('info', `claude runtime: ${options.pathToClaudeCodeExecutable ?? 'SDK-bundled'}; model=${options.model ?? 'default'} mode=${options.permissionMode}${options.resume ? ` resume=${options.resume}${options.forkSession ? ' (fork)' : ''}` : ''}${mcp.length ? ` mcp=${mcp.length}` : ''}${provider ? ` auth=${auth} provider=${provider.id}` : ''}`);
     for (const kind of GATEWAY_BRIDGES) {
@@ -304,6 +305,14 @@ export class ClaudeAdapter implements HarnessAdapter {
       this.ctx.emit({ type: 'error', message: `Claude harness stopped: ${errorMessage(e)}`, fatal: true });
       this.ctx.emit({ type: 'status', status: 'error', detail: errorMessage(e) });
     });
+    if (this.ctx.review) {
+      // Claude Code answers this once it has taken in the hooks it was handed. Without that no prompt goes to it.
+      const ready = await withTimeout(this.q.initializationResult(), 60_000).catch((e: unknown) => errorMessage(e));
+      if (typeof ready === 'string' || !ready) {
+        this.abort.abort();
+        throw new Error(`Claude Code did not confirm the reviewer’s limits${typeof ready === 'string' ? `: ${ready}` : ''}.`);
+      }
+    }
     if (this.gatewayBridges.hasOpen) this.pump = this.pump.finally(() => this.gatewayBridges.closeAll());
     this.ctx.emit({ type: 'status', status: 'idle' });
   }

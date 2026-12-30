@@ -78,7 +78,7 @@ function runs(command: string, file: string): boolean {
 }
 
 /** The same run again, as far as its words tell. */
-const sameCommand = (one: string, other: string): boolean => { const plain = (text: string) => text.replace(/\s+/g, ' ').trim().replace(/ 2>&1$/, ''); return plain(one) === plain(other); };
+const sameCommand = (one: string, other: string): boolean => { const plain = (text: string) => text.trim().replace(/\s+2>&1$/, ''); return plain(one) === plain(other); };
 const exitCode = (output: string): number | undefined => {
   const [, code] = /^\s*(?:Error: )?Exit code:? (\d+)/i.exec(output) ?? [];
   return code === undefined ? undefined : Number(code);

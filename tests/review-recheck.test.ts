@@ -220,6 +220,55 @@ describe('repair and recheck', () => {
     expect(world.jobOf(TITLE).autoTurns).toBe(1);
   });
 
+  it('E11: a stop while the packet is on its way keeps it from being sent', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES)] });
+    const deliver = world.manager.deliverBot.bind(world.manager);
+    let send = () => undefined as void;
+    let reach = () => undefined as void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    const held = new Promise<void>((resolve) => { send = resolve; });
+    vi.spyOn(world.manager, 'deliverBot').mockImplementation(async (...args) => { if (args[0] === job.builderSessionId) { reach(); await held; } return deliver(...args); });
+    await start(world, true);
+    await reached;
+    await world.service.reviewAction(job.id, { action: 'stop' });
+    send();
+    await aWhile();
+    expect(seen.packets).toEqual([]);
+    expect(reviewOf(world)?.repairing?.state).toBe('held');
+    expect(world.jobOf(TITLE).autoTurns).toBe(1);
+  });
+
+  it('writes the packet again when files changed while it was saved', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES)], repair: ({ say }) => say('F1: disputed, because.', OPUS) });
+    const save = holdSave(world, (state) => state.includes('"send-repair"'));
+    await start(world, true);
+    await save.reached;
+    await fs.writeFile(path.join(job.worktree!.path, 'app.txt'), 'mine\n');
+    save.release();
+    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('answered'));
+    expect(seen.packets).toHaveLength(1);
+    expect(seen.packets[0]!.text).toContain('- app.txt');
+    expect(world.jobOf(TITLE).autoTurns).toBe(2);
+  });
+
+  it('E09: a builder that goes at the last moment leaves nothing waiting for another session', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    script(world, { reviews: [says(CHANGES)] });
+    const save = holdSave(world, (state) => state.includes('"send-repair"'));
+    await start(world, true);
+    await save.reached;
+    await world.manager.deleteForBot(job.builderSessionId!);
+    save.release();
+    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('held'));
+    await aWhile();
+    expect(world.jobOf(TITLE).outbox).toBeUndefined();
+  });
+
   it('E11: a stop while the repair is being judged starts no recheck', async () => {
     const world = await makeWorld();
     const { job } = await built(world);

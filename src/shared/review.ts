@@ -32,8 +32,9 @@ export interface DeliveryScope {
   generation: number;
   /** Confirmed defects may go back to the builder, once. */
   repair: boolean;
-  /** Who gets the code, as the user was told. */
+  /** Who gets the code, as the user was told, and a digest of the address behind that. */
   sendsTo?: string;
+  route?: string;
   /** The task as accepted. The first one is the job's brief. */
   briefs: { revision: number; text: string; at: number }[];
   createdAt: number;

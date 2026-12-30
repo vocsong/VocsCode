@@ -22,7 +22,7 @@ const v = z.literal(1);
 
 // Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.
 const scope = z.looseObject({
-  v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(),
+  v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(), route: z.string().optional(),
   briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time })).min(1), createdAt: time, updatedAt: time
 });
 const candidate = z.looseObject({

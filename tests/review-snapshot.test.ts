@@ -134,6 +134,12 @@ it('is refused where the app keeps its data inside the project', async () => {
   expect(await fs.readdir(path.join(dir, 'data', 'review-copies'))).toEqual([]);
 });
 
+it.each(['../repo', '..', '', 'rev_1/../../../repo', 'C:/x'])('removes nothing that is not a copy of its own: %j', async (id) => {
+  await put('keep.txt', 'x');
+  await expect(copies.clear([id])).rejects.toThrow('no review copy');
+  expect(await fs.readFile(path.join(repo, 'keep.txt'), 'utf8')).toBe('x');
+});
+
 it('takes along the documents that the rules point to, and no installed packages', async () => {
   await put('AGENTS.md', 'See [Architecture](docs/ARCHITECTURE.md#top) and [site](https://example.invalid/x.md). @docs/STYLE.md');
   await put('docs/ARCHITECTURE.md', 'Layers. [More](MORE.md)');

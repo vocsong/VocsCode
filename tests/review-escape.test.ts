@@ -16,6 +16,17 @@ import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/ty
 import { makeTestHarnessContext } from './support/harness-context';
 import { scriptedModel, type ModelAnswer, type ScriptedModel } from './support/scripted-model';
 
+/** Claude Code starts, and never confirms what it was handed. */
+const unready = vi.hoisted(() => ({ now: false }));
+vi.mock('@anthropic-ai/claude-agent-sdk', async (original) => {
+  const sdk = await original<typeof import('@anthropic-ai/claude-agent-sdk')>();
+  return { ...sdk, query: (...args: Parameters<typeof sdk.query>) => {
+    const q = sdk.query(...args);
+    if (unready.now) q.initializationResult = () => Promise.reject(new Error('no answer'));
+    return q;
+  } };
+});
+
 const windows = process.platform === 'win32';
 const OUTSIDE = 'MARKER-OUTSIDE';
 const INSIDE = 'MARKER-INSIDE';
@@ -62,7 +73,7 @@ async function attempt(steps: { tool: string; args: object }[], before?: (adapte
   const servers = vi.fn(async () => []);
   const adapter = new ClaudeAdapter(makeTestHarnessContext({
     session: () => meta, settings: () => settings, sessionDir: path.join(dir, 'data', 'sessions', 's_review'), runtime: new RuntimeResolver({ appRoot: process.cwd(), appRuntimeDir: dir, resourcesDir: dir }, () => settings), permissionMode: () => 'full-auto',
-    review: { gate: new CopyGate(root), prompt: reviewerPrompt(1) }, appInstructions: async () => OUTSIDE,
+    review: { gate: new CopyGate(root), prompt: reviewerPrompt(1), route: model.url }, appInstructions: async () => OUTSIDE,
     emit: (event) => { events.push(event); }, requestApproval: approval, mcpServers: servers, updateRef: (patch) => { Object.assign(meta.harnessRef, patch); }, updateMeta: (patch) => { Object.assign(meta, patch); }
   }));
   try {
@@ -156,5 +167,16 @@ describe('through the real Claude Code', () => {
   it('stops when a tool ran that the gate never saw', async () => {
     const { events } = await attempt([{ tool: 'Read', args: { file_path: path.join(root, 'source', 'a.ts') } }], async (adapter) => { vi.spyOn(adapter['gated'], 'has').mockReturnValue(false); }).catch(() => ({ events: undefined }));
     expect(JSON.stringify(events)).toContain('ran a tool without asking the app first');
+  });
+
+  it('sends nothing without Claude Code’s word that it took in the gate, or to another address than agreed', async () => {
+    const from = model.turns.length;
+    const read = [{ tool: 'Read', args: { file_path: path.join(root, 'source', 'a.ts') } }];
+    const url = process.env.ANTHROPIC_BASE_URL;
+    process.env.ANTHROPIC_BASE_URL = `${model.url}/elsewhere`;
+    try { await expect(attempt(read)).rejects.toThrow('Where the code would go has changed'); } finally { process.env.ANTHROPIC_BASE_URL = url; }
+    unready.now = true;
+    try { await expect(attempt(read)).rejects.toThrow('did not confirm the reviewer’s limits'); } finally { unready.now = false; }
+    expect(model.turns).toHaveLength(from);
   });
 });

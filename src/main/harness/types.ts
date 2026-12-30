@@ -22,7 +22,8 @@ import type { ResolvedServer } from '../mcp/effective';
 export type ApprovalDraft = Omit<ApprovalRequest, 'id' | 'sessionId' | 'harness' | 'createdAt'>;
 
 /** Everything an adapter needs from the host. No Electron types so adapters stay testable in Node. */
-export interface ReviewContext { gate: ReviewGate; prompt: string }
+/** `route`: the address the user agreed the code may go to. A launch that would use another one fails. */
+export interface ReviewContext { gate: ReviewGate; prompt: string; route: string }
 
 export interface HarnessContext {
   readonly sessionId: string;

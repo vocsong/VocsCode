@@ -266,6 +266,25 @@ describe('round one', () => {
     expect(reviewOf(world)).toBeUndefined();
   });
 
+  it('E11: a stop while that is being written to disk counts too', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, {});
+    const { store } = world.service['reviews'];
+    const update = store.update.bind(store);
+    let stopped: Promise<string> | undefined;
+    store.update = (change) => update((draft) => {
+      const result = change(draft);
+      if (draft.attempts.some(({ status }) => status === 'queued')) stopped ??= world.service.reviewAction(job.id, { action: 'stop' });
+      return result;
+    });
+    await start(world);
+    await stopped;
+    await aWhile();
+    expect(statuses(world)).toEqual(['stopped']);
+    expect(seen.reviews).toEqual([]);
+  });
+
   it('E11: a stop while the prompt is on its way keeps it from being sent', async () => {
     const world = await makeWorld();
     const { job } = await built(world);

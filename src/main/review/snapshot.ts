@@ -173,7 +173,10 @@ export class ReviewCopies {
   /** Left over from a run that was cut off. Only what this app made there: anything else is somebody's. */
   async clear(ids: readonly string[]): Promise<void> { for (const id of ids) await this.remove(id); }
 
-  async remove(id: string): Promise<void> { await rmrf(path.join(this.folder, id)); }
+  async remove(id: string): Promise<void> {
+    if (!/^rev_[0-9a-z]+$/.test(id)) throw new ReviewHeld('That is no review copy.');
+    await rmrf(path.join(this.folder, id));
+  }
 
   async make(request: CopyRequest): Promise<ReviewCopy> {
     await fs.mkdir(this.folder, { recursive: true });
@@ -200,7 +203,7 @@ export class ReviewCopies {
     const limitations: string[] = [...source.keys()].some((name) => DEPENDENCIES.test(name)) ? ['This project keeps installed packages (node_modules) in Git. They are not in the copy.'] : [];
     const wanted = [
       ...[...source.values()].filter(({ path: name }) => !DEPENDENCIES.test(name)).map((entry) => ({ entry, to: `source/${entry.path}` })),
-      ...changed.flatMap((name) => { const entry = base.get(name); return entry ? [{ entry, to: `input/base/${name}` }] : []; }),
+      ...changed.filter((name) => !DEPENDENCIES.test(name)).flatMap((name) => { const entry = base.get(name); return entry ? [{ entry, to: `input/base/${name}` }] : []; }),
       ...(await rulesFor(repo, base, changed)).map((entry) => ({ entry, to: `input/rules/${entry.path}` }))
     ];
     const total = wanted.reduce((sum, { entry }) => sum + entry.bytes, 0);

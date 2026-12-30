@@ -47,8 +47,8 @@ export function safeTestFile(name: string): boolean {
   return !/^[/~]|[<>:"|?*\u0000-\u001f]/.test(name) && name.split('/').every((part) => part && part !== '.' && part !== '..' && !/^\.git$/i.test(part) && !/[. ]$/.test(part));
 }
 
-/** `known`: the files of the reviewed commit, those it changed or removed, and what was put beside them. Anything else shows that the report is about something else. */
-export function readReport(text: string, axis: ReviewAxis, known: ReadonlySet<string>): { report: Report } | { problem: string } {
+/** `known`: the files of the reviewed commit, and those it changed or removed. `beside`: what was put beside them, which can be read and has no defects of its own. Anything else shows that the report is about something else. */
+export function readReport(text: string, axis: ReviewAxis, known: ReadonlySet<string>, beside: ReadonlySet<string>): { report: Report } | { problem: string } {
   const raw = jsonOf(text);
   if (raw === undefined) return { problem: 'The last message holds no JSON block that can be read.' };
   const parsed = reportSchema.safeParse(raw);
@@ -61,7 +61,7 @@ export function readReport(text: string, axis: ReviewAxis, known: ReadonlySet<st
   const ids = data.findings.map(({ id }) => id);
   if (new Set(ids).size !== ids.length) return { problem: 'Two findings have the same id.' };
   const inspected = [...new Set(data.inspected.map(plainName))];
-  const foreign = [...inspected, ...data.findings.map(({ location }) => fileOf(location))].find((name) => !known.has(name));
+  const foreign = [...inspected.filter((name) => !beside.has(name)), ...data.findings.map(({ location }) => fileOf(location))].find((name) => !known.has(name));
   if (foreign !== undefined) return { problem: `“${foreign.slice(0, 200)}” is no file of this commit.` };
   const unsafe = data.findings.find(({ test }) => test && !safeTestFile(plainName(test.file)));
   if (unsafe) return { problem: `The test of ${unsafe.id} is not a file inside the project.` };
@@ -71,7 +71,7 @@ export function readReport(text: string, axis: ReviewAxis, known: ReadonlySet<st
     ...(test ? { test: { file: plainName(test.file), name: clean(test.name), body: clean(test.body), failsWith: clean(test.failsWith) } } : {}),
     actionable: blocks(finding) && (!!test || finding.path.length > 0)
   }));
-  const settled = settle(data.outcome, findings, inspected.filter((name) => !name.startsWith('input/')).length);
+  const settled = settle(data.outcome, findings, inspected.filter((name) => known.has(name)).length);
   return { report: { ...settled, findings, inspected, limitations: data.limitations.map(clean) } };
 }
 

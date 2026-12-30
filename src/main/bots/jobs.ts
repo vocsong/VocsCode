@@ -720,14 +720,14 @@ export class BotJobs {
       .then(() => this.passOn(job.id)).catch(this.warn(`${job.id} brief`));
   }
 
-  private send(job: BotJob, meta: SessionMeta, text: string, kind: 'brief' | 'message'): Promise<void> {
+  private send(job: BotJob, meta: SessionMeta, text: string, kind: 'brief' | 'message', signal?: AbortSignal): Promise<void> {
     const { sessions } = this.ctx.deps;
     const state = sessions.routineState(meta.id, 'bot');
     if (state === 'missing' || state === 'unsupported') throw new Error(GONE);
     // Never handed over to wait there: a session forgets what waits for it when it stops, or the app closes.
     if (state === 'busy' || state === 'blocked' && sessions.isPassing(meta.id)) throw new AtWork();
     if (state === 'blocked') throw new Error('Its session is waiting for the user. Ask them to open it from the job’s card.');
-    return sessions.deliverBot(meta.id, text, { name: this.ctx.bot(job.botId).name, kind, title: job.title }, 'now');
+    return sessions.deliverBot(meta.id, text, { name: this.ctx.bot(job.botId).name, kind, title: job.title }, 'now', ...(signal ? [{ signal, handOff: () => undefined }] : []));
   }
 
   /** Another session in the same worktree, such as a fresh reviewer. */
@@ -809,7 +809,7 @@ export class BotJobs {
   }
 
   /** `byUser`: this turn answers something the user wrote, so it does not count against the bot. */
-  async message(id: string, text: string, { effort, mode = 'steer', byUser, now }: { effort?: EffortLevel; mode?: 'steer' | 'queue'; byUser: boolean; /** Never kept for later, and not sent if this names a reason at the last moment. */ now?: () => Promise<string | undefined> }): Promise<string> {
+  async message(id: string, text: string, { effort, mode = 'steer', byUser, now }: { effort?: EffortLevel; mode?: 'steer' | 'queue'; byUser: boolean; /** Never kept for later, and not sent if this names a reason at the last moment. */ now?: { against(): Promise<string | undefined>; signal: AbortSignal } }): Promise<string> {
     const job = this.ctx.job(id);
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
     if (this.stuck.has(id)) throw new Error('Its last clean-up has not let go of its folder yet. Restart Vocs Code first.');
@@ -818,6 +818,7 @@ export class BotJobs {
     this.touch(id);
     await this.spend(job, byUser);
     if (!this.ctx.builderOf(job)) {
+      if (now) throw new Error(GONE);
       // One that ended stays ended: opening it again would bring nobody back.
       if (job.ended) throw new Error(GONE);
       await this.ctx.editJob(id, (draft) => {
@@ -837,6 +838,7 @@ export class BotJobs {
     if (now && waits) throw new AtWork(WAITS);
     const entry = { text, ...(effort ? { effort } : {}) };
     const deliver = async (): Promise<string> => {
+      let counted = false;
       try {
         // Open again before it hears: a quick turn is over before this returns, and an ended job reports nothing.
         const queued = await this.ctx.editJob(id, (draft) => {
@@ -855,6 +857,7 @@ export class BotJobs {
           if (!byUser) draft.autoTurns++;
           return draft.outbox?.length ?? 0;
         });
+        counted = true;
         const typing = this.isTyping(id);
         if (waits && steer && !limited && !typing && queued) this.steerAt.set(id, queued);
         if (waits) {
@@ -877,9 +880,9 @@ export class BotJobs {
           this.launchReady(job.botId);
           return working ? WAITS : limited ? LIMITED : full ? 'Other jobs are working already, so it gets your message as soon as there is room.' : 'Sent, together with what still waited for it. You’ll be told when it reports.';
         }
-        const against = await now?.();
+        const against = await now?.against();
         if (against) throw new Error(against);
-        await this.follow(job, entry);
+        await this.follow(job, entry, now?.signal);
         return 'Sent. You’ll be told when it reports.';
       } catch (error) {
         if (error instanceof AtWork && !now) {
@@ -898,7 +901,7 @@ export class BotJobs {
           return WAITS;
         }
         const { ended, cleanup, attention, paused, keep, discard, agreed } = job;
-        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(agreed ? { agreed } : {}), ...(attention ? { attention } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); if (now) draft.autoTurns--; });
+        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(agreed ? { agreed } : {}), ...(attention ? { attention } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); if (now && counted) draft.autoTurns--; });
         throw error;
       }
     };
@@ -906,13 +909,13 @@ export class BotJobs {
     try { return await this.holding(id, deliver); } finally { this.passOn(id); }
   }
 
-  private async follow(job: BotJob, { text, effort }: { text: string; effort?: EffortLevel }): Promise<void> {
+  private async follow(job: BotJob, { text, effort }: { text: string; effort?: EffortLevel }, signal?: AbortSignal): Promise<void> {
     const meta = this.ctx.builderOf(job);
     if (!meta) throw new Error(GONE);
     if (effort && this.ctx.settled(meta)) await this.ctx.deps.sessions.setEffort(meta.id, effort).catch(this.warn(`${job.id} effort`));
     // One that was stopped before it knew what it is for hears that first.
     const brief = job.briefs?.[meta.id];
-    await this.send(job, meta, [this.lookFirst(job.id), job.paused?.sessions.includes(meta.id) ? LIMIT_OVER : undefined, brief, text].filter((part) => part !== undefined).join('\n\n'), 'message');
+    await this.send(job, meta, [this.lookFirst(job.id), job.paused?.sessions.includes(meta.id) ? LIMIT_OVER : undefined, brief, text].filter((part) => part !== undefined).join('\n\n'), 'message', signal);
     if (brief !== undefined) await this.briefed(job.id, meta.id);
   }
 

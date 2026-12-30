@@ -6,11 +6,11 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { anthropicBaseUrlFor, ANTHROPIC_DEFAULT_BASE_URL } from '../../shared/providers';
+import { ANTHROPIC_DEFAULT_BASE_URL } from '../../shared/providers';
 import { botEffort, type Bot, type BotJob } from '../../shared/bots';
 import type { ModelFamily, ReviewIndependence, SessionRole, SettingSource } from '../../shared/review';
 import type { AppSettings, EffortLevel, HarnessId, ModelRef } from '../../shared/types';
-import { claudeProviderFor } from '../harness/claude-provider';
+import { claudeRoute } from '../harness/claude-provider';
 
 export interface RoleSession {
   harness: HarnessId;
@@ -101,14 +101,12 @@ export async function managedHooks(): Promise<string | undefined> {
   }
 }
 
-/** Who gets what a Claude session reads: worked out as its launch does. */
-export function sendsTo(settings: AppSettings, model: ModelRef | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  const provider = claudeProviderFor(settings, model);
-  const own = provider && anthropicBaseUrlFor(provider);
-  const url = own && own !== ANTHROPIC_DEFAULT_BASE_URL ? own : env.ANTHROPIC_BASE_URL;
-  if (!url || url === ANTHROPIC_DEFAULT_BASE_URL) return 'Anthropic';
-  const host = URL.canParse(url) ? new URL(url).host : 'an address that can’t be read';
-  return provider && url === own ? `${provider.name} (${host})` : host;
+/** Who gets what a Claude session reads, in words. The address itself is what a launch is held to. */
+export function sendsTo(settings: AppSettings, model: ModelRef | undefined, env?: NodeJS.ProcessEnv): { name: string; route: string } {
+  const { url: route, provider } = claudeRoute(settings, model, env);
+  if (route === ANTHROPIC_DEFAULT_BASE_URL) return { name: 'Anthropic', route };
+  const host = URL.canParse(route) ? new URL(route).host : 'an address that can’t be read';
+  return { name: provider ? `${provider.name} (${host})` : host, route };
 }
 
 const MATERIAL = `You review one commit. You did not write it, and you are not told what its author thinks of it.
