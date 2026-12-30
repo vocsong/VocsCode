@@ -517,6 +517,7 @@ export class ReviewService {
     const builder = this.ctx.builderOf(job);
     if (!builder) return 'The session that built this is gone, so nothing was sent.';
     if (bot.archived) return 'Its bot is archived, so nothing was sent.';
+    if (bot.held || bot.restored) return 'Its bot waits until you write to it, so nothing was sent.';
     if (bot.permissionMode === 'plan' || builder.config.permissionMode === 'plan') return 'The builder may only plan now, so nothing was sent.';
     if (!botProjects(bot, this.ctx.deps.settings().folders).some((root) => samePath(root, job.projectRoot))) return 'The bot no longer covers this project, so nothing was sent.';
     if (job.autoTurns >= MAX_AUTO_TURNS || job.checkFailures >= MAX_CHECK_FAILURES) return 'The job has used up its automatic turns, so nothing was sent. Write to the bot to go on.';

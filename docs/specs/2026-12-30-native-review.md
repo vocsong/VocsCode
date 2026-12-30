@@ -162,7 +162,7 @@ The rule: **a reviewer can read its review copy and nothing else, and can change
 
 **The review copy.** `<app data>/review-copies/<attempt>/`, outside every project and session folder:
 
-- `source/`: the candidate's tracked files, written from the commit through a temporary Git index (as `src/main/bots/worktrees.ts` already does for restore points) with symbolic links turned into plain text files. No `.git`, no ignored files, no `node_modules`. `git archive` isn't used, because it leaves out files marked `export-ignore`.
+- `source/`: the candidate's tracked files, read from the commit with `git ls-tree` and `git cat-file` (a temporary Git index, as for restore points, would run the project's own filters, such as Git LFS) with symbolic links turned into plain text files. No `.git`, no ignored files, no `node_modules`. `git archive` isn't used, because it leaves out files marked `export-ignore`.
 - `input/`: brief revision, diff, the base version of each changed file, the rules **as they are on the base**, earlier findings in round 2, and a manifest with hashes. Submodule and Git LFS contents are missing and listed as limitations.
 
 A linked worktree isn't used: it shares Git data with every other checkout and would show later commits. The copy is checked against its manifest before and after the review, and deleted afterwards. If it changed, the review counts for nothing.

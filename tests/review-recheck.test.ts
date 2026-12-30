@@ -74,7 +74,7 @@ describe('repair and recheck', () => {
     expect((await quiet(world)).held).toContain('The session that built this is gone');
   });
 
-  it.each(['plan', 'project'] as const)('R11: rights taken away during the review hold the packet (%s)', async (what) => {
+  it.each(['plan', 'project', 'held'] as const)('R11: rights taken away during the review hold the packet (%s)', async (what) => {
     const world = await makeWorld();
     const { botId } = await built(world);
     let finish = () => undefined as void;
@@ -83,7 +83,8 @@ describe('repair and recheck', () => {
     await eventually(() => expect(statuses(world)).toEqual(['running']));
     const { id: _id, createdAt: _created, updatedAt: _updated, chatSessionId: _chat, memory: _memory, ...profile } = world.state().bots[0]!;
     if (what === 'plan') await world.service.update(botId, { ...profile, permissionMode: 'plan' });
-    else world.settings.folders = [];
+    else if (what === 'project') world.settings.folders = [];
+    else Object.assign(world.state().bots[0]!, { held: true });
     finish();
     await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('held'));
     await aWhile();
