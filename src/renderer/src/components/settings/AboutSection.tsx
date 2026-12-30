@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { HARNESSES } from '../../../../shared/harness-meta';
 import { harnessStatus } from '../../../../shared/harness-setup';
 import type { DoctorReport, HarnessId, UpdateState } from '../../../../shared/types';
-import { invoke } from '../../api';
+import { canInvoke, invoke, invokeErrorMessage } from '../../api';
 import { useStore } from '../../store';
 import { SettingsGroup } from '../SettingsPrimitives';
 import { Badge, Button, Spinner } from '../ui';
@@ -13,11 +13,28 @@ import { Badge, Button, Spinner } from '../ui';
 export function AboutSection() {
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [info, setInfo] = useState<{ version: string; platform: string; userData: string; isPackaged: boolean } | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const updateState = useStore((s) => s.updateState);
+  const toast = useStore((s) => s.toast);
   useEffect(() => {
     void invoke('app:info', undefined).then(setInfo);
     void invoke('app:doctor', undefined).then(setReport);
   }, []);
+  const canExport = canInvoke('app:exportDiagnostics');
+  const exportDiagnostics = () => {
+    setExporting(true);
+    setExportStatus(null);
+    void invoke('app:exportDiagnostics', undefined).then((result) => {
+      if (!result.path) return;
+      setExportStatus({ kind: 'ok', text: `Saved redacted diagnostics to ${result.path}` });
+      toast('Diagnostics bundle saved', 'info');
+    }).catch((error: unknown) => {
+      const message = invokeErrorMessage(error);
+      setExportStatus({ kind: 'error', text: `Could not export diagnostics: ${message}` });
+      toast(`Could not export diagnostics: ${message}`, 'error');
+    }).finally(() => setExporting(false));
+  };
   return (
     <div className="settings-section">
       <h2>About</h2>
@@ -49,6 +66,21 @@ export function AboutSection() {
               ))}
             </tbody>
           </table>
+        )}
+        {canExport && (
+          <div className="settings-diagnostics-export">
+            <Button size="sm" icon="download" disabled={exporting} onClick={exportDiagnostics}>
+              {exporting ? 'Exporting…' : 'Export diagnostics'}
+            </Button>
+            <p className="muted small">
+              Saves a redacted JSON bundle of recent structured diagnostics, incident rollups, main log tail, and storage sizes. Transcripts, prompts, and secrets are excluded.
+            </p>
+            {exportStatus && (
+              <p className={`small ${exportStatus.kind === 'error' ? 'error' : 'muted mono'}`} role={exportStatus.kind === 'error' ? 'alert' : 'status'}>
+                {exportStatus.text}
+              </p>
+            )}
+          </div>
         )}
       </SettingsGroup>
     </div>

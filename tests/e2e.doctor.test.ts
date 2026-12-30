@@ -115,6 +115,23 @@ describe.runIf(enabled)('electron e2e: /doctor', () => {
     expect(records.some(r => r.counts.resize?.count >= 100)).toBe(true);
     expect(records.some(r => Object.keys(r.observers ?? {}).some(site => site !== 'unknown' && r.observers[site] > 0))).toBe(true);
     expect(records.some(r => r.counts.imageMissing?.count >= 1)).toBe(true);
+
+    // Structured diagnostics NDJSON is written alongside incidents.jsonl and drained on shutdown.
+    const diagRaw = await fs.readFile(path.join(userData, 'logs', 'diagnostics.jsonl'), 'utf8');
+    expect(diagRaw).not.toContain('private-canary');
+    const diagEvents = diagRaw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { subsystem: string; event: string });
+    expect(diagEvents.some(e => e.subsystem === 'boot' && e.event === 'boot.start')).toBe(true);
+    expect(diagEvents.some(e => e.subsystem === 'boot' && e.event === 'boot.ready')).toBe(true);
+    expect(diagEvents.some(e => e.subsystem === 'storage' && e.event === 'store.load')).toBe(true);
+
+    // Settings → About & doctor exposes the Export diagnostics action.
+    await reopened.getByRole('button', { name: /Settings/i }).first().click();
+    await reopened.getByRole('button', { name: 'About & doctor' }).click();
+    const exportBtn = reopened.getByRole('button', { name: 'Export diagnostics' });
+    await exportBtn.waitFor({ state: 'visible', timeout: 15_000 });
+    expect(await exportBtn.isEnabled()).toBe(true);
+    await reopened.getByRole('button', { name: 'Back to workspace' }).click();
+
     await reopened.click('.composer textarea');
     await reopened.keyboard.type('after restart');
     expect(await reopened.inputValue('.composer textarea')).toBe('after restart');

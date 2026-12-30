@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
+import type { DiagnosticsLogger } from './diagnostics';
 import type { Logger } from './log';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import {
@@ -68,14 +69,17 @@ export class SessionStore {
     onRemove?: (sessionId: string) => void;
   } = {};
   private readonly log: Logger;
+  private readonly diagnostics?: DiagnosticsLogger;
 
-  constructor(userData: string, log: Logger = () => undefined) {
+  constructor(userData: string, log: Logger = () => undefined, diagnostics?: DiagnosticsLogger) {
     this.root = path.join(userData, 'sessions');
     this.indexFile = path.join(userData, 'sessions.json');
     this.log = log;
+    this.diagnostics = diagnostics;
   }
 
   async load(): Promise<SessionMeta[]> {
+    const t0 = performance.now();
     await ensureDir(this.root);
     const loaded = await readJson<SessionMeta[]>(this.indexFile, [], { log: this.log });
     // A valid-JSON but wrong-shaped file must not abort boot; fall back to an empty index.
@@ -102,6 +106,14 @@ export class SessionStore {
       if (sanitizePersistedContextUsage(s.config?.harness, s.usage)) sanitizedContext++;
     }
     if (sanitizedContext) await this.flushIndex();
+    this.diagnostics?.emit({
+      level: 'info',
+      subsystem: 'storage',
+      event: 'store.load',
+      durationMs: Math.round(performance.now() - t0),
+      ok: true,
+      meta: { sessions: this.sessions.length, reset, sanitizedContext, dropped }
+    });
     this.log('info', `loaded ${this.sessions.length} session(s)${reset ? `; ${reset} were still running at the last shutdown and are now idle` : ''}${sanitizedContext ? `; cleared inflated context count on ${sanitizedContext} claude session(s)` : ''}`);
     return this.sessions;
   }
@@ -283,7 +295,8 @@ export class SessionStore {
   }
 
   /** Strip ephemeral live fields and build compact JSON reusing cached strings for unchanged rows. */
-  private writeIndexSnapshot(list: readonly SessionMeta[]): Promise<void> {
+  private async writeIndexSnapshot(list: readonly SessionMeta[]): Promise<void> {
+    const t0 = performance.now();
     const parts: string[] = [];
     for (const s of list) {
       const committed = this.sessionsById.get(s.id) === s;
@@ -299,7 +312,35 @@ export class SessionStore {
       }
       parts.push(row);
     }
-    return writeJson(this.indexFile, list, { serialized: `[${parts.join(',')}]` });
+    const serialized = `[${parts.join(',')}]`;
+    const bytes = Buffer.byteLength(serialized, 'utf8');
+    try {
+      await writeJson(this.indexFile, list, { serialized });
+      const durationMs = Math.round(performance.now() - t0);
+      this.diagnostics?.emit({
+        level: durationMs >= 25 ? 'info' : 'debug',
+        subsystem: 'storage',
+        event: 'store.flush_index',
+        durationMs,
+        ok: true,
+        meta: { sessions: list.length, bytes }
+      });
+    } catch (error) {
+      const durationMs = Math.round(performance.now() - t0);
+      this.diagnostics?.emit({
+        level: 'warn',
+        subsystem: 'storage',
+        event: 'store.flush_index',
+        durationMs,
+        ok: false,
+        meta: {
+          sessions: list.length,
+          bytes,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      });
+      throw error;
+    }
   }
 
   private flushIndex(): Promise<void> {
@@ -441,11 +482,22 @@ export class SessionStore {
       this.transcriptIndices.set(id, cached);
       return cached;
     }
+    const tBuild = performance.now();
     const built = await buildTranscriptIndex(file, this.log, this.hasExecHistory(id));
     if (!built) {
       this.transcriptIndices.delete(id);
       return null;
     }
+    const buildMs = Math.round(performance.now() - tBuild);
+    this.diagnostics?.emit({
+      level: buildMs >= 50 ? 'info' : 'debug',
+      subsystem: 'storage',
+      event: 'store.transcript_index',
+      sessionId: id,
+      durationMs: buildMs,
+      ok: true,
+      meta: { items: built.orderedIds.length, bytes: built.indexedBytes }
+    });
     if (this.transcriptIndices.size >= 64) {
       const oldest = this.transcriptIndices.keys().next().value;
       if (oldest !== undefined) this.transcriptIndices.delete(oldest);

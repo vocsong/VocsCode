@@ -21,6 +21,7 @@ import type { SettingsStore } from './settings';
 import type { TerminalManager } from './terminal';
 import type { RemoteHost } from './remote/host';
 import type { DesktopFocusTracker } from './desktop-focus';
+import type { DiagnosticsLogger } from './diagnostics';
 import type { UpdateService } from './updater';
 import type { GitnexusIndexer } from './mcp';
 import type { AppInstructions } from './app-instructions';
@@ -48,6 +49,7 @@ export function frameOwnerRefusal(channel: string, req: unknown): string | undef
   if (channel === 'harness:login') return 'Harness sign-in requires the local desktop owner.';
   if (channel.startsWith('subscriptions:')) return 'Subscription usage requires the local desktop owner.';
   if (channel === 'fs:writeText') return 'Saving workspace text requires the local desktop owner.';
+  if (channel === 'app:exportDiagnostics') return 'Exporting diagnostics requires the local desktop owner.';
   if (channel === 'desktop:setFocus' || channel === 'desktop:setVisible') return 'Updating desktop focus requires the local desktop owner.';
   if (channel.startsWith('closing:')) return 'Closing Vocs Code requires the local desktop owner.';
   if (channel === 'analytics:refreshPullRequests') return 'PR analytics refresh requires the local desktop owner.';
@@ -95,6 +97,7 @@ export interface IpcDeps {
   closing?: HandlerDeps['closing'];
   skillPack?: HandlerDeps['skillPack'];
   modelCatalog?: ModelCatalogCache;
+  diagnostics?: DiagnosticsLogger;
   getWindow: () => BrowserWindow | null;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 }
@@ -205,6 +208,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     closing: deps.closing,
     skillPack: deps.skillPack,
     modelCatalog: deps.modelCatalog,
+    diagnostics: deps.diagnostics,
     log: deps.log,
     push: (channel, payload) => pushToRenderer(deps.getWindow(), channel, payload),
     desktop: desktopBridge(deps)
@@ -215,7 +219,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
       const trustedPageOwner = channel.startsWith('connectors:') || isBotsChannel(channel) || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
-      const requiresAttachedFrame = trustedPageOwner || channel.startsWith('subscriptions:');
+      const requiresAttachedFrame = trustedPageOwner || channel.startsWith('subscriptions:') || channel === 'app:exportDiagnostics';
       if (!contents || event.sender !== contents || frame !== contents.mainFrame || requiresAttachedFrame && (!frame || frame.detached)) {
         throw new Error(ownerRefusal);
       }

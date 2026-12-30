@@ -14,6 +14,7 @@ import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './an
 import { CloseGuard, closeWork, warnsBeforeClosing } from './close-guard';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
 import { incidentWriter } from './incidents';
+import { DiagnosticsLogger } from './diagnostics';
 import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
 import { otherProfiles, resolveAppIdentity } from './identity';
@@ -163,17 +164,36 @@ async function main(): Promise<void> {
   // Test hooks: optionally quit after a delay. (The user-data override is applied before the lock above.)
   if (process.env.VOCS_CODE_AUTOQUIT) setTimeout(() => app.quit(), Number(process.env.VOCS_CODE_AUTOQUIT));
   const userData = app.getPath('userData');
-  const logger = createLogger(path.join(userData, 'logs'), isDev || !!process.env.VOCS_CODE_DEBUG);
+  const logsDir = path.join(userData, 'logs');
+  const debugLogging = isDev || !!process.env.VOCS_CODE_DEBUG;
+  const logger = createLogger(logsDir, debugLogging);
   log = logger.log;
   // Every subsystem gets a closure, not the function, so nothing keeps the console-only bootstrap logger.
   const logTo: Logger = (level, message) => log(level, message);
+  const diagnostics = new DiagnosticsLogger(logsDir, {
+    debug: debugLogging,
+    onError: (error) => logTo('warn', `diagnostics log write failed: ${describeError(error)}`)
+  });
+  diagnostics.emit({
+    level: 'info',
+    subsystem: 'boot',
+    event: 'boot.start',
+    meta: {
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      node: process.versions.node,
+      platform: process.platform,
+      arch: process.arch,
+      isPackaged: app.isPackaged
+    }
+  });
   log('info', `Vocs Code ${app.getVersion()} starting (electron ${process.versions.electron}, node ${process.versions.node}, ${process.platform} ${process.arch}${app.isPackaged ? ', packaged' : ', development'})`);
   log('info', `user data: ${userData}`);
   if (logger.file) log('info', `log file: ${logger.file}`);
   else log('warn', 'log file could not be opened; this run is logging to the console only');
   // A blocked main process is a window that takes no input; leave a trace when that happens.
-  watchEventLoop(logTo);
-  const flushIncidents = incidentWriter(path.join(userData, 'logs'), app.getVersion());
+  watchEventLoop(logTo, undefined, undefined, diagnostics);
+  const flushIncidents = incidentWriter(logsDir, app.getVersion());
   const incidentTimer = setInterval(() => void flushIncidents(), 60_000).unref();
   setGitLog(logTo);
   installAppProcessHandlers();
@@ -181,8 +201,12 @@ async function main(): Promise<void> {
   // The relay identity, a Vocs sign-in kept on this computer and a Vocs MCP Hub connection never
   // fall back to obfuscated storage on disk: without a real OS keychain they live for this run only.
   const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS, ...connectorVaultIds] });
-  const store = new SessionStore(userData, logTo);
-  await Promise.all([settings.load(), secrets.load(), store.load()]);
+  const store = new SessionStore(userData, logTo, diagnostics);
+  await Promise.all([
+    diagnostics.span({ subsystem: 'boot', event: 'boot.settings_load' }, () => settings.load()),
+    diagnostics.span({ subsystem: 'boot', event: 'boot.secrets_load' }, () => secrets.load()),
+    diagnostics.span({ subsystem: 'boot', event: 'boot.store_load' }, () => store.load())
+  ]);
   const purgeGrants = () => forgetInactive(settings.get().mcpServers ?? [], secrets).catch(() => log('warn', 'Could not erase an inactive connector grant.'));
   await purgeGrants();
   settings.onChange(() => { void purgeGrants(); });
@@ -196,21 +220,20 @@ async function main(): Promise<void> {
   const appInstructions = new AppInstructions(userData, logTo);
   const analytics = new AnalyticsStore(userData, { log: logTo });
   const providers = settings.get().providers;
-  const analyticsReady = analytics
-    .load(store.list(), (id) => store.readTranscript(id), providers, {
+  const analyticsReady = diagnostics.span({ subsystem: 'boot', event: 'boot.analytics_load' }, async () => {
+    await analytics.load(store.list(), (id) => store.readTranscript(id), providers, {
       transcriptStamp: (id) => store.transcriptStamp(id)
-    })
-    .then(async () => {
-      // Spend the Claude adapter recorded at the CLI's fallback rates before it priced third-party
-      // models from the app catalog is corrected here, once and before anything reads it.
-      if (analytics.repricedSessions.length) {
-        await repriceClaudeFallbackTranscripts(analytics.repricedSessions, store, providers, logTo);
-      }
     });
+    // Spend the Claude adapter recorded at the CLI's fallback rates before it priced third-party
+    // models from the app catalog is corrected here, once and before anything reads it.
+    if (analytics.repricedSessions.length) {
+      await repriceClaudeFallbackTranscripts(analytics.repricedSessions, store, providers, logTo);
+    }
+  });
 
   // Deep search index: derived from transcripts, so it lives beside them and rebuilds itself.
   const search = new SearchIndex(userData, { store, log });
-  const searchReady = search.init();
+  const searchReady = diagnostics.span({ subsystem: 'sqlite', event: 'boot.search_init' }, () => search.init());
   // Assigned further down; a deleted session takes its capability and its unverified memory with it.
   let intelligence: IntelligenceService | null = null;
   let intelligenceGateway: IntelligenceGateway | null = null;
@@ -325,7 +348,15 @@ async function main(): Promise<void> {
   const knowledgeUsageReady = knowledgeUsage.load();
   const projectRegistry = new ProjectRegistry(intelligenceDir, { log, facts: (root) => gitIdentityFacts(root) });
   const memoryStore = new MemoryStore(intelligenceDir, { log });
+  const memoryInitStart = performance.now();
   memoryStore.init();
+  diagnostics.emit({
+    level: 'info',
+    subsystem: 'sqlite',
+    event: 'boot.memory_init',
+    durationMs: Math.round(performance.now() - memoryInitStart),
+    ok: memoryStore.available
+  });
   const graphPayload = app.isPackaged ? runtime.resource('graphify-runtime') : runtime.resource('graphify-runtime', `${process.platform}-${process.arch}`);
   const graphPython = path.join(graphPayload, 'python', process.platform === 'win32' ? 'python.exe' : 'bin/python3');
   const graphLauncher = path.join(graphPayload, 'launch.py');
@@ -789,6 +820,7 @@ async function main(): Promise<void> {
     closing: guard,
     skillPack,
     modelCatalog,
+    diagnostics,
     getWindow: currentWindow,
     log
   });
@@ -922,7 +954,16 @@ async function main(): Promise<void> {
   // A sign-in kept on this computer renews in the background; Settings shows "restoring" meanwhile.
   void vocsAccount.restore().catch(() => undefined);
 
-  log('info', `ready in ${Math.round(process.uptime() * 1000)}ms: ${store.list().length} session(s), ${terminals.list().length} terminal tab(s)`);
+  const readyMs = Math.round(process.uptime() * 1000);
+  diagnostics.emit({
+    level: 'info',
+    subsystem: 'boot',
+    event: 'boot.ready',
+    durationMs: readyMs,
+    ok: true,
+    meta: { sessions: store.list().length, terminals: terminals.list().length }
+  });
+  log('info', `ready in ${readyMs}ms: ${store.list().length} session(s), ${terminals.list().length} terminal tab(s)`);
 
   // History written before a fork stopped inheriting its source's spend is corrected here rather
   // than in `analytics.load` with the other repairs: this one reads every transcript, so it runs
@@ -977,6 +1018,7 @@ async function main(): Promise<void> {
       registry,
       sharedGitnexus,
       processes,
+      diagnostics,
       log: logTo
     })).then(() => withTimeout(flushIncidents(true), 1000, 'Diagnostics shutdown')
       .catch(() => log('warn', 'Diagnostics drain timed out'))).then(() => app.exit(0));

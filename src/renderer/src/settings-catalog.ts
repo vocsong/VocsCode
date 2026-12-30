@@ -93,7 +93,7 @@ const ALL_PAGES = [
   ] },
   { id: 'about', label: 'About & doctor', icon: 'info', group: 'System', description: 'Version details, updates and a health check for your setup.', saveHint: 'Diagnostics are read-only', topics: [
     { label: 'About & updates', description: 'App version, runtime versions, data folder and updates.', keywords: 'electron node version upgrade restart data folder' },
-    { label: 'Doctor', description: 'Diagnose missing harnesses and provider configuration.', keywords: 'diagnostics health missing troubleshooting doctor', anchor: 'about-doctor' },
+    { label: 'Doctor & diagnostics', description: 'Diagnose missing harnesses, provider configuration and export redacted diagnostics bundles.', keywords: 'diagnostics health missing troubleshooting doctor export bundle logs', anchor: 'about-doctor' },
   ] },
 ] as const satisfies readonly SettingsPage[];
 
