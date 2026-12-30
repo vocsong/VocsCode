@@ -55,10 +55,31 @@ describe('the saved file', () => {
     expect(rows?.map((r) => r.jobId)).toEqual(['a', 'b', 'a', 'b', 'b', 'b', 'a', 'a']);
     expect(rows?.[2]).toMatchObject({ text: 'PR #4 open · Checks: failed', url: 'https://github.com/a/b/pull/4' });
     expect(rows?.slice(4, 7).map((row) => row.text)).toEqual(['Decision needed in job session', 'Turn failed', 'Checks: passed']);
+    // Each row says where the job stood, so that nothing has to read it back out of the words.
+    expect(rows?.map((r) => r.state)).toEqual(['queued', 'queued', 'queued', 'needs-you', 'needs-you', 'needs-you', 'queued', 'done']);
     expect(JSON.stringify(rows)).not.toContain('private');
     expect(rows?.at(-1)?.text).toContain('Cleanup complete');
     expect(reload.current.recaps?.find((r) => r.sessionId === 'other-chat')?.rows.map((r) => r.jobId)).toEqual(['c']);
   });
+  it('records a job that was set going as working until a turn of it ends', async () => {
+    const world = await makeWorld();
+    const bot = await world.service.create(world.profile());
+    const store = new BotStore(await home());
+    await store.update((draft) => {
+      draft.bots.push(bot);
+      draft.jobs.push({ id: 'a', botId: bot.id, title: 'Alpha', brief: 'x', projectRoot: 'x', createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} });
+    });
+    await store.update((draft) => { draft.jobs[0]!.sessionIds = ['s']; });
+    await store.update((draft) => { draft.jobs[0]!.pr = { url: 'https://github.com/a/b/pull/4', number: 4, state: 'open', merge: 'unknown', checks: 'none' }; });
+    await store.update((draft) => { draft.events.push({ id: 'e', botId: bot.id, jobId: 'a', key: 'turn:t', title: 'Alpha', text: 'x', turnStatus: 'completed', at: 2 }); });
+    await store.update((draft) => { draft.jobs[0]!.autoTurns = 1; });
+    await store.update((draft) => { draft.jobs[0]!.stopped = true; });
+    expect(store.current.recaps?.[0]?.rows.map((row) => row.state)).toEqual(['queued', 'working', 'working', 'review', 'working', 'review']);
+    const again = new BotStore(path.dirname(store.file));
+    await again.load();
+    expect(again.current.recaps).toEqual(store.current.recaps);
+  });
+
   it('shows a change only once it is on disk, and recovers after a failed write', async () => {
     const dir = await home();
     const store = new BotStore(dir);

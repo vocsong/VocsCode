@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
+import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_JOB_STATUSES, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
 import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
@@ -107,7 +107,7 @@ const stateSchema = z.object({
   })),
   recaps: z.array(z.object({
     sessionId: z.string(), before: z.string().optional(),
-    rows: z.array(z.object({ jobId: z.string(), title: z.string(), text: z.string(), url: z.string().optional(), source: z.string().optional() }))
+    rows: z.array(z.object({ jobId: z.string(), title: z.string(), text: z.string(), url: z.string().optional(), source: z.string().optional(), state: z.enum(BOT_JOB_STATUSES).optional().catch(undefined) }))
   })).optional(),
   events: z.array(z.object({
     turnStatus: z.enum(['completed', 'interrupted', 'failed']).optional(),

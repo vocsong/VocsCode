@@ -222,7 +222,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const chunks = useMemo(() => {
     const own = recaps?.filter((entry) => entry.sessionId === session.id);
     if (!own?.length) return messages;
-    const byMessage = new Map(own.map(({ before, rows }, index) => [before, { kind: 'recap' as const, id: `recap:${session.id}:${index}`, rows }]));
+    const byMessage = new Map(own.map(({ before, rows }, index) => [before, { kind: 'recap' as const, id: `recap:${session.id}:${index}`, rows, newest: index === own.length - 1 }]));
     const result: RenderChunk[] = [];
     for (const message of messages) {
       const recap = message.kind === 'single' && message.item.kind === 'user' && byMessage.get(message.item.id);

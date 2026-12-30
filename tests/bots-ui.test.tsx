@@ -23,6 +23,7 @@ import { SessionControls } from '../src/renderer/src/components/SessionControls'
 import { Sidebar, sidebarNavModel, sidebarNavStart } from '../src/renderer/src/components/Sidebar';
 import { BotDialogs } from '../src/renderer/src/components/bots/BotDialogs';
 import { JobCard, JobCardById, SuggestionCard } from '../src/renderer/src/components/bots/BotCards';
+import { JobRecapList } from '../src/renderer/src/components/bots/JobRecapList';
 import { Item } from '../src/renderer/src/components/transcript/Groups';
 import { MergeRequestCard } from '../src/renderer/src/components/transcript/MergeRequestCard';
 import { ConfirmHost } from '../src/renderer/src/components/ui';
@@ -68,6 +69,37 @@ beforeEach(() => {
   world();
 });
 afterEach(async () => { await act(async () => { cleanup(); }); });
+
+describe('job updates', () => {
+  const url = 'https://github.com/a/b/pull/7';
+  const rows = [
+    { jobId: 'job_done', title: 'Cache the icons', text: 'Queued', state: 'queued' as const },
+    { jobId: 'job_done', title: 'Cache the icons', text: 'Cleanup complete', state: 'done' as const, url },
+    { jobId: 'job_aaaaaa', title: 'Stop the flicker', text: 'Started', state: 'working' as const },
+    { jobId: 'job_aaaaaa', title: 'Stop the flicker', text: 'Needs your input: start', state: 'needs-you' as const },
+    { jobId: 'job_old', title: 'From before', text: 'Started' }
+  ];
+  const shown = () => screen.getAllByTestId('job-recap-row').map((row) => [row.querySelector('.job-recap-title')!.textContent, row.getAttribute('data-status'), row.querySelector('.bot-pill')?.textContent ?? null]);
+
+  it('gives each job one row, those that want you first, with every event and the PR behind it', () => {
+    world({ jobs: [] });
+    render(<JobRecapList rows={rows} newest />);
+    expect(shown()).toEqual([['Stop the flicker', 'needs-you', 'Needs you'], ['From before', null, null], ['Cache the icons', 'done', 'Done']]);
+    const recap = screen.getByTestId('job-recap');
+    expect(recap.textContent).toContain('3 jobs1 needs you');
+    expect([...recap.querySelectorAll('ol li')].map((line) => line.textContent)).toEqual(['Started', 'Needs your input: start', 'Started', 'Queued', 'Cleanup complete']);
+    expect(screen.getByRole('link', { name: 'View PR #7' }).getAttribute('href')).toBe(url);
+    expect(recap.querySelector('details[open]')).toBeNull();
+  });
+
+  it('follows the live job in the newest recap only', () => {
+    render(<JobRecapList rows={rows} newest />);
+    expect(shown()[0]).toEqual(['Stop the flicker', 'working', 'Working']);
+    cleanup();
+    render(<JobRecapList rows={rows} newest={false} />);
+    expect(shown()[0]).toEqual(['Stop the flicker', 'needs-you', 'Needs you']);
+  });
+});
 
 describe('the sidebar', () => {
   it('B-02: lists bots under their own tab and keeps their sessions out of the other two', async () => {
