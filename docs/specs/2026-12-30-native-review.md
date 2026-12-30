@@ -318,7 +318,7 @@ A job here means one approved outcome. Another commit doesn't reset its budget.
 | Replacement for a session that ended without a report or became stale | 0–2 | |
 | **Hard limit** | **9** | Then the app asks |
 
-Until S7 nothing uses the investigator's place. An axis that passed is rechecked if the repair touched a file it had read, or one that neither had. The findings wait until both axes have answered; if one gave no answer, you can send what there is. You can grant one more round or one more session at a time. Real calls count even if their result is no longer needed.
+Until S7 nothing uses the investigator's place. An axis that passed is rechecked if the repair touched a file the reviewed commit had changed, one it had read or cited, or one that neither had read. If Git can't tell, it is rechecked. The findings wait until both axes have answered; if one gave no answer, you can send what there is. You can grant one more round or one more session at a time. Real calls count even if their result is no longer needed.
 
 **How it counts elsewhere.**
 

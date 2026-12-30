@@ -21,9 +21,9 @@ import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { CopyGate } from './gate';
 import { answersOf, keepsChecks, packetMark, repairPacket, seenRepair } from './repair';
-import { correctionText, readReport, type Report } from './report';
+import { correctionText, fileOf, readReport, type Report } from './report';
 import { claudeFileSettings, independence, managedHooks, resolveRoleSession, reviewerPrompt, reviewerTask, sendsTo, type RoleSession } from './roles';
-import { describeChange, ReviewCopies, ReviewHeld, type ReviewCopy } from './snapshot';
+import { changedFiles, describeChange, ReviewCopies, ReviewHeld, type ReviewCopy } from './snapshot';
 import { ReviewStore } from './store';
 
 /** What a review needs of the jobs. */
@@ -817,20 +817,24 @@ export class ReviewService {
     if (open && goes && !why && this.scopeOf(job.id)?.repair) await this.enqueue(job, head, { round: REVIEW_LIMITS.rounds, by: 'app', stops, axes, left });
   }
 
-  /** Who looks again after a repair: each axis that did not pass, and one that passed if the repair touched what it had read, or something nobody has. */
+  /**
+   * Who looks again after a repair: each axis that did not pass, and one that passed if the repair touched anything its pass
+   * rests on. That is every file the reviewed commit changed, whatever the reviewer named, and what else it read or cited.
+   */
   private async toRecheck(scope: DeliveryScope, job: BotJob, from: string, to: string, sent: readonly SentFinding[]): Promise<{ axes: ReviewAxis[]; left: NonNullable<ReviewCandidate['notRun']> }> {
-    const diff = await git(job.projectRoot, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', from, to]);
-    const touched = diff.code === 0 ? diff.stdout.split('\0').filter(Boolean) : undefined;
     const now = this.standing(scope);
+    const base = this.store.current.candidates.find((entry) => entry.scopeId === scope.id && entry.head === from)?.mergeBase;
+    // Undefined: Git can't tell, so everybody looks again.
+    const [reviewed, touched] = base ? await Promise.all([changedFiles(job.projectRoot, base, from), changedFiles(job.projectRoot, from, to)]).catch((error: unknown) => { this.warn(`${job.id} files of the repair`)(error); return []; }) : [];
     const described = new Set(sent.flatMap(({ test }) => test?.file ?? []));
-    const readBy = (which: (axis: ReviewAxis) => boolean) => new Set(now.flatMap(({ axis, attempt }) => (which(axis) ? attempt?.inspected ?? [] : [])));
+    const readBy = (which: (axis: ReviewAxis) => boolean) => new Set(now.flatMap(({ axis, attempt }) => (which(axis) ? [...attempt?.inspected ?? [], ...(attempt?.criteria ?? []).flatMap(({ evidence }) => evidence.map(fileOf))] : [])));
     const axes: ReviewAxis[] = [];
     const left: NonNullable<ReviewCandidate['notRun']> = [];
     for (const { axis, attempt, why } of now) {
       if (!attempt) { left.push({ axis, why: why ?? NO_CRITERIA }); continue; }
       const [mine, others] = [readBy((of) => of === axis), readBy((of) => of !== axis)];
       // The tests of the packet are known word for word.
-      if (attempt.status === 'passed' && touched && !touched.some((name) => mine.has(name) || (!others.has(name) && !described.has(name)))) left.push({ axis, why: 'Not rechecked: the repair changed no file that this review had read.', attemptId: attempt.id });
+      if (attempt.status === 'passed' && reviewed && touched && !touched.some((name) => reviewed.includes(name) || mine.has(name) || (!others.has(name) && !described.has(name)))) left.push({ axis, why: 'Not rechecked: the repair changed no file of the reviewed commit, and none that this review had read.', attemptId: attempt.id });
       else axes.push(axis);
     }
     return { axes, left };

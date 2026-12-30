@@ -42,7 +42,7 @@ function jsonOf(text: string): unknown {
 
 /** As the project names it: `source/src/a.ts` and `./src/a.ts` are `src/a.ts`. */
 const plainName = (name: string): string => name.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').replace(/^source\//, '');
-const fileOf = (location: string): string => plainName(location).replace(/(?::\d+(?:-\d+)?)+$|#L\d+(?:-L?\d+)?$/, '');
+export const fileOf = (location: string): string => plainName(location).replace(/(?::\d+(?:-\d+)?)+$|#L\d+(?:-L?\d+)?$/, '');
 
 /** A new test may only be a file inside the project. */
 export function safeTestFile(name: string): boolean {

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeWorlds, eventually, git, makeWorld, type Turn, type World } from './support/bots';
-import { aWhile, built, CHANGES, CHECK, DEFECT, FAILS, NAMED, never, OPUS, quiet, report, reviewOf, says, script, spec, start, statuses, TITLE, UNMET } from './support/review';
+import { aWhile, built, CHANGES, CHECK, DEFECT, FAILS, holdSave, NAMED, never, OPUS, quiet, report, reviewOf, says, script, spec, start, statuses, TITLE, UNMET } from './support/review';
 import { overallStatus } from '../src/shared/review';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -179,15 +179,111 @@ describe('the Spec reviewer', () => {
     expect(seen.packets).toHaveLength(1);
   });
 
-  it('leaves out a review that passed, when the repair touched nothing it had read', async () => {
+  /** The builder adds the described test and changes only these files. */
+  const changes = (change: (cwd: string) => Promise<void>) => async (turn: Turn) => {
+    const { cwd } = turn.meta;
+    await fs.mkdir(path.join(cwd, 'tests'), { recursive: true });
+    await fs.writeFile(path.join(cwd, 'tests/name.test.js'), NAMED);
+    await change(cwd);
+    git(cwd, 'add', '-A');
+    git(cwd, 'commit', '-qm', 'Repair');
+    turn.say('F1: fixed', OPUS);
+  };
+  const readsApp = (text: string) => text.replace('"inspected":["add.js"]', '"inspected":["app.txt"]');
+  it('leaves out a review that passed, when nothing its pass rests on was touched', async () => {
     const world = await makeWorld();
     await built(world);
-    script(world, { reviews: [says(report({ inspected: ['app.txt'] })), says(spec(['pass', 'fail'])), says(spec(['pass', 'pass']))], repair: repairsBoth(world, async (cwd) => { await fs.rm(path.join(cwd, 'tests/add.test.js')); }) });
+    script(world, { reviews: [says(report()), says(readsApp(spec(['pass', 'fail']))), says(spec(['pass', 'pass']))], repair: changes((cwd) => fs.writeFile(path.join(cwd, 'app.txt'), 'sum\n')) });
     await start(world, true, TITLE, TWO);
     await eventually(() => expect(ran(world)).toEqual(['standards 1 passed', 'spec 1 changes', 'spec 2 passed']));
     const review = reviewOf(world)!;
-    expect(review.axes).toMatchObject([{ id: review.rounds[0]!.id, why: 'Not rechecked: the repair changed no file that this review had read.' }, { id: review.rounds[2]!.id }]);
+    expect(review.axes).toMatchObject([{ id: review.rounds[0]!.id, why: 'Not rechecked: the repair changed no file of the reviewed commit, and none that this review had read.' }, { id: review.rounds[2]!.id }]);
     expect(overallStatus(review)).toBe('passed');
+  });
+
+  // Standards never named add.js, which the commit changed. Its pass covers it all the same.
+  it.each([
+    ['changes', (cwd: string) => fs.writeFile(path.join(cwd, 'add.js'), 'export const sum = 1;\n')], ['removes', (cwd: string) => fs.rm(path.join(cwd, 'add.js'))],
+    ['renames', (cwd: string) => fs.rename(path.join(cwd, 'add.js'), path.join(cwd, 'sum.js'))]
+  ])('keeps no pass when the repair %s a file of the reviewed commit, whatever that review named', async (_what, change) => {
+    const world = await makeWorld();
+    await built(world);
+    script(world, { reviews: [says(readsApp(report())), says(spec(['pass', 'fail'])), ({ say }) => say(readsApp(report()), OPUS), says('Nothing.')], repair: changes(change) });
+    await start(world, true, TITLE, TWO);
+    await eventually(() => expect(ran(world)?.slice(0, 3)).toEqual(['standards 1 passed', 'spec 1 changes', 'standards 2 passed']));
+  });
+
+  it('has everybody look again when Git can’t tell what the repair touched', async () => {
+    const world = await makeWorld();
+    await built(world);
+    const { store } = world.service['reviews'];
+    script(world, { reviews: [says(report()), says(readsApp(spec(['pass', 'fail']))), says(report()), says(spec(['pass', 'pass']))], repair: changes(async (cwd) => {
+      await fs.writeFile(path.join(cwd, 'app.txt'), 'sum\n');
+      // The commit the change was measured from is no longer to be found.
+      await store.update((draft) => { for (const candidate of draft.candidates) candidate.mergeBase = 'f'.repeat(40); });
+    }) });
+    await start(world, true, TITLE, TWO);
+    await eventually(() => expect(ran(world)).toEqual(['standards 1 passed', 'spec 1 changes', 'standards 2 passed', 'spec 2 passed']));
+    expect(world.log).toHaveBeenCalledWith('warn', expect.stringContaining('files of the repair'));
+  });
+
+  it('E11: a stop between the two reviews starts no second one', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES)] });
+    const save = holdSave(world, (state) => state.includes('"changes"'));
+    await start(world, true, TITLE, TWO);
+    await save.reached;
+    const stopped = world.service.reviewAction(job.id, { action: 'stop' });
+    save.release();
+    await stopped;
+    await eventually(() => expect(ran(world)?.[1]).toBe('spec 1 stopped'));
+    await aWhile();
+    expect(seen).toMatchObject({ reviews: { length: 1 }, packets: [] });
+  });
+
+  it('E11: a stop while the packet for both is being saved keeps it from going', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES), says(spec(['pass', 'fail']))] });
+    const save = holdSave(world, (state) => state.includes('"send-repair"'));
+    await start(world, true, TITLE, TWO);
+    await save.reached;
+    const stopped = world.service.reviewAction(job.id, { action: 'stop' });
+    await aWhile(50);
+    save.release();
+    await stopped;
+    await aWhile();
+    expect(seen).toMatchObject({ reviews: { length: 2 }, packets: [] });
+    expect(reviewOf(world)?.repairing?.state).toBe('held');
+  });
+
+  it('R04: the second reviewer is held to the address that was agreed to as well', async () => {
+    const world = await makeWorld();
+    await built(world);
+    const seen = script(world, { reviews: [(turn) => {
+      world.settings.providers = [{ id: 'anthropic', kind: 'anthropic', name: 'Gateway', baseUrl: 'https://gateway.example.invalid', enabled: true, hasApiKey: false, models: [] }];
+      turn.say(report(), OPUS);
+    }] });
+    await start(world, false, TITLE, TWO);
+    await eventually(() => expect(ran(world)).toEqual(['standards 1 passed', 'spec 1 interrupted']));
+    expect(reviewOf(world)?.rounds[1]?.detail).toContain('would now go to Gateway');
+    expect(seen.reviews).toHaveLength(1);
+    expect(overallStatus(reviewOf(world)!)).toBe('interrupted');
+  });
+
+  it('E04: criteria are those of the click, and a click on an old quote starts nothing once they were changed', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(report()), says(spec(['pass']))] });
+    const quote = await quiet(world);
+    const click = (criteria: string[]) => world.service.reviewAction(job.id, { action: 'start', head: quote.head!, agreement: quote.agreement, repair: false, criteria });
+    await click(TWO.slice(0, 1));
+    await eventually(() => expect(ran(world)).toEqual(['standards 1 passed', 'spec 1 passed']));
+    await quiet(world);
+    await expect(click(TWO)).rejects.toThrow('has changed since you saw it');
+    expect(reviewOf(world)?.rounds[1]?.criteria).toMatchObject([{ text: TWO[0] }]);
+    expect(seen.reviews).toHaveLength(2);
   });
 
   it('looks again at a file nobody had read', async () => {

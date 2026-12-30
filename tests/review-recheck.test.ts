@@ -251,13 +251,19 @@ describe('repair and recheck', () => {
     const { job } = await built(world);
     const seen = script(world, { reviews: [says(CHANGES)], repair: ({ say }) => say('F1: disputed, because.', OPUS) });
     expect(world.manager.leases.acquireSync({ sessionId: 'mine', title: 'Mine', cwd: job.worktree!.path, mode: 'write' })).toMatchObject({ ok: true });
+    // An attempt counts as an automatic turn from before it is refused until that is taken back, so this looks once each one is over.
+    const refused: { turns: number; kept: unknown; packets: number }[] = [];
+    const { jobs } = world.service['reviews'] as unknown as { jobs: { message(...args: unknown[]): Promise<string> } };
+    const message = jobs.message.bind(jobs);
+    jobs.message = async (...args) => {
+      try { return await message(...args); } catch (error) { refused.push({ turns: world.jobOf(TITLE).autoTurns, kept: world.jobOf(TITLE).outbox, packets: seen.packets.length }); throw error; }
+    };
     await start(world, true);
-    await eventually(() => expect(statuses(world)).toEqual(['changes']));
-    await aWhile(600);
+    await eventually(() => expect(refused.length).toBeGreaterThanOrEqual(3));
+    for (const after of refused) expect(after).toEqual({ turns: 1, kept: undefined, packets: 0 });
+    expect(statuses(world)).toEqual(['changes']);
     expect(seen.packets).toEqual([]);
     expect(reviewOf(world)?.repairing).toEqual({ state: 'waiting' });
-    expect(world.jobOf(TITLE).autoTurns).toBe(1);
-    expect(world.jobOf(TITLE).outbox).toBeUndefined();
     world.manager.leases.release('mine');
     await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('answered'));
     expect(seen.packets).toHaveLength(1);
