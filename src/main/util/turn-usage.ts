@@ -15,6 +15,19 @@ export class TurnUsageTracker {
   /** Per-request samples added since the last cumulative snapshot, awaiting reconciliation. */
   private pendingAdditions: SourceTotals = {};
   private turnBase: UsageTotals | null = null;
+  private observed = { tokens: false, cost: false };
+
+  /** Record evidence before missing wire fields are padded with zeros. */
+  observe(tokens: unknown[], cost?: unknown): void {
+    if (!this.turnBase) return;
+    const valid = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+    this.observed.tokens ||= tokens.some(valid);
+    this.observed.cost ||= valid(cost);
+  }
+
+  get coverage(): { tokens: boolean; cost: boolean } {
+    return { ...this.observed };
+  }
   /** Fields whose first cumulative sample of a declared process epoch is still awaited; null when
    *  the harness has not declared one. See `beginProcess`. */
   private processFields: Set<UsageField> | null = null;
@@ -30,6 +43,7 @@ export class TurnUsageTracker {
   /** Starts a turn baseline. Calling this while a turn is active resets that baseline. */
   beginTurn(): void {
     this.turnBase = this.snapshot();
+    this.observed = { tokens: false, cost: false };
   }
 
   /**

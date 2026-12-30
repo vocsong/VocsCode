@@ -461,6 +461,75 @@ describe.runIf(enabled)('electron e2e: usage repair', () => {
   }, 240_000);
 });
 
+describe.runIf(enabled)('electron e2e: bot analytics', () => {
+  it('filters persisted bot usage after session cleanup', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bot-usage-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    let desktop: ElectronApplication | undefined;
+    try {
+      await fs.mkdir(userData, { recursive: true });
+      await fs.mkdir(project, { recursive: true });
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+      const { openStore } = await import('./support/analytics-stores');
+      const store = openStore(userData, { log: () => undefined });
+      await store.load([]);
+      const samples = [
+        ['pi', 'chat', 'gpt-5', 12400, 0.18, 'completed'],
+        ['claude', 'job', 'sonnet', 36000, 0.45, 'completed'],
+        ['antigravity', 'job', 'gemini', 0, undefined, 'interrupted']
+      ] as const;
+      for (const [harness, role, model, inputTokens, costUsd, status] of samples) {
+        const usage = { turns: 1, inputTokens, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: costUsd ?? 0 };
+        const botId = harness === 'antigravity' ? '8045' : '7024';
+        const at = harness === 'antigravity' ? T - 10 * 86400000 : T;
+        const meta: SessionMeta = {
+          id: harness, title: 'Fixture', config: { harness, projectRoot: project, permissionMode: 'ask' },
+          bot: role === 'chat' ? { botId, role } : { botId, role, jobId: 'job' },
+          activeModel: { provider: 'fixture', model }, usage, createdAt: T, updatedAt: T, cwd: project, status: 'idle', harnessRef: {}
+        };
+        store.recordUsage(meta, usage, at);
+        store.recordTurn(meta, { id: 'turn', kind: 'turn', ts: at, status, usage: inputTokens ? usage : undefined, costUsd }, at);
+      }
+      await store.flush(true);
+      const packaged = process.env.HARNESS_E2E_EXE;
+      desktop = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData, { VOCS_CODE_PR_ANALYTICS_DISABLE: '1' }), timeout: 60_000
+      });
+      const win = await desktop.firstWindow();
+      await expectQuietWindow(desktop);
+      await openAnalytics(win);
+      await win.locator('.analytics').getByRole('button', { name: 'Bots', exact: true }).click({ timeout: 5000 });
+      const panel = win.getByRole('region', { name: 'Bot usage' });
+      const table = panel.getByRole('table');
+      await expect.poll(() => table.locator('tbody tr').count()).toBe(3);
+      expect(await table.innerText()).toContain('Unavailable');
+      await fs.mkdir(shots, { recursive: true });
+      await win.screenshot({ path: path.join(shots, 'bot-analytics.png'), animations: 'disabled' });
+      await panel.getByLabel('Role', { exact: true }).selectOption('job');
+      await expect.poll(() => table.locator('tbody tr').count()).toBe(2);
+      await panel.getByLabel('Harness', { exact: true }).selectOption('claude');
+      await expect.poll(() => table.locator('tbody tr').count()).toBe(1);
+      expect(await table.innerText()).toContain('fixture/sonnet');
+      await win.screenshot({ path: path.join(shots, 'bot-analytics-jobs.png'), animations: 'disabled' });
+      await panel.getByLabel('Model', { exact: true }).selectOption('fixture/gemini');
+      await panel.getByText('No bot usage matches these filters.').waitFor({ timeout: 5000 });
+      await panel.getByRole('button', { name: 'Clear filters' }).click();
+      await panel.getByLabel('Bot', { exact: true }).selectOption('8045');
+      await expect.poll(() => table.locator('tbody tr').count()).toBe(1);
+      await win.getByRole('radio', { name: '7 days' }).click();
+      await panel.getByText('No bot usage matches these filters.').waitFor({ timeout: 5000 });
+      await panel.getByRole('button', { name: 'All analytics' }).click();
+      await win.getByRole('tablist', { name: 'Analytics sections' }).waitFor();
+    } finally {
+      await desktop?.close();
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 120_000);
+});
+
 describe.runIf(enabled)('electron e2e: pull request analytics', () => {
   it('shows persisted PRs and updates the event counts when the range changes', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-usage-prs-'));

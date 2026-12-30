@@ -103,6 +103,7 @@ export class ClaudeUsageTracker {
       if (this.streamModel) this.lastMainModel = this.streamModel;
       const usage = ev.message?.usage;
       if (!usage) return;
+      this.usage.observe([usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens]);
       const input = finiteCounter(usage.input_tokens);
       const cacheRead = finiteCounter(usage.cache_read_input_tokens);
       const cacheWrite = finiteCounter(usage.cache_creation_input_tokens);
@@ -134,6 +135,7 @@ export class ClaudeUsageTracker {
     const output = finiteCounter(usage.output_tokens);
     const details = usage.output_tokens_details;
     const reasoning = details && typeof details === 'object' && !Array.isArray(details) ? finiteCounter((details as Record<string, unknown>).thinking_tokens) : undefined;
+    this.usage.observe([usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens, reasoning]);
     const sample: Partial<UsageTotals> = {};
     if (output !== undefined) {
       sample.outputTokens = counterDelta(this.streamOutputTokens, output);
@@ -230,7 +232,7 @@ export class ClaudeUsageTracker {
     total_cost_usd?: number;
     num_turns?: number;
     usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
-  }): { usage: Partial<UsageTotals> | undefined; turnCost: number } {
+  }): { usage: Partial<UsageTotals> | undefined; turnCost: number; coverage: TurnUsageTracker['coverage'] } {
     let usage: Partial<UsageTotals> | undefined;
     const mu = msg.modelUsage;
     const cumulative = mu && Object.keys(mu).length > 0 ? this.modelUsageTotals(mu) : undefined;
@@ -238,6 +240,7 @@ export class ClaudeUsageTracker {
     // down, and reporting the guess first would seed the tracker with exactly the value the catalog
     // override replaces — its counters only move up, so the higher number would stick.
     const costUsd = cumulative ? cumulative.costUsd : typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : undefined;
+    this.usage.observe(cumulative ? [cumulative.inputTokens, cumulative.outputTokens, cumulative.cacheReadTokens, cumulative.cacheWriteTokens] : [], costUsd);
     if (costUsd !== undefined) this.usage.setCumulative({ costUsd });
     if (cumulative) {
       // `result.usage` is the sum across every API call in the main loop during this user turn
@@ -266,16 +269,17 @@ export class ClaudeUsageTracker {
     if (cumulative) usage = turnUsage ? { inputTokens: turnUsage.inputTokens, outputTokens: turnUsage.outputTokens, cacheReadTokens: turnUsage.cacheReadTokens, cacheWriteTokens: turnUsage.cacheWriteTokens } : undefined;
     this.reporter.report(trackerTurn.totals);
     this.reporter.flush();
-    return { usage, turnCost: turnUsage?.costUsd ?? 0 };
+    return { usage, turnCost: turnUsage?.costUsd ?? 0, coverage: this.usage.coverage };
   }
 
-  settleInterrupted(): { usage: Partial<UsageTotals> | undefined; costUsd: number } {
+  settleInterrupted(): { usage: Partial<UsageTotals> | undefined; costUsd: number; coverage: TurnUsageTracker['coverage'] } {
     this.turnObservedRequestContext = false;
     const trackerTurn = this.usage.finishTurn();
     this.reporter.report(trackerTurn.totals);
     this.reporter.flush();
     const u = trackerTurn.usage;
     return {
+      coverage: this.usage.coverage,
       costUsd: u?.costUsd ?? 0,
       usage: u ? { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, cacheWriteTokens: u.cacheWriteTokens } : undefined
     };

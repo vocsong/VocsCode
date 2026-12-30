@@ -744,7 +744,7 @@ export class PiAdapter implements HarnessAdapter {
     // Accounting cannot publish a completed turn after a transport error or during teardown.
     if (this.child !== child || this.transportError || this.stopping) return;
     // Subagent spend accrued since the last report, so analytics can put it on the model that ran it.
-    const { turnCost, turnUsage } = this.usage.finishTurn(this.subagents.drainPendingCost());
+    const { turnCost, turnUsage, coverage } = this.usage.finishTurn(this.subagents.drainPendingCost());
     // pi ends a failed turn with an assistant message (stopReason 'error'), not an error event.
     const stopReason = this.steeringInterrupt ? 'aborted' : this.lastStopReason;
     const errorMsg = this.lastErrorMessage;
@@ -763,6 +763,7 @@ export class PiAdapter implements HarnessAdapter {
         durationMs: wallMs,
         costUsd: turnCost,
         usage: turnUsage,
+        coverage,
         error: failed ? errorMsg : undefined
       }
     });
