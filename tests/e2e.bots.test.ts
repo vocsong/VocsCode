@@ -1106,6 +1106,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await makeBot(win, 'Game Dev');
     const named = async (title: string) => (await jobs()).find((job) => job.title === title);
     const row = win.getByTestId('bot-row').first();
+    // As cards, groups and the sidebar say it. The recap is history: its "needs your input" line stays after the answer.
+    const needsYou = win.getByText(/\bNeeds you\b/);
 
     // What happened on 28 December: a build that was left to play with looked like a problem.
     await say(win, 'Combine the ready work');
@@ -1114,7 +1116,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await ended.getByText('Not merged: 3 commits are kept in its folder and branch.').waitFor();
     expect(await ended.getByRole('button').allTextContents()).toEqual(['Open session', 'Remove kept work']);
     await win.getByText('Combine is ready.').first().waitFor();
-    expect(await win.getByText('Needs you').count()).toBe(0);
+    expect(await needsYou.count()).toBe(0);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(await win.getByTestId('ongoing-job').count()).toBe(0);
     await shot('work-kept');
@@ -1124,9 +1126,11 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const asks = win.getByRole('region', { name: 'Needs you' }).getByRole('article');
     await asks.getByText('2 files were never committed: towers.md, waves.md. Choose whether to keep or remove them.').waitFor();
     await expect.poll(() => row.getAttribute('data-status')).toBe('awaiting');
+    expect(await needsYou.count()).toBeGreaterThan(0);
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
-    await expect.poll(() => win.getByText('Needs you').count()).toBe(0);
+    await win.getByTestId('job-recap').last().getByText('Work kept', { exact: true }).waitFor();
+    await expect.poll(() => needsYou.count()).toBe(0);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);
 
