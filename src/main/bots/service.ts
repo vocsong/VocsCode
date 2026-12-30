@@ -400,7 +400,7 @@ export class BotService implements SessionBots {
     }));
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
-    if (chat && effort && before.effort !== profile.effort) await this.deps.sessions.setEffort(chat.id, effort);
+    if (chat && effort && (before.harness !== profile.harness || before.effort !== profile.effort)) await this.deps.sessions.setEffort(chat.id, effort);
     if (profile.proactivity !== 'off') this.wakes.schedule(botId);
     else await this.jobs.switchedOff(botId);
     return this.ctx.bot(botId);

@@ -16,7 +16,7 @@ const HOURS = Array.from({ length: 25 }, (_, hour) => hour);
 const clock = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
 
 function fresh(settings: AppSettings, count: number): BotProfile {
-  const harness = settings.defaultHarness === 'pi' ? 'pi' : 'claude';
+  const harness = BOT_HARNESSES.find((id) => id === settings.defaultHarness) ?? 'claude';
   const model = settings.defaultModelByHarness[harness];
   return {
     // Its chat mostly passes work on, whatever effort sessions usually get.
@@ -45,7 +45,8 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
   const { harness, model, projects, permissionMode } = profile;
   const catalog = useStore((s) => s.modelCatalog[modelCatalogKey(harness)]);
   const availability = useStore((s) => s.availability[harness]);
-  const agy = useStore((s) => s.availability.antigravity);
+  const runtime = profile.jobHarness ?? harness;
+  const jobAvailability = useStore((s) => s.availability[runtime]);
   useEffect(() => { void useStore.getState().ensureModelCatalog(harness).catch(toastError); }, [harness]);
   const models = catalog?.models ?? [];
   const info = models.find((entry) => entry.provider === model?.provider && entry.id === model.model);
@@ -57,7 +58,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
     if (next === harness) return;
     const { model: _model, ...rest } = profile;
     const remembered = settings.defaultModelByHarness[next];
-    setProfile({ ...rest, harness: next, ...(remembered ? { model: remembered } : {}), permissionMode: closestPermissionMode(next, permissionMode) });
+    setProfile({ ...rest, harness: next, ...(remembered ? { model: remembered } : {}), permissionMode: closestPermissionMode(profile.jobHarness ?? next, permissionMode) });
   };
   const save = async () => {
     if (!ready || busy) return;
@@ -115,12 +116,12 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             {!folders.length && <span className="muted small">Add a folder in the sidebar first.</span>}
           </div>}
         </div>
-        <div className="field">
+        <div className="field wide">
           <span className="field-label">Harness</span>
           <div className="segmented" role="group" aria-label="Harness">
             {BOT_HARNESSES.map((id) => <button key={id} type="button" className={`segment${harness === id ? ' active' : ''}`} aria-pressed={harness === id} onClick={() => pickHarness(id)}>{HARNESS_BY_ID[id].name}</button>)}
           </div>
-          <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : 'Used for the bot’s conversation.'}</span>
+          <span className="field-hint">{availability && !availability.available ? availability.detail ?? 'Not set up on this computer yet.' : harness === 'antigravity' ? 'Sign in with agy login. Vocs Code only sends direct user messages to this conversation.' : 'Used for the bot’s conversation.'}</span>
         </div>
         <Field label="Effort" hint="For its chat and its jobs. A job gets another level only if you ask for it.">
           <select value={profile.effort ?? ''} onChange={(e) => { const { effort: _old, ...rest } = profile; setProfile(e.target.value ? { ...rest, effort: e.target.value as EffortLevel } : rest); }}>
@@ -128,13 +129,14 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
           </select>
         </Field>
-        <div className="wide"><Field label="Job runtime" hint={!profile.jobHarness ? 'New job sessions use the conversation’s harness and model.' : agy && !agy.available ? 'Install Google Antigravity CLI (agy) and check Settings → Harnesses.' : 'New job sessions use Antigravity’s default model. Sign in with agy login.'}>
+        <div className="wide"><Field label="Job runtime" hint={!profile.jobHarness ? 'New job sessions use the conversation’s harness and model.' : jobAvailability && !jobAvailability.available ? `Check ${HARNESS_BY_ID[runtime].name} in Settings → Harnesses.` : `New jobs use the default model for ${HARNESS_BY_ID[runtime].name}.${runtime === 'antigravity' ? ' Sign in with agy login.' : ''}`}>
           <select value={profile.jobHarness ?? ''} onChange={(event) => {
             const { jobHarness: _old, ...rest } = profile;
-            setProfile(event.target.value === 'antigravity' ? { ...rest, jobHarness: 'antigravity' } : rest);
+            const jobHarness = BOT_HARNESSES.find((id) => id === event.target.value);
+            setProfile({ ...rest, ...(jobHarness ? { jobHarness } : {}), permissionMode: closestPermissionMode(jobHarness ?? harness, permissionMode) });
           }}>
             <option value="">Same as conversation</option>
-            <option value="antigravity">Google Antigravity CLI</option>
+            {BOT_HARNESSES.map((id) => <option key={id} value={id}>{HARNESS_BY_ID[id].name}</option>)}
           </select>
         </Field></div>
         <div className="field wide"><span className="field-label">{profile.jobHarness ? 'Conversation model' : 'Model'}</span>
@@ -152,9 +154,9 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
             <option value="auto">Merge when checks pass</option>
           </select>
         </Field>
-        <Field label="What its jobs may do" hint={permissionModeHint(harness, permissionMode)}>
+        <Field label="What its jobs may do" hint={permissionModeHint(runtime, permissionMode)}>
           <select value={permissionMode} onChange={(e) => patch({ permissionMode: e.target.value as PermissionMode })}>
-            {HARNESS_BY_ID[harness].capabilities.permissionModes.filter((mode) => mode !== 'plan').map((mode) => <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode].label}</option>)}
+            {HARNESS_BY_ID[runtime].capabilities.permissionModes.filter((mode) => mode !== 'plan').map((mode) => <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode].label}</option>)}
           </select>
         </Field>
         {profile.proactivity === 'suggest' && <div className="field"><span className="field-label">May check in between</span><div className="row gap8">
