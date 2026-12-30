@@ -24,14 +24,21 @@ const KINDS = { review: 'Review', waiver: 'Waiver', approval: 'Approval', merge:
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const OTHER = 'It is about something else, so it counts for nothing here.';
 
+/** Proof of an older target, or of one that nobody can name now. */
+const isMoved = (view: VerificationView): boolean => view.requirements.some(({ id, state }) => id === 'target-tip' && state === 'open');
+/** A good result of the whole is not shown as good while one of its checks is open. */
+const holds = (view: VerificationView): boolean => !view.requirements.some(({ source, state }) => source === 'engine' && state === 'open');
+const MOVED = 'The target branch has moved since, or can’t be read.';
+
 function engineSource(view: VerificationView): Source {
   const { outcome, current, level, environment } = view.engine;
   if (!outcome) return { name: 'Engine outcome', value: 'Unknown', tone: 'unknown', notes: ['No report of this commit was found.'] };
   const { run, skipped, unknown, notRun } = testTotals(view);
   const bad = view.requirements.filter(({ engineStatus }) => engineStatus && engineStatus !== 'PASS' && engineStatus !== 'NOT_RUN');
   return {
-    name: 'Engine outcome', value: outcome, raw: true, tone: !current ? 'unknown' : outcome === 'PASS' ? 'good' : outcome === 'PASS_WITH_EXCEPTIONS' ? 'open' : 'bad',
+    name: 'Engine outcome', value: outcome, raw: true, tone: !current ? 'unknown' : outcome === 'PASS' ? isMoved(view) ? 'unknown' : holds(view) ? 'good' : 'open' : outcome === 'PASS_WITH_EXCEPTIONS' ? 'open' : 'bad',
     notes: current ? [
+      ...(isMoved(view) ? [MOVED] : []),
       ...(outcome === 'FAIL' && bad.length && bad.every(({ onlySkips }) => onlySkips) ? ['No test failed. It says FAIL because tests were skipped.'] : []),
       `${many(run, 'test')} run, ${skipped} skipped`,
       ...(unknown ? [`Tests unknown in ${many(unknown, 'check')}`] : []),
@@ -41,11 +48,12 @@ function engineSource(view: VerificationView): Source {
   };
 }
 
-function checklistSource({ checklist: { result, current, blocked, evidence } }: VerificationView): Source {
+function checklistSource(view: VerificationView): Source {
+  const { result, current, blocked, evidence } = view.checklist;
   if (!result) return { name: 'Develop checklist', value: 'Unknown', tone: 'unknown', notes: ['No checklist of this commit was found.'] };
   return {
-    name: 'Develop checklist', value: CHECKLIST[result], tone: !current ? 'unknown' : result === 'clear' ? 'good' : result === 'blocked' ? 'bad' : 'open',
-    notes: !current ? [OTHER] : result === 'clear' ? ['A clear local list. The rest still counts.'] : [blocked.length ? `${blocked.length} blocked.` : 'Nothing is blocked.', ...(evidence.length ? [`${many(evidence.length, 'item')} ${evidence.length === 1 ? 'needs' : 'need'} evidence.`] : [])]
+    name: 'Develop checklist', value: CHECKLIST[result], tone: !current ? 'unknown' : result === 'clear' ? isMoved(view) ? 'unknown' : holds(view) ? 'good' : 'open' : result === 'blocked' ? 'bad' : 'open',
+    notes: !current ? [OTHER] : result === 'clear' ? [...(isMoved(view) ? [MOVED] : []), 'A clear local list. The rest still counts.'] : [blocked.length ? `${blocked.length} blocked.` : 'Nothing is blocked.', ...(evidence.length ? [`${many(evidence.length, 'item')} ${evidence.length === 1 ? 'needs' : 'need'} evidence.`] : [])]
   };
 }
 
@@ -145,9 +153,7 @@ export function VerificationPanel({ job }: { job: BotJob }) {
   const review = useBots((s) => s.reviews?.find((entry) => entry.jobId === job.id)?.rounds.map(({ id, status, unverifiable }) => `${id}${status}${unverifiable ?? ''}`).join());
   const { pr } = job;
   const shown = !!pr && !job.plain && !job.ended;
-  const commit = [job.id, pr?.url, pr?.head, pr?.base].join('|');
-  const about = [commit, pr?.state, pr?.checks, review].join('|');
-  const shownFor = useRef(commit);
+  const about = [job.id, pr?.url, pr?.head, pr?.base, pr?.state, pr?.checks, review].join('|');
   const read = useCallback(async () => {
     const turn = ++latest.current;
     setBusy(true);
@@ -166,17 +172,17 @@ export function VerificationPanel({ job }: { job: BotJob }) {
     }
   }, [job.id]);
   useEffect(() => {
-    // An answer about another commit goes at once. One about this commit stays to read, without its verdict, until the next is there.
-    if (!open || shownFor.current !== commit) {
-      setAnswer(undefined);
-      setFailed(undefined);
-    }
-    shownFor.current = commit;
+    // An answer from before this change may no longer be true.
+    setAnswer(undefined);
+    setFailed(undefined);
     if (open && shown) void read();
     return () => { latest.current++; };
-  }, [open, shown, commit, about, read]);
+  }, [open, shown, about, read]);
   if (!shown) return null;
-  const view = answer && 'view' in answer ? answer.view : undefined;
+  const got = answer && 'view' in answer ? answer.view : undefined;
+  // Right after a push, GitHub and the job can name different commits for a moment.
+  const other = got?.subject.head && pr.head && got.subject.head !== pr.head ? got.subject.head : undefined;
+  const view = other ? undefined : got;
   return (
     <details className="review-panel verify-panel" data-testid="verification-panel" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="review-head">
@@ -190,10 +196,11 @@ export function VerificationPanel({ job }: { job: BotJob }) {
         {!answer && !failed && <div>Reading the records and GitHub…</div>}
         {failed && <div className="review-warns">Unknown: it could not be read. {failed}</div>}
         {answer && 'held' in answer && <div>{answer.held}</div>}
+        {other && <div>GitHub names commit {other.slice(0, 8)} and the job {pr.head?.slice(0, 8)}. Read again in a moment.</div>}
         {view && <VerificationDetails view={view} />}
         <div className="bot-card-actions">
           <Button size="sm" variant="ghost" disabled={busy} title="Reads again. Runs no check." onClick={() => void read()}>Read again</Button>
-          {answer && 'at' in answer && <span className="verify-foot">Read {relTime(answer.at)}, commit {view?.subject.head?.slice(0, 8) ?? 'unknown'}</span>}
+          {view && answer && 'at' in answer && <span className="verify-foot">Read {relTime(answer.at)}, commit {view?.subject.head?.slice(0, 8) ?? 'unknown'}</span>}
         </div>
       </div>}
     </details>

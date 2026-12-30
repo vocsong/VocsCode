@@ -783,7 +783,7 @@ describe('what holds a job’s change, on its card', () => {
     expect(screen.getByTestId('verification-panel').textContent).toContain('commit cccccccc');
   });
 
-  it('keeps the details of the same commit while CI changes, without a verdict until it has read again', async () => {
+  it('drops what it said once CI changes, and does not show an answer about another commit than the job’s', async () => {
     const waiting: ((answer: unknown) => void)[] = [];
     answers['bots:verification'] = () => new Promise((resolve) => { waiting.push(resolve); });
     const { rerender } = render(<JobCard job={job({ pr })} />);
@@ -793,9 +793,11 @@ describe('what holds a job’s change, on its card', () => {
     rerender(<JobCard job={job({ pr: { ...pr, checks: 'failed' } })} />);
     await act(async () => undefined);
     expect(title()).toBe('What holds this change');
-    expect(screen.getByTestId('verification-sources')).toBeTruthy();
-    await act(async () => { waiting[1]!({ view: view('held'), at: Date.now() }); });
-    expect(title()).toBe('What holds this change: Held');
+    expect(screen.queryByTestId('verification-sources')).toBeNull();
+    await act(async () => { waiting[1]!({ view: view('ready', 'd'.repeat(40)), at: Date.now() }); });
+    expect(title()).toBe('What holds this change: Unknown');
+    expect(screen.queryByTestId('verification-sources')).toBeNull();
+    expect(screen.getByTestId('verification-panel').textContent).toContain('GitHub names commit dddddddd and the job aaaaaaaa.');
   });
 
   it('turns to unknown when it can’t be read, instead of keeping what it said before', async () => {

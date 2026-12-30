@@ -366,14 +366,18 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   const definitions = new Map((plan?.checks ?? []).map((check) => [check.id, check]));
   const all = [...pr.decisions, ...suppliedDecisions.items];
   const usable: Decision[] = [];
+  const said: Decision[] = [];
+  const isYes = (decision: Decision): boolean => decision.outcome === 'given' && usable.includes(decision);
+  const isNo = (decision: Decision): boolean => decision.outcome === 'refused' && usable.includes(decision);
   for (const decision of all) {
     const reasons = decisionProblems(decision, pr, trusted);
     if (decision.kind === 'waiver') {
       const id = decision.subject.check ?? '';
       reasons.push(...waiverProblems(decision, definitions.get(id), engineChecks.get(id)));
     }
-    // One without a clear result is no yes, but it is this person's newest answer and ends an earlier one.
     if (!reasons.length) usable.push(decision);
+    // Unclear, incomplete or taken back is no yes, but it is this person's newest answer and ends an earlier one.
+    if (reasons.every(({ code }) => code === 'decision-ended' || code === 'waiver-incomplete')) said.push(decision);
     if (decision.outcome === 'inconclusive') reasons.push(why('review-inconclusive'));
     view.decisions.push({ decision, counts: !reasons.length, reasons });
   }
@@ -410,6 +414,8 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     if (engine.status === 'PASS') {
       if (blocked.has(check.id)) item.reasons.push(why('checklist-blocks', check.id));
       else item.reasons.push(...testProblems(own, check.report !== undefined && check.report !== 'exit'));
+      if (engine.exitCode) item.reasons.push(why('check-failed'));
+      if (engine.counts?.cancelled || engine.counts?.todo) item.reasons.push(why('record-incomplete', 'result'));
       if (!engine.definitionSha256 || !engine.inputsSha256) item.reasons.push(why('record-incomplete', 'result'));
       else if (engine.definitionSha256 !== sha256(canonicalJson({ ...check, requiresAttestation: undefined }))) item.reasons.push(why('record-mismatch', 'result'));
       if (!item.reasons.length) item.state = 'met';
@@ -441,16 +447,16 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     item.runs.push(...runs);
     // An actual failure on this commit counts, even beside a pass.
     const failed = judged.find(({ reasons }) => reasons.some(({ code }) => code === 'check-failed' || code === 'check-error'));
-    const reviews = needsTests ? [] : answersNow(usable.filter((decision) => decision.kind === 'review' && decision.subject.check === check.id &&
+    const reviews = needsTests ? [] : answersNow(said.filter((decision) => decision.kind === 'review' && decision.subject.check === check.id &&
       (roles.includes(decision.who.role) || (decision.who.role === 'owner' && roles.includes('approver'))) &&
       (decision.who.kind === 'person' || (decision.independence?.fresh === true && agentReviewer(plan)))));
-    const refused = reviews.find((decision) => decision.outcome === 'refused');
-    const given = reviews.filter((decision) => decision.outcome === 'given');
+    const refused = reviews.find(isNo);
+    const given = reviews.filter(isYes);
     // The owner's newest answer decides, whether it is yes or no.
-    const answers = usable.filter((decision) => decision.kind === 'waiver' && decision.subject.check === check.id)
+    const answers = said.filter((decision) => decision.kind === 'waiver' && decision.subject.check === check.id)
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const waiver = answers.pop();
-    for (const entry of view.decisions) if (answers.includes(entry.decision)) {
+    for (const entry of view.decisions) if (entry.counts && answers.includes(entry.decision)) {
       entry.counts = false;
       entry.reasons.push(why('decision-ended', 'the owner decided again later'));
     }
@@ -459,10 +465,10 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     else if (judged.some(({ reasons }) => !reasons.length) || given.length) {
       item.state = 'met';
       item.decisions.push(...given.map((decision) => decision.id));
-    } else if (waiver?.outcome === 'refused') {
+    } else if (waiver && isNo(waiver)) {
       item.decisions.push(waiver.id);
       item.reasons.push(engineReason, why('waiver-refused', waiver.who.name));
-    } else if (waiver?.outcome === 'given' && develop) {
+    } else if (waiver && isYes(waiver) && develop) {
       item.state = 'waived';
       item.decisions.push(waiver.id);
       item.reasons.push(why('waived', waiver.who.name));
@@ -500,8 +506,8 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     if (!latest) item.reasons.push(why('ci-missing'));
     else if (latest.result === 'pending') item.reasons.push(why('ci-pending'));
     else if (latest.result !== 'passed') item.reasons.push(why('ci-not-successful', latest.result));
-    else if (!latest.binding.base) item.reasons.push(why('ci-base-unknown'));
-    else if (latest.binding.base !== (input.targetTip ?? pr.base)) item.reasons.push(why('ci-other-base'));
+    else if (!latest.binding.base || !input.targetTip) item.reasons.push(why('ci-base-unknown'));
+    else if (latest.binding.base !== input.targetTip) item.reasons.push(why('ci-other-base'));
     else {
       item.state = 'met';
       if (runs.some((run) => run !== latest && run.result !== 'passed')) item.reasons.push(why('ci-retried'));
@@ -512,9 +518,9 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   const differentFamily = input.requireDifferentFamily === true || !develop;
   const agentAllowed = agentReviewer(plan);
   // GitHub keeps a request for changes standing after a push until that person answers again.
-  const standing = latestByPerson(all.filter((decision) => decision.kind === 'review' && !decision.subject.check && !decision.ended &&
-    decision.who.role !== 'other' && (usable.includes(decision) || decision.outcome === 'inconclusive' ||
-      (decision.source.kind === 'github-review' && decision.outcome === 'refused' && decision.subject.pullRequest === pr.number &&
+  const standing = latestByPerson(all.filter((decision) => decision.kind === 'review' && !decision.subject.check &&
+    decision.who.role !== 'other' && (said.includes(decision) || (decision.outcome === 'inconclusive' && !decision.ended) ||
+      (!decision.ended && decision.source.kind === 'github-review' && decision.outcome === 'refused' && decision.subject.pullRequest === pr.number &&
         sameRepository(decision.subject.repository, pr.repository)))));
   const review = requirement('review', 'Independent review', 'people', 'open');
   add(review);
@@ -522,7 +528,8 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     const { who, independence } = decision;
     const family = independence?.family ?? 'unknown';
     const problems: VerificationReason[] = [];
-    if (decision.outcome === 'refused') problems.push(why('review-refused', who.name));
+    if (decision.ended) problems.push(why('review-missing'), why('decision-ended', decision.ended.why));
+    else if (decision.outcome === 'refused') problems.push(why('review-refused', who.name));
     else if (decision.outcome === 'inconclusive') problems.push(...decisionProblems(decision, pr, trusted), why('review-inconclusive'));
     else if (who.kind === 'agent') {
       if (!agentAllowed) problems.push(why('person-required'));
@@ -536,8 +543,10 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   }
   if (!standing.length) review.reasons.push(why('review-missing'));
   // The app's reviewers each answer another question, so a yes of one does not make up for one that gave no answer.
-  const unanswered = standing.some(({ source, outcome, subject }) => source.kind === 'app' && outcome === 'inconclusive' && subject.head === pr.head);
-  if (review.decisions.length && !unanswered && !standing.some((decision) => decision.outcome === 'refused')) review.state = 'met';
+  const reviewersOfApp = new Set(all.filter(({ kind, source, subject }) => kind === 'review' && source.kind === 'app' && !subject.check).map(({ who }) => who.name));
+  const silent = [...reviewersOfApp].filter((name) => !standing.some((decision) => decision.source.kind === 'app' && decision.who.name === name && (isYes(decision) || isNo(decision))));
+  if (review.decisions.length) review.reasons.push(...silent.map((name) => why('review-unanswered', name)));
+  if (review.decisions.length && !silent.length && !standing.some((decision) => decision.outcome === 'refused' && !decision.ended)) review.state = 'met';
 
   const proofRuns = suppliedRuns.items.filter((run) => run.check === 'independent-verification');
   const proof = proofRuns.map((run) => runProblems(run, target, ['verifier'], true));
@@ -548,9 +557,9 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   ], { runs: proofRuns }));
 
   const approval = (id: string, title: string, roles: string[], notBy: string[] = []): void => {
-    const answers = answersNow(usable.filter((decision) => decision.kind === 'approval' && decision.subject.hold === id));
-    const refused = answers.find((decision) => decision.outcome === 'refused');
-    const allowed = answers.filter((decision) => decision.outcome === 'given' && decision.who.kind === 'person' && roles.includes(decision.who.role));
+    const answers = answersNow(said.filter((decision) => decision.kind === 'approval' && decision.subject.hold === id));
+    const refused = answers.find(isNo);
+    const allowed = answers.filter((decision) => isYes(decision) && decision.who.kind === 'person' && roles.includes(decision.who.role));
     const given = allowed.find((decision) => !notBy.includes(decision.who.name));
     if (given && !refused) add(requirement(id, title, 'people', 'met', [], { decisions: [given.id] }));
     else add(requirement(id, title, 'people', 'open', [refused ? why('approval-refused', refused.who.name)
@@ -565,6 +574,13 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   if (paths?.some((file) => file.startsWith('.github/'))) approval('hold:workflows', 'Change to hosted CI or release workflows', ['owner']);
   if (definitions.has('attested.security')) approval('hold:security', 'Change to a security boundary', ['owner']);
   for (const hold of input.holds ?? []) approval(hold.id, hold.title, ['owner']);
+
+  // A yes that no item rests on is not called one that counts.
+  const used = new Set(requirements.flatMap(({ decisions }) => decisions));
+  for (const entry of view.decisions) if (entry.counts && entry.decision.outcome === 'given' && !used.has(entry.decision.id)) {
+    entry.counts = false;
+    entry.reasons.push(why('decision-unused'));
+  }
 
   if (develop && !requirements.some((item) => item.state === 'open')) view.develop = 'ready';
   return view;

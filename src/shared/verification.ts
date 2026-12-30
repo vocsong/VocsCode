@@ -109,6 +109,7 @@ export const VERIFICATION_REASONS = {
   'review-missing': 'Nobody has reviewed this commit yet.',
   'review-refused': '{} asked for changes.',
   'review-inconclusive': 'A review has not given a clear result.',
+  'review-unanswered': '{} has not given a clear answer for this commit.',
   'person-required': 'A person has to do this. An agent is not enough here.',
   'not-fresh': 'The reviewer was not a fresh, separate session.',
   'same-family': 'The reviewer uses the same model family as the builder.',
@@ -123,6 +124,7 @@ export const VERIFICATION_REASONS = {
   'decision-other-pull-request': 'It was made for another pull request.',
   'decision-other-commit': 'It was made for another commit. A new commit needs a new one.',
   'decision-ended': 'It no longer applies: {}',
+  'decision-unused': 'No item here rests on it. This person may not be able to give it, or something else is needed too.',
   'decision-other-policy': 'It was made under another policy.',
   'waiver-not-owner': 'Only the repository owner can waive a check.',
   'waiver-no-check': 'It names no check of this plan.',
@@ -231,10 +233,10 @@ const REASON_ACTORS: Record<VerificationReasonCode, VerificationActor | null> = 
   'no-tests-run': 'job', 'tests-unknown': 'job', 'tests-skipped': 'job', 'checklist-blocks': 'job', 'checklist-needs-evidence': 'job', 'checklist-contradiction': 'job',
   'skips-unreviewed': 'outside', 'skip-list-incomplete': 'job', 'skip-other-platform': 'job', 'skip-new': 'job', 'skip-affected': 'job', 'skip-unexplained': 'job',
   'advisory-not-run': null, 'wrong-producer': 'job', 'ci-missing': 'github', 'ci-pending': 'github', 'ci-not-successful': 'job', 'ci-base-unknown': 'outside',
-  'ci-other-base': 'job', 'ci-retried': null, 'review-missing': 'reviewer', 'review-refused': 'job', 'review-inconclusive': 'reviewer', 'person-required': 'approver',
+  'ci-other-base': 'job', 'ci-retried': null, 'review-missing': 'reviewer', 'review-refused': 'job', 'review-inconclusive': 'reviewer', 'review-unanswered': 'reviewer', 'person-required': 'approver',
   'not-fresh': 'reviewer', 'same-family': null, 'family-required': 'reviewer', 'family-unknown': null, 'read-only-review': null, 'verification-missing': 'verifier',
   'same-person': 'approver', 'approval-missing': 'owner', 'approval-refused': 'owner', 'changes-unknown': 'outside', 'decision-other-pull-request': null,
-  'decision-other-commit': null, 'decision-ended': null, 'decision-other-policy': null, 'waiver-not-owner': null, 'waiver-no-check': null, 'waiver-not-allowed': null,
+  'decision-other-commit': null, 'decision-ended': null, 'decision-unused': null, 'decision-other-policy': null, 'waiver-not-owner': null, 'waiver-no-check': null, 'waiver-not-allowed': null,
   'waiver-after-run': null, 'waiver-incomplete': null, 'waiver-refused': 'owner', waived: null
 };
 

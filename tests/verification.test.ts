@@ -367,6 +367,10 @@ describe('E19: an old or foreign waiver', () => {
   });
 });
 
+it('confirms no hosted check while the target branch can’t be read', () => {
+  expect(open(see({ input: { targetTip: undefined } }))).toEqual({ 'target-tip': ['target-unknown'], [`ci:${gate}`]: ['ci-base-unknown'] });
+});
+
 describe('E20: local list clear, something else open', () => {
   it.each<[string, Partial<VerificationInput>, Record<string, string[]>]>([
     ['CI is running', { pullRequest: facts({ statusCheckRollup: [hosted({ status: 'IN_PROGRESS', conclusion: '' })] }) }, { [`ci:${gate}`]: ['ci-pending'] }],
@@ -464,6 +468,16 @@ describe('a later answer without a clear result', () => {
     expect(after('given', 'inconclusive')).toEqual({ open: true, counting: [] });
     expect(after('given', 'inconclusive', 'given')).toEqual({ open: false, counting: ['2 given'] });
     expect(after('inconclusive', 'given')).toEqual({ open: false, counting: ['1 given'] });
+  });
+
+  it('includes a yes that was taken back, and a yes nobody may give or asked for is not called one that counts', () => {
+    const input = (...decisions: Decision[]) => see({ input: { changedPaths: ['.vstack/policy.json'], decisions: [decision(), ...decisions] } });
+    const [yes, again] = answers({ hold: 'hold:policy' }, { kind: 'approval' }, 'given', 'given') as [Decision, Decision];
+    const back = input(yes, { ...again, ended: { at: later, why: 'withdrawn' } });
+    expect(open(back)).toEqual({ 'hold:policy': ['approval-missing'] });
+    const [visitor] = answers({ hold: 'hold:policy' }, { kind: 'approval', who: { name: 'visitor', kind: 'person', role: 'other' } }, 'given');
+    const [unasked] = answers({ hold: 'hold:other' }, { kind: 'approval' }, 'given');
+    for (const view of [back, input(visitor!), input(unasked!)]) expect(view.decisions.filter(({ decision: { kind }, counts }) => kind === 'approval' && counts)).toEqual([]);
   });
 
   it('about another commit ends nothing here', () => {

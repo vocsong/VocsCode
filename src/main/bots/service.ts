@@ -499,8 +499,16 @@ export class BotService implements SessionBots {
   }
 
   /** What exactly holds the job's pull request. Only reads. */
-  verification(jobId: string): Promise<JobVerification> {
-    return jobVerification(this.ctx.job(jobId), this.reviews.views().find((review) => review.jobId === jobId));
+  async verification(jobId: string): Promise<JobVerification> {
+    const job = this.ctx.job(jobId);
+    const { store } = this.reviews;
+    const review = this.reviews.views().find((entry) => entry.jobId === jobId);
+    // A report can have gone since the reviews were last looked at.
+    const rounds = await Promise.all((review?.rounds ?? []).map(async (round) => {
+      const report = store.current.attempts.find(({ id }) => id === round.id)?.report;
+      return report && await store.kept(report) === undefined ? { ...round, unverifiable: true } : round;
+    }));
+    return jobVerification(job, review && { ...review, rounds });
   }
 
   reviewQuote(jobId: string): Promise<ReviewQuote> { return this.reviews.quote(jobId); }

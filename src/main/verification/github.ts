@@ -1,6 +1,6 @@
 /** Turns GitHub's answer about one pull request into facts, hosted runs and people's decisions. */
 import { z } from 'zod';
-import { githubRepoFromUrl } from '../../shared/github-pull-request';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../shared/github-pull-request';
 import type { CheckResult, CheckRun, Decision } from '../../shared/verification';
 
 export const PULL_REQUEST_FIELDS = [
@@ -63,7 +63,7 @@ function hostedRuns(pr: PullRequestAnswer, repository: string, testedBases: Reco
     const url = item.detailsUrl ?? undefined;
     const startedAt = time(item.startedAt);
     const finishedAt = time(item.completedAt);
-    const done = item.status === 'COMPLETED';
+    const done = item.status === 'COMPLETED' && finishedAt !== null;
     return [{
       workflow: item.workflowName ?? '',
       run: {
@@ -92,15 +92,19 @@ const NEGATED = /\b(?:not|never|no longer|cannot|\w+n['’]t)\s+(?:\w+\s+){0,2}w
 const WITHDRAWN = /\b(?:withdraw|withdrawn|revoke|revoked|rescind|rescinded)\b/i;
 const CHECK_ID = /(?<![\w./-])[a-z][a-z0-9-]*\.[a-z0-9][a-z0-9-]*(?![\w/-]|\.\w)/g;
 
+/** Quotes and code blocks repeat other people's words. */
+const ownWords = (text: string): string =>
+  text.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?^ {0,3}\1.*$/gm, '').replace(/^\s*>.*$/gm, '').replace(/<!--[\s\S]*?-->/g, '');
+const headsIn = (text: string): Set<string> => new Set(text.match(/(?<![a-f0-9])[a-f0-9]{40}(?![a-f0-9])/g));
+
 /**
  * Reads an owner waiver written in the usual list form: one full commit, a list item per check (or
  * one "Waived checks:" line), why it was not run, and the accepted risk. Anything looser counts for
  * nothing; the check then stays open and a clearer comment fixes it.
  */
 function waivers(comment: PullRequestAnswer['comments'][number], repository: string, pullRequest: number): Decision[] {
-  // Quotes and code blocks repeat other people's words.
-  const body = comment.body.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?^ {0,3}\1.*$/gm, '').replace(/^\s*>.*$/gm, '').replace(/<!--[\s\S]*?-->/g, '');
-  const heads = new Set(body.match(/(?<![a-f0-9])[a-f0-9]{40}(?![a-f0-9])/g));
+  const body = ownWords(comment.body);
+  const heads = headsIn(body);
   const [head] = heads;
   if (!WAIVES.test(body) || NEGATED.test(body) || WITHDRAWN.test(body) || heads.size !== 1 || !head) return [];
   const plain = body.replace(/[*`\\]/g, '');
@@ -127,7 +131,7 @@ function waivers(comment: PullRequestAnswer['comments'][number], repository: str
     kind: 'waiver',
     subject: { repository, pullRequest, head, check },
     policySha256: null,
-    who: { name: comment.author?.login ?? 'unknown', kind: 'person', role: comment.authorAssociation === 'OWNER' ? 'owner' : 'other' },
+    who: { name: comment.author?.login ?? 'unknown', kind: 'person', role: comment.author && comment.authorAssociation === 'OWNER' ? 'owner' : 'other' },
     source: { kind: 'github-comment', url: comment.url },
     outcome: 'given',
     reason,
@@ -143,6 +147,15 @@ function commentDecisions(pr: PullRequestAnswer, repository: string): Decision[]
   for (const comment of [...pr.comments].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
     if (comment.authorAssociation === 'OWNER' && WAIVES.test(comment.body) && WITHDRAWN.test(comment.body)) {
       for (const decision of decisions) decision.ended ??= { at: comment.createdAt, why: 'the owner withdrew it' };
+    }
+    const body = ownWords(comment.body);
+    if (comment.authorAssociation === 'OWNER' && NEGATED.test(body)) {
+      // "I do not waive …" takes back what it names, or everything if it names nothing.
+      const [heads, checks] = [headsIn(body), new Set(body.match(CHECK_ID))];
+      for (const decision of decisions) {
+        const { head, check = '' } = decision.subject;
+        if ((!heads.size || heads.has(head)) && (!checks.size || checks.has(check))) decision.ended ??= { at: comment.createdAt, why: 'the owner wrote later that it is not waived' };
+      }
     }
     decisions.push(...waivers(comment, repository, pr.number));
   }
@@ -182,7 +195,7 @@ function reviewDecisions(pr: PullRequestAnswer, repository: string): Decision[] 
 export function parsePullRequest(value: unknown, testedBases: Record<string, string> = {}): PullRequestFacts | undefined {
   const { data: pr } = pullRequestSchema.safeParse(value);
   const repository = githubRepoFromUrl(pr?.url);
-  if (!pr || !repository) return undefined;
+  if (!pr || !repository || parseGitHubPullRequestUrl(pr.url)?.number !== pr.number) return undefined;
   return {
     repository,
     number: pr.number,

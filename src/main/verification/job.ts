@@ -1,5 +1,6 @@
 /** What exactly holds a bot job's pull request: finds the records of it and has them judged. Starts and changes nothing. */
 import path from 'node:path';
+import type { z } from 'zod';
 import type { BotJob } from '../../shared/bots';
 import { githubRepoFromUrl } from '../../shared/github-pull-request';
 import { isLiveReview, type JobReview } from '../../shared/review';
@@ -28,22 +29,30 @@ async function findRecords(folder: string, { head, headBranch }: PullRequestFact
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const newest = async (ending: string): Promise<string[]> => {
+  const newest = async (ending: string) => {
     const found = await Promise.all(names.filter((name) => name.endsWith(ending)).map(async (name) => {
       const file = path.join(folder, name);
-      return { file, at: await fs.stat(file).then((stat) => stat.mtimeMs, () => 0) };
+      return { file, name, at: await fs.stat(file).then((stat) => stat.mtimeMs, () => 0) };
     }));
-    return found.sort((a, b) => b.at - a.at).slice(0, MOST_FILES).map(({ file }) => file);
+    return found.sort((a, b) => b.at - a.at).slice(0, MOST_FILES);
   };
-  const read = async (ending: string) => Promise.all((await newest(ending)).map(async (file) => ({ file, record: await readRecord(file) })));
+  const read = async (ending: string) => Promise.all((await newest(ending)).map(async (entry) => ({ ...entry, record: await readRecord(entry.file) })));
   const [plans, reports, checklists] = await Promise.all([read(KINDS.plan), read(KINDS.report), read(KINDS.checklist)]);
   const key = headBranch.replaceAll('%', '%25').replaceAll('/', '%2F').replaceAll('\\', '%5C');
-  const named = (ending: string) => names.includes(key + ending) ? path.join(folder, key + ending) : undefined;
+  /** The branch's own file wins over an older one if it can't be read: nobody knows what the newer one would say. */
+  const pick = (ending: string, all: typeof plans, schema: z.ZodType, chosen: string | undefined): string | undefined => {
+    const named = all.find(({ name }) => name === key + ending);
+    if (!named || !chosen) return named?.file ?? chosen;
+    const isNewer = named.at > (all.find(({ file }) => file === chosen)?.at ?? 0);
+    return isNewer && !(named.record.state === 'read' && schema.safeParse(named.record.value).success) ? named.file : chosen;
+  };
 
   const ownReports = reports.flatMap(({ file, record }) => {
     const { data } = reportSchema.safeParse(record.state === 'read' ? record.value : undefined);
     return data?.binding.candidate === head && record.state === 'read' ? [{ file, data, sha256: record.sha256 }] : [];
-  }).sort((a, b) => Date.parse(b.data.finishedAt) - Date.parse(a.data.finishedAt));
+  })
+    // Of two that ended at the same moment, the pass proves nothing.
+    .sort((a, b) => Date.parse(b.data.finishedAt) - Date.parse(a.data.finishedAt) || Number(a.data.outcome === 'PASS') - Number(b.data.outcome === 'PASS'));
   const report = ownReports[0];
   const ownPlans = plans.flatMap(({ file, record }) => {
     const { data } = planSchema.safeParse(record.state === 'read' ? record.value : undefined);
@@ -55,18 +64,23 @@ async function findRecords(folder: string, { head, headBranch }: PullRequestFact
     return data?.output.headRefOid === head ? [{ file, data }] : [];
   });
   const checklist = ownChecklists.find(({ data }) => data.reportSha256 === report?.sha256) ?? ownChecklists[0];
-  return { plan: plan?.file ?? named(KINDS.plan), report: report?.file ?? named(KINDS.report), checklist: checklist?.file ?? named(KINDS.checklist) };
+  return {
+    plan: pick(KINDS.plan, plans, planSchema, plan?.file), report: pick(KINDS.report, reports, reportSchema, report?.file),
+    checklist: pick(KINDS.checklist, checklists, checklistSchema, checklist?.file)
+  };
 }
 
 type Round = JobReview['rounds'][number] & { axis?: string };
 
 /** The app's own reviews of the job. One that is not over, or ended without an answer, is no yes. Each question it asks has a reviewer of its own. */
-export function reviewDecisions(review: JobReview | undefined, pr: Pick<PullRequestFacts, 'repository' | 'number' | 'baseBranch'>): Decision[] {
+export function reviewDecisions(review: JobReview | undefined, pr: Pick<PullRequestFacts, 'repository' | 'number' | 'baseBranch' | 'base'>): Decision[] {
   return (review?.rounds ?? []).map((round: Round): Decision => {
-    const outcome = round.status === 'passed' ? 'given' : round.status === 'changes' ? 'refused' : 'inconclusive';
+    const outcome = round.status === 'passed' && round.endedAt !== undefined ? 'given' : round.status === 'changes' ? 'refused' : 'inconclusive';
     const at = new Date(round.endedAt ?? (isLiveReview(round) ? Date.now() : round.startedAt ?? 0)).toISOString();
     const why = round.unverifiable ? 'its report is gone or was changed'
-      : round.target.name.replace(/^origin\//, '') !== pr.baseBranch ? `it compared the commit with ${round.target.name}` : undefined;
+      : round.target.name.replace(/^origin\//, '') !== pr.baseBranch ? `it compared the commit with ${round.target.name}`
+        // Whether a review survives a moved target is not worked out yet, so it is not assumed.
+        : round.target.sha !== pr.base ? `it compared the commit with ${round.target.name} at ${round.target.sha.slice(0, 8)}, not at ${pr.base.slice(0, 8)}` : undefined;
     return {
       schemaVersion: 1, id: round.id, kind: 'review', subject: { repository: pr.repository, pullRequest: pr.number, head: round.head }, policySha256: null,
       who: { name: round.axis && round.axis !== 'standards' ? `The app’s ${round.axis} reviewer` : 'The app’s reviewer', kind: 'agent', role: 'reviewer' }, source: { kind: 'app' }, outcome,

@@ -3,12 +3,12 @@
  * words on the panel. Only GitHub is a stand-in. How the panel loads is in `bots-ui.test.tsx`.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotService } from '../src/main/bots/service';
 import { git, type gh } from '../src/main/git/exec';
 import { registerBotHandlers } from '../src/main/handlers/bots';
@@ -318,6 +318,80 @@ it('says unknown without records or GitHub, and claims nothing about a project w
   expect(html).toContain('data-actor="outside"');
   const first = run('commit-tree', run('mktree'), '-m', 'Empty');
   expect(await ask(world({ pr: { baseRefOid: first } }))).toEqual({ held: expect.stringContaining('has no verification policy with a develop checklist') });
+});
+
+describe('nothing that is over, unclear or about something else is shown as good', () => {
+  const later = '2026-12-30T11:00:00Z';
+  const ids = ['static.lint', 'live.approval'];
+
+  it('takes a waiver back when the owner writes so, or answers again without the accepted risk', async () => {
+    const note = (body: string) => waiver('', { id: 'c2', url: `${url}#issuecomment-2`, createdAt: later, body });
+    const after = async (...comments: object[]) => { const { items, decisions } = await panel({ ids, outcome: 'BLOCKED', pr: { comments } }); return [items['live.approval']!.state, decisions.some((text) => text.startsWith('true'))]; };
+    const yes = waiver(heads.feature);
+    expect(await after(yes)).toEqual(['waived', true]);
+    for (const body of [`I do not waive live.approval for ${heads.feature}.`, 'This is not waived after all.', `I waive this for ${heads.feature}:\n\n- live.approval: no budget`]) expect(await after(yes, note(body)), body).toEqual(['open', false]);
+    // About another commit or check, or somebody else's words, it takes nothing back.
+    for (const body of [`I do not waive live.approval for ${heads.weak}.`, 'I do not waive live.packaged-update.', '> I do not waive live.approval.\n\nWho wrote this?']) expect(await after(yes, note(body)), body).toEqual(['waived', true]);
+    expect(await after(waiver(heads.feature, { author: null }))).toEqual(['open', false]);
+  });
+
+  it('lets a later no or a dismissal on GitHub end the same person’s approval', async () => {
+    const said = (state: string, submittedAt: string) => ({ id: state, author: { login: 'reviewer' }, authorAssociation: 'MEMBER', state, submittedAt, commit: { oid: heads.feature } });
+    expect(await panel({ pr: { reviews: [said('APPROVED', at)] } })).toMatchObject({ items: { review: { state: 'met' } }, decisions: [expect.stringMatching(/^true/)] });
+    for (const state of ['CHANGES_REQUESTED', 'DISMISSED']) {
+      const { items, decisions } = await panel({ pr: { reviews: [said('APPROVED', at), said(state, later)] } });
+      expect(items.review!.state, state).toBe('open');
+      expect(decisions[0], state).toMatch(/^false: Review: yes by reviewer/);
+    }
+  });
+
+  it('counts no review of the app that compared another target, never ended, or whose recheck has lost its report', async () => {
+    const met = async (...rounds: JobReviewRound[]) => { const { items, sources } = await panel({ review: reviewed(...rounds) }); return [items.review!.state, items.review!.actor, sources['People’s decisions']!.includes('1 of 2 given')]; };
+    expect(await met(round())).toEqual(['met', undefined, true]);
+    const old = round({ target: { name: 'develop', sha: heads.weak } });
+    for (const rounds of [[old], [round({ endedAt: undefined })], [round(), round({ id: 'rev_2', endedAt: Date.parse(later), unverifiable: true })]]) expect(await met(...rounds)).toEqual(['open', 'reviewer', false]);
+    // Findings of one reviewer on this commit, and an answer of the other about an older one only.
+    const spec = { ...round({ id: 'rev_3', head: heads.weak }), axis: 'spec' } as JobReviewRound;
+    const { items } = await panel({ review: reviewed(round(), spec) });
+    expect(items.review).toMatchObject({ actor: 'reviewer', state: 'open', text: expect.stringContaining('The app’s spec reviewer has not given a clear answer for this commit.') });
+  });
+
+  it('shows no green outcome or checklist once the target moved, or while a check of theirs is open', async () => {
+    const tones = async (options: World, tip?: string) => {
+      const setup = world(options);
+      const answer = setup.github.getMockImplementation()!;
+      if (tip !== undefined) setup.github.mockImplementation(async (cwd, args, ...rest) => args[0] === 'api' ? { code: tip ? 0 : 1, stdout: tip, stderr: '' } : answer(cwd, args, ...rest));
+      const html = renderToStaticMarkup(<VerificationDetails view={(await ask(setup) as { view: VerificationView }).view} />);
+      return [...html.matchAll(/data-tone="(\w+)"/g)].slice(0, 2).map(([, tone]) => tone);
+    };
+    expect(await tones({})).toEqual(['good', 'good']);
+    expect(await tones({}, heads.weak)).toEqual(['unknown', 'unknown']);
+    expect(await tones({}, '')).toEqual(['unknown', 'unknown']);
+    for (const over of [{ counts: { ...pass, tests: 0, pass: 0 } }, { exitCode: 1 }, { counts: { ...pass, tests: 6, cancelled: 1 } }]) expect(await tones({ checks: { 'offline.changed-tests': over } }), JSON.stringify(over)).toEqual(['open', 'open']);
+  });
+
+  it('takes a newer file of the branch that can’t be read, or the worse of two that ended together, over a pass', async () => {
+    world();
+    const file = (name: string) => path.join(evidence, `${name}.vstack-report.json`);
+    const good = readFileSync(file('feature'), 'utf8');
+    writeFileSync(file('other'), good);
+    for (const broken of ['{', '']) {
+      writeFileSync(file('feature'), broken);
+      utimesSync(file('other'), 1000, 1000);
+      expect((await panel({ records: false })).sources['Engine outcome'], broken).toMatch(/^unknown/);
+      // An old broken one hides nothing.
+      utimesSync(file('feature'), 500, 500);
+      expect((await panel({ records: false })).sources['Engine outcome'], broken).toContain('PASS');
+    }
+    for (const [name, outcome] of [['feature', 'PASS'], ['a', 'BLOCKED'], ['z', 'BLOCKED']] as const) writeFileSync(file(name), good.replace('"outcome":"PASS"', `"outcome":"${outcome}"`));
+    expect((await panel({ records: false })).view.engine.outcome).toBe('BLOCKED');
+  });
+
+  it('takes no answer of GitHub about another pull request, and no success without an end', async () => {
+    expect((await panel({ pr: { url: 'https://github.com/example/app/pull/99' } })).items['pull-request']).toMatchObject({ actor: 'outside', state: 'open' });
+    const endless = await panel({ pr: { statusCheckRollup: [{ __typename: 'CheckRun', name: 'typecheck · test · build (ubuntu)', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: at, completedAt: null }] } });
+    expect(endless.sources['Hosted CI']).toMatch(/^open: .*Running/);
+  });
 });
 
 it('only reads: no writing command goes to Git or GitHub, and nothing in the checkout changes', async () => {
