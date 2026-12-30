@@ -12,7 +12,7 @@ import { sha256 } from './records';
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 
-export interface VerificationRequest extends Pick<VerificationInput, 'runs' | 'decisions' | 'skips' | 'holds' | 'requireDifferentFamily'> {
+export interface VerificationRequest extends Pick<VerificationInput, 'runs' | 'decisions' | 'reviewers' | 'skips' | 'holds' | 'requireDifferentFamily'> {
   /** A checkout that has the target branch and the change; nothing in it is changed. */
   cwd: string;
   /** `owner/name`. */
@@ -21,7 +21,7 @@ export interface VerificationRequest extends Pick<VerificationInput, 'runs' | 'd
   /** Absolute paths of the engine's plan and report, and of the recorded checklist run. */
   files: { plan?: string | undefined; report?: string | undefined; checklist?: string | undefined };
   /** Files and decisions that can only be picked once the pull request is known. They replace those given here. */
-  about?: (pullRequest: PullRequestFacts) => Promise<Pick<VerificationRequest, 'files' | 'decisions'>>;
+  about?: (pullRequest: PullRequestFacts) => Promise<Pick<VerificationRequest, 'files' | 'decisions' | 'reviewers'>>;
   /** Hosted run address to the target commit it was merged with, where someone confirmed that. */
   testedBases?: Record<string, string>;
 }
@@ -53,7 +53,7 @@ export async function readVerification(request: VerificationRequest, { git, gh }
   };
   const answer = await ask('pr', 'view', String(request.pullRequest), '--repo', repository, '--json', PULL_REQUEST_FIELDS);
   const pullRequest = parsePullRequest(parseJson(answer), request.testedBases);
-  const { files, decisions } = pullRequest && request.about ? await request.about(pullRequest) : request;
+  const { files, decisions, reviewers } = pullRequest && request.about ? await request.about(pullRequest) : request;
   const [plan, report, checklist] = await Promise.all([readRecord(files.plan), readRecord(files.report), readRecord(files.checklist)]);
 
   let trusted: TrustedInputs | undefined;
@@ -78,7 +78,7 @@ export async function readVerification(request: VerificationRequest, { git, gh }
   }
   return evaluateVerification({
     repository, number: request.pullRequest, pullRequest, targetTip, trusted, changedPaths, plan, report, checklist,
-    runs: request.runs, decisions, skips: request.skips, holds: request.holds,
+    runs: request.runs, decisions, reviewers, skips: request.skips, holds: request.holds,
     requireDifferentFamily: request.requireDifferentFamily
   });
 }

@@ -147,8 +147,14 @@ async function panel(options?: World) {
   return { view: answer.view as VerificationView, sources, items, decisions, line: words(/verification-decision-line">(.*?)<\/div>/.exec(html)![1]!) };
 }
 
-const round = (over: Partial<JobReviewRound> = {}): JobReviewRound => ({ id: 'rev_1', round: 1, why: 'first', status: 'passed', head: heads.feature, target: { name: 'develop', sha: base }, independence: 'same', findings: [], endedAt: Date.parse(at), ...over });
-const reviewed = (...rounds: JobReviewRound[]): JobReview => ({ jobId: 'job_1', repair: false, used: rounds.length, most: 4, rounds });
+const round = (over: Partial<JobReviewRound> = {}): JobReviewRound => ({ id: 'rev_1', axis: 'standards', round: 1, why: 'first', status: 'passed', head: heads.feature, target: { name: 'develop', sha: base }, independence: 'same', findings: [], endedAt: Date.parse(at), ...over });
+const spec = (over: Partial<JobReviewRound> = {}): JobReviewRound => round({ id: 'spec_1', axis: 'spec', ...over });
+const NO_CRITERIA = 'No criteria were given to check it against.';
+/** As the app does it: the newest review of each reviewer stands, and one that never ran says why. */
+const reviewed = (...rounds: JobReviewRound[]): JobReview => ({
+  jobId: 'job_1', repair: false, used: rounds.length, most: 9, rounds,
+  axes: (['standards', 'spec'] as const).map((axis) => { const last = rounds.findLast((entry) => entry.axis === axis); return { axis, ...(last ? { id: last.id } : { why: NO_CRITERIA }) }; })
+});
 const waiver = (head: string, over: Json = {}) => ({
   id: 'c1', url: `${url}#issuecomment-1`, author: { login: 'owner' }, authorAssociation: 'OWNER', createdAt: at, includesCreatedEdit: false, isMinimized: false,
   body: `I waive this check for ${head}:\n\n- live.approval: no paid run today\n\nAccepted risk: the live approval path is untested.`, ...over
@@ -253,18 +259,18 @@ it('E20: a clear checklist beside running CI, no review and no proof is held, wi
 });
 
 it('R10: the app’s same-family review counts on develop and says what it is, and stays open where another family is required', async () => {
-  const own = await panel({ review: reviewed(round()) });
-  expect(own.items.review).toMatchObject({ state: 'met', text: expect.stringMatching(/Met by The app’s reviewer .*same model family as the builder/) });
+  const own = await panel({ review: reviewed(round(), spec()) });
+  expect(own.items.review).toMatchObject({ state: 'met', text: expect.stringMatching(/Met by The app’s Standards reviewer, The app’s Spec reviewer .*same model family as the builder/) });
   expect(own.items['independent-verification']!.text).toContain('A read-only review does not repeat the proof.');
-  expect(own.decisions).toEqual([expect.stringMatching(/^true: Review: yes by The app’s reviewer \(an agent\) .*Counts · Same model family .*Compared with develop at/)]);
-  const strict = await panel({ pr: { baseRefName: 'master' }, review: reviewed(round({ target: { name: 'master', sha: base } })) });
+  expect(own.decisions).toEqual(['Standards', 'Spec'].map((name) => expect.stringMatching(new RegExp(`^true: Review: yes by The app’s ${name} reviewer \\(an agent\\) .*Counts · Same model family .*Compared with develop at`))));
+  const strict = await panel({ pr: { baseRefName: 'master' }, review: reviewed(round({ target: { name: 'master', sha: base } }), spec({ target: { name: 'master', sha: base } })) });
   expect(strict.items.review).toMatchObject({ actor: 'reviewer', state: 'open' });
   expect(strict.items.review!.text).toContain('A different model family is required here.');
   expect(strict.line).toContain('Not judged here');
 });
 
 it('takes the app’s review only for its commit and target, with its report intact, and lets the last round decide', async () => {
-  const state = async (...rounds: JobReviewRound[]) => { const { items } = await panel({ review: reviewed(...rounds) }); return items.review!; };
+  const state = async (...rounds: JobReviewRound[]) => { const { items } = await panel({ review: reviewed(...rounds, spec()) }); return items.review!; };
   const changes = round({ status: 'changes' });
   expect(await state(changes)).toMatchObject({ actor: 'job', state: 'open' });
   expect(await state(changes, round({ id: 'rev_2', round: 2, endedAt: Date.parse(at) + 1000 }))).toMatchObject({ state: 'met' });
@@ -275,8 +281,7 @@ it('takes the app’s review only for its commit and target, with its report int
 });
 
 it('lets no reviewer of the app speak for another: each question has to be answered on this commit', async () => {
-  // Part 1 has one reviewer; the next slice asks two questions in turn and says which on each round.
-  const asked = (axis: string, over: Partial<JobReviewRound>, seconds: number) => ({ ...round({ id: `rev_${axis}_${seconds}`, startedAt: Date.parse(at), endedAt: Date.parse(at) + seconds * 1000, ...over }), axis } as JobReviewRound);
+  const asked = (axis: 'standards' | 'spec', over: Partial<JobReviewRound>, seconds: number) => round({ id: `rev_${axis}_${seconds}`, axis, startedAt: Date.parse(at), endedAt: Date.parse(at) + seconds * 1000, ...over });
   const state = async (...rounds: JobReviewRound[]) => { const { items } = await panel({ review: reviewed(...rounds) }); return items.review!; };
   expect(await state(asked('standards', {}, 1), asked('spec', {}, 2))).toMatchObject({ state: 'met' });
   expect(await state(asked('standards', { status: 'changes' }, 1), asked('spec', {}, 2))).toMatchObject({ actor: 'job', state: 'open' });
@@ -286,6 +291,41 @@ it('lets no reviewer of the app speak for another: each question has to be answe
     expect(item, status).toMatchObject({ actor: 'reviewer', state: 'open' });
     expect(item.text).toContain('A review has not given a clear result.');
   }
+});
+
+it('says why a reviewer was left out, and does not take that for a yes', async () => {
+  const alone = await panel({ review: reviewed(round()) });
+  expect(alone.items.review).toMatchObject({ actor: 'reviewer', state: 'open', text: expect.stringContaining(`It was left out. The app’s Spec reviewer: ${NO_CRITERIA}`) });
+  expect(alone.sources['People’s decisions']).toContain('0 of 2 given');
+  expect(alone.decisions).toEqual([expect.stringMatching(/^false: Review: yes by The app’s Standards reviewer/)]);
+  // A person's review is about the whole change; the reason stays to read.
+  const person = { id: 'r', author: { login: 'reviewer' }, authorAssociation: 'MEMBER', state: 'APPROVED', submittedAt: at, commit: { oid: heads.feature } };
+  expect((await panel({ review: reviewed(round()), pr: { reviews: [person] } })).items.review).toMatchObject({ state: 'met', text: expect.stringContaining(NO_CRITERIA) });
+});
+
+it('lets only the review under the present criteria decide', async () => {
+  const under = async (...later: Partial<JobReviewRound>[]) => (await panel({ review: reviewed(round(), spec(), ...later.map((over, n) => spec({ id: `spec_${n + 2}`, why: 'criteria', endedAt: Date.parse(at) + 1000 * (n + 1), ...over }))) })).items.review!;
+  expect(await under({})).toMatchObject({ state: 'met' });
+  expect(await under({ status: 'changes' })).toMatchObject({ actor: 'job', state: 'open' });
+  for (const status of ['running', 'stopped', 'inconclusive'] as const) expect(await under({ status, ...(status === 'running' ? { endedAt: undefined } : {}) }), status).toMatchObject({ actor: 'reviewer', state: 'open' });
+  expect(await under({ status: 'changes' }, {})).toMatchObject({ state: 'met' });
+});
+
+it('takes a pass that stands from an earlier commit where the app says so and why, and shows that', async () => {
+  const kept = 'Not rechecked: the repair changed no file of the reviewed commit, and none that this review had read.';
+  const review = (over: Partial<JobReviewRound> = {}, why: string | undefined = kept): JobReview => {
+    const [one, two] = [round({ head: heads.weak, ...over }), spec({ round: 2, why: 'recheck' })];
+    return { ...reviewed(one, two), axes: [{ axis: 'standards', id: one.id, ...(why ? { why } : {}) }, { axis: 'spec', id: two.id }] };
+  };
+  const { items, decisions } = await panel({ review: review() });
+  expect(items.review).toMatchObject({ state: 'met', text: expect.stringContaining(`An earlier pass still stands. The app’s Standards reviewer passed commit ${heads.weak.slice(0, 8)}. ${kept}`) });
+  expect(decisions[0]).toContain(`Read commit ${heads.weak.slice(0, 8)}`);
+  // Without the app's word for it, without its report, or against another target it does not.
+  for (const other of [review({}, ''), review({ unverifiable: true }), review({ status: 'inconclusive' }), review({ target: { name: 'develop', sha: heads.weak } })]) expect((await panel({ review: other })).items.review!.state).toBe('open');
+  // It stands for the commit that was handed over, not for whatever came after.
+  const outdated = review();
+  outdated.rounds[1] = spec({ round: 2, head: '9'.repeat(40) });
+  expect((await panel({ review: outdated })).items.review!.state).toBe('open');
 });
 
 it('finds the newest records that are about this commit, whatever they are called, and shows an outdated one as outdated', async () => {
@@ -346,14 +386,13 @@ describe('nothing that is over, unclear or about something else is shown as good
   });
 
   it('counts no review of the app that compared another target, never ended, or whose recheck has lost its report', async () => {
-    const met = async (...rounds: JobReviewRound[]) => { const { items, sources } = await panel({ review: reviewed(...rounds) }); return [items.review!.state, items.review!.actor, sources['People’s decisions']!.includes('1 of 2 given')]; };
+    const met = async (...rounds: JobReviewRound[]) => { const { items, sources } = await panel({ review: reviewed(...rounds, spec()) }); return [items.review!.state, items.review!.actor, sources['People’s decisions']!.includes('1 of 2 given')]; };
     expect(await met(round())).toEqual(['met', undefined, true]);
     const old = round({ target: { name: 'develop', sha: heads.weak } });
     for (const rounds of [[old], [round({ endedAt: undefined })], [round(), round({ id: 'rev_2', endedAt: Date.parse(later), unverifiable: true })]]) expect(await met(...rounds)).toEqual(['open', 'reviewer', false]);
-    // Findings of one reviewer on this commit, and an answer of the other about an older one only.
-    const spec = { ...round({ id: 'rev_3', head: heads.weak }), axis: 'spec' } as JobReviewRound;
-    const { items } = await panel({ review: reviewed(round(), spec) });
-    expect(items.review).toMatchObject({ actor: 'reviewer', state: 'open', text: expect.stringContaining('The app’s spec reviewer has not given a clear answer for this commit.') });
+    // The other reviewer has only answered for an older commit.
+    const { items } = await panel({ review: reviewed(spec({ head: heads.weak }), round()) });
+    expect(items.review).toMatchObject({ actor: 'reviewer', state: 'open', text: expect.stringContaining('The app’s Spec reviewer has not given a clear answer for this commit.') });
   });
 
   it('shows no green outcome or checklist once the target moved, or while a check of theirs is open', async () => {

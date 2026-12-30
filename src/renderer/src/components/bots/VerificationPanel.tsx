@@ -138,7 +138,7 @@ export function VerificationDetails({ view }: { view: VerificationView }) {
       {settled.length > 0 && <details data-testid="verification-settled"><summary>{many(settled.length, 'item')} not open</summary><ul>{settled.map((item) => <Requirement key={item.id} item={item} view={view} />)}</ul></details>}
       {view.decisions.length > 0 && <details data-testid="verification-decisions"><summary>{many(view.decisions.length, 'recorded decision')}</summary><Decisions decisions={view.decisions} /></details>}
       {view.engine.reasons.length > 0 && <details><summary>The engine’s own reasons</summary><ul>{view.engine.reasons.map(({ code, check, detail }, at) => <li key={at} className="mono">{[code, check, detail].filter(Boolean).join(' · ')}</li>)}</ul></details>}
-      <div className="verify-foot">The engine’s records are local and not signed. Proof that is only written in the pull request isn’t read here, so its item stays open.</div>
+      <div className="verify-foot">The engine’s records are local and not signed. They name commits, not a pull request. Proof that is only written in the pull request isn’t read here, so its item stays open.</div>
     </>
   );
 }

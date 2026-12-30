@@ -41,6 +41,8 @@ export interface VerificationInput {
   runs?: unknown[];
   decisions?: unknown[];
   skips?: unknown[];
+  /** The app's own reviewers for this change. Each answers another question. `why`: it was left out; `stands`: its pass is from this earlier commit. */
+  reviewers?: Array<{ name: string; why?: string; stands?: string }> | undefined;
   /** Holds only a person can name, such as "wait for me". Each needs its own approval. */
   holds?: Array<{ id: string; title: string }>;
   /** The repository or the user asks for more than the develop path does. */
@@ -542,11 +544,20 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     else review.decisions.push(decision.id);
   }
   if (!standing.length) review.reasons.push(why('review-missing'));
-  // The app's reviewers each answer another question, so a yes of one does not make up for one that gave no answer.
-  const reviewersOfApp = new Set(all.filter(({ kind, source, subject }) => kind === 'review' && source.kind === 'app' && !subject.check).map(({ who }) => who.name));
-  const silent = [...reviewersOfApp].filter((name) => !standing.some((decision) => decision.source.kind === 'app' && decision.who.name === name && (isYes(decision) || isNo(decision))));
-  if (review.decisions.length) review.reasons.push(...silent.map((name) => why('review-unanswered', name)));
-  if (review.decisions.length && !silent.length && !standing.some((decision) => decision.outcome === 'refused' && !decision.ended)) review.state = 'met';
+  // The app's reviewers each answer another question, so a yes of one does not make up for one that gave none.
+  const ofApp = new Map((input.reviewers ?? []).map((reviewer) => [reviewer.name, reviewer]));
+  for (const { kind, source, subject, who } of all) if (kind === 'review' && source.kind === 'app' && !subject.check && !ofApp.has(who.name)) ofApp.set(who.name, { name: who.name });
+  let silent = false;
+  for (const { name, why: left, stands } of ofApp.values()) {
+    const answer = standing.find((decision) => decision.source.kind === 'app' && decision.who.name === name && (isYes(decision) || isNo(decision)));
+    if (!answer) silent = true;
+    if (!answer && left) review.reasons.push(why('review-left-out', `${name}: ${left}`));
+    else if (!answer && review.decisions.length) review.reasons.push(why('review-unanswered', name));
+    else if (answer && stands && left) review.reasons.push(why('review-stands', `${name} passed commit ${stands.slice(0, 8)}. ${left}`));
+  }
+  // Somebody else's yes is about the whole change and needs none of them.
+  const complete = !silent || standing.some((decision) => decision.source.kind !== 'app' && review.decisions.includes(decision.id));
+  if (review.decisions.length && complete && !standing.some((decision) => decision.outcome === 'refused' && !decision.ended)) review.state = 'met';
 
   const proofRuns = suppliedRuns.items.filter((run) => run.check === 'independent-verification');
   const proof = proofRuns.map((run) => runProblems(run, target, ['verifier'], true));
@@ -575,8 +586,8 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   if (definitions.has('attested.security')) approval('hold:security', 'Change to a security boundary', ['owner']);
   for (const hold of input.holds ?? []) approval(hold.id, hold.title, ['owner']);
 
-  // A yes that no item rests on is not called one that counts.
-  const used = new Set(requirements.flatMap(({ decisions }) => decisions));
+  // A yes that settles no item is not called one that counts.
+  const used = new Set(requirements.flatMap(({ decisions, state }) => (state === 'open' ? [] : decisions)));
   for (const entry of view.decisions) if (entry.counts && entry.decision.outcome === 'given' && !used.has(entry.decision.id)) {
     entry.counts = false;
     entry.reasons.push(why('decision-unused'));
