@@ -7,6 +7,7 @@
   "tests/skill-pack-ui.test.tsx",
   "tests/skill-pack-upgrade.test.ts",
   "tests/test-changed.test.ts",
+  "tests/bots-e2e-scope.test.ts",
   "tests/builder-lifecycle-scope.test.ts",
   "tests/document-only-scope.test.ts",
   "tests/release-artifacts.test.ts",

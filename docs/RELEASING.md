@@ -25,7 +25,7 @@ Use the policy on the target base branch.
 
 ### Follow required CI through to merge
 
-For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --required --watch`). Also wait for **Windows Builder lifecycle (offline)** when it runs on the PR (document-only PRs skip it): use `gh pr checks <n> --watch`, then confirm that job concluded `success` before merging. Treat a failure like a required check failure even though GitHub does not enforce it. Adding the job to the develop ruleset's required checks is recommended and is a repository owner action.
+For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --required --watch`). Also wait for **Windows Builder lifecycle (offline)** and **Windows bots E2E (offline)**: use `gh pr checks <n> --watch`, then confirm both jobs concluded `success` before merging. Treat a failure like a required check failure even though GitHub does not enforce it. Adding both jobs to the develop ruleset's required checks is recommended and is a repository owner action.
 
 A red check is a recovery step, not a reason by itself to hand the PR back:
 

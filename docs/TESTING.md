@@ -14,7 +14,13 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
   required check still reports pass or fail. The [scope script](../scripts/document-only-scope.mjs)
   holds the list: `README.md`, `CHANGELOG.md` and `docs/**/*.md`, except documents another check reads
   and agent instructions. Anything else in the diff runs the full PR tier. When a test or script
-  starts to read a document, take that document off the list.
+  starts to read a document, take that document off the list. Every job reads the scope itself, so
+  nothing waits for that answer; the required check fails if a job stopped early on any other PR.
+- A `develop` PR that changes bot code, or a file the bots E2E test depends on, runs
+  `tests/e2e.bots.test.ts` on Windows before merge, in **Windows bots E2E (offline)**. The
+  [scope script](../scripts/bots-e2e-scope.mjs) finds those files from the imports and runs the test
+  when it can't tell. On other `develop` PRs the job says "not applicable" and builds nothing. Every
+  other run covers the test in its E2E shards.
 - Before pushing a code or tooling patch to a PR branch (including a draft or CI fix), run the full
   `npm run lint` and fix lint failures first.
 - Verify the final patch before marking the PR ready for review, except for checks covered by a
