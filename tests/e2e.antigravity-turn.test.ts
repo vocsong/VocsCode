@@ -49,6 +49,16 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'session/set_mode': reply({}); break;
     case 'session/prompt':
       if (stuck) break;
+      if (params.prompt.some((block) => block.text === 'Check the project status.')) {
+        const update = (update) => send({ method: 'session/update', params: { sessionId: params.sessionId, update } });
+        update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking.' } });
+        update({ sessionUpdate: 'tool_call', toolCallId: 'status', title: 'MCP Tool project_status', kind: 'execute', status: 'in_progress' });
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 'status', status: 'failed', content: [
+          { type: 'content', content: { type: 'text', text: 'permission check failed for mcp "vocs-bots/project_status": user denied permission' } }
+        ] });
+        reply({ stopReason: 'end_turn' });
+        break;
+      }
       if (params.prompt.some((block) => block.type === 'text' && block.text.includes(${JSON.stringify(questionPrompt)}))) {
         if (!supportsForm) {
           chunk('No form capability advertised.');
@@ -300,6 +310,12 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       await turns.getByText('Turn complete', { exact: true }).waitFor({ state: 'visible' });
       expect(await assistant.allInnerTexts()).toEqual([firstReply, followUpReply]);
       expect(await turns.allInnerTexts()).toEqual(['Interrupted', 'Turn complete']);
+
+      await draft.fill('Check the project status.');
+      await send.click();
+      await expect.poll(() => turns.count()).toBe(3);
+      expect(await turns.last().innerText()).not.toBe('Turn complete');
+      await win.getByText(/Antigravity reported a tool permission denial/).first().waitFor();
     } finally {
       await app?.close();
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

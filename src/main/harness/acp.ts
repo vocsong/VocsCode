@@ -45,6 +45,7 @@ const TIERS: readonly PermissionMode[] = ['plan', 'ask', 'accept-edits', 'auto',
 
 type ActivePrompt = {
   startedAt: number;
+  hasReply?: boolean;
   quietTimer?: NodeJS.Timeout;
   cancelTimer?: NodeJS.Timeout;
   recovering?: boolean;
@@ -535,6 +536,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (block.type === 'text' && block.text) {
           const a = this.ensureAssistant();
           a.text += block.text;
+          if (this.prompt && block.text.trim()) this.prompt.hasReply = true;
           if (this.compaction) this.compaction.reply += block.text;
           this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: block.text });
         }
@@ -703,7 +705,14 @@ export class AcpAdapter implements HarnessAdapter {
     void this.conn.prompt({ sessionId: this.sessionId, prompt: blocks } as acp.PromptRequest).then(
       (res) => {
         if (this.prompt !== turn || turn.recovering) return;
-        const { status, error } = mapAcpStopReason(res.stopReason);
+        let { status, error } = mapAcpStopReason(res.stopReason);
+        // agy can end normally after denying MCP access, leaving only thought chunks.
+        // Keep the reported usage and never infer who denied access or retry the tool.
+        if (this.id === 'antigravity' && status === 'completed' && !turn.hasReply &&
+            [...this.toolItems.values()].some(item => item.status === 'error' && /^permission check failed for mcp\b/i.test(item.output ?? ''))) {
+          status = 'failed';
+          error = 'Antigravity reported a tool permission denial and returned no reply. Review the failed tool and its permissions before retrying.';
+        }
         this.finishPrompt(turn, status, error, true, acpTurnUsage(res.usage));
         this.drainQueue();
       },
