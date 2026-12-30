@@ -1142,7 +1142,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await asks.getByRole('button', { name: 'Keep work' }).click();
     await expect.poll(() => win.getByText('Needs you', { exact: true }).count()).toBe(0);
     const tune = win.getByTestId('job-recap').last().getByTestId('job-recap-row').filter({ hasText: 'Tune it' });
-    await expect.poll(() => tune.getAttribute('data-status')).toBe('kept');
+    await expect.poll(() => tune.getAttribute('data-status'), soon).toBe('kept');
     await tune.locator('summary').click();
     await expect.poll(() => tune.locator('ol').innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
     expect(await win.locator('.segment-dot').count()).toBe(0);
