@@ -339,6 +339,45 @@ describe('round one', () => {
     expect(seen.reviews).toEqual([]);
   });
 
+  it('R04: an address that changes while the start is checked is never taken for the one shown', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, {});
+    const quote = await quiet(world);
+    const reviews = world.service['reviews'];
+    const headOf = reviews['headOf'].bind(reviews);
+    reviews['headOf'] = async (of) => {
+      const head = await headOf(of);
+      world.settings.providers = [{ id: 'anthropic', kind: 'anthropic', name: 'Gateway', baseUrl: 'https://gateway.example.invalid', enabled: true, hasApiKey: false, models: [] }];
+      return head;
+    };
+    await world.service.reviewAction(job.id, { action: 'start', head: quote.head!, agreement: quote.agreement, repair: false });
+    await eventually(() => expect(statuses(world)).toEqual(['interrupted']));
+    expect(reviewOf(world)?.rounds[0]?.detail).toContain('would now go to Gateway');
+    expect(seen.reviews).toEqual([]);
+  });
+
+  it('E11: a stop while the result is being kept stands', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES)] });
+    const { store } = world.service['reviews'];
+    const keep = store.keep.bind(store);
+    let reach = () => undefined as void;
+    let go = () => undefined as void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    store.keep = async (text) => { reach(); await held; return keep(text); };
+    await start(world, true);
+    await reached;
+    expect(await world.service.reviewAction(job.id, { action: 'stop' })).toBe('Review stopped');
+    go();
+    await eventually(() => expect(statuses(world)).toEqual(['stopped']));
+    await aWhile();
+    expect(reviewOf(world)?.rounds[0]?.findings).toEqual([]);
+    expect(seen.packets).toEqual([]);
+  });
+
   it('R02: without a model of the bot’s own, runs on the one its builder got', async () => {
     const world = await makeWorld();
     const home = path.join(world.dir, 'claude');

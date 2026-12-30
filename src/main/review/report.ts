@@ -60,8 +60,10 @@ export function readReport(text: string, axis: ReviewAxis, known: ReadonlySet<st
   if (data.axis !== axis) return { problem: `The report is for “${data.axis.slice(0, 40)}”, not for “${axis}”.` };
   const ids = data.findings.map(({ id }) => id);
   if (new Set(ids).size !== ids.length) return { problem: 'Two findings have the same id.' };
+  // One name can be both, in a project with an `input` folder. Without `source/` it means what was put beside the commit.
+  const isBeside = (name: string) => !/^(?:\.[\\/])*source[\\/]/.test(name) && beside.has(fileOf(name));
   const inspected = [...new Set(data.inspected.map(plainName))];
-  const foreign = [...inspected.filter((name) => !beside.has(name)), ...data.findings.map(({ location }) => fileOf(location))].find((name) => !known.has(name));
+  const foreign = [...data.inspected.filter((name) => !isBeside(name)).map(plainName), ...data.findings.map(({ location }) => fileOf(location))].find((name) => !known.has(name)) ?? data.findings.find(({ location }) => isBeside(location))?.location;
   if (foreign !== undefined) return { problem: `“${foreign.slice(0, 200)}” is no file of this commit.` };
   const unsafe = data.findings.find(({ test }) => test && !safeTestFile(plainName(test.file)));
   if (unsafe) return { problem: `The test of ${unsafe.id} is not a file inside the project.` };
@@ -71,7 +73,7 @@ export function readReport(text: string, axis: ReviewAxis, known: ReadonlySet<st
     ...(test ? { test: { file: plainName(test.file), name: clean(test.name), body: clean(test.body), failsWith: clean(test.failsWith) } } : {}),
     actionable: blocks(finding) && (!!test || finding.path.length > 0)
   }));
-  const settled = settle(data.outcome, findings, inspected.filter((name) => known.has(name)).length);
+  const settled = settle(data.outcome, findings, data.inspected.filter((name) => !isBeside(name)).length);
   return { report: { ...settled, findings, inspected, limitations: data.limitations.map(clean) } };
 }
 

@@ -4,7 +4,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { botProjects, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, type Bot, type BotJob } from '../../shared/bots';
-import { INDEPENDENCE_WORDS, isAnswered, isLiveReview, REVIEW_HARNESS, REVIEW_LIMITS, STATUS_WORDS, type DeliveryScope, type JobReview, type ReviewAttempt, type ReviewCandidate, type ReviewFinding, type ReviewOperation, type ReviewQuote, type ReviewState } from '../../shared/review';
+import { INDEPENDENCE_WORDS, isAnswered, isLiveReview, REVIEW_HARNESS, REVIEW_LIMITS, STATUS_WORDS, type DeliveryScope, type JobReview, type ReviewAttempt, type ReviewCandidate, type ReviewFinding, type ReviewOperation, type ReviewQuote, type ReviewState, type ReviewStatus } from '../../shared/review';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
 import { usageLimitOf, type UsageLimit } from '../../shared/usage-limit';
 import { harnessShort } from '../../shared/session-title';
@@ -62,6 +62,7 @@ interface Run {
 const newId = (prefix: 'scope' | 'cand' | 'rev' | 'find' | 'op'): string => `${prefix}_${randomBytes(6).toString('hex')}`;
 const KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 const TAKEN_BACK = 'Taken back before it was sent.';
+const UNSURE = 'Git can’t tell what is uncommitted, so nothing was sent.';
 const RESTARTED = 'Vocs Code closed during this review. Start it again if you still want it.';
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 const short = (sha: string): string => sha.slice(0, 8);
@@ -250,7 +251,10 @@ export class ReviewService {
   private static asked({ model, effort }: RoleSession): Pick<RoleSession, 'model' | 'effort'> { return { ...(model ? { model } : {}), ...(effort && effort !== 'minimal' ? { effort } : {}) }; }
 
   /** What a click on Review would do right now. */
-  async quote(jobId: string): Promise<ReviewQuote> {
+  async quote(jobId: string): Promise<ReviewQuote> { return (await this.assess(jobId)).quote; }
+
+  /** `route`: a digest of the address that was looked at for it. Everything that follows is held to that one. */
+  private async assess(jobId: string): Promise<{ quote: ReviewQuote; route: string }> {
     const job = this.ctx.job(jobId);
     const bot = this.ctx.bot(job.botId);
     const role = await this.role(job, bot);
@@ -261,8 +265,9 @@ export class ReviewService {
     const used = this.used(attempts);
     const left = Math.max(0, REVIEW_LIMITS.sessions - used);
     const goesTo = sendsTo(this.ctx.deps.settings(), role.model);
+    const route = digest(goesTo.route);
     const quote: ReviewQuote = { jobId, harness: role.harness, ...ReviewService.asked(role), sendsTo: goesTo.name, agreement: '', round: answered ? answered.round + 1 : 1, used, sessions: { planned: 0, most: left } };
-    const held = (reason: string): ReviewQuote => ({ ...quote, held: reason });
+    const held = (reason: string) => ({ route, quote: { ...quote, held: reason } });
     if (this.store.problem) return held(this.store.problem);
     if (job.ended) return held('This job has ended.');
     if (job.plain) return held('This project is a plain folder without Git, so there is no commit to review.');
@@ -292,8 +297,8 @@ export class ReviewService {
       const target = await projectBase(job.projectRoot, job.pr?.base);
       if (!target) return held('Git can’t find the branch this is to land on.');
       if (await isAncestor(job.projectRoot, head, target.sha)) return held('There is no commit to review yet.');
-      const agreement = digest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, goesTo.route, quote.round, attempts.length]));
-      return { ...quote, head, agreement, target: target.name, sessions: { planned: Math.min(left, quote.round === 1 ? REVIEW_LIMITS.planned : 1), most: left } };
+      const agreement = digest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, route, quote.round, attempts.length]));
+      return { route, quote: { ...quote, head, agreement, target: target.name, sessions: { planned: Math.min(left, quote.round === 1 ? REVIEW_LIMITS.planned : 1), most: left } } };
     } catch (error) {
       if (error instanceof ReviewHeld) return held(error.message);
       throw error;
@@ -306,12 +311,12 @@ export class ReviewService {
     return this.lanes.run(jobId, async () => {
       const running = this.attemptsOf(this.scopeOf(jobId)?.id ?? '').find(isLiveReview);
       if (running && this.candidate(running)?.head === head) return 'This review is already under way';
-      const quote = await this.quote(jobId);
+      const { quote, route } = await this.assess(jobId);
       if (quote.held) throw new Error(quote.held);
       if (quote.head !== head) throw new Error('The job has another commit by now. Look at the review again before you start it.');
       if (quote.agreement !== agreement) throw new Error('What this would start has changed since you saw it. Look at it again before you start it.');
       const waits = !!this.run;
-      await this.enqueue(this.ctx.job(jobId), head, { round: quote.round, by: 'you', stops, allowed: { repair, sendsTo: quote.sendsTo, route: digest(sendsTo(this.ctx.deps.settings(), quote.model).route) } });
+      await this.enqueue(this.ctx.job(jobId), head, { round: quote.round, by: 'you', stops, allowed: { repair, sendsTo: quote.sendsTo, route } });
       return waits ? 'It starts once the other review is done' : 'Review started';
     });
   }
@@ -545,17 +550,20 @@ export class ReviewService {
     run.end?.(run.cut);
   }
 
-  private async settle(run: Run, attempt: ReviewAttempt, scope: DeliveryScope, ending: Ending, report: Report | undefined, said: string): Promise<void> {
+  private async settle(run: Run, attempt: ReviewAttempt, scope: DeliveryScope, came: Ending, found: Report | undefined, said: string): Promise<void> {
     const { sessions } = this.ctx.deps;
     const meta = run.sessionId ? sessions.get(run.sessionId) : undefined;
-    if (ending.status === 'failed' && ending.limit && meta) await this.limits.hit(meta, ending.limit, () => undefined);
+    if (came.status === 'failed' && came.limit && meta) await this.limits.hit(meta, came.limit, () => undefined);
     const model = run.sessionId ? assistantModel(await sessions.transcript(run.sessionId)) : undefined;
     const builder = sessions.get(scope.builderSessionId);
     const builderModel = builder && assistantModel(await sessions.transcript(builder.id));
     const kept = said ? await this.store.keep(redactSecrets(said)) : undefined;
-    const status = report?.status ?? (ending.status === 'stopped' || ending.status === 'stale' ? ending.status : 'interrupted');
-    const detail = report ? report.detail : ending.status === 'stopped' || ending.status === 'stale' ? ending.detail : ending.status === 'failed' ? ending.limit ? 'A usage limit was reached. Start it again once that resets.' : redactSecrets(ending.error ?? 'The reviewer ended without a report.') : undefined;
-    await this.update((draft) => {
+    // Worked out as it is saved: a stop until then stands, whatever the reviewer found.
+    const { status, report } = await this.update((draft) => {
+      const ending = run.cut ?? came;
+      const report = run.cut ? undefined : found;
+      const status: ReviewStatus = report?.status ?? (ending.status === 'stopped' || ending.status === 'stale' ? ending.status : 'interrupted');
+      const detail = report ? report.detail : ending.status === 'stopped' || ending.status === 'stale' ? ending.detail : ending.status === 'failed' ? ending.limit ? 'A usage limit was reached. Start it again once that resets.' : redactSecrets(ending.error ?? 'The reviewer ended without a report.') : undefined;
       const at = this.ctx.now();
       for (const entry of draft.attempts) if (entry.id === attempt.id) {
         Object.assign(entry, { status, endedAt: at, independence: independence(builderModel, model), ...(detail ? { detail } : {}), ...(builderModel ? { builderModel } : {}), ...(kept ? { report: kept } : {}) });
@@ -564,6 +572,7 @@ export class ReviewService {
       }
       if (report && draft.attempts.some(({ id }) => id === attempt.id)) draft.findings.push(...report.findings.map((finding): ReviewFinding => ({ v: 1, id: newId('find'), attemptId: attempt.id, ...finding })));
       for (const operation of draft.operations) if (operation.attemptId === attempt.id && operation.action === 'start-review') Object.assign(operation, { state: run.sessionId ? 'done' : 'failed', settledAt: at });
+      return { status, report };
     });
     const job = this.ctx.findJob(scope.jobId);
     if (job && !job.ended) await this.lookAtHead(job);
@@ -620,31 +629,37 @@ export class ReviewService {
     const candidate = this.candidate(attempt);
     // The user's words go first, and so does whatever else the job still has to do.
     if (!candidate || !this.jobs.isQuiet(job) || !this.jobs.hasRoom(job) || this.limits.blocksJob(job)) return;
-    const operation: ReviewOperation = { v: 1, id: newId('op'), scopeId: scope.id, attemptId: attempt.id, action: 'send-repair', generation: scope.generation, head: candidate.head, state: 'intent', at: this.ctx.now() };
-    const why = this.revoked(job) ?? (this.outOfTurns(job) ? 'The job has used up its automatic turns, so nothing was sent. Write to the bot to go on.' : undefined) ?? (this.jobs.isOpenToMessages(job) ? undefined : 'The job waits for you, so nothing was sent.') ?? (await this.lookAtHead(job) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.');
-    if (why) { await this.update((draft) => { draft.operations.push({ ...operation, state: 'held', detail: why, settledAt: operation.at }); }); return; }
+    const halt = new AbortController();
+    // From here on a stop finds it, also while it is being saved.
+    this.sending.set(job.id, halt);
+    try { await this.sendPacket(scope, job, attempt, candidate, halt.signal); } finally { this.sending.delete(job.id); }
+  }
+
+  private async sendPacket(scope: DeliveryScope, job: BotJob, attempt: ReviewAttempt, candidate: ReviewCandidate, signal: AbortSignal): Promise<void> {
     const { changed } = await checkoutState(job.worktree?.path ?? '');
+    const operation: ReviewOperation = { v: 1, id: newId('op'), scopeId: scope.id, attemptId: attempt.id, action: 'send-repair', generation: scope.generation, head: candidate.head, state: 'intent', at: this.ctx.now() };
+    const why = (changed ? undefined : UNSURE) ?? this.revoked(job) ?? (this.outOfTurns(job) ? 'The job has used up its automatic turns, so nothing was sent. Write to the bot to go on.' : undefined) ?? (this.jobs.isOpenToMessages(job) ? undefined : 'The job waits for you, so nothing was sent.') ?? (await this.lookAtHead(job) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.');
+    if (why) { await this.update((draft) => { draft.operations.push({ ...operation, state: 'held', detail: why, settledAt: operation.at }); }); return; }
+    if (signal.aborted) return;
     const text = repairPacket({ id: operation.id, head: candidate.head, brief: scope.briefs.at(-1)?.text ?? job.brief, findings: this.findingsOf(attempt.id).filter(({ actionable }) => actionable), uncommitted: changed ?? [] });
     await this.update((draft) => { draft.operations.push(operation); });
-    const halt = new AbortController();
-    this.sending.set(job.id, halt);
     // Asked right before it goes: everything may have changed while that was saved.
     const against = async (): Promise<string | undefined> => {
       const [now, allowed] = [this.ctx.findJob(job.id), this.scopeOf(job.id)];
-      if (this.closed || halt.signal.aborted || !now || now.ended || !allowed?.repair || allowed.generation !== operation.generation || !this.isPending(this.packetOf(scope.id))) return TAKEN_BACK;
+      if (this.closed || signal.aborted || !now || now.ended || !allowed?.repair || allowed.generation !== operation.generation || !this.isPending(this.packetOf(scope.id))) return TAKEN_BACK;
       // Named in the packet, so it is written again if they changed.
-      if (JSON.stringify((await checkoutState(now.worktree?.path ?? '')).changed) !== JSON.stringify(changed)) throw new AtWork();
+      const current = (await checkoutState(now.worktree?.path ?? '')).changed;
+      if (!current) return UNSURE;
+      if (JSON.stringify(current) !== JSON.stringify(changed)) throw new AtWork();
       return this.revoked(now) ?? (await this.lookAtHead(now) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.');
     };
     try {
-      await this.jobs.message(job.id, text, { mode: 'queue', byUser: false, now: { against, signal: halt.signal } });
+      await this.jobs.message(job.id, text, { mode: 'queue', byUser: false, now: { against, signal } });
       await this.settlePacket(operation.id, 'sent');
     } catch (error) {
       // Somebody was faster. Nothing went out, so it gets its turn after that.
       if (error instanceof AtWork) await this.update((draft) => { draft.operations = draft.operations.filter((entry) => entry.id !== operation.id || !this.isPending(entry)); });
       else await this.settlePacket(operation.id, 'held', errorMessage(error));
-    } finally {
-      this.sending.delete(job.id);
     }
   }
 

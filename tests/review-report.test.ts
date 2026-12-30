@@ -39,6 +39,13 @@ describe('a report', () => {
 });
 
 describe('its outcome', () => {
+  it('takes a name that is both in the project and beside the commit for what lies beside it, unless it says source/', () => {
+    const both = (report: object) => readReport(say({ ...base, ...report }), 'standards', new Set(['input/brief.md']), beside);
+    expect(both({ outcome: 'pass', findings: [], inspected: ['input/brief.md'] })).toMatchObject({ report: { status: 'inconclusive' } });
+    expect(both({ outcome: 'pass', findings: [], inspected: ['source/input/brief.md'] })).toMatchObject({ report: { status: 'passed' } });
+    expect(both({ findings: [{ ...finding, location: 'input/brief.md:1' }], inspected: [] })).toHaveProperty('problem');
+    expect(both({ findings: [{ ...finding, location: 'source/input/brief.md:1' }], inspected: [] })).toMatchObject({ report: { status: 'changes' } });
+  });
   it('is no pass when only the material beside the commit was read', () => {
     expect(read(say({ ...base, outcome: 'pass', findings: [], inspected: ['input/brief.md'] }))).toMatchObject({ report: { status: 'inconclusive' } });
   });

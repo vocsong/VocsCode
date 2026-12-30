@@ -240,6 +240,25 @@ describe('repair and recheck', () => {
     expect(world.jobOf(TITLE).autoTurns).toBe(1);
   });
 
+  it('E11: a stop while the packet is being written to disk keeps it from being sent', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES)] });
+    const { store } = world.service['reviews'];
+    const update = store.update.bind(store);
+    let stopped: Promise<string> | undefined;
+    store.update = (change) => update((draft) => {
+      const result = change(draft);
+      if (draft.operations.some(({ action }) => action === 'send-repair')) stopped ??= world.service.reviewAction(job.id, { action: 'stop' });
+      return result;
+    });
+    await start(world, true);
+    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('held'));
+    await stopped;
+    await aWhile();
+    expect(seen.packets).toEqual([]);
+  });
+
   it('writes the packet again when files changed while it was saved', async () => {
     const world = await makeWorld();
     const { job } = await built(world);
