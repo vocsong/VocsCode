@@ -702,7 +702,12 @@ export class AcpAdapter implements HarnessAdapter {
     if (this.ctx.conversationOnly) {
       const instructions = await this.ctx.appInstructions?.();
       if (!instructions) throw new Error('Missing bot conversation instructions.');
-      blocks.unshift({ type: 'text', text: instructions });
+      const toolContext = this.id === 'antigravity' ? [
+        'Earlier tool results are historical. Check the current vocs-bots tool list for this request.',
+        'Report a tool as denied this turn only if its current result says so. If not attempted, say so; do not predict another tool will be denied.',
+        'Respect user refusals and standing restrictions; never retry or bypass a denial. Tool discovery is not authorization.'
+      ].join(' ') : '';
+      blocks.unshift({ type: 'text', text: toolContext ? `${instructions}\n\n${toolContext}` : instructions });
     }
     if (this.id === 'freehand' && input.commandSuffix && input.text.endsWith(input.commandSuffix)) {
       // Only the user's final block may invoke a skill. Never expand commands from a handoff.
