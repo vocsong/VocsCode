@@ -5,6 +5,7 @@ import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ReviewAction, ReviewQuote } from '../../shared/review';
+import type { JobVerification } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
 import { ReviewService } from '../review/service';
@@ -14,6 +15,7 @@ import type { SessionBots } from '../session-types';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
+import { jobVerification } from '../verification/job';
 import { holdsWork } from './cleanup';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
@@ -494,6 +496,19 @@ export class BotService implements SessionBots {
         draft.memory.push({ id: newId('mem'), text: text.trim(), by: 'you', at: this.ctx.now() });
       }
     }));
+  }
+
+  /** What exactly holds the job's pull request. Only reads. */
+  async verification(jobId: string): Promise<JobVerification> {
+    const job = this.ctx.job(jobId);
+    const { store } = this.reviews;
+    const review = this.reviews.views().find((entry) => entry.jobId === jobId);
+    // A report can have gone since the reviews were last looked at.
+    const rounds = await Promise.all((review?.rounds ?? []).map(async (round) => {
+      const report = store.current.attempts.find(({ id }) => id === round.id)?.report;
+      return report && await store.kept(report) === undefined ? { ...round, unverifiable: true } : round;
+    }));
+    return jobVerification(job, review && { ...review, rounds });
   }
 
   reviewQuote(jobId: string): Promise<ReviewQuote> { return this.reviews.quote(jobId); }

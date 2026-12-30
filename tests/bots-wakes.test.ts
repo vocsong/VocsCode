@@ -333,7 +333,8 @@ describe('a conversation the app may not prompt', () => {
     await vi.waitFor(() => expect(world.notify).toHaveBeenCalledWith(chat, 'Desktop Dev', 'Delegate has an update. Write to the bot to carry on.', 'turnCompleted'), soon);
     // Only the user's own messages may start a turn here, so none did.
     expect(world.chatTurns).toHaveLength(1);
-    expect(world.service.snapshot().jobs.find((entry) => entry.id === job.id)?.live?.next).toBe('unread');
+    // The notification goes out while the job still files its turn, which counts as work until it is done.
+    await vi.waitFor(() => expect(world.service.snapshot().jobs.find((entry) => entry.id === job.id)?.live?.next).toBe('unread'), soon);
     await world.manager.send(chat, { text: 'And?' });
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('finished a turn'), soon);
   });

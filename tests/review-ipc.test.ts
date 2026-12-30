@@ -5,6 +5,17 @@ import { registerBotHandlers } from '../src/main/handlers/bots';
 
 type Context = Parameters<typeof registerBotHandlers>[0];
 
+it('gives what holds a job for its id alone, and takes nothing else from the window', async () => {
+  const bots = { start: vi.fn(async () => undefined), verification: vi.fn(async () => ({ held: 'x' })) };
+  const handlers = new Map<string, (request: unknown) => Promise<unknown>>();
+  registerBotHandlers({ deps: { bots: bots as unknown as BotService }, handle: (channel: string, run: (request: unknown) => Promise<unknown>) => { handlers.set(channel, run); } } as unknown as Context);
+  const ask = handlers.get('bots:verification')!;
+  for (const request of [undefined, {}, { id: '../job' }, { id: 'job_1', cwd: 'C:/x' }, { id: 'job_1', files: { plan: 'C:/x' } }, { id: 'job_1', decisions: [] }]) await expect(ask(request)).rejects.toThrow();
+  expect(bots.verification).not.toHaveBeenCalled();
+  expect(await ask({ id: 'job_1' })).toEqual({ held: 'x' });
+  expect(bots.verification).toHaveBeenCalledExactlyOnceWith('job_1');
+});
+
 it('lets only a well-formed review request through', async () => {
   const bots = { start: vi.fn(async () => undefined), reviewQuote: vi.fn(async () => ({ held: 'x' })), reviewAction: vi.fn(async () => 'Review started') };
   const handlers = new Map<string, (request: unknown) => Promise<unknown>>();
