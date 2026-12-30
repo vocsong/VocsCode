@@ -124,19 +124,6 @@ describe('repair and recheck', () => {
     expect((await quiet(world)).held).toContain('used up its automatic turns');
   });
 
-  it('allows four sessions at most', async () => {
-    const world = await makeWorld();
-    const { job } = await built(world);
-    script(world, { reviews: [never, never, never, never] });
-    for (let round = 1; round <= 4; round++) {
-      await start(world);
-      await eventually(() => expect(statuses(world)?.at(-1)).toBe('running'));
-      await world.service.reviewAction(job.id, { action: 'stop' });
-      await eventually(() => expect(statuses(world)?.at(-1)).toBe('stopped'));
-    }
-    expect((await quiet(world)).held).toBe('All 4 review sessions of this job are used.');
-  });
-
   it('E11: a stop during the repair starts no recheck', async () => {
     const world = await makeWorld();
     const { job } = await built(world);

@@ -609,10 +609,12 @@ it('folds what the app told a bot into one line, and marks what a bot told its j
 
 describe('a review on a job’s card', () => {
   const free = { ...work, status: 'idle' as const };
-  const quote = { jobId: 'job_aaaaaa', head: 'a'.repeat(40), target: 'main', harness: 'claude', model: { provider: 'anthropic', model: 'claude-opus-5-6' }, effort: 'high', sendsTo: 'Anthropic', agreement: 'b'.repeat(64), round: 1, used: 0, sessions: { planned: 2, most: 4 } };
-  const round = { id: 'rev_1', round: 1, why: 'first' as const, status: 'changes' as const, head: 'a'.repeat(40), target: { name: 'main', sha: 'b' }, independence: 'same' as const,
+  const quote = { jobId: 'job_aaaaaa', head: 'a'.repeat(40), target: 'main', harness: 'claude', model: { provider: 'anthropic', model: 'claude-opus-5-6' }, effort: 'high', sendsTo: 'Anthropic', agreement: 'b'.repeat(64), round: 1, used: 0, sessions: { planned: 5, most: 9 }, standards: true, criteria: [] as string[], repairable: true };
+  const round = { id: 'rev_1', axis: 'standards' as const, round: 1, why: 'first' as const, status: 'changes' as const, head: 'a'.repeat(40), target: { name: 'main', sha: 'b' }, independence: 'same' as const,
     settings: { harness: 'claude' as const, asked: {}, source: { harness: 'bot' as const, model: 'bot' as const, effort: 'bot' as const }, reported: { model: 'claude-opus-5-6' } },
     findings: [{ id: 'f', ref: 'F1', classification: 'defect' as const, impact: 'Wrong sums', location: 'a.ts:1', expected: '3', observed: '-1', path: ['add'], actionable: true }] };
+  const NONE = { axis: 'spec' as const, why: 'No criteria were given to check it against.' };
+  const only = [{ axis: 'standards' as const, id: 'rev_1' }, NONE];
   const show = () => render(<><JobCard job={job()} /><ConfirmHost /></>);
 
   it('says what it costs before anything starts, and repairs only when ticked', async () => {
@@ -622,12 +624,12 @@ describe('a review on a job’s card', () => {
     show();
     const open = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); }); };
     await open();
-    expect(screen.getByTestId('review-costs').textContent).toMatch(/aaaaaaaa.*1 extra session, and 1 more.*0 of 4 used.*anthropic\/claude-opus-5-6, high effort.*go to Anthropic/);
+    expect(screen.getByTestId('review-costs').textContent).toMatch(/aaaaaaaa.*1 extra session now: Standards.*At most 5 sessions are planned.*9 is the limit\. 0 used.*anthropic\/claude-opus-5-6, high effort.*go to Anthropic/);
     await act(async () => { confirm('Cancel'); });
     expect(calls('bots:review')).toEqual([]);
     await open();
     await act(async () => { confirm('Start review'); });
-    expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'start', head: quote.head, agreement: quote.agreement, repair: false }]);
+    expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'start', head: quote.head, agreement: quote.agreement, repair: false, criteria: [] }]);
     await open();
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { confirm('Start review'); });
@@ -653,10 +655,10 @@ describe('a review on a job’s card', () => {
   });
 
   it('shows the result, the real model, its family and what the pull request still lacks', async () => {
-    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 4, rounds: [round] }] }, [chat, free]);
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 9, axes: only, rounds: [round] }] }, [chat, free]);
     show();
     const text = screen.getByTestId('review-panel').textContent;
-    for (const part of ['Review: Changes needed', '1 of 4 sessions', 'Fresh session · Same model family · Read-only', 'claude-opus-5-6', 'Wrong sums', 'A clean review of the latest commit', 'An open pull request', 'Your merge decision']) expect(text).toContain(part);
+    for (const part of ['Review: Changes needed', '1 of 5 sessions', 'Spec: Not reviewed', 'No criteria were given', 'Fresh session · Same model family · Read-only', 'claude-opus-5-6', 'Wrong sums', 'A clean review of the latest commit', 'An open pull request', 'Your merge decision']) expect(text).toContain(part);
     answers['bots:review'] = () => ({ message: 'ok' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send findings to the builder' })); });
     expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'repair' }]);
@@ -665,7 +667,7 @@ describe('a review on a job’s card', () => {
   it('says beside a confirmed finding whose run that was, and only there', () => {
     const [finding] = round.findings;
     const shown = (state: 'confirmed' | 'unseen') => {
-      world({ reviews: [{ jobId: 'job_aaaaaa', repair: true, used: 1, most: 4, rounds: [{ ...round, findings: [{ ...finding!, proof: { state, detail: 'It failed as described.' } }] }] }] }, [chat, free]);
+      world({ reviews: [{ jobId: 'job_aaaaaa', repair: true, used: 1, most: 9, axes: only, rounds: [{ ...round, findings: [{ ...finding!, proof: { state, detail: 'It failed as described.' } }] }] }] }, [chat, free]);
       show();
       const text = screen.getByTestId('review-finding').textContent;
       cleanup();
@@ -676,15 +678,68 @@ describe('a review on a job’s card', () => {
   });
 
   it('names a newer commit, and offers only to stop while it runs', () => {
-    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 4, rounds: [round], outdated: true }] }, [chat, free]);
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 9, axes: only, rounds: [round], outdated: true }] }, [chat, free]);
     show();
     expect(screen.getByTestId('review-panel').textContent).toContain('This result is about an older one.');
     expect(screen.queryByRole('button', { name: 'Send findings to the builder' })).toBeNull();
     cleanup();
-    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 4, rounds: [{ ...round, status: 'running', findings: [] }] }] }, [chat, free]);
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 9, axes: only, rounds: [{ ...round, status: 'running', findings: [] }] }] }, [chat, free]);
     show();
     expect(screen.getByRole('button', { name: 'Stop review' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+  });
+
+  it('N12, E04: takes the criteria, says how many sessions they make, and asks before it goes past the limit', async () => {
+    world({}, [chat, free]);
+    answers['bots:reviewQuote'] = () => ({ ...quote, used: 8, sessions: { planned: 0, most: 1 }, criteria: ['Adds'], suggested: true });
+    answers['bots:review'] = () => ({ message: 'Review started' });
+    show();
+    const open = async () => { await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); }); };
+    await open();
+    const field = screen.getByLabelText<HTMLTextAreaElement>(/Your criteria/);
+    expect(field.value).toBe('Adds');
+    expect(screen.getByTestId('review-costs').textContent).toMatch(/2 extra sessions now: Standards.*then Spec.*Neither sees what the other found/);
+    expect(screen.getByTestId('review-over').textContent).toContain('allows 1 more');
+    fireEvent.change(field, { target: { value: '' } });
+    expect(screen.queryByTestId('review-over')).toBeNull();
+    fireEvent.change(field, { target: { value: '- Adds\n2. Is called sum\n' } });
+    await act(async () => { confirm('Start review'); });
+    expect(calls('bots:review').at(-1)).toMatchObject({ criteria: ['Adds', 'Is called sum'], more: true });
+    // The same commit again, with nothing left to check until the criteria change.
+    answers['bots:reviewQuote'] = () => ({ ...quote, held: 'This commit has been reviewed already.', revisable: true, standards: false, criteria: ['Adds'], judged: ['Adds'] });
+    await open();
+    expect(screen.getByTestId('review-costs').textContent).toContain('Nothing is left to check');
+    const before = calls('bots:review').length;
+    await act(async () => { confirm('Start review'); });
+    expect(calls('bots:review')).toHaveLength(before);
+    expect(screen.getByTestId('review-held').textContent).toContain('Change the criteria');
+    await open();
+    fireEvent.change(screen.getByLabelText(/Your criteria/), { target: { value: 'Is called sum' } });
+    expect(screen.getByTestId('review-costs').textContent).toContain('1 extra session now: Spec checks your criteria. Standards has reviewed this commit already.');
+    await act(async () => { confirm('Start review'); });
+    expect(calls('bots:review').at(-1)).toMatchObject({ criteria: ['Is called sum'] });
+    expect(calls('bots:review').at(-1)).not.toHaveProperty('more');
+  });
+
+  it('E05: shows the failure of one beside the pass of the other, and what each criterion got', () => {
+    const passed = { ...round, status: 'passed' as const, findings: [] };
+    const failed = { ...round, id: 'rev_2', axis: 'spec' as const, criteria: [{ id: 'AC1', text: 'Adds', result: 'pass' as const, seen: 'Read it', evidence: ['a.ts:1'] }, { id: 'AC2', text: 'Is called sum', result: 'fail' as const, seen: 'It is add', evidence: ['F1'] }], findings: [{ ...round.findings[0]!, classification: 'criterion' as const, fails: ['AC2'] }] };
+    const axes = [{ axis: 'standards' as const, id: 'rev_1' }, { axis: 'spec' as const, id: 'rev_2' }];
+    const panel = (rounds: (typeof passed | typeof failed)[]) => {
+      cleanup();
+      world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 2, most: 9, axes, rounds }] }, [chat, free]);
+      show();
+      return screen.getByTestId('review-panel');
+    };
+    expect(panel([passed, failed]).dataset.status).toBe('changes');
+    expect(screen.getByTestId('review-panel').textContent).toContain('Review: Changes needed');
+    expect(screen.getByTestId('review-standards').textContent).toContain('Standards: Nothing found');
+    expect(screen.getByTestId('review-spec').textContent).toMatch(/Spec: Changes needed.*MetAC1: Adds|Spec: Changes needed.*Met AC1: Adds/);
+    expect(screen.getAllByTestId('review-criterion').map((row) => row.dataset.result)).toEqual(['pass', 'fail']);
+    expect(screen.getByTestId('review-finding').textContent).toContain('Criterion not met');
+    expect(screen.getByTestId('review-panel').textContent).toContain('A clean review of the latest commit');
+    expect(panel([{ ...passed, status: 'changes' as never }, { ...failed, status: 'passed' as never, findings: [] }]).dataset.status).toBe('changes');
+    expect(panel([passed, { ...failed, status: 'interrupted' as never, findings: [] }]).textContent).toContain('Review: Interrupted');
   });
 });
 

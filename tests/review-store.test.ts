@@ -64,7 +64,7 @@ describe('N05: an older app opens the profile and it comes back', () => {
 });
 
 describe('a file that can’t be used', () => {
-  it.each([['broken', '{"version":1,'], ['of a newer version', '{"version":2,"scopes":[]}'], ['with an axis this version doesn’t know', JSON.stringify({ version: 1, scopes: [], candidates: [], findings: [], operations: [], attempts: [{ axis: 'spec' }] })]])('%s: is left alone, and says reviews are off', async (_name, text) => {
+  it.each([['broken', '{"version":1,'], ['of a newer version', '{"version":2,"scopes":[]}'], ['with an axis this version doesn’t know', JSON.stringify({ version: 1, scopes: [], candidates: [], findings: [], operations: [], attempts: [{ axis: 'speed' }] })]])('%s: is left alone, and says reviews are off', async (_name, text) => {
     const dir = await home();
     const store = new ReviewStore(dir);
     await fs.writeFile(store.file, text);

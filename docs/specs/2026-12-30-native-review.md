@@ -231,6 +231,8 @@ A repository that prescribes more gets more. If an axis doesn't apply, the reaso
 
 **Spec:** "Use the task, the accepted clarifications and the exclusions. For each criterion say what the user would see, what you checked and the evidence. Look for what is missing and for what nobody asked for. If the expected behaviour is unclear, say which decision is needed. The implementation doesn't define the requirement."
 
+The criteria are the user's: they are given or confirmed in the dialog that starts a review, one per line, and saved with the brief revision. A list in the job's task is only suggested. Without criteria Spec doesn't run, and the card says so.
+
 In round 2 a new session also gets that axis's earlier findings and the diff since the reviewed commit. It checks each fix, and the changed lines for new defects. The record says **Recheck**, not **Independent first review**.
 
 ### The report
@@ -240,9 +242,9 @@ The last message holds one JSON block. The app adds identity, runtime and bindin
 ```json
 {
   "schemaVersion": 1,
-  "axis": "standards",
+  "axis": "spec",
   "outcome": "changes_requested",
-  "criteria": [{ "id": "AC2", "result": "fail", "evidence": ["F1"] }],
+  "criteria": [{ "id": "AC2", "result": "fail", "seen": "A second worker starts", "evidence": ["F1"] }],
   "findings": [{
     "id": "F1",
     "classification": "defect",
@@ -258,7 +260,7 @@ The last message holds one JSON block. The app adds identity, runtime and bindin
 }
 ```
 
-The app checks the format, axis, that every criterion is covered, that paths lie in the review copy and that evidence belongs to this job. A broken report gets one request to correct its form in the same session. After that, or if a "pass" contains a blocking finding, the result is **Inconclusive** and a required gate stays held. A pass says what was read and what wasn't checked.
+For Spec, every criterion has one answer: `pass` with a place in the commit, `fail` with a finding, or `unclear`, which is no pass. The app checks the format, axis, that every criterion is covered, that paths lie in the review copy and that evidence belongs to this job. A broken report gets one request to correct its form in the same session. After that, or if a "pass" contains a blocking finding, the result is **Inconclusive** and a required gate stays held. A pass says what was read and what wasn't checked.
 
 ### What a finding leads to
 
@@ -316,7 +318,7 @@ A job here means one approved outcome. Another commit doesn't reset its budget.
 | Replacement for a session that ended without a report or became stale | 0–2 | |
 | **Hard limit** | **9** | Then the app asks |
 
-S1 alone has one axis: 2 planned, 4 at most. You can grant one more round or one more session at a time. Real calls count even if their result is no longer needed.
+Until S7 nothing uses the investigator's place. An axis that passed is rechecked if the repair touched a file it had read, or one that neither had. The findings wait until both axes have answered; if one gave no answer, you can send what there is. You can grant one more round or one more session at a time. Real calls count even if their result is no longer needed.
 
 **How it counts elsewhere.**
 

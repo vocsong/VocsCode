@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { profileSchema } from '../bots/store';
 import { BOT_LIMITS } from '../../shared/bots';
+import { CRITERIA_LIMITS } from '../../shared/review';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
 import type { BotService } from '../bots/service';
 import type { HandlerContext } from './context';
@@ -31,7 +32,7 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:memory', z.strictObject({ id, memoryId: id.optional(), text: z.string().max(BOT_LIMITS.memory) }), (bots, input) => bots.setMemory(input.id, input.text, input.memoryId));
   on('bots:job', z.strictObject({ id, action: z.enum(['stop', 'drop', 'clean', 'start', 'merge', 'ask', 'continue', 'hold', 'keep', 'remove']), agreed: z.array(z.string()).optional() }), async (bots, input) => ({ message: await bots.jobAction(input.id, input.action, input.agreed) }));
   on('bots:reviewQuote', one, (bots, input) => bots.reviewQuote(input.id));
-  on('bots:review', z.discriminatedUnion('action', [z.strictObject({ id, action: z.literal('start'), head: z.string().regex(/^[0-9a-f]{40,64}$/), agreement: z.string().regex(/^[0-9a-f]{64}$/), repair: z.boolean() }), z.strictObject({ id, action: z.enum(['stop', 'repair', 'no-repair']) })]),
+  on('bots:review', z.discriminatedUnion('action', [z.strictObject({ id, action: z.literal('start'), head: z.string().regex(/^[0-9a-f]{40,64}$/), agreement: z.string().regex(/^[0-9a-f]{64}$/), repair: z.boolean(), criteria: z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count).optional(), more: z.boolean().optional() }), z.strictObject({ id, action: z.enum(['stop', 'repair', 'no-repair']) })]),
     async (bots, { id: jobId, ...action }) => ({ message: await bots.reviewAction(jobId, action) }));
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));
   on('bots:limit', z.strictObject({ id, action: z.enum(['continue', 'hold']) }), async (bots, input) => ({ message: await bots.limitAction(input.id, input.action) }));
