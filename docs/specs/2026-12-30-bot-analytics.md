@@ -1,6 +1,6 @@
 # Vocs Bots in desktop Analytics
 
-Status: draft for sign-off · 2026-12-30
+Status: approved · 2026-12-30
 
 Bot sessions already contribute to Analytics. Owners need to identify their share without adding those counters twice or relying on jobs still being open.
 
@@ -30,8 +30,12 @@ SessionManager dispatches cumulative usage and terminal turns separately. Analyt
 | S1 | — | `src/main/analytics*.ts`, shared local usage/report types and store, adapter and sync tests | A1–A4 | L0/L1 + policy-selected checks |
 | S2 | S1 local report | `src/renderer/src/components/analytics/`, desktop integration and Electron tests | A5 and integrated A1–A5 | L0/L1/L2 |
 
-- [ ] S1 Prove local attribution, replay safety and privacy.
-- [ ] S2 Show the breakdown and verify the combined change in Electron.
+- [x] S1 Prove local attribution, replay safety and privacy.
+- [x] S2 Show the breakdown and verify the combined change in Electron.
+
+## Coverage limits
+
+The desktop index uses the original session tag, not project or title heuristics. Without a surviving tag, pre-upgrade work remains in ordinary Analytics only. Retained live turns with stable IDs can recover a date and runtime. Remaining historical counters are undated; zeros in old, padded counters are not proof of free work. Terminal reports can supply missing amounts without modifying the existing ledger. Where the runtime supplies neither a terminal nor usage, no outcome or price is invented.
 
 ## Out of scope
 Vox Bot, provider billing reconciliation, new telemetry, live accounts, prompt changes, runtime selection and capacity policy. Keep the related bot branches separate.
