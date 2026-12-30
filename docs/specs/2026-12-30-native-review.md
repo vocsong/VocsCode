@@ -280,6 +280,7 @@ For Spec, every criterion has one answer: `pass` with a place in the commit, `fa
 - It passes, or can't be made to run: **not confirmed**. The builder changes nothing for it and says why. Setup, compile and collection errors confirm nothing.
 - The proof is the command, exit code and output the app sees in the session's own tool events, not the builder's summary. Without them the finding stays unconfirmed.
 - The card says beside each confirmed finding: "Seen in the builder's session, not run by the app." A builder that deliberately fakes its commands or output could still get there, until the runner in S12 runs the tests.
+- **On Pi, fewer repairs are confirmed.** Any command between writing a described test and running it leaves the finding unconfirmed, unless that command runs another described test: the app can't tell what it changed. The same goes for an edit of the test the app can't follow. Unconfirmed isn't wrong; the recheck still reads the repair.
 - If no test is possible (a visual fault, say), the reviewer gives exact steps and the builder records what it saw.
 - The builder may not weaken the test. A changed assertion is shown next to the described one.
 

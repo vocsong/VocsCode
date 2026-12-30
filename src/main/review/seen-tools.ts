@@ -45,8 +45,9 @@ function piEdit(steps: readonly { oldText: string; newText: string }[], before: 
     return found.toReversed().reduce((left, { at, length, next }) => left.slice(0, at) + next + left.slice(at + length), text);
   }
   // The first thing seen of a file that was there before. After that, an edit the app can't place may have touched what it saw.
-  const [only, more] = steps;
-  return !whole && !text && only && !more ? lf(only.newText) : undefined;
+  const loads = ({ newText }: { newText: string }) => lf(newText).split('\n').map((line) => line.trim()).filter(Boolean).every((line) => LOADS.test(line));
+  // The test in one step, and beside it only what it loads.
+  return !whole && !text && steps.length > 0 && steps.filter((step) => !loads(step)).length <= 1 ? steps.map(({ newText }) => lf(newText)).join('\n') : undefined;
 }
 
 const PI_SHELLS: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell' };
@@ -81,6 +82,7 @@ function pi(item: ToolItem): SeenTool {
 export const readTool: Record<ReviewHarness, (item: ToolItem) => SeenTool> = { claude, pi };
 /** Claude's shell keeps its folder from one command to the next. Pi begins each one in the project. */
 export const KEEPS_FOLDER: Record<ReviewHarness, boolean> = { claude: true, pi: false };
-/** On Pi, any command after the test was written may have changed it, unless it is a run of it or only looks. */
+/** On Pi, any command after the test was written may have changed it, unless it runs a described test. */
 export const COMMANDS_ARE_DOUBT: Record<ReviewHarness, boolean> = { claude: false, pi: true };
-export const onlyLooks = (command: string): boolean => /^\s*(?:ls|cat|head|tail|pwd|wc|git (?:status|diff|log))(?:\s|$)/.test(command) && !/[;&|<>`$()\n]|--output|--ext-diff/.test(command);
+/** A line that only loads what a test needs. */
+export const LOADS = /^(?:import\b|from\s+\S+\s+import\b|(?:const|let|var)\b.*\brequire\()/;

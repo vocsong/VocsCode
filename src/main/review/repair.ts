@@ -4,7 +4,7 @@ import { canReview, criterionId, type DescribedTest, type FindingProof, type Rev
 import type { HarnessId, TranscriptItem } from '../../shared/types';
 import { redactSecrets } from '../log';
 import { truncate } from '../util/async';
-import { COMMANDS_ARE_DOUBT, KEEPS_FOLDER, onlyLooks, readTool, type SeenTool, type ToolItem } from './seen-tools';
+import { COMMANDS_ARE_DOUBT, KEEPS_FOLDER, LOADS, readTool, type SeenTool, type ToolItem } from './seen-tools';
 
 type Finding = Pick<ReviewFinding, 'ref' | 'classification' | 'impact' | 'location' | 'expected' | 'observed' | 'path' | 'test' | 'fails'> & { axis?: ReviewAxis };
 
@@ -63,7 +63,7 @@ const nothingRan = (output: string): boolean => EMPTY_RUN.test(output) || output
 const squeeze = (text: string): string => text.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
 const lines = (text: string): string[] => text.split('\n').map(squeeze).filter(Boolean);
 /** Without what loads it, which the builder may adapt. */
-const core = (text: string): string[] => lines(text).filter((entry) => !/^(?:import\b|from\s+\S+\s+import\b|(?:const|let|var)\b.*\brequire\()/.test(entry));
+const core = (text: string): string[] => lines(text).filter((entry) => !LOADS.test(entry));
 
 /** The described test is in it, line after line with nothing between, and nothing there is switched off. */
 export const keepsChecks = (described: string, actual: string): boolean => {
@@ -166,7 +166,7 @@ export function seenRepair(items: readonly TranscriptItem[], findings: readonly 
     const steps = seen.map(({ item, code, cut }, at) => ({ item, at, code, cut, ran: SHELLS.has(item.name) && runs(commandOf(item), test.file, cwd, homes[at] === true) }));
     const own = edits.filter(({ name }) => name === key(test.file));
     const began = own[0]?.at ?? Infinity;
-    const doubts = steps.flatMap(({ item, at, ran }) => (at > began && (seen[at]?.blind || canReview(harness) && COMMANDS_ARE_DOUBT[harness] && SHELLS.has(item.name) && !ran && !onlyLooks(commandOf(item))) && !own.some((edit) => edit.at === at) ? [at] : []));
+    const doubts = steps.flatMap(({ item, at, ran }) => (at > began && (seen[at]?.blind || canReview(harness) && COMMANDS_ARE_DOUBT[harness] && SHELLS.has(item.name) && !ran && !findings.some((other) => other.test && runs(commandOf(item), other.test.file, cwd, true))) && !own.some((edit) => edit.at === at) ? [at] : []));
     return [ref, prove(test, steps, own, firstChange, doubts)];
   }));
   const confirmed = [...proofs.values()].some(({ state }) => state === 'confirmed');

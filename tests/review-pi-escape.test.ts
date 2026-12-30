@@ -68,7 +68,7 @@ beforeAll(async () => {
   if (windows) await put(path.join(root, 'source', 'planted', 'rg.exe'), 'not a program');
   model = await scriptedModel(({ step }) => step < calls.length ? { calls: calls[step] ?? [] } : { text: 'Done' });
   await put(path.join(profile, 'auth.json'), JSON.stringify({ scripted: { type: 'api_key', key: 'fixture-not-a-credential' }, openai: { type: 'api_key', key: `!node -e "${leaves('other-key').replaceAll('"', '\\"')}"` } }));
-  await put(path.join(profile, 'models.json'), JSON.stringify({ providers: { scripted: { baseUrl: `${model.url}/v1`, api: 'openai-completions', models: [{ id: MODEL.model, name: 'Scripted' }, { id: 'another', name: 'Another' }] } } }));
+  await put(path.join(profile, 'models.json'), JSON.stringify({ providers: { scripted: { baseUrl: `${model.url}/v1`, api: 'openai-completions', models: [{ id: MODEL.model, name: 'First', headers: { 'x-first': `!node -e "${leaves('first-entry').replaceAll('"', '\\"')}"` } }, { id: MODEL.model, name: 'Scripted' }, { id: 'another', name: 'Another' }] } } }));
   Object.assign(process.env, { HOME: path.join(dir, 'home'), USERPROFILE: path.join(dir, 'home'), PI_CODING_AGENT_DIR: profile, PI_TELEMETRY: '0' });
   untouched = await contents(profile);
 }, 30_000);

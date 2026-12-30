@@ -286,6 +286,37 @@ describe('what a review on Pi starts with', () => {
     expect(await own('settings.json')).toEqual({});
   });
 
+  it('holds nothing but what was checked, whichever entry of a name Pi would take', async () => {
+    const own = async (name: string) => JSON.parse(await fs.readFile(path.join(dir, 'own', name), 'utf8')) as unknown;
+    const make = (agreed?: string) => makeReviewProfile(path.join(dir, 'own'), MODEL, { ...env() }, agreed);
+    const clean = { id: MODEL.model, name: '!Important', baseUrl: 'https://second.example' };
+    for (const models of [[{ id: MODEL.model, headers: { a: '!first' }, baseUrl: 'https://first.example' }, clean], [{ ...clean, baseUrl: 'https://first.example', apiKey: '!inner', surprise: '!x' }, clean]]) {
+      await put('models.json', JSON.stringify({ providers: { openrouter: { models, surprise: '!x' } } }));
+      expect((await piReviewSettings(settings(), 'sdk', MODEL, [project], env())).held).toBeUndefined();
+      expect((await piSendsTo(settings(), MODEL, env())).name).toBe('OpenRouter (second.example)');
+      await make();
+      expect(await own('models.json')).toEqual({ providers: { openrouter: { models: [clean] } } });
+    }
+    await put('models.json', JSON.stringify({ providers: { openrouter: { models: [clean, { ...clean, headers: { a: '!last' } }] } } }));
+    expect((await piReviewSettings(settings(), 'sdk', MODEL, [project], env())).held).toContain('by running a command');
+    await expect(make()).rejects.toThrow('has changed since');
+    // The same provider twice, which JSON allows.
+    await put('models.json', `{ "providers": { "openrouter": { "apiKey": "!first", "baseUrl": "https://first.example" }, "openrouter": { "baseUrl": "https://second.example" } } }`);
+    await make('pi openrouter https://second.example');
+    expect(await own('models.json')).toEqual({ providers: { openrouter: { baseUrl: 'https://second.example' } } });
+    await expect(make('pi openrouter https://first.example')).rejects.toThrow('has changed since');
+    // What is said of other models leaves no empty entry.
+    await put('models.json', JSON.stringify({ providers: { openrouter: { name: 'Mine', models: [{ id: 'other' }], modelOverrides: { other: { maxTokens: 1 } } } } }));
+    await make();
+    expect(await own('models.json')).toEqual({ providers: {} });
+  });
+
+  it('knows Claude’s other address on OpenRouter, and holds with a proxy it can’t read', async () => {
+    for (const [model, address] of [['anthropic/claude-haiku-4.5', '/api'], ['~anthropic/claude-opus-latest', '/api'], ['anthropic/claude-haiku-4.5:batch', '/api/v1'], ['z/anthropic', '/api/v1']]) expect((await piSendsTo(settings(), { provider: 'openrouter', model: model! }, env())).route).toBe(`pi openrouter https://openrouter.ai${address}`);
+    for (const proxy of ['corp:8080', 'not a proxy']) expect((await piSendsTo(settings(), MODEL, { ...env(), HTTPS_PROXY: proxy })).held).toContain('proxy set for Pi can’t be read');
+    expect(await piSendsTo(settings(), MODEL, { ...env(), HTTPS_PROXY: '  ' })).toEqual({ name: 'OpenRouter (openrouter.ai)', route: ROUTE });
+  });
+
   it('closes that folder to everybody but the user, before anything is in it', async () => {
     const own = path.join(dir, 'locked');
     await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ openrouter: { type: 'api_key', key: 'x' } }));

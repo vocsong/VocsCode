@@ -37,6 +37,7 @@ export async function piSendsTo(settings: Pick<AppSettings, 'providers'>, model:
     const { address, proxy, route } = await piRoute(model, env);
     const hostOf = (url: string) => URL.canParse(url) && new URL(url).host || 'an address that can’t be read';
     const shown = `${address ? `${name} (${hostOf(address)})` : name}${proxy ? ` through the proxy ${hostOf(proxy)}` : ''}`;
+    if (proxy && !(URL.canParse(proxy) && /^https?:/.test(proxy))) return { held: 'The proxy set for Pi can’t be read, so the app can’t tell who the code would pass through.', name: shown, route };
     return { ...(address ? {} : { held: `The app doesn’t know the address of ${model.provider}, so it can’t tell who would get the code. Use this model once in Pi, or set its baseUrl in Pi’s models.json.` }), name: shown, route };
   } catch {
     return { held: 'Pi’s models.json, models-store.json or settings.json can’t be read, so the app can’t tell who would get the code.', name, route: '' };
@@ -81,7 +82,7 @@ export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, s
     ctx.emit({ type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'warn', text } });
   });
   try {
-    await makeReviewProfile(folder, model, env);
+    await makeReviewProfile(folder, model, env, review.route);
     return { ...await command(ctx, review, selected, sessionDir, env), removePromptFiles };
   } catch (error) {
     await removePromptFiles();

@@ -28,7 +28,7 @@ async function readJson(file: string): Promise<Json> {
 export const readPiFile = (name: string, env: NodeJS.ProcessEnv): Promise<Json> => readJson(path.join(profileOf(env), name));
 export const readProjectSettings = (projectRoot: string): Promise<Json> => readJson(path.join(projectRoot, '.pi', 'settings.json'));
 
-const ownModel = (provider: Json, id: string): Json => list(provider.models).map(record).findLast((entry) => entry.id === id) ?? {};
+const ownModel = (provider: Json, id: string): Json | undefined => list(provider.models).map(record).findLast((entry) => entry.id === id);
 
 /** Where Pi sends to for the providers it brings along, as of 1.8.0. One that has moved since is noticed at launch, when Pi says its own. */
 const BUILT_IN: Record<string, string> = {
@@ -38,22 +38,37 @@ const BUILT_IN: Record<string, string> = {
   together: 'https://api.together.ai/v1', xai: 'https://api.x.ai/v1', zai: 'https://api.z.ai/api/coding/paas/v4'
 };
 
-/** What the user's Pi folder says of one provider and model, and nothing of any other. */
-interface PiProvider { stated: Json; listed: Json; signIn: Json; httpProxy?: string }
-async function providerOf({ provider, model }: ModelRef, env: NodeJS.ProcessEnv): Promise<PiProvider> {
-  const [models, store, auth, settings] = await Promise.all(['models.json', 'models-store.json', 'auth.json', 'settings.json'].map((name) => readPiFile(name, env)));
-  const only = (entry: Json): Json => ({
-    ...entry, ...(entry.models === undefined ? {} : { models: list(entry.models).filter((one) => record(one).id === model) }),
-    ...(entry.modelOverrides === undefined ? {} : { modelOverrides: Object.fromEntries(Object.entries(record(entry.modelOverrides)).filter(([id]) => id === model)) })
-  });
+/** Of a provider's models on OpenRouter, Claude's own format has another address. */
+const builtIn = ({ provider, model }: ModelRef): string | undefined => provider === 'openrouter' && /^~?anthropic\/[^:]+$/.test(model) ? 'https://openrouter.ai/api' : Object.hasOwn(BUILT_IN, provider) ? BUILT_IN[provider] : undefined;
+
+const some = (from: Json, names: readonly string[]): Json => Object.fromEntries(names.filter((name) => from[name] !== undefined).map((name) => [name, from[name]]));
+const LIMITS = ['name', 'reasoning', 'thinkingLevelMap', 'input', 'inputLimits', 'cost', 'promptCache', 'contextWindow', 'maxTokens', 'samplingParams', 'samplingParamsByThinkingLevel', 'headers', 'compat'];
+
+/**
+ * What the user's Pi folder says of one provider and model, value by value. This is what is checked, shown and handed to
+ * a reviewer, so it doesn't matter which of two entries of the same name Pi itself would take.
+ */
+interface PiProvider { provider: Json; model?: Json; override?: Json; listed?: Json; listedAt: Json; signIn: Json; /** The sign-in brings variables along, which can say another address. */ hasEnv: boolean; oauth: boolean; httpProxy?: string }
+async function providerOf({ provider: name, model: id }: ModelRef, env: NodeJS.ProcessEnv): Promise<PiProvider> {
+  const [models, store, auth, settings] = await Promise.all(['models.json', 'models-store.json', 'auth.json', 'settings.json'].map((file) => readPiFile(file, env)));
+  const [stated, kept, signIn] = [record(record(models?.providers)[name]), record(store?.[name]), record(auth?.[name])];
+  const [own, override, listed] = [ownModel(stated, id), record(stated.modelOverrides)[id], ownModel(kept, id)];
   const httpProxy = text(settings?.httpProxy)?.trim();
-  return { stated: only(record(record(models?.providers)[provider])), listed: only(record(store?.[provider])), signIn: record(auth?.[provider]), ...(httpProxy ? { httpProxy } : {}) };
+  return {
+    provider: some(stated, ['name', 'baseUrl', 'api', 'apiKey', 'headers', 'authHeader', 'compat']), oauth: stated.oauth !== undefined,
+    ...(own ? { model: { id, ...some(own, ['api', 'baseUrl', ...LIMITS]) } } : {}), ...(override === undefined ? {} : { override: some(record(override), LIMITS) }),
+    ...(listed ? { listed: { id, provider: name, ...some(listed, ['type', 'output', 'api', 'baseUrl', ...LIMITS]) } } : {}), listedAt: some(kept, ['lastModified', 'checkedAt']),
+    // An account's own details are plain values. Nothing else is one of them.
+    signIn: Object.fromEntries(Object.entries(signIn).filter(([, value]) => typeof value !== 'object')), hasEnv: Object.keys(record(signIn.env)).length > 0, ...(httpProxy ? { httpProxy } : {})
+  };
 }
+/** Everything in it that Pi would get by running a command. */
+const runsCommand = ({ provider, model, override, listed, signIn }: PiProvider): boolean => [provider.apiKey, provider.headers, model?.headers, override?.headers, listed?.headers, signIn.key].some(hasCommand);
 
 const PROXIES = ['https_proxy', 'http_proxy', 'all_proxy', 'no_proxy'];
 /** The proxy for this address, as Pi chooses it. It knows no ALL_PROXY. */
 function proxyFor(address: string, env: NodeJS.ProcessEnv, own: string | undefined): string | undefined {
-  const get = (name: string) => env[name] || Object.entries(env).find(([key, value]) => key.toLowerCase() === name && value)?.[1];
+  const get = (name: string) => env[name]?.trim() || Object.entries(env).find(([key, value]) => key.toLowerCase() === name && value?.trim())?.[1]?.trim();
   const { protocol, hostname, port } = new URL(address);
   const spared = (get('no_proxy') ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean).some((entry) => {
     const [, host = '', only] = /^(.*?)(?::(\d+))?$/.exec(entry.replace(/^\*?\./, '')) ?? [];
@@ -64,12 +79,15 @@ function proxyFor(address: string, env: NodeJS.ProcessEnv, own: string | undefin
 }
 
 /** Where a request for this model goes, and through which proxy. `route` is what a review is held to. No address: nobody can name it before Pi runs. */
-export async function piRoute(model: ModelRef, env: NodeJS.ProcessEnv): Promise<{ address?: string; proxy?: string; route: string }> {
-  const { stated, listed, httpProxy } = await providerOf(model, env);
-  const address = text(ownModel(stated, model.model).baseUrl) ?? text(stated.baseUrl) ?? text(ownModel(listed, model.model).baseUrl) ?? (Object.hasOwn(BUILT_IN, model.provider) ? BUILT_IN[model.provider] : undefined);
-  if (!address || !URL.canParse(address)) return { route: ['pi', model.provider].join(' ') };
+export async function piRoute(model: ModelRef, env: NodeJS.ProcessEnv): Promise<ReturnType<typeof routeOf>> {
+  return routeOf(model, await providerOf(model, env), env);
+}
+
+function routeOf(ref: ModelRef, { provider, model, listed, httpProxy }: PiProvider, env: NodeJS.ProcessEnv): { address?: string; proxy?: string; route: string } {
+  const address = text(model?.baseUrl) ?? text(provider.baseUrl) ?? text(listed?.baseUrl) ?? builtIn(ref);
+  if (!address || !URL.canParse(address)) return { route: ['pi', ref.provider].join(' ') };
   const proxy = proxyFor(address, env, httpProxy);
-  return { address, ...(proxy ? { proxy } : {}), route: ['pi', model.provider, address, ...(proxy ? [proxy] : [])].join(' ') };
+  return { address, ...(proxy ? { proxy } : {}), route: ['pi', ref.provider, address, ...(proxy ? [proxy] : [])].join(' ') };
 }
 
 /**
@@ -78,15 +96,20 @@ export async function piRoute(model: ModelRef, env: NodeJS.ProcessEnv): Promise<
  * else, and a variable would also reach every program Pi starts. It can't be renewed from here: that would end the user's own.
  * Changes `env` to use it, and to go through the proxy that was named or through none.
  */
-export async function makeReviewProfile(dir: string, model: ModelRef, env: NodeJS.ProcessEnv): Promise<void> {
-  const [{ stated, listed, signIn }, { proxy }] = await Promise.all([providerOf(model, env), piRoute(model, env)]);
+export async function makeReviewProfile(dir: string, model: ModelRef, env: NodeJS.ProcessEnv, agreed?: string): Promise<void> {
+  const found = await providerOf(model, env);
+  const { proxy, route } = routeOf(model, found, env);
+  // Read once more than for the check, so checked once more.
+  if (runsCommand(found) || agreed !== undefined && route !== agreed) throw new Error('How Pi is set up has changed since you agreed to this review. Start it again.');
   const bin = path.join(profileOf(env), 'bin');
   await makeReviewFolder(dir);
   const put = (name: string, value: Json) => writeReviewFile(dir, name, value);
   const only = (value: Json): Json => Object.keys(value).length ? { [model.provider]: value } : {};
-  await put('models.json', { providers: only(stated) });
-  await put('models-store.json', only(listed));
-  await put('auth.json', only(signIn.type === 'oauth' ? { ...signIn, refresh: '' } : signIn));
+  // A name alone is no provider to Pi.
+  const named = Object.keys(found.provider).some((key) => key !== 'name') || found.model || found.override;
+  await put('models.json', { providers: !named ? {} : only({ ...found.provider, ...(found.model ? { models: [found.model] } : {}), ...(found.override ? { modelOverrides: { [model.model]: found.override } } : {}) }) });
+  await put('models-store.json', only(found.listed ? { ...found.listedAt, models: [found.listed] } : {}));
+  await put('auth.json', only({ ...found.signIn, ...(found.signIn.type === 'oauth' ? { refresh: '' } : {}) }));
   await put('settings.json', {});
   for (const key of Object.keys(env)) if (PROXIES.includes(key.toLowerCase())) delete env[key];
   if (proxy) Object.assign(env, { HTTP_PROXY: proxy, HTTPS_PROXY: proxy });
@@ -150,18 +173,17 @@ export async function piSignInHold(model: ModelRef, projectRoots: readonly strin
   const { provider } = model;
   const unknown = `Pi puts the address of ${provider} together from your sign-in or environment, so the app can’t tell beforehand who would get the code.`;
   if (MADE_UP_LATER.test(provider)) return unknown;
-  let stated: Json;
-  let signIn: Json;
+  let found: PiProvider;
   try {
-    ({ stated, signIn } = await providerOf(model, env));
+    found = await providerOf(model, env);
   } catch {
     return 'Pi’s models.json, models-store.json, auth.json or settings.json can’t be read, so the app can’t tell how you sign in.';
   }
-  const own = ownModel(stated, model.model);
-  if (MADE_UP_API.test(text(own.api) ?? text(stated.api) ?? '') || stated.oauth) return unknown;
-  if ([stated.apiKey, stated.headers, own.headers, record(record(stated.modelOverrides)[model.model]).headers, signIn.key].some(hasCommand)) return `Pi signs in to ${provider} by running a command of yours. A reviewer may run nothing, so it can’t sign in that way.`;
+  const { signIn } = found;
+  if (MADE_UP_API.test(text(found.model?.api) ?? text(found.provider.api) ?? '') || found.oauth) return unknown;
+  if (runsCommand(found)) return `Pi signs in to ${provider} by running a command of yours. A reviewer may run nothing, so it can’t sign in that way.`;
   if (signIn.type === 'oauth' && Number(signIn.expires) < Date.now() + LASTS_MS) return `Pi’s sign-in for ${provider} runs out within a quarter of an hour, and a reviewer can’t renew it. Use ${provider} once in Pi after that, then start the review again.`;
-  if (Object.keys(record(signIn.env)).length || text(signIn.baseUrl) || text(signIn.enterpriseUrl)) return `Pi’s saved sign-in for ${provider} can change the address, so the app can’t tell beforehand who would get the code.`;
+  if (found.hasEnv || text(signIn.baseUrl) || text(signIn.enterpriseUrl)) return `Pi’s saved sign-in for ${provider} can change the address, so the app can’t tell beforehand who would get the code.`;
   const base = profileOf(env);
   try {
     const targets = extensionsOf(await readPiFile('settings.json', env), base, env);
