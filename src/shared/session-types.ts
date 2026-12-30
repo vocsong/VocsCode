@@ -62,8 +62,8 @@ export interface SessionPullRequest {
   merge: 'ready' | 'blocked' | 'unknown';
 }
 
-/** The bot that owns a session: its conversation, or one of the sessions doing a job. */
-export type BotSessionTag = { botId: string; role: 'chat' } | { botId: string; role: 'job'; jobId: string };
+/** The bot that owns a session: its conversation, one of the sessions doing a job, or one that reviews a job and can only read its own copy. */
+export type BotSessionTag = { botId: string; role: 'chat' } | { botId: string; role: 'job'; jobId: string } | { botId: string; role: 'review'; jobId: string; attemptId: string };
 
 export interface SessionMeta {
   id: string;

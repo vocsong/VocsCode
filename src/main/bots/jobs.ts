@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { inTurn, type BotJobLive } from '../../shared/bot-activity';
 import {
-  attentionText, botEffort, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint, userTurnsOnly
+  attentionText, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint, userTurnsOnly
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
@@ -15,6 +15,7 @@ import { readUsageLimit, usageLimitOf, type LimitedTurn, type UsageLimit } from 
 import { git, gitFolderBranch, gitRoot } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
+import { resolveRoleSession } from '../review/roles';
 import { errorMessage } from '../util/async';
 import { diskFs, onDisk } from '../util/disk-fs';
 import { isWithin, samePath } from '../util/paths';
@@ -658,12 +659,10 @@ export class BotJobs {
     if (job) this.launchReady(job.botId);
   }
 
-  private config(bot: Bot, job: BotJob) {
+  private config(bot: Bot, job: BotJob, call: { effort?: EffortLevel } = {}) {
     const settings = this.ctx.deps.settings();
     // Saved with the session, so that a default changed later leaves one that runs alone.
-    const effort = job.effort ?? botEffort(bot, settings.defaultEffort);
-    const harness = job.jobHarness ?? bot.harness;
-    const model = job.jobHarness ? settings.defaultModelByHarness[harness] : bot.model;
+    const { harness, model, effort } = resolveRoleSession('builder', job, bot, settings, call);
     return {
       harness, ...(model ? { model } : {}), ...(effort ? { effort } : {}), projectRoot: job.projectRoot,
       permissionMode: closestPermissionMode(harness, bot.permissionMode), branchPrefix: resolveNewSessionDefaults(settings, job.projectRoot).branchPrefix
@@ -728,7 +727,7 @@ export class BotJobs {
       await this.spend(job, byUser);
       const bot = this.ctx.bot(job.botId);
       const meta = await this.ctx.deps.sessions.createForBot({
-        title: `${job.title} · session ${job.sessionIds.length + 1}`, config: { ...this.config(bot, effort ? { ...job, effort } : job), useWorktree: false },
+        title: `${job.title} · session ${job.sessionIds.length + 1}`, config: { ...this.config(bot, job, effort ? { effort } : {}), useWorktree: false },
         ...(job.worktree ? { checkoutBranch: job.worktree.branch } : {})
       }, { botId: bot.id, role: 'job', jobId: id });
       await this.ctx.editJob(id, (draft) => {
