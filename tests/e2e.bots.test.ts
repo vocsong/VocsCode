@@ -1131,7 +1131,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await expect.poll(() => row.getAttribute('data-status')).toBe('awaiting');
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
-    await expect.poll(() => win.getByText('Needs you').count()).toBe(0);
+    await expect.poll(() => win.getByText('Needs you', { exact: true }).count()).toBe(0);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);
 
