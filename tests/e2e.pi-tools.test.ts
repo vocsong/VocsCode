@@ -10,7 +10,7 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
 import type { TranscriptItem } from '../src/shared/types';
 import { piIntegrationPaths, type ScriptedCall } from './pi-offline-runner';
-import { isolatedEnv, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
 import { samplePng } from './support/sample-image';
 
 const enabled = process.env.VOCS_CODE_PI_INTEGRATION === '1';
@@ -108,18 +108,18 @@ export default (pi) => {
           '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'] }
       }));
       const packaged = process.env.HARNESS_E2E_EXE;
-      const dataArg = `--user-data-dir=${userData}`;
       app = await electron.launch({
         executablePath: packaged || (require('electron') as string),
-        args: packaged ? [dataArg] : [path.join(root, 'out', 'main', 'index.js'), dataArg],
+        args: desktopArgs(userData, packaged),
         env: isolatedEnv(userData, {
           HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData,
           CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
-          PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0'
+          VOCS_CODE_E2E_UI: '1', PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0'
         }),
         timeout: 60_000
       });
       const win = await app.firstWindow();
+      await expectQuietWindow(app);
       await win.getByTestId('new-session').first().click();
       const dialog = win.getByRole('dialog', { name: /^New session/ });
       const first = dialog.getByRole('textbox', { name: 'First prompt (optional)' });
@@ -183,7 +183,7 @@ export default (pi) => {
           && !/^(ELECTRON_RUN_AS_NODE|ANTHROPIC_BASE_URL|CLAUDECODE|PI_CODING_AGENT_DIR)$/.test(key)
           && !key.startsWith('CLAUDE_CODE_') && !key.startsWith('VOCS_CODE_PI_')) env[key] = value;
       }
-      Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+      Object.assign(env, { VOCS_CODE_E2E_UI: '1', VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
       const launch = async () => {
         app = await electron.launch({
@@ -191,6 +191,7 @@ export default (pi) => {
           args: desktopArgs(userData, packaged), env, timeout: 60_000,
         });
         const win = await app.firstWindow();
+        await expectQuietWindow(app);
         await expect.poll(() => win.evaluate(() => typeof window.harness?.invoke), { timeout: 30_000 }).toBe('function');
         expect(await invoke(win, 'app:info', undefined)).toMatchObject({ isPackaged: Boolean(packaged), userData });
         return win;
@@ -307,11 +308,12 @@ export default (pi) => {
           && !/^(ELECTRON_RUN_AS_NODE|ANTHROPIC_BASE_URL|CLAUDECODE|PI_CODING_AGENT_DIR)$/.test(key)
           && !key.startsWith('CLAUDE_CODE_') && !key.startsWith('VOCS_CODE_PI_')) env[key] = value;
       }
-      Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+      Object.assign(env, { VOCS_CODE_E2E_UI: '1', VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
       app = await electron.launch({ executablePath: packaged || (require('electron') as string),
         args: desktopArgs(userData, packaged), env, timeout: 60_000 });
       const win = await app.firstWindow();
+      await expectQuietWindow(app);
       await win.waitForSelector('.brand', { timeout: 60_000 });
       const session = await invoke(win, 'sessions:create', { config: { harness: 'pi', projectRoot: project, useWorktree: false, permissionMode: 'full-auto' }, title: 'Pi Composer interrupt' });
       const id = session.id;
@@ -382,7 +384,7 @@ export default (pi) => {
           && !/^(ELECTRON_RUN_AS_NODE|ANTHROPIC_BASE_URL|CLAUDECODE|PI_CODING_AGENT_DIR)$/.test(key)
           && !key.startsWith('CLAUDE_CODE_') && !key.startsWith('VOCS_CODE_PI_')) env[key] = value;
       }
-      Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+      Object.assign(env, { VOCS_CODE_E2E_UI: '1', VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
       // The transcript preview must never reach the real GitHub account.
       await fs.writeFile(path.join(tmp, process.platform === 'win32' ? 'gh.cmd' : 'gh'),
@@ -393,6 +395,7 @@ export default (pi) => {
         app = await electron.launch({ executablePath: packaged || (require('electron') as string),
           args: desktopArgs(userData, packaged), env, timeout: 60_000 });
         const page = await app.firstWindow();
+        await expectQuietWindow(app);
         await page.waitForSelector('.brand', { timeout: 60_000 });
         return page;
       };

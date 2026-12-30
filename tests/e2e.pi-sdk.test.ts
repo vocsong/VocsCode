@@ -10,7 +10,7 @@ import { expect, it } from 'vitest';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
 import { MCP_BUILTIN_IDS } from '../src/shared/types';
 import type { PiRuntime, SessionMeta } from '../src/shared/types';
-import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
+import { expectQuietWindow, newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 import type { ScriptedCall } from './pi-offline-runner';
 import { samplePng } from './support/sample-image';
 
@@ -108,6 +108,7 @@ it.runIf(Boolean(packageDir))('stores metadata-only context traces for a traced 
     }));
     app = await launchDesktop(userData, home, { VOCS_CODE_CONTEXT_TRACE: 'metadata' });
     const win = await app.firstWindow();
+    await expectQuietWindow(app);
     await win.waitForSelector('.brand');
     const createSession = async (mode: PiRuntime) => {
       const known = new Set((await invoke(win, 'sessions:list', undefined)).map(({ id }) => id));
@@ -255,6 +256,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     const launch = async () => {
       app = await launchDesktop(userData, home);
       const page = await app.firstWindow();
+      await expectQuietWindow(app);
       await page.waitForSelector('.brand');
       expect(await invoke(page, 'app:info', undefined)).toMatchObject({ isPackaged: Boolean(packaged), userData });
       return page;
@@ -475,6 +477,7 @@ export default (pi) => {
     }));
     app = await launchDesktop(userData, home);
     const win = await app.firstWindow();
+    await expectQuietWindow(app);
     await win.waitForSelector('.brand');
     expect(await invoke(win, 'app:info', undefined)).toMatchObject({ isPackaged: Boolean(packaged), userData });
     const title = `Pi ${mode} behavior`;
