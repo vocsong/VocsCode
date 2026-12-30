@@ -48,7 +48,7 @@ const job = (over: Partial<BotJob> = {}): BotJob => ({
 const kept = (over: Partial<BotJob> = {}): BotJob => job({ ended: { outcome: 'finished', summary: 'x', at: 1 }, cleanup: { state: 'blocked', why: 'commits', calm: true, reason: 'Not merged: 11 commits are kept in its folder and branch.', at: 1 }, ...over });
 const chat = session('s_chat', { title: 'Desktop Dev', cwd: 'C:/data/bots/dev', bot: { botId: 'dev', role: 'chat' } });
 const work = session('s_job', { title: 'Stop the flicker', status: 'running', bot: { botId: 'dev', role: 'job', jobId: 'job_aaaaaa' } });
-const settings = { folders: ['C:/work/app', 'C:/work/site'], folderStyles: {}, folderOrder: [], collapsedFolders: [], sidebarView: 'bots', defaultHarness: 'claude', defaultModelByHarness: {}, defaultPermissionMode: 'full-auto', providers: [] } as unknown as AppSettings;
+const settings = { folders: ['C:/work/app', 'C:/work/site'], recentProjects: [], folderStyles: {}, folderOrder: [], collapsedFolders: [], sidebarView: 'bots', defaultHarness: 'claude', defaultModelByHarness: {}, defaultPermissionMode: 'full-auto', providers: [] } as unknown as AppSettings;
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
   useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [], layout: singlePaneLayout() } as never);
@@ -739,6 +739,62 @@ describe('making and changing a bot', () => {
     expect(calls('bots:create')).toMatchObject([{ name: 'Site Keeper', projects: ['C:/work/site'], harness: 'pi', merge: 'ask', proactivity: 'suggest', permissionMode: 'full-auto', effort: 'medium', hours: { from: 8, to: 20 } }]);
     await waitFor(() => expect(calls('bots:open')).toEqual([{ id: 'dev' }]));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  describe('adding a project from the dialog', () => {
+    const open = async (id?: string) => {
+      render(<BotDialogs />);
+      act(() => editBot(id));
+      return screen.findByRole('dialog', { name: id ? 'Desktop Dev settings' : 'New bot' });
+    };
+    const add = (dialog: HTMLElement) => act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Add project' })); });
+    const ticked = (dialog: HTMLElement) => within(dialog).getAllByRole('checkbox').filter((box) => (box as HTMLInputElement).checked).map((box) => box.closest('label')!.textContent);
+    const picks = (path: string | null) => { answers['app:pickFolder'] = () => ({ path }); };
+
+    it('registers the folder and ticks it, keeping what was typed', async () => {
+      useStore.setState({ settings: { ...settings, folders: [] } });
+      const dialog = await open();
+      fireEvent.change(field(dialog, 'Name'), { target: { value: 'Site Keeper' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Only these' }));
+      expect(dialog.textContent).not.toContain('in the sidebar');
+      picks('C:/work/new');
+      await add(dialog);
+      expect(calls('settings:update')).toEqual([{ folders: ['C:/work/new'], recentProjects: ['C:/work/new'] }]);
+      expect(ticked(dialog)).toEqual(['new']);
+      expect((field(dialog, 'Name') as HTMLInputElement).value).toBe('Site Keeper');
+      expect((within(dialog).getByRole('button', { name: 'Create bot' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('only ticks a project it already has, and a cancelled picker changes nothing', async () => {
+      const dialog = await open();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Only these' }));
+      picks(null);
+      await add(dialog);
+      expect(ticked(dialog)).toEqual(['app']);
+      picks('C:/work/site');
+      await add(dialog);
+      await add(dialog);
+      expect(ticked(dialog)).toEqual(['app', 'site']);
+      expect(calls('settings:update')).toEqual([]);
+    });
+
+    it('leaves All projects selected, also in an existing bot\'s settings', async () => {
+      const dialog = await open('dev');
+      picks('C:/work/new');
+      await add(dialog);
+      expect(useStore.getState().settings!.folders).toEqual(['C:/work/app', 'C:/work/site', 'C:/work/new']);
+      expect(within(dialog).getByRole('button', { name: 'All projects' }).getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('is not offered where the folder picker cannot be opened', async () => {
+      (window.harness as { can?: (channel: string) => boolean }).can = (channel) => channel !== 'app:pickFolder';
+      try {
+        const dialog = await open();
+        expect(within(dialog).queryByRole('button', { name: 'Add project' })).toBeNull();
+      } finally {
+        delete (window.harness as { can?: unknown }).can;
+      }
+    });
   });
 
   it('B-46: says that jobs follow its effort unless you ask', async () => {

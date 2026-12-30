@@ -104,6 +104,50 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await shot(`agy-dispatch-${harness}`);
   }, 120_000);
 
+  it('adds a project from the New bot dialog, with Effort beside Harness', async () => {
+    const { win, app, dir, project, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
+    const added = path.join(dir, 'website');
+    await fs.mkdir(added);
+    await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, added);
+    await tab(win, 'Bots').click();
+    await win.getByTestId('new-bot').click();
+    const editor = win.getByRole('dialog', { name: 'New bot' });
+    await editor.getByLabel('Name', { exact: true }).fill('Site keeper');
+    await editor.getByRole('button', { name: 'Only these' }).click();
+    await editor.getByRole('button', { name: 'Add project' }).click();
+    await expect.poll(() => editor.getByRole('checkbox', { name: 'website' }).isChecked(), soon).toBe(true);
+    expect(await editor.getByLabel('Name', { exact: true }).inputValue()).toBe('Site keeper');
+    expect((await invoke('settings:get', undefined)).folders).toEqual([project, added]);
+
+    const harness = editor.getByRole('group', { name: 'Harness' });
+    const effort = editor.getByLabel(/^Effort/);
+    const boxes = async () => ({ harness: (await harness.boundingBox())!, effort: (await effort.boundingBox())! });
+    await editor.getByRole('button', { name: /Antigravity/ }).click();
+    /** No harness button is cut off or wrapped onto a second line. */
+    const whole = () => harness.locator('button').evaluateAll((buttons) => (buttons as HTMLElement[]).every((button) => button.scrollWidth <= button.clientWidth && button.offsetTop === (buttons[0] as HTMLElement).offsetTop));
+    const wide = await boxes();
+    expect(wide.effort.x).toBeGreaterThan(wide.harness.x + wide.harness.width);
+    expect(Math.abs(wide.effort.y - wide.harness.y)).toBeLessThan(12);
+    expect(await whole()).toBe(true);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project');
+
+    // Just above where the form turns into one column, both columns are at their tightest.
+    await win.setViewportSize({ width: 648, height: 760 });
+    expect(await whole()).toBe(true);
+    expect((await harness.locator('button').last().boundingBox())!.x + (await harness.locator('button').last().boundingBox())!.width).toBeLessThan((await effort.boundingBox())!.x);
+    expect((await harness.locator('button').first().boundingBox())!.height).toBeLessThan(36);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project-tight');
+
+    await win.setViewportSize({ width: 620, height: 760 });
+    const narrow = await boxes();
+    expect(narrow.effort.y).toBeGreaterThan(narrow.harness.y + narrow.harness.height);
+    expect(await whole()).toBe(true);
+    await harness.scrollIntoViewIfNeeded();
+    await shot('add-project-narrow');
+  }, 120_000);
+
   it('keeps Claude chat while dispatching a saved Antigravity job runtime to agy', async () => {
     const brief = 'Check notes.txt for outdated release instructions.';
     let jobId = '';
