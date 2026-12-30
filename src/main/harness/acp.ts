@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk';
+import { isBuiltinReadOnlyTool } from '../../shared/builtin-tools';
 import { assertPermissionModeOffered, isEffortLevel } from '../../shared/harness-meta';
 import type { AcpAgentPreset, ApprovalOption, EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { deferred, errorMessage, shortId, sleep, withTimeout } from '../util/async';
@@ -45,6 +46,7 @@ const TIERS: readonly PermissionMode[] = ['plan', 'ask', 'accept-edits', 'auto',
 
 type ActivePrompt = {
   startedAt: number;
+  hasReply?: boolean;
   quietTimer?: NodeJS.Timeout;
   cancelTimer?: NodeJS.Timeout;
   recovering?: boolean;
@@ -432,6 +434,18 @@ export class AcpAdapter implements HarnessAdapter {
       // reads the plan, then picks the tier to carry it out in.
       return reject();
     }
+    // Bot chats run in Plan even when their metadata says Ask. agy classifies MCP as
+    // execute. Only the injected conversation controls go through to BotTools, which
+    // still checks the turn origin, arguments and bot scope on every invocation.
+    if (this.id === 'antigravity' && this.ctx.conversationOnly && kind === 'execute') {
+      const { ServerName, ToolName, Arguments } = raw;
+      if (params.sessionId !== this.sessionId || !this.prompt || this.prompt.cancelTimer ||
+          ServerName !== 'vocs-bots' || !this.injectedMcp.has(ServerName) ||
+          typeof ToolName !== 'string' || !isBuiltinReadOnlyTool(ServerName, ToolName) ||
+          !Arguments || typeof Arguments !== 'object' || Array.isArray(Arguments) ||
+          Object.keys(raw).length !== 3 || tc.locations?.length || tc.title !== `MCP Tool ${ToolName}`) return reject();
+      return allow();
+    }
     const mcpTool = vocsHarness ? vocsHarnessMcpTool(tc) : undefined;
     if (mcpTool && isVocsHarnessReadOnlyMcp(mcpTool, this.injectedMcp)) return allow();
     // vh offers "always" twice (session and project). Vocs Code keeps one grant, and only where it would apply.
@@ -535,6 +549,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (block.type === 'text' && block.text) {
           const a = this.ensureAssistant();
           a.text += block.text;
+          if (this.prompt && block.text.trim()) this.prompt.hasReply = true;
           if (this.compaction) this.compaction.reply += block.text;
           this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: block.text });
         }
@@ -704,7 +719,14 @@ export class AcpAdapter implements HarnessAdapter {
     void this.conn.prompt({ sessionId: this.sessionId, prompt: blocks } as acp.PromptRequest).then(
       (res) => {
         if (this.prompt !== turn || turn.recovering) return;
-        const { status, error } = mapAcpStopReason(res.stopReason);
+        let { status, error } = mapAcpStopReason(res.stopReason);
+        // agy can end normally after denying MCP access, leaving only thought chunks.
+        // Keep the reported usage and never infer who denied access or retry the tool.
+        if (this.id === 'antigravity' && res.stopReason === 'end_turn' && !turn.hasReply &&
+            [...this.toolItems.values()].some(item => item.status === 'error' && /^permission check failed for mcp\b/i.test(item.output ?? ''))) {
+          status = 'failed';
+          error = 'Antigravity reported a tool permission denial and returned no reply. Review the failed tool and its permissions before retrying.';
+        }
         this.finishPrompt(turn, status, error, true, acpTurnUsage(res.usage));
         this.drainQueue();
       },
