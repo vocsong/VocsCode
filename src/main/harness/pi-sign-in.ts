@@ -64,6 +64,8 @@ async function providerOf({ provider: name, model: id }: ModelRef, env: NodeJS.P
 }
 /** Everything in it that Pi would get by running a command. */
 const runsCommand = ({ provider, model, override, listed, signIn }: PiProvider): boolean => [provider.apiKey, provider.headers, model?.headers, override?.headers, listed?.headers, signIn.key].some(hasCommand);
+/** Something in it can make up another address than the one it states. */
+const goesElsewhere = ({ provider, model, signIn, hasEnv, oauth }: PiProvider): boolean => oauth || hasEnv || !!text(signIn.baseUrl) || !!text(signIn.enterpriseUrl) || MADE_UP_API.test(text(model?.api) ?? text(provider.api) ?? '');
 
 const PROXIES = ['https_proxy', 'http_proxy', 'all_proxy', 'no_proxy'];
 /** The proxy for this address, as Pi chooses it. It knows no ALL_PROXY. */
@@ -100,13 +102,13 @@ export async function makeReviewProfile(dir: string, model: ModelRef, env: NodeJ
   const found = await providerOf(model, env);
   const { proxy, route } = routeOf(model, found, env);
   // Read once more than for the check, so checked once more.
-  if (runsCommand(found) || agreed !== undefined && route !== agreed) throw new Error('How Pi is set up has changed since you agreed to this review. Start it again.');
+  if (runsCommand(found) || goesElsewhere(found) || agreed !== undefined && route !== agreed) throw new Error('How Pi is set up has changed since you agreed to this review. Start it again.');
   const bin = path.join(profileOf(env), 'bin');
   await makeReviewFolder(dir);
   const put = (name: string, value: Json) => writeReviewFile(dir, name, value);
   const only = (value: Json): Json => Object.keys(value).length ? { [model.provider]: value } : {};
-  // A name alone is no provider to Pi.
-  const named = Object.keys(found.provider).some((key) => key !== 'name') || found.model || found.override;
+  // These alone are no provider to Pi.
+  const named = Object.keys(found.provider).some((key) => key !== 'name' && key !== 'api') || found.model || found.override;
   await put('models.json', { providers: !named ? {} : only({ ...found.provider, ...(found.model ? { models: [found.model] } : {}), ...(found.override ? { modelOverrides: { [model.model]: found.override } } : {}) }) });
   await put('models-store.json', only(found.listed ? { ...found.listedAt, models: [found.listed] } : {}));
   await put('auth.json', only({ ...found.signIn, ...(found.signIn.type === 'oauth' ? { refresh: '' } : {}) }));
@@ -183,7 +185,7 @@ export async function piSignInHold(model: ModelRef, projectRoots: readonly strin
   if (MADE_UP_API.test(text(found.model?.api) ?? text(found.provider.api) ?? '') || found.oauth) return unknown;
   if (runsCommand(found)) return `Pi signs in to ${provider} by running a command of yours. A reviewer may run nothing, so it can’t sign in that way.`;
   if (signIn.type === 'oauth' && Number(signIn.expires) < Date.now() + LASTS_MS) return `Pi’s sign-in for ${provider} runs out within a quarter of an hour, and a reviewer can’t renew it. Use ${provider} once in Pi after that, then start the review again.`;
-  if (found.hasEnv || text(signIn.baseUrl) || text(signIn.enterpriseUrl)) return `Pi’s saved sign-in for ${provider} can change the address, so the app can’t tell beforehand who would get the code.`;
+  if (goesElsewhere(found)) return `Pi’s saved sign-in for ${provider} can change the address, so the app can’t tell beforehand who would get the code.`;
   const base = profileOf(env);
   try {
     const targets = extensionsOf(await readPiFile('settings.json', env), base, env);

@@ -37,7 +37,7 @@ export async function piSendsTo(settings: Pick<AppSettings, 'providers'>, model:
     const { address, proxy, route } = await piRoute(model, env);
     const hostOf = (url: string) => URL.canParse(url) && new URL(url).host || 'an address that can’t be read';
     const shown = `${address ? `${name} (${hostOf(address)})` : name}${proxy ? ` through the proxy ${hostOf(proxy)}` : ''}`;
-    if (proxy && !(URL.canParse(proxy) && /^https?:/.test(proxy))) return { held: 'The proxy set for Pi can’t be read, so the app can’t tell who the code would pass through.', name: shown, route };
+    if (proxy && !(URL.canParse(proxy) && /^https?:/i.test(proxy))) return { held: 'The proxy set for Pi can’t be read, so the app can’t tell who the code would pass through.', name: shown, route };
     return { ...(address ? {} : { held: `The app doesn’t know the address of ${model.provider}, so it can’t tell who would get the code. Use this model once in Pi, or set its baseUrl in Pi’s models.json.` }), name: shown, route };
   } catch {
     return { held: 'Pi’s models.json, models-store.json or settings.json can’t be read, so the app can’t tell who would get the code.', name, route: '' };

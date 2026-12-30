@@ -45,7 +45,8 @@ function piEdit(steps: readonly { oldText: string; newText: string }[], before: 
     return found.toReversed().reduce((left, { at, length, next }) => left.slice(0, at) + next + left.slice(at + length), text);
   }
   // The first thing seen of a file that was there before. After that, an edit the app can't place may have touched what it saw.
-  const loads = ({ newText }: { newText: string }) => lf(newText).split('\n').map((line) => line.trim()).filter(Boolean).every((line) => LOADS.test(line));
+  const loading = (text: string) => { const kept = lf(text).split('\n').map((line) => line.trim()).filter(Boolean); return kept.length > 0 && kept.every((line) => LOADS.test(line)); };
+  const loads = ({ oldText, newText }: { oldText: string; newText: string }) => loading(oldText) && loading(newText);
   // The test in one step, and beside it only what it loads.
   return !whole && !text && steps.length > 0 && steps.filter((step) => !loads(step)).length <= 1 ? steps.map(({ newText }) => lf(newText)).join('\n') : undefined;
 }

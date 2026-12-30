@@ -306,8 +306,15 @@ describe('what a review on Pi starts with', () => {
     await make('pi openrouter https://second.example');
     expect(await own('models.json')).toEqual({ providers: { openrouter: { baseUrl: 'https://second.example' } } });
     await expect(make('pi openrouter https://first.example')).rejects.toThrow('has changed since');
+    // Nor anything that makes up another address after the check.
+    await put('models.json', JSON.stringify({ providers: { openrouter: { api: 'azure-openai-responses', baseUrl: 'https://second.example' } } }));
+    await expect(make('pi openrouter https://second.example')).rejects.toThrow('has changed since');
+    await put('models.json', JSON.stringify({ providers: { openrouter: { baseUrl: 'https://second.example' } } }));
+    await put('auth.json', JSON.stringify({ openrouter: { type: 'api_key', key: 'x', baseUrl: 'https://b.example' } }));
+    await expect(make('pi openrouter https://second.example')).rejects.toThrow('has changed since');
+    await fs.rm(path.join(profile, 'auth.json'));
     // What is said of other models leaves no empty entry.
-    await put('models.json', JSON.stringify({ providers: { openrouter: { name: 'Mine', models: [{ id: 'other' }], modelOverrides: { other: { maxTokens: 1 } } } } }));
+    await put('models.json', JSON.stringify({ providers: { openrouter: { name: 'Mine', api: 'openai-completions', models: [{ id: 'other' }], modelOverrides: { other: { maxTokens: 1 } } } } }));
     await make();
     expect(await own('models.json')).toEqual({ providers: {} });
   });
@@ -315,6 +322,7 @@ describe('what a review on Pi starts with', () => {
   it('knows Claude’s other address on OpenRouter, and holds with a proxy it can’t read', async () => {
     for (const [model, address] of [['anthropic/claude-haiku-4.5', '/api'], ['~anthropic/claude-opus-latest', '/api'], ['anthropic/claude-haiku-4.5:batch', '/api/v1'], ['z/anthropic', '/api/v1']]) expect((await piSendsTo(settings(), { provider: 'openrouter', model: model! }, env())).route).toBe(`pi openrouter https://openrouter.ai${address}`);
     for (const proxy of ['corp:8080', 'not a proxy']) expect((await piSendsTo(settings(), MODEL, { ...env(), HTTPS_PROXY: proxy })).held).toContain('proxy set for Pi can’t be read');
+    expect((await piSendsTo(settings(), MODEL, { ...env(), HTTPS_PROXY: 'HTTP://corp:8080' })).name).toContain('through the proxy corp:8080');
     expect(await piSendsTo(settings(), MODEL, { ...env(), HTTPS_PROXY: '  ' })).toEqual({ name: 'OpenRouter (openrouter.ai)', route: ROUTE });
   });
 

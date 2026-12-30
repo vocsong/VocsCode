@@ -146,6 +146,8 @@ describe('N03: what Pi accepts in other words', () => {
     const add = { oldText: '// more', newText: body };
     expect(edit({ oldText: "import a from 'a';", newText: "import a from 'a';\nimport { starts } from '../starts.mjs';" }, add)).toMatchObject({ state: 'confirmed' });
     expect(edit({ oldText: "import a from 'a';", newText: "import a from 'a';\nconst starts = () => 1;" }, add)).toMatchObject({ state: 'unseen' });
+    // Taking something away is no loading, whatever stands there afterwards.
+    for (const newText of ['', "import a from 'a';"]) expect(edit({ oldText: 'beforeEach(() => reset());', newText }, add)).toMatchObject({ state: 'unseen' });
   });
   it('begins every command in the project', () => { expect(see(tool('bash', { command: 'cd elsewhere' }), written, failed)).toMatchObject({ state: 'confirmed' }); });
   it.each([{ edits: '[{"oldText":"a","newText":"b"}]' }, { edits: [] }, { edits: [{ oldText: 1, newText: 'b' }] }, { oldText: 'a', newText: 'b' }, { edits: [{ oldText: 'start', newText: 'b' }] }])('knows no longer what is in a file after an edit it can’t follow: %j', (input) => {
