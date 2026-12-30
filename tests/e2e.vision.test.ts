@@ -240,7 +240,8 @@ describe.runIf(enabled)('analytics harness/tool reliability UI', () => {
     call('pi', 'read', 'done', 1);
     call('pi', 'Read', 'declined', 1);
     call('pi', 'bash', 'declined', 1);
-    await store.flush();
+    // Closing also saves. An open store keeps its database locked, so Windows can't remove the folder.
+    await store.close();
 
     try {
       app = await electron.launch({
@@ -325,7 +326,8 @@ describe.runIf(enabled)('analytics harness/tool reliability UI', () => {
     // A second harness: a non-zero exit the rules cannot attribute.
     call('pi', { name: 'bash', status: 'error', exitCode: 2, input: { command: 'git push origin main' }, output: 'fatal: could not read from remote\n' });
     call('pi', { name: 'read', status: 'declined' });
-    await store.flush();
+    // Closing also saves. An open store keeps its database locked, so Windows can't remove the folder.
+    await store.close();
 
     try {
       app = await electron.launch({ ...launchOptions, env: isolatedEnv(userData), timeout: 60_000 });
@@ -426,7 +428,8 @@ describe.runIf(enabled)('analytics user input UI', () => {
     }
     await sessions.appendTranscript(meta.id, { id: 'legacy', kind: 'user', ts: now, text: 'An unmarked old or generated prompt. '.repeat(100) });
     await sessions.upsert(meta);
-    await analytics.flush();
+    // Closing also saves. An open store keeps its database locked, so Windows can't remove the folder.
+    await analytics.close();
 
     const checkMetrics = async (win: Page, user: string, provider: string, input: string) => {
       const metric = (label: string) => win.locator('.kpi').filter({ has: win.getByText(label, { exact: true }) }).locator('.kpi-value');
@@ -526,7 +529,8 @@ describe.runIf(enabled)('analytics code output UI', () => {
     store.recordUserMessage(cursor, { id: 'u3', kind: 'user', ts: ts + 2, text: 'edit it' }, ts + 2);
     store.recordToolCall('code-cursor', tool('c', [{ path: 'c.ts', kind: 'update' }]), ts + 2);
     store.recordTurn(cursor, { id: 'turn3', kind: 'turn', ts: ts + 2, status: 'completed', durationMs: 20_000, usage: { inputTokens: 500, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0 } }, ts + 2);
-    await store.flush();
+    // Closing also saves. An open store keeps its database locked, so Windows can't remove the folder.
+    await store.close();
 
     try {
       app = await electron.launch({ ...launchOptions, env: isolatedEnv(userData), timeout: 60_000 });
