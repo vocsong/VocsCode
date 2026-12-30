@@ -98,6 +98,26 @@ describe('a bot and its conversation', () => {
 });
 
 describe('starting work', () => {
+  for (const harness of ['claude', 'pi', 'antigravity'] as const) {
+    for (const jobHarness of [undefined, 'claude', 'pi', 'antigravity'] as const) {
+      it(`dispatches and reloads ${harness} → ${jobHarness ?? 'same'}`, async () => {
+        const world = await makeWorld();
+        const { chat, job } = await withJob(world, 'Matrix', {
+          harness, ...(jobHarness ? { jobHarness } : {}), permissionMode: 'ask',
+          model: { provider: harness, model: 'chat-only' }
+        });
+        expect(world.manager.get(chat)?.config.harness).toBe(harness);
+        const session = world.sessionOf(job);
+        expect(session.config.harness).toBe(jobHarness ?? harness);
+        expect(session.config.model?.model === 'chat-only').toBe(!jobHarness);
+        expect(world.jobTurns).toEqual([expect.stringContaining('Brief for Matrix')]);
+        const again = await world.restart();
+        expect(again.service.snapshot().bots[0]?.jobHarness).toBe(jobHarness);
+        expect(again.jobOf('Matrix').jobHarness).toBe(jobHarness);
+        expect(again.manager.get(session.id)?.config.harness).toBe(jobHarness ?? harness);
+      });
+    }
+  }
   it('persists Antigravity for job sessions only and clears the override on reset', async () => {
     const world = await makeWorld();
     const { botId, chat, job } = await withJob(world, 'Delegate', {

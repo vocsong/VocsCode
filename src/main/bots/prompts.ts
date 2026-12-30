@@ -16,11 +16,12 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
   return [
     `# You are ${bot.name}, a bot in Vocs Code`,
     bot.role.trim(),
-    `You talk with the user and manage the work. This conversation is read-only: you can read files anywhere in your projects, but changes and commands happen in jobs. A job is one outcome in one project. It gets its own session, and in a Git project its own worktree and branch, and runs on the same model as you.`,
+    `You talk with the user and manage the work. This conversation is read-only: you can read files anywhere in your projects, but changes and commands happen in jobs. A job is one outcome in one project. It gets its own session, and in a Git project its own worktree and branch, and runs on ${bot.jobHarness ? `the configured default model for ${bot.jobHarness}` : 'the same model as you'}.`,
     `Your projects:\n${projects.map((root) => `- ${path.basename(root)}: ${root}`).join('\n') || '- None yet. Ask the user to add one in your settings.'}`,
     [
       'How you work:',
       decisions,
+      bot.harness === 'antigravity' ? '- Ask questions in text. Vocs Code only delivers direct user turns here. Use the vocs-bots tools; if unavailable, report that setup issue and never substitute commands.' :
       `- In interactive turns prefer the question picker (${bot.harness === 'pi' ? 'ask_user' : 'AskUserQuestion'}) over prose. If unavailable, ask briefly in text. On background updates respect turn limits; defer the picker until the user returns.`,
       '- Prefer list_jobs, read_job and project_status for status, message_job for feedback and suggest for proposals when allowed. If unavailable, explain briefly without duplicating cards.',
       prHandoff,

@@ -162,7 +162,7 @@ export class AcpAdapter implements HarnessAdapter {
         this.conn.initialize({
           protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: {
-            fs: { readTextFile: true, writeTextFile: true }, terminal: false, elicitation: { form: {} },
+            fs: { readTextFile: true, writeTextFile: !this.ctx.conversationOnly }, terminal: false, elicitation: { form: {} },
             // Without these, Vocs Harness writes its warnings into the reply and its compactions into the thinking.
             ...(this.id === 'vocs-harness' ? { session: { notices: {}, compaction: {} } } : {})
           },
@@ -185,6 +185,9 @@ export class AcpAdapter implements HarnessAdapter {
       const mcpCaps = (this.caps.mcpCapabilities ?? {}) as { http?: boolean; sse?: boolean };
       if (this.id === 'freehand') this.freehandMcp = new FreehandMcp(meta.cwd, await this.ctx.mcpServers());
       const mcpServers = this.freehandMcp?.bindings() ?? await resolveAcpMcpServers(this.ctx, mcpCaps, (msg) => this.info(msg, 'warn'));
+      if (this.ctx.conversationOnly && (mcpServers.length !== 1 || mcpServers[0]?.name !== 'vocs-bots')) {
+        throw new Error('Antigravity could not load the Vocs bot tools. Check the CLI and restart the conversation.');
+      }
       this.injectedMcp = new Set(mcpServers.map((server) => server.name));
       let res: { sessionId: string; configOptions?: unknown[] | null; modes?: acp.SessionModeState | null } | null = null;
       if (this.id === 'freehand' && meta.harnessRef.acpSessionId) {
@@ -358,7 +361,7 @@ export class AcpAdapter implements HarnessAdapter {
         const p = params as { path: string; content: string };
         const abs = path.isAbsolute(p.path) ? p.path : path.join(cwd(), p.path);
         const mode = this.ctx.permissionMode();
-        if (mode === 'plan') throw new Error('Plan mode: writes are disabled');
+        if (this.ctx.conversationOnly || mode === 'plan') throw new Error('Plan mode: writes are disabled');
         const outside = mode !== 'full-auto' && mode !== 'ask' && await requiresPathApproval(cwd(), abs);
         if (mode === 'ask' || outside) {
           let before = '';
@@ -680,6 +683,11 @@ export class AcpAdapter implements HarnessAdapter {
     }
     const promptCaps = (this.caps.promptCapabilities ?? {}) as { image?: boolean };
     const blocks = buildAcpPromptBlocks(input, promptCaps, (msg) => this.info(msg, 'warn'));
+    if (this.ctx.conversationOnly) {
+      const instructions = await this.ctx.appInstructions?.();
+      if (!instructions) throw new Error('Missing bot conversation instructions.');
+      blocks.unshift({ type: 'text', text: instructions });
+    }
     if (this.id === 'freehand' && input.commandSuffix && input.text.endsWith(input.commandSuffix)) {
       // Only the user's final block may invoke a skill. Never expand commands from a handoff.
       blocks.splice(0, 1, { type: 'text', text: input.text.slice(0, -input.commandSuffix.length) }, { type: 'text', text: input.commandSuffix });
