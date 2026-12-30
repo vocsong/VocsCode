@@ -1,10 +1,12 @@
 # Develop PRs run a compact reviewed test gate and are the only runs with the Windows Builder
-# lifecycle (offline) job. A develop PR that changes only documents (scripts/document-only-scope.mjs)
-# runs just the PR text and documentation link checks, in the `scope` job. Every other run (pushes to develop or master, PRs into master, manual
-# dispatch) runs the release tier: full offline suite, no-provider E2E, Windows recovery and
-# packaged smoke. The release tag gate exempts only the skipped Windows Builder lifecycle (offline)
-# job on master pushes and manual dispatches. Nothing waits on the release tier after a develop
-# push; the develop release-tier signal tracks a red develop in one issue. Paid/live tiers remain manual.
+# lifecycle (offline) job. One that changes bot code, or a file the bots E2E test depends on
+# (scripts/bots-e2e-scope.mjs), also runs that test on Windows. A develop PR that changes only
+# documents (scripts/document-only-scope.mjs) runs just the PR text and documentation link checks, in
+# the `scope` job. Each job reads its own scope, so none waits for another to start. Every other run
+# (pushes to develop or master, PRs into master, manual dispatch) runs the release tier: full offline
+# suite, no-provider E2E, Windows recovery and packaged smoke. The release tag gate exempts only the
+# skipped Windows Builder lifecycle (offline) job on master pushes and manual dispatches. Nothing
+# waits on the release tier after a develop push; the develop release-tier signal tracks a red develop in one issue. Paid/live tiers remain manual.
 # The serial suites are split across machines (scripts/test-shard.mjs; each shard stays serial), and
 # the `gate` and `e2e` jobs keep the required check names by passing only when every shard passed.
 name: CI
@@ -27,6 +29,7 @@ concurrency:
 
 jobs:
   # Decides whether a develop PR changes only documents and, if so, runs the only checks it needs.
+  # The jobs below decide the same for themselves and start at once; `gate` compares the answers.
   # Every other run passes straight through: the release tag gate accepts no skipped job but the
   # Builder one, so this job always runs and the document checks are steps, not a job of their own.
   scope:
@@ -63,45 +66,63 @@ jobs:
   # shards rather than before and after them.
   static:
     name: typecheck · lint · build (ubuntu)
-    needs: scope
-    if: needs.scope.outputs.document_only == 'false'
     runs-on: ubuntu-latest
+    outputs:
+      document_only: ${{ steps.documents.outputs.document_only || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The PR text check reads the PR's own commits.
           fetch-depth: 0
+      # On the runner's own Node, before any setup. No answer means everything runs.
+      - name: Check document scope
+        id: documents
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/document-only-scope.mjs origin/develop "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.documents.outputs.document_only != 'true'
         with:
           node-version: 22
           cache: npm
       # NODE_ENV=production would drop every devDependency.
       - run: npm ci --include=dev
+        if: steps.documents.outputs.document_only != 'true'
         env:
           NODE_ENV: development
       # Read the event file, and check new integration PRs only. Ship PRs replay existing history.
       - name: PR text
-        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop' && steps.documents.outputs.document_only != 'true'
         run: node scripts/check-pr-text.mjs --github-event
       - run: npm run typecheck
+        if: steps.documents.outputs.document_only != 'true'
       - run: npm run lint
+        if: steps.documents.outputs.document_only != 'true'
       - run: node --test scripts/graphify-runtime.test.mjs
+        if: steps.documents.outputs.document_only != 'true'
       - name: Check isolated executor launch constraints
+        if: steps.documents.outputs.document_only != 'true'
         working-directory: scripts/vstack-isolation
         run: |
           npm ci --ignore-scripts --include=dev --no-audit --no-fund
           node --test launch.test.mjs
       # Run Hub + socket tags/queues in workerd; the Node fake cannot model DO hibernation.
       - run: npm run test:relay-do
+        if: steps.documents.outputs.document_only != 'true'
       - run: npm run build
+        if: steps.documents.outputs.document_only != 'true'
 
   # Offline Vitest in three serial shards, and the one place the POSIX branches of the path-handling
   # suites get exercised.
   offline-tests:
     name: offline tests (ubuntu ${{ matrix.shard }}/3)
-    needs: scope
-    if: needs.scope.outputs.document_only == 'false'
     runs-on: ubuntu-latest
+    # One output per shard: with a shared one, the last shard to finish would hide the others.
+    outputs:
+      document_only_1: ${{ matrix.shard == 1 && (steps.documents.outputs.document_only || 'false') || '' }}
+      document_only_2: ${{ matrix.shard == 2 && (steps.documents.outputs.document_only || 'false') || '' }}
+      document_only_3: ${{ matrix.shard == 3 && (steps.documents.outputs.document_only || 'false') || '' }}
     strategy:
       # Let every shard finish so one run shows every failure, as the single serial run did.
       fail-fast: false
@@ -112,20 +133,30 @@ jobs:
         with:
           # test:pr diffs the PR against its merge base with origin/develop to find affected tests.
           fetch-depth: 0
+      # On the runner's own Node, before any setup. No answer means everything runs.
+      - name: Check document scope
+        id: documents
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/document-only-scope.mjs origin/develop "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.documents.outputs.document_only != 'true'
         with:
           node-version: 22
           cache: npm
       # NODE_ENV=production would drop every devDependency.
       - run: npm ci --include=dev
+        if: steps.documents.outputs.document_only != 'true'
         env:
           NODE_ENV: development
       # The native search regressions exercise both real ripgrep and the JS fallback.
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
+        if: steps.documents.outputs.document_only != 'true'
       # Develop PRs run the reviewed allowlist plus the diff's affected offline tests (capped, with a
       # full-suite fallback); every other run takes the broad offline suite. Each shard runs its share.
       - name: Focused develop regression suite
-        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop' && steps.documents.outputs.document_only != 'true'
         run: npm run test:pr
         env:
           VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/pr-report.json
@@ -136,23 +167,23 @@ jobs:
           files=$(node scripts/test-shard.mjs offline "${{ matrix.shard }}/3")
           npm test -- $files --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/full-report.json"
       - name: Summarize focused test timings
-        if: always() && github.event_name == 'pull_request' && github.base_ref == 'develop'
+        if: always() && github.event_name == 'pull_request' && github.base_ref == 'develop' && steps.documents.outputs.document_only != 'true'
         run: node scripts/test-metrics.mjs "$RUNNER_TEMP/pr-report.json" develop-pr tests/artifacts/pr-metrics.json
       - name: Summarize full test timings
         if: always() && !(github.event_name == 'pull_request' && github.base_ref == 'develop')
         run: node scripts/test-metrics.mjs "$RUNNER_TEMP/full-report.json" full-offline tests/artifacts/offline-metrics.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && steps.documents.outputs.document_only != 'true'
         with:
           name: offline-test-report-${{ matrix.shard }}
           path: tests/artifacts/*-metrics.json
           if-no-files-found: ignore
           retention-days: 7
 
-  # The required check: passes only when the scope job passed and so did the static job and every
-  # offline shard, or the scope job said document-only and both were skipped for it. always() makes a
-  # failed or cancelled need fail this job instead of skipping it, since a skipped required check
-  # counts as passing.
+  # The required check: passes only when the scope job, the static job and every offline shard passed.
+  # A document-only answer lets a job pass without running anything, so unless the scope job gave that
+  # answer too, each of the four must say it ran everything. always() makes a failed or cancelled need
+  # fail this job instead of skipping it, since a skipped required check counts as passing.
   gate:
     name: typecheck · test · build (ubuntu)
     needs: [scope, static, offline-tests]
@@ -165,15 +196,15 @@ jobs:
           DOCUMENT_ONLY: ${{ needs.scope.outputs.document_only }}
           STATIC: ${{ needs.static.result }}
           OFFLINE: ${{ needs.offline-tests.result }}
+          PARTS: ${{ needs.static.outputs.document_only }} ${{ needs.offline-tests.outputs.document_only_1 }} ${{ needs.offline-tests.outputs.document_only_2 }} ${{ needs.offline-tests.outputs.document_only_3 }}
         run: |
-          echo "Scope: $SCOPE, document-only: $DOCUMENT_ONLY, static: $STATIC, offline tests: $OFFLINE"
-          [ "$SCOPE" = success ] || exit 1
+          echo "Scope: $SCOPE, document-only: $DOCUMENT_ONLY, static: $STATIC, offline tests: $OFFLINE, document-only by part: $PARTS"
+          [ "$SCOPE" = success ] && [ "$STATIC" = success ] && [ "$OFFLINE" = success ] || exit 1
           case "$DOCUMENT_ONLY" in
-            true) expected=skipped ;;
-            false) expected=success ;;
+            true) ;;
+            false) [ "$PARTS" = "false false false false" ] || exit 1 ;;
             *) exit 1 ;;
           esac
-          [ "$STATIC" = "$expected" ] && [ "$OFFLINE" = "$expected" ] || exit 1
 
   # Full no-provider Electron coverage runs on Windows in the release tier, in four serial shards.
   e2e-shards:
@@ -299,8 +330,7 @@ jobs:
 
   windows-builders:
     name: Windows Builder lifecycle (offline)
-    needs: scope
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && needs.scope.outputs.document_only == 'false'
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -337,3 +367,56 @@ jobs:
           # Run serially so the suites' Windows process probes do not contend with each other.
           npx vitest run "${suites[@]}" --no-file-parallelism --reporter=default --reporter=json --outputFile="$report"
           node scripts/test-report-check.mjs "$report" "${suites[@]}"
+
+  # The bots E2E test before merge, for develop PRs that can break it. It has no job condition: the
+  # release tag gate accepts no skipped job but the Builder one. Other runs only print a line here,
+  # because their E2E shards run this test.
+  windows-bots:
+    name: Windows bots E2E (offline)
+    runs-on: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && 'windows-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Covered by the E2E shards
+        if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
+        run: echo "Windows bots E2E did not run here; the e2e shards of this run cover it"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        with:
+          # The merge base needs history.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check bots E2E scope
+        id: scope
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/bots-e2e-scope.mjs origin/develop "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Bots E2E not applicable
+        if: steps.scope.outputs.run == 'false'
+        shell: bash
+        run: |
+          echo "Windows bots E2E: not applicable"
+      # Anything but a clear "false" runs the test.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --include=dev
+        if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
+        env:
+          NODE_ENV: development
+      - run: npm run build
+        if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
+      # The guard fails on a skipped, empty or missing run.
+      - name: Run the bots E2E test
+        if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
+        run: node scripts/e2e-guard.mjs tests/e2e.bots.test.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: bots-e2e-failure
+          path: tests/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
