@@ -279,7 +279,12 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await say(win, 'The sidebar flickers when the window gets focus. Fix it, and think hard about why.');
     const card = win.locator('.transcript').getByTestId('bot-job');
     await card.and(win.locator('[data-status="working"]')).waitFor(soon);
-    const results = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!.results;
+    // Inspect what the harness actually sent. The scripted model doesn't decide when to ask.
+    const questionTool = pi ? 'ask_user' : 'AskUserQuestion';
+    const chat = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!;
+    expect(chat.system).toContain(`must call ${questionTool}`);
+    expect(chat.tools).toContain(questionTool);
+    const results = chat.results;
     expect(results).toHaveLength(3);
     for (const result of results.slice(0, 2)) expect(result).toMatch(/read-only|No such tool|not (?:available|enabled|found)/i);
     expect(results[2], 'it reads its projects without asking').toContain('redrawOnFocus = true');
@@ -325,6 +330,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await merge.waitFor(soon);
     await card.and(win.locator('[data-status="needs-you"]')).waitFor(soon);
     await strip.and(win.locator('[data-status="needs-you"]')).getByText('Ready to merge', { exact: true }).waitFor();
+    // The session title request also carries the brief, but only the job can run the fix.
+    const jobTurn = world!.model.turns.find((turn) => turn.tools.includes(pi ? 'bash' : 'Bash') && turn.prompt.includes('Find out why the sidebar flickers'))!;
+    expect(jobTurn.system).toContain('end your turn with the question');
+    expect(jobTurn.tools).not.toContain(questionTool);
     expect(world!.model.turns.some((turn) => !isBot(turn) && JSON.stringify(turn.body).includes('PROJECT-RULES'))).toBe(true);
     await win.getByText('It needs your go-ahead to merge.').waitFor(soon);
     await win.getByTestId('bot-row').getByText('Needs you: Stop the sidebar flicker').waitFor();
@@ -1132,6 +1141,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
     await expect.poll(() => win.getByText('Needs you', { exact: true }).count()).toBe(0);
+    const tune = win.getByTestId('job-recap').last().getByTestId('job-recap-row').filter({ hasText: 'Tune it' });
+    await expect.poll(() => tune.getAttribute('data-status')).toBe('kept');
+    await tune.locator('summary').click();
+    await expect.poll(() => tune.locator('ol').innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);
 
