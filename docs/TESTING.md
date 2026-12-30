@@ -121,7 +121,7 @@ Coverage these areas must retain:
   Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey, a question answered with a picture and the usage limit on an installed Pi.
 - **Pictures in an answer:** a question card takes pictures only when the adapter says it can deliver them (`acceptsImages`), so one is never taken and
   then lost; a skip sends none, a failed send keeps them, and the saved answer holds file references, not image data. `tests/question-response.test.ts` and
-  `tests/approval-card.test.tsx` cover the rules; `tests/e2e.pi-tools.test.ts` and `tests/e2e.bots.test.ts` prove the model gets the picture.
+  `tests/approval-card.test.tsx` cover the rules; `tests/e2e.pi-tools.test.ts`, `tests/e2e.pi-sdk.test.ts` and `tests/e2e.bots.test.ts` prove the model gets the picture.
 - **Closing with work running:** closing asks first while anything is at work, and never holds up Windows, an update or
   an automated run. E2E runs (`VOCS_CODE_E2E_UI`, `HARNESS_E2E`) skip the question unless `VOCS_CODE_CLOSE_WARNING=1`,
   so a suite that sets it has to answer the dialog or end the process itself: Playwright's `app.close()` waits for ever.

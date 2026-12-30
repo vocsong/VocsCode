@@ -2480,6 +2480,8 @@ export class SessionManager {
     // A rejected response must leave both the pending dialog and its editable audit card intact.
     if (item?.kind === 'approval') validateQuestionResponse(item.request, response);
     const { images: attached, ...answer } = response;
+    // Clearing the transcript can take the card away while its question still waits.
+    if (attached?.length && item?.kind !== 'approval') throw new Error('The question card is gone, so the images were not sent.');
     const decision: ApprovalDecision = answer;
     // Skipping sends no pictures. Without any, answering stays synchronous: nothing can settle the request in between.
     if (attached?.length && item?.kind === 'approval' && isAccepted(item.request, response)) {

@@ -146,6 +146,14 @@ describe('images on a live answer over registered IPC', () => {
     expect(await kept(f)).toEqual([]);
   });
 
+  it('says so when the card was cleared away, instead of answering without the images', async () => {
+    const f = await fixture({ acceptsImages: true });
+    f.active.liveItems.delete(f.request.id);
+    await expect(f.respond({ optionId: 'allow', answers: { answer: 'staging' }, images: [image()] })).rejects.toThrow(/card is gone/);
+    expect(f.resolution).not.toHaveBeenCalled();
+    expect(await kept(f)).toEqual([]);
+  });
+
   it('says so when the question is no longer waiting, instead of taking images nobody gets', async () => {
     const f = await fixture({ acceptsImages: true });
     f.active.approvals.delete(f.request.id);
