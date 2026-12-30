@@ -27,7 +27,8 @@ const sha256 = (data: Buffer | string): string => createHash('sha256').update(da
 function read(root: string, args: string[], options: { input?: string | Buffer; max?: number } = {}): Promise<Buffer> {
   const max = options.max ?? LIST_BYTES;
   return new Promise((resolve, reject) => {
-    const child = spawnTool(gitBin(), ['--no-replace-objects', ...args], { cwd: root, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } });
+    // Without input there is no pipe for it: Git can be gone before that is closed, which looks like a failure on Linux and macOS.
+    const child = spawnTool(gitBin(), ['--no-replace-objects', ...args], { cwd: root, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } });
     const chunks: Buffer[] = [];
     let bytes = 0;
     let trouble = '';
@@ -46,7 +47,7 @@ function read(root: string, args: string[], options: { input?: string | Buffer; 
       if (trouble || code !== 0) reject(new ReviewHeld(trouble || `Git could not read this commit: ${said.trim().split('\n')[0] ?? ''}`));
       else resolve(Buffer.concat(chunks));
     });
-    child.stdin?.end(options.input ?? '');
+    child.stdin?.end(options.input);
   });
 }
 

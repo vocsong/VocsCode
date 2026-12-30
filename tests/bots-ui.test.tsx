@@ -662,6 +662,19 @@ describe('a review on a job’s card', () => {
     expect(calls('bots:review')).toEqual([{ id: 'job_aaaaaa', action: 'repair' }]);
   });
 
+  it('says beside a confirmed finding whose run that was, and only there', () => {
+    const [finding] = round.findings;
+    const shown = (state: 'confirmed' | 'unseen') => {
+      world({ reviews: [{ jobId: 'job_aaaaaa', repair: true, used: 1, most: 4, rounds: [{ ...round, findings: [{ ...finding!, proof: { state, detail: 'It failed as described.' } }] }] }] }, [chat, free]);
+      show();
+      const text = screen.getByTestId('review-finding').textContent;
+      cleanup();
+      return text;
+    };
+    expect(shown('confirmed')).toContain('Seen in the builder’s session, not run by the app.');
+    expect(shown('unseen')).not.toContain('Seen in the builder’s session');
+  });
+
   it('names a newer commit, and offers only to stop while it runs', () => {
     world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 4, rounds: [round], outdated: true }] }, [chat, free]);
     show();

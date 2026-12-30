@@ -47,6 +47,7 @@ function Finding({ finding: { ref, classification, impact, location, expected, o
         {proof?.passed && <><div className="mono">{proof.passed.command}</div><pre>{proof.passed.output}</pre></>}
       </details>
       {proof && <div className="review-proof" data-state={proof.state}>{PROOF_WORDS[proof.state]}. {proof.detail}</div>}
+      {proof?.state === 'confirmed' && <div>Seen in the builder’s session, not run by the app.</div>}
       {answer && <div>The builder says: {ANSWER_WORDS[answer.said]}{answer.reason && `, ${answer.reason}`}</div>}
     </li>
   );
