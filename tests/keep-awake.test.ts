@@ -112,8 +112,12 @@ it('authorizes only the owner main frame and validates before touching session o
 
 it('keeps a single blocker across overlapping ordinary turns and releases on completion, Stop and error', async () => {
   const { seed, choice, manager, contexts, live, start, stop, end, dispose, dir } = await fixture();
-  await seed('s_a');
-  await seed('s_b');
+  const dirA = path.join(dir, 'proj-a');
+  const dirB = path.join(dir, 'proj-b');
+  await fs.mkdir(dirA, { recursive: true });
+  await fs.mkdir(dirB, { recursive: true });
+  await seed('s_a', { cwd: dirA, config: { harness: 'pi', permissionMode: 'ask', projectRoot: dirA } });
+  await seed('s_b', { cwd: dirB, config: { harness: 'pi', permissionMode: 'ask', projectRoot: dirB } });
   const index = path.join(dir, 'sessions.json');
   const before = await fs.readFile(index, 'utf8');
   expect(choice('s_a', true)).toBe(true);

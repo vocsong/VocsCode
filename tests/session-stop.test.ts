@@ -228,7 +228,9 @@ describe('session stop and disposal', () => {
 
   it('never rejects stopAll at quit, so persistence can still be flushed', async () => {
     const first = await manager.create(request());
-    const second = await manager.create(request());
+    const secondRoot = path.join(root, 'second');
+    await fs.mkdir(secondRoot, { recursive: true });
+    const second = await manager.create(request(secondRoot));
     await manager.send(first.id, { text: 'Work' });
     await manager.send(second.id, { text: 'Work' });
     runtimes[0].adapter.dispose.mockRejectedValueOnce(new Error('first dispose failed'));

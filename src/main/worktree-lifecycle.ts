@@ -28,8 +28,8 @@ import {
   saveRestorePoint
 } from './bots/worktrees';
 import type { DiagnosticsLogger } from './diagnostics';
+import { removeWorktree } from './git';
 import { git, gitRoot } from './git/exec';
-import { removeWorktree } from './git/worktrees';
 import type { Logger } from './log';
 import { cleanSessionTempDir } from './session-env';
 import { errorMessage } from './util/async';

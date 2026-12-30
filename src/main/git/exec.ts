@@ -193,33 +193,51 @@ async function runGitRaw(cwd: string, args: string[], timeoutMs = 20_000): Promi
  * falls back to `git rev-parse --git-common-dir` for nested subdirectories or bare repos.
  */
 export async function gitCommonDir(cwd: string): Promise<string | null> {
-  const dotGit = path.join(cwd, '.git');
+  const start = path.resolve(cwd);
   try {
-    const stat = await fs.lstat(dotGit);
-    if (stat.isDirectory()) return await canonicalDir(dotGit);
-    if (stat.isFile()) {
-      const content = await fs.readFile(dotGit, 'utf8');
-      const match = /^gitdir:\s*(.+)$/m.exec(content);
-      if (match?.[1]) {
-        const gitDir = path.resolve(cwd, match[1].trim());
-        try {
-          const commonRel = (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim();
-          if (commonRel) return await canonicalDir(path.resolve(gitDir, commonRel));
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-            gitLog('debug', `gitCommonDir commondir read failed for ${gitDir}: ${error instanceof Error ? error.message : String(error)}`);
-          }
-        }
-        return await canonicalDir(gitDir);
-      }
-    }
+    const startStat = await fs.lstat(start);
+    if (!startStat.isDirectory()) return null;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      gitLog('debug', `gitCommonDir .git stat failed for ${cwd}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    gitLog('debug', `gitCommonDir stat failed for ${cwd}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
   }
+
+  let cursor = start;
+  while (true) {
+    const dotGit = path.join(cursor, '.git');
+    try {
+      const stat = await fs.lstat(dotGit);
+      if (stat.isDirectory()) return await canonicalDir(dotGit);
+      if (stat.isFile()) {
+        const content = await fs.readFile(dotGit, 'utf8');
+        const match = /^gitdir:\s*(.+)$/m.exec(content);
+        if (match?.[1]) {
+          const gitDir = path.resolve(cursor, match[1].trim());
+          try {
+            const commonRel = (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim();
+            if (commonRel) return await canonicalDir(path.resolve(gitDir, commonRel));
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+              gitLog('debug', `gitCommonDir commondir read failed for ${gitDir}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+          return await canonicalDir(gitDir);
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        gitLog('debug', `gitCommonDir .git stat failed for ${cursor}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+
   const probe = await runGitRaw(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], 10_000);
   if (probe.code !== 0 || probe.truncated) return null;
   const resolved = probe.stdout.trim();

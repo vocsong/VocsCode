@@ -255,7 +255,8 @@ export class SessionManager {
   }
 
   private leaseMode(meta: Pick<SessionMeta, 'config' | 'bot'>): WorktreeLeaseMode {
-    return meta.config.permissionMode === 'plan' || meta.bot?.role === 'chat' ? 'read' : 'write';
+    if (meta.bot?.role === 'chat') return 'read';
+    return closestPermissionMode(meta.config.harness, meta.config.permissionMode) === 'plan' ? 'read' : 'write';
   }
 
   private leaseOwnerGroup(bot: SessionMeta['bot'] | undefined): string | undefined {
@@ -286,13 +287,13 @@ export class SessionManager {
     if (!result.ok) throw new WorktreeLeaseConflictError(result.conflict);
   }
 
-  private releaseLeaseIfIdle(id: string, reason: string): void {
+  private releaseLeaseIfIdle(id: string, reason: string, allowPending = false): void {
     const meta = this.get(id);
     const active = this.active.get(id);
     if (
       active &&
       !active.tearingDown &&
-      (active.starting || active.adapter.busy || active.turnPending || active.approvals.size > 0)
+      (active.starting || active.adapter.busy || (!allowPending && active.turnPending) || active.approvals.size > 0)
     ) {
       return;
     }
@@ -2304,6 +2305,15 @@ export class SessionManager {
       routine?.handOff?.();
       onSend?.();
       await active.adapter.send(prepared);
+      // Real adapters mark themselves busy or emit running before `send()` resolves; if an adapter
+      // returned immediately while still idle with no pending approvals/work, release the turn lease.
+      const currentMeta = this.get(id);
+      if (
+        !active.adapter.busy &&
+        (!currentMeta || (currentMeta.status !== 'running' && currentMeta.status !== 'starting' && currentMeta.status !== 'awaiting'))
+      ) {
+        this.releaseLeaseIfIdle(id, 'send_settled', true);
+      }
     } catch (e) {
       if (active.routineQueuedBehindClaudeTurn === pending) active.routineQueuedBehindClaudeTurn = undefined;
       // A refused send may go idle without a turn item. Retire only its own marker.
@@ -2929,7 +2939,7 @@ export class SessionManager {
           this.pushSessions();
           if (event.status === 'idle') {
             if (this.releaseHeld(sessionId)) break;
-            this.releaseLeaseIfIdle(sessionId, 'idle');
+            this.releaseLeaseIfIdle(sessionId, 'idle', true);
             // Several adapters emit intermediate idle while draining their follow-up queue.
             if (active?.routineQueuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = undefined;
             else if (!meta.queued && !active?.adapter.busy && !active?.turnPending && !active?.tearingDown) this.reportRoutineIdle(sessionId);

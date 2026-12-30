@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { sleep } from './util/async';
-import { diskFs } from './util/disk-fs';
+import { disk, diskFs } from './util/disk-fs';
 import { pathKey } from './util/paths';
 import { removeTree } from './util/remove-tree';
 
@@ -77,6 +77,30 @@ export function sessionTempDir(sessionDir: string): string {
 
 /** Provisions `<sessionDir>/tmp` safely via `diskFs` (replacing a rogue symlink/junction rather than following it). */
 export function ensureSessionTempDir(sessionDir: string): Promise<string> {
+  const key = pathKey(sessionDir);
+  // Fast synchronous path when no temp cleanup is in-flight for this session: keeps adapter startup
+  // free of an extra threadpool hop while still rejecting rogue symlinks/junctions.
+  if (!tempDirLanes.has(key)) {
+    const dir = sessionTempDir(sessionDir);
+    try {
+      let stat: import('node:fs').Stats | null = null;
+      try {
+        stat = disk.lstatSync(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+        disk.unlinkSync(dir);
+      }
+      disk.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      return Promise.resolve(dir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'EPERM' && code !== 'EBUSY') {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+  }
   return runInTempLane(sessionDir, async () => {
     const dir = sessionTempDir(sessionDir);
     const stat = await diskFs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
