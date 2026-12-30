@@ -138,7 +138,7 @@ export interface IpcContract {
   /** Restarts the app to install a downloaded update; runs the session drain first. */
   'update:install': [void, void];
   /** A renderer stall (long task, delayed input, timer drift) recorded in the main log. */
-  'app:diag': [{ kind: 'longtask' | 'input-delay' | 'loop-lag'; ms: number; detail?: string }, void];
+  'app:diag': [{ kind: 'longtask' | 'input-delay' | 'loop-lag' | 'resize-loop'; ms: number; detail?: string; count?: number; observers?: Record<string, number> }, void];
   /** A renderer exception (React render error or an uncaught error/rejection), recorded in the main log. */
   'app:rendererError': [{ message: string; stack?: string; source?: string }, void];
   /** Opens a validated SKILL.md in the configured editor. */

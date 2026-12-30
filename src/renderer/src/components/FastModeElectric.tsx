@@ -1,4 +1,5 @@
 import React from 'react';
+import { resizeObserver } from '../resize-observer';
 import { useUiMode } from '../ui-mode';
 
 const randomBetween = (min: number, max: number) => min + Math.random() * (max - min);
@@ -165,7 +166,7 @@ export function FastModeElectric() {
       setGeometry((last) => last?.width === width && last.height === height && last.edge === edge && last.radius === radius
         ? last : { width, height, edge, radius });
     };
-    const resize = new ResizeObserver(measure);
+    const resize = resizeObserver('fastMode', measure);
     resize.observe(svg);
     measure();
     return () => resize.disconnect();

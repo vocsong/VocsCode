@@ -6,6 +6,7 @@
  * a flooding process instead of drowning the renderer.
  */
 import { Terminal, type IDisposable, type ITheme } from '@xterm/xterm';
+import { resizeObserver } from '../resize-observer';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
@@ -81,7 +82,7 @@ export function mount(id: string, host: HTMLElement): void {
   }
   fitNow(inst);
   inst.observer?.disconnect();
-  inst.observer = new ResizeObserver(() => scheduleFit(inst!));
+  inst.observer = resizeObserver('terminal', () => scheduleFit(inst!));
   inst.observer.observe(host);
   if (fresh) void attach(inst);
 }

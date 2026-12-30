@@ -82,11 +82,39 @@ describe.runIf(enabled)('electron e2e: /doctor', () => {
     expect(pixelDelta(before, decodePng(await win.screenshot()))).toBeGreaterThan(0.001);
     await expectQuietWindow(app);
 
+    // Trigger a loop report after real observer callbacks without manufacturing site labels.
+    await win.addInitScript(() => {
+      let remaining = 8;
+      window.ResizeObserver = class extends ResizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          super(function (this: ResizeObserver, entries, observer) {
+            callback.call(this, entries, observer);
+            if (remaining <= 0) return;
+            remaining--;
+            for (let i = 0; i < 100; i++) window.dispatchEvent(new ErrorEvent('error', {
+              message: 'ResizeObserver loop completed with undelivered notifications.', cancelable: true, filename: 'private-canary'
+            }));
+          });
+        }
+      };
+    });
+    await win.reload();
+    await win.waitForSelector('.brand');
+    await expect(win.evaluate((missing) => window.harness.invoke('fs:readImageExternal', { path: missing }),
+      path.join(tmp, 'private-canary.png'))).rejects.toThrow();
+    await win.waitForTimeout(5500); // Let the five-second renderer batch reach main before closing.
+    await expectQuietWindow(app);
     await app.close();
     app = await launch();
     const reopened = await app.firstWindow();
     await reopened.waitForSelector('.brand');
     await expectQuietWindow(app);
+    const history = await fs.readFile(path.join(userData, 'logs', 'incidents.jsonl'), 'utf8');
+    expect(history).not.toContain('private-canary');
+    const records = history.trim().split('\n').map(line => JSON.parse(line));
+    expect(records.some(r => r.counts.resize?.count >= 100)).toBe(true);
+    expect(records.some(r => Object.keys(r.observers ?? {}).some(site => site !== 'unknown' && r.observers[site] > 0))).toBe(true);
+    expect(records.some(r => r.counts.imageMissing?.count >= 1)).toBe(true);
     await reopened.click('.composer textarea');
     await reopened.keyboard.type('after restart');
     expect(await reopened.inputValue('.composer textarea')).toBe('after restart');

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { resizeObserver } from '../resize-observer';
 import type { GitSummary, SessionMeta } from '../../../shared/types';
 import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
 import { invoke } from '../api';
@@ -125,7 +126,7 @@ function useHeaderWidth(ref: React.RefObject<HTMLElement | null>): HeaderWidth {
       setWidth(w === 0 || w >= 760 ? 'wide' : w >= 560 ? 'compact' : w >= 440 ? 'narrow' : 'tiny');
     };
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = resizeObserver('header', measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, [ref]);

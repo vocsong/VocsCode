@@ -1,4 +1,5 @@
 /** App info, updates, desktop shell affordances, window controls, focus tracking, and Processes panel handlers. */
+import { incidents } from '../incidents';
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -138,7 +139,13 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     return { path: picked };
   });
 
-  handle('app:diag', ({ kind, ms, detail }) => {
+  handle('app:diag', ({ kind, ms, detail, count, observers }) => {
+    if (kind === 'resize-loop') {
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count > 0 && Number.isSafeInteger(ms) && ms >= 0) {
+        incidents.resize(ms, Math.min(count, 1_000_000), observers);
+      }
+      return;
+    }
     deps.log('warn', `renderer ${kind} ${ms}ms${detail ? ` (${detail})` : ''}`);
   });
 

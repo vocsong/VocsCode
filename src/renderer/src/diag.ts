@@ -7,6 +7,7 @@
  * Everything lands in the main log.
  */
 import { invoke } from './api';
+import { correlateResize, takeResizeMatches } from './resize-observer';
 
 /** Thresholds: well past a dropped frame, so ordinary rendering never reports. */
 const MIN_LONGTASK_MS = 500;
@@ -48,8 +49,9 @@ export function startDiagnostics(): void {
   if (started) return;
   started = true;
 
-  const report = (kind: 'longtask' | 'input-delay' | 'loop-lag', ms: number, detail?: string): void => {
-    void invoke('app:diag', { kind, ms: Math.round(ms), detail }).catch(() => undefined);
+  const report = (kind: 'longtask' | 'input-delay' | 'loop-lag' | 'resize-loop', ms: number, detail?: string, count?: number): void => {
+    const observers = kind === 'resize-loop' ? takeResizeMatches() : undefined;
+    void invoke('app:diag', { kind, ms: Math.round(ms), detail, count, observers }).catch(() => undefined);
   };
 
   observe(() => {
@@ -71,7 +73,24 @@ export function startDiagnostics(): void {
 
   // Exceptions outside a React render pass (event handlers, timers, unawaited promises) never
   // reach an error boundary; without these the window can go half-dead with nothing in the log.
+  let resizeCount = 0;
+  let first = 0;
+  let lastResize = 0;
   window.addEventListener('error', (event) => {
+    if (event.message === 'ResizeObserver loop limit exceeded' || event.message === 'ResizeObserver loop completed with undelivered notifications.') {
+      event.preventDefault(); // Don't also forward Chromium's default console error for each occurrence.
+      correlateResize();
+      lastResize = Date.now();
+      if (!resizeCount++) {
+        first = lastResize;
+        window.setTimeout(() => {
+          const count = resizeCount;
+          resizeCount = 0;
+          report('resize-loop', lastResize - first, undefined, count);
+        }, 5000);
+      }
+      return;
+    }
     reportRendererError(
       event.message || String(event.error ?? 'unknown error'),
       event.error instanceof Error ? event.error.stack : undefined,

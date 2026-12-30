@@ -79,7 +79,12 @@ describe('B-30: work in the background when Vocs Code closed', () => {
 
   it.each(ways)('says it with the report of a turn the bot had not heard about yet, when the app %s', async (way) => {
     const world = await makeWorld();
-    world.job = (turn) => { runs(turn, subagent(), subagent('Check the tests')); turn.say('Two helpers are on it.'); };
+    world.job = (turn) => {
+      // Exercise the ID tie-break deterministically, even across a millisecond boundary.
+      const review = subagent();
+      runs(turn, review, { ...subagent('Check the tests'), startedAt: review.startedAt });
+      turn.say('Two helpers are on it.');
+    };
     const { chat, job } = await withJob(world);
     await vi.waitFor(async () => { expect((await world.items(job.sessionIds[0]!)).some((item) => item.kind === 'turn')).toBe(true); expect(world.manager.get(chat)?.status).toBe('idle'); }, soon);
     await vi.waitFor(() => expect(Object.values(world.jobOf(TITLE).background ?? {})).toHaveLength(1), soon);
