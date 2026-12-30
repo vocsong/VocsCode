@@ -95,6 +95,8 @@ Defaults:
 | B-46 | A job, on its card in the chat or in the Jobs panel | Look at it | It names the level its sessions run at, such as "medium", and "high (bot: medium)" where that is not the bot's own. Nothing where the model takes no effort or the level isn't known. The strip and the sidebar leave it out, to stay short. The bot's instructions, its tools and its settings all say the same |
 | B-47 | A bot or a job in the Bots list | Drag it onto a pane, Cmd+click it (Ctrl+click on Windows and Linux), or choose **Open to the side** | It opens beside what is on screen, exactly as a session does: an edge splits, the centre replaces, one already on screen changes places. A bot without a conversation gets one first, but is not dragged; a job without a session is not dragged either, and leads to its bot. An archived bot does neither. The row of what the other pane shows has a quiet mark, in Standard and Zen. **Start fresh** puts the new conversation in the pane of the old one and leaves the other pane as it is |
 | B-48 | A job with a second session, such as a reviewer, whose first session is gone | The bot follows up, a message or a usage limit was waiting, or the app restarts | The job remembers which session does its work (`builderSessionId`, always the first of `sessionIds`), and follow-ups go there or nowhere. The message stays with the job, which shows **Needs you**; the bot is told the same. Writing to the bot does not hide that; stopping or dropping the job settles it, and `add_session` works as before. A file from a version without the field reads the first session as that one, also if it no longer exists. If several sessions turn up for a job that has none on file, none is picked |
+| B-49 | The saved bots file, `bots.json`, is empty or no JSON | The app starts | The last good copy is loaded and you are told once how old it is and that newer changes may be missing. The damaged file stays beside it under a new name. Nothing starts, is sent, merges or is cleaned up by itself: see [When the saved bots are damaged](#when-the-saved-bots-are-damaged) |
+| B-50 | `bots.json` is from a newer version, has a shape this one doesn't know, or can't be opened because of a lock or permissions; or the copy can't be used either | The app starts | As before there was a copy: the Bots tab says so, every change is refused, and neither file is touched |
 
 ### When a job needs you
 
@@ -126,6 +128,7 @@ A job that has not:
 | Something is still to go to the session that did the work, and that one is gone (B-48) | Yes | "The session that did this work is gone. What was still to be sent to it is kept, and went to no other session. Tell the bot how to go on." |
 | The app closed on it and updates are off (B-30) | Yes | "… Write to the bot to carry on." |
 | A usage limit without a known reset (B-39) | Yes | As in B-39 |
+| It was loaded from an older copy (B-49) | Yes | "This was loaded from an older copy, so it is on hold. It may have gone on or ended since. Tell the bot how to go on." One that had not started: "… so it did not start by itself. … Choose “Try again”, or drop the job." |
 
 ### When a job stands still
 
@@ -155,17 +158,30 @@ Known limits:
 - Whether something is a server or a timer is read from its name. A guess that is wrong only keeps the app quiet.
 - A question to you is found by its question mark in what the bot said since you last wrote.
 
+### When the saved bots are damaged
+
+`src/main/bots/store.ts` keeps `bots.json.last-good.tmp` beside `bots.json`; `last-good.ts` decides what is held back.
+
+- **When the copy is refreshed.** Five minutes after the first save it doesn't have yet, or after a start that read the file, and once more when the app closes. No save waits for it. So while the app runs the copy is at most five minutes behind, for one extra write in that time. A copy with every save would double the writes, and would take over a wrong state just as fast. It holds only what was read from or written to `bots.json` successfully, and when that was. It is written like `bots.json`: to a temporary file first, flushed, renamed, mode 0600.
+- **What counts as damaged.** Only a file that is empty or no JSON, and still is when it is read again a moment later.
+- **In what order.** The damaged file is copied to `bots.json.damaged-<time>.tmp` first, then `bots.json` is replaced in one step. If either fails, nothing has changed. The app never deletes a damaged file.
+- **What is held.** The copy can't say what happened after it, so every open job stands as if you had stopped it, and asks before it merges, also if you had let it through. A job that never began waits for **Try again**. What was still to be sent to a job is not sent; its bot reads it, marked as maybe sent already. The same goes for news and messages that had not reached the bot. A bot isn't woken before you write to it, and its switch to merge by itself is off until you turn it on again. A clean-up under way asks whether to keep or remove what is left, and restore points get their full 30 days again.
+- **What goes on.** The usual look after a restart at sessions, Git and GitHub. It can find that a pull request was merged and end that job, which keeps files that Git leaves out.
+- **Private like `bots.json`.** The names end in `.tmp` because that is what `private-files.ts` keeps out of Git; the app's file and Git views refuse them too. The app has no backup or deletion of a profile of its own that would have to know them: whoever copies or deletes the profile folder takes all of these files along.
+
+Known limits: a bot or job made after the copy is missing from the list, though its session, folder and branch stay. A `bots.json` that is gone altogether is a new profile, as before.
+
 Owner of every row: the lead. Live provider behaviour is the owner's acceptance test.
 
 ## Test seams
 
-- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, B-49, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
 - **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
-- **Store** with injected write failures, a corrupt file, and v0.4 data.
+- **Store** with injected write failures, damaged, newer and locked files with and without a usable copy (B-49, B-50), and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
 - **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life.
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47). L2. The same suite runs its first journey and B-37 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47, B-49). L2. The same suite runs its first journey and B-37 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 

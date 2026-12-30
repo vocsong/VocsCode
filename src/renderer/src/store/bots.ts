@@ -43,7 +43,11 @@ export function connectBots(): () => void {
     if (live) useBots.setState({ problem: undefined, ...snapshot, loaded: true });
   });
   void invoke('bots:snapshot', undefined).then(
-    (snapshot) => { if (live && !pushed) useBots.setState({ ...snapshot, loaded: true }); },
+    ({ notice, ...snapshot }) => {
+      // Stays until it is clicked away: it is said once, and nobody may be looking yet.
+      if (live && notice) useStore.setState((s) => ({ toasts: [...s.toasts, { id: 'bots-notice', kind: 'error', text: notice }] }));
+      if (live && !pushed) useBots.setState({ ...snapshot, loaded: true });
+    },
     (error: unknown) => { if (live && !pushed) useBots.setState({ loaded: true, problem: error instanceof Error ? error.message : String(error) }); }
   );
   return () => { live = false; off(); };

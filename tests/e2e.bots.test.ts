@@ -1153,6 +1153,39 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(git(world!.project, 'show', `${worktree!.branch}:part3.txt`)).toBe('3');
   }, 180_000);
 
+  it('B-49: loads the last good copy when the saved bots are damaged, says so once, and starts nothing', async () => {
+    const { win, dir, project, shot } = await open({ answer: () => ({ text: 'Hello.' }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Keeper');
+    const file = path.join(dir, 'data', BOT_STORE_FILENAME);
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { bots: { id: string }[]; jobs: object[] };
+    const waiting = { id: 'job_aaaaaa', botId: saved.bots[0]!.id, title: 'Fix the sidebar', brief: 'Fix it.', projectRoot: project, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} };
+    await world!.app.close();
+    // As it closed, the app brought the copy up to date.
+    expect(JSON.parse(await fs.readFile(`${file}.last-good.tmp`, 'utf8'))).toMatchObject({ bots: [{ name: 'Keeper' }] });
+    await fs.writeFile(`${file}.last-good.tmp`, JSON.stringify({ ...saved, jobs: [waiting], savedAt: Date.now() - 3 * 60 * 60_000 }));
+    await fs.writeFile(file, '');
+    await world!.relaunch({ closed: true });
+    const { win: next } = world!;
+    const toast = next.locator('.toast', { hasText: 'Your saved bots were damaged' });
+    await toast.waitFor(soon);
+    expect(await toast.innerText()).toMatch(/3h old\)\. Newer changes may be missing/);
+    await tab(next, 'Bots').click();
+    await next.getByTestId('bot-tree').getByText('Keeper').waitFor(soon);
+    await next.screenshot({ path: path.join(shots, 'bots-last-good.png') });
+    expect(await jobs()).toMatchObject([{ id: 'job_aaaaaa', sessionIds: [], attention: { kind: 'start' } }]);
+    expect(worktrees()).toBe(1);
+    expect((await fs.readdir(path.join(dir, 'data'))).filter((name) => name.includes('damaged'))).toHaveLength(1);
+    await toast.click();
+    await toast.waitFor({ state: 'detached' });
+
+    await world!.relaunch();
+    await tab(world!.win, 'Bots').click();
+    await world!.win.getByTestId('bot-tree').getByText('Keeper').waitFor(soon);
+    expect(await world!.win.locator('.toast', { hasText: 'damaged' }).count()).toBe(0);
+    await shot('last-good-later');
+  }, 120_000);
+
   it('B-23: shows what old worktrees still hold, and removes only what you tick', async () => {
     const { win, shot } = await open({ answer: () => ({ text: 'OK.' }), settings: { uiMode: 'standard' } });
     const old = path.join(world!.project, '.vocs-code', 'worktrees');

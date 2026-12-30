@@ -75,6 +75,8 @@ export interface Bot extends BotProfile {
   memory: BotMemory[];
   /** A usage limit stopped it, and the user wants to write before it goes on. */
   held?: boolean;
+  /** It was loaded from an older copy, so nothing reaches it until the user writes. */
+  restored?: boolean;
   /** Added to a snapshot while a usage limit keeps it waiting. Never saved. */
   limit?: BotLimit;
 }
@@ -268,6 +270,8 @@ export interface BotsSnapshot {
   restore: BotRestorePoint[];
   /** Set when saved bots could not be read; nothing is changed until it is fixed. */
   problem?: string;
+  /** What a window that has just opened has to tell the user. Given out once. */
+  notice?: string;
 }
 
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };

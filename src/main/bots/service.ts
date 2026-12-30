@@ -115,7 +115,7 @@ export class BotService implements SessionBots {
     this.limits.close();
     this.wakes.close();
     this.jobs.close();
-    return this.deps.store.flush();
+    return this.deps.store.close();
   }
 
   /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
@@ -151,6 +151,14 @@ export class BotService implements SessionBots {
       bots: bots.map((bot) => this.limits.shownBot(bot)),
       jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
     });
+  }
+
+  /** For a window that has just opened: with what the user has to be told, which is said once. */
+  openingSnapshot(): BotsSnapshot {
+    const { notice } = this.ctx.state;
+    if (!notice) return this.snapshot();
+    void this.ctx.update((draft) => { delete draft.notice; }).catch(this.warn('notice'));
+    return { ...this.snapshot(), notice };
   }
 
   // ---- what the session manager asks ----------------------------------------------------------
@@ -259,7 +267,8 @@ export class BotService implements SessionBots {
     this.settle(bot.botId, item);
     if (bot.role === 'job') { this.jobs.userWroteTo(bot.jobId, item, true); return; }
     this.wakes.delivered(bot.botId, item);
-    if (this.ctx.state.bots.find(({ id }) => id === bot.botId)?.held) void this.setHeld(bot.botId, false).catch(this.warn(`${bot.botId} message`));
+    const held = this.ctx.state.bots.find(({ id }) => id === bot.botId);
+    if (held?.held || held?.restored) void this.setHeld(bot.botId, false).catch(this.warn(`${bot.botId} message`));
     // Editing an earlier message takes away everything after it.
     this.jobs.restoreCards(bot.botId);
   }
@@ -523,7 +532,7 @@ export class BotService implements SessionBots {
   jobWork(jobId: string): Promise<BotJobWork> { return this.jobs.work(jobId); }
 
   private setHeld(botId: string, held: boolean): Promise<void> {
-    return this.ctx.editBot(botId, (draft) => { if (held) draft.held = true; else delete draft.held; });
+    return this.ctx.editBot(botId, (draft) => { if (held) draft.held = true; else { delete draft.held; delete draft.restored; } });
   }
 
   /** What the user decides about a bot that waits for a usage limit. Its jobs are decided on one by one. */
@@ -540,8 +549,8 @@ export class BotService implements SessionBots {
   async keepRoutine(sessionId: string, routine: { id: string; name: string; prompt: string }): Promise<boolean> {
     const tag = this.deps.sessions.get(sessionId)?.bot;
     const bot = tag?.role === 'chat' ? this.ctx.state.bots.find(({ id }) => id === tag.botId) : undefined;
-    if (!bot || !bot.held && !this.limits.blocksChat(bot)) return false;
-    await this.wakes.oweRoutine(bot.id, routine, routine.prompt);
+    if (!bot || !bot.held && !bot.restored && !this.limits.blocksChat(bot)) return false;
+    await this.wakes.oweRoutine(bot.id, routine, routine.prompt, bot.restored ? 'you were on hold, because the saved bots had been damaged' : undefined);
     return true;
   }
 
