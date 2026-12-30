@@ -15,12 +15,12 @@ export const TOOLS = [
   tool('start_job', 'Start one outcome in one project. The app creates its worktree, branch and session, and shows the user a live card. Only when the user asked for the work.', {
     project: text('Project name or path from your list.'),
     title: text('Short name for the outcome.', 120),
-    brief: text('Everything someone with no context needs: goal, constraints, what done means and how to check it.', 16000),
+    brief: text('Everything someone with no context needs: goal, constraints, what done means, the smallest meaningful focused check and mandatory gates. Include optional verification only if the user opted in.', 16000),
     effort: effort('the job runs at the level the user set for you'),
     after: text('Optional. Job id this one waits for; it starts when that job is done.'),
     base: text('Optional. Branch to start from instead of the project default.')
   }, ['project', 'title', 'brief']),
-  tool('add_session', 'Open another session in an existing job\'s worktree, for example a fresh reviewer.', { job, brief: text('What this session should do.', 16000), effort: effort('the session runs at the level the user set for you, or asked for when this job started') }, ['job', 'brief']),
+  tool('add_session', 'Open another session in an existing job\'s worktree. Only add an independent reviewer if required or explicitly chosen by the user.', { job, brief: text('What this session should do.', 16000), effort: effort('the session runs at the level the user set for you, or asked for when this job started') }, ['job', 'brief']),
   tool('list_jobs', 'Every open job and where it stands, plus the last few that ended.'),
   tool('read_job', 'One job in detail: its latest replies, changed files and pull request.', { job }, ['job']),
   tool('message_job', 'Send a message to a job\'s session: an answer, a correction or the next step. Steers an active turn by default; pass mode "queue" to wait until the current turn ends.', { job, text: text('The message.', 16000), effort: effort('the session keeps the level it has'), mode: delivery }, ['job', 'text']),

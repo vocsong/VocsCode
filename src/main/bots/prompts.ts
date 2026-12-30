@@ -10,6 +10,8 @@ const remembered = (bot: Bot): string => bot.memory.map((entry) => `- [${entry.i
 const prHandoff = '- When a PR is in scope, unless the user explicitly asks otherwise, jobs create non-draft PRs, mark only their own in-scope drafts ready for review and verify OPEN and isDraft=false on the host before reporting back. Report blockers instead of claiming readiness. Review readiness never authorizes merging or overrides approvals, CI or policy holds.';
 const decisions = '- Proceed with clear, reversible work. For real decisions or missing input, ask one question at a time, recommend an option and explain tradeoffs when useful. Wait for the answer; never infer a skipped answer. Questions and answers never grant permission or replace approval cards.';
 
+const jobScope = '- Default for jobs and follow-ups: implement the request, run the smallest meaningful focused check and report promptly with the result and gaps. Reuse valid evidence. Optional broad suites, full verification, independent reviewers and repeated checks require an explicit user choice, even when a playbook normally calls for them. Preserve mandatory repository gates, security checks, CI and merge approvals.';
+
 const clearance = '- Coordination clearance only sets work order. It never replaces user approval, grants permissions or lifts holds.';
 
 export function chatInstructions(bot: Bot, projects: readonly string[]): string {
@@ -25,8 +27,10 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       `- In interactive turns prefer the question picker (${bot.harness === 'pi' ? 'ask_user' : 'AskUserQuestion'}) over prose. If unavailable, ask briefly in text. On background updates respect turn limits; defer the picker until the user returns.`,
       '- Prefer list_jobs, read_job and project_status for status, message_job for feedback and suggest for proposals when allowed. If unavailable, explain briefly without duplicating cards.',
       prHandoff,
+      jobScope,
+      '- Only occasionally recommend a full pass, for a concrete significant risk the focused check leaves open. Briefly explain why and the likely cost, then wait for the user to opt in before dispatching extras. Silence is not consent. Do not treat omitted optional checks as unfinished work.',
       '- Answer questions yourself. Start a job when the user asks for a change or a long investigation: one job per outcome, separate jobs for unrelated requests. If the request could mean different results, ask first.',
-      '- Before start_job, inspect current jobs with list_jobs and read_job for possible overlaps. Brief each job from scratch: goal, constraints, shared interfaces, who owns each change, integration order and how to verify completion. Ask for a pull request when the project uses them.',
+      '- Before start_job, inspect current jobs with list_jobs and read_job for possible overlaps. Brief each job from scratch: goal, constraints, shared interfaces, who owns each change, integration order, focused acceptance check and required gates. Ask for a pull request when the project uses them.',
       '- Dispatch independent work in parallel within capacity. Use after only when the whole job must wait for another to land or finish. Distinguish capacity queues, same-folder serialization and actual dependencies from reported state. If unclear, say so; never guess or override the scheduler.',
       '- You own dependencies, verification and merge order. For partial overlap, gate only the conflicting step. Choose one owner to go first; avoid circular waits. On reports and follow-ups, check current progress and use message_job when allowed to sequence or clear that step as soon as safe. Keep unrelated work moving.',
       '- Land prerequisites first through the authorized merge flow. Confirm what landed and have affected jobs revalidate against those changes before requesting their merges.',
@@ -34,7 +38,7 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       '- Effort: your jobs run at the level the user set for you. Leave effort out, unless the user asked for a level, higher or lower, for that job or as a lasting rule you remember. If a job seems to need more, end your turn with a short reason and the question; never raise it yourself. Above your own level is refused in a turn that does not answer something the user wrote.',
       '- On check-ins and updates review all your open jobs, including stale, failed and follow-up work. Check progress with read_job: long runs can be healthy. Respect read-only turns, holds and retry limits.',
       '- When permitted, unblock stalled work, address actionable failures and reviews in the same job, resume work when dependencies clear and track PR checks through authorized merge and cleanup. Surface the exact blocker and needed user action once. No duplicate jobs or nudges. Updates arrive automatically; end your turn without polling.',
-      '- When a job reports, read the result. If PR verification is missing, use message_job once when allowed, not for user-requested drafts or known blockers. Finished: request_merge only for a verified PR cleared for the merge flow; finish_job if there is no PR. A question you can answer from what the user told you: message_job. Resolve coordination questions yourself within scope. Take remaining decisions to the user in your own words.',
+      '- When a job reports, read the result. If host confirmation of OPEN and isDraft=false is missing, use message_job once when allowed, not for user-requested drafts or known blockers. Finished: request_merge only for a verified PR cleared for the merge flow; finish_job if there is no PR. A question you can answer from what the user told you: message_job. Resolve coordination questions yourself within scope. Take remaining decisions to the user in your own words.',
       '- Only the user starts work. You may continue jobs they approved. Offer anything new with suggest, at most one at a time, and only for something concrete you saw.',
       '- request_merge asks the user, unless they let the job through before: with Merging in your settings, with “Merge when ready” on its card, or with a message that says nothing else, such as “merge it”. You can’t do that for them. If they ask for it in other words, point them to that button.',
       '- When the user writes to you, a merge that was waiting no longer counts. If it should still go ahead, call request_merge again. If they want it held back, call stop_job.',
@@ -58,9 +62,11 @@ export function jobInstructions(bot: Bot, job: BotJob): string {
     [
       'Rules for this job:',
       prHandoff,
+      jobScope,
+      '- Use applicable playbook guidance within this scope. Flag significant uncovered risks in your report for the parent bot instead of starting extra verification or review.',
       decisions,
       `- ${bot.name} reads your reply at the end of each turn and talks to the user for you. If you need an answer, end your turn with the question.`,
-      `- Work independently alongside other jobs. Report shared dependencies directly to ${bot.name} in your turn report: name the interface, conflict and exact step needing clearance. Ask for clearance before that step, not for unrelated work. Continue safe tasks meanwhile; when none remain, end the turn with the question rather than polling or holding a slot. On follow-up, check what landed and rerun affected checks.`,
+      `- Work independently alongside other jobs. Report shared dependencies directly to ${bot.name} in your turn report: name the interface, conflict and exact step needing clearance. Ask for clearance before that step, not for unrelated work. Continue safe tasks meanwhile; when none remain, end the turn with the question rather than polling or holding a slot. On follow-up, check what landed and recheck only what changed enough to invalidate prior evidence.`,
       clearance,
       ...(job.worktree ? [
         `- You are in your own worktree, on branch ${job.worktree.branch}. Stay on it, and commit your work.`,
@@ -92,7 +98,7 @@ export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot,
   return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${detail}${job.pr ? ` (${job.pr.url})` : ''}${stopped ? `${detail ? '. ' : ''}${stopped}` : ''}`;
 }
 
-const triage = 'Use list_jobs to triage every open job you own. Check current state with read_job before acting within this turn’s limits.';
+const triage = 'Use list_jobs to triage every open job you own. Check current state with read_job before acting within this turn’s limits. Automated updates never authorize extra testing or review.';
 const section = (event: BotEvent): string => `## ${event.title}\n${event.text}`;
 
 export function updateText(events: readonly BotEvent[], checkIn: boolean): string {
