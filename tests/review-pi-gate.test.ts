@@ -1,0 +1,189 @@
+/** The Pi reviewer's gate and launch on their own; `review-pi-escape.test.ts` tries the same through a real Pi. */
+import { spawnSync } from 'node:child_process';
+import { promises as fs, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { extraOf, PiCopyGate, reviewFromEnv } from '../resources/pi/review-gate';
+import approvals from '../resources/pi/vocs-code-approvals';
+import { preparePiLaunch } from '../src/main/harness/pi-launch';
+import { assertReviewModel, piReviewSettings, piSendsTo } from '../src/main/harness/pi-review';
+import type { ReviewGate } from '../src/main/review/gate';
+import { defaultSettings } from '../src/main/settings';
+import type { SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
+
+let dir: string;
+let root: string;
+let gate: PiCopyGate;
+let profile: string;
+const windows = process.platform === 'win32';
+const MODEL = { provider: 'openrouter', model: 'some/model' };
+
+beforeAll(async () => {
+  dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-review-pi-gate-')));
+  root = path.join(dir, 'copies', 'rev_1');
+  profile = path.join(dir, 'profile');
+  await fs.mkdir(path.join(root, 'source', 'tools'), { recursive: true });
+  await fs.mkdir(path.join(dir, 'copies', 'rev_10'));
+  await fs.mkdir(profile);
+  await fs.writeFile(path.join(root, 'source', 'a.ts'), 'inside');
+  await fs.writeFile(path.join(root, 'source', 'tools', 'RG.exe'), 'planted');
+  await fs.writeFile(path.join(dir, 'copies', 'rev_10', 'b.ts'), 'outside');
+  await fs.writeFile(path.join(dir, 'secret.txt'), 'outside');
+  await fs.symlink(dir, path.join(root, 'source', 'out'), windows ? 'junction' : 'dir');
+  gate = new PiCopyGate(root) satisfies ReviewGate;
+});
+afterEach(async () => { vi.unstubAllEnvs(); for (const name of ['settings.json', 'models.json']) await fs.rm(path.join(profile, name), { force: true }); });
+afterAll(() => fs.rm(dir, { recursive: true, force: true }));
+
+describe('N02: the gate', () => {
+  it('has the same path and pattern rules as the app’s own', () => {
+    const rules = (file: string) => /function misleading[\s\S]*?\n\}|/.exec(readFileSync(file, 'utf8').replaceAll('\r\n', '\n').replace(/^[\s\S]*?(?=function misleading)/, ''))![0]
+      + /const leadsAway[^\n]*/.exec(readFileSync(file, 'utf8'))![0].trim();
+    const own = rules('src/main/review/gate.ts');
+    expect(own).toContain('process.platform');
+    expect(own).toContain('.test(pattern)');
+    expect(rules('resources/pi/review-gate.ts')).toBe(own);
+  });
+  it('gives Pi the real path, however it was named, and drops input nobody knows', async () => {
+    const real = path.join(root, 'source', 'a.ts');
+    for (const name of ['source/a.ts', './source/a.ts', 'source/../source/a.ts', real, ...(windows ? [real.toUpperCase(), 'source\\a.ts'] : [])]) expect(await gate.check('read', { path: name, offset: 2, file_path: 'x' }), name).toEqual({ allow: true, input: { path: real, offset: 2 } });
+    expect(await gate.check('grep', { pattern: 'a..b|C:\\\\', glob: '*.ts', cwd: 'C:/' })).toEqual({ allow: true, input: { path: root, pattern: 'a..b|C:\\\\', glob: '*.ts' } });
+    expect(await gate.check('find', { pattern: '**/*.{ts,tsx}' })).toEqual({ allow: true, input: { path: root, pattern: '**/*.{ts,tsx}' } });
+    expect(await gate.check('ls', {})).toEqual({ allow: true, input: { path: root } });
+  });
+  it('refuses every way to name another file', async () => {
+    const secret = path.join(dir, 'secret.txt');
+    const names = ['../../secret.txt', secret, `@${secret}`, '@../../secret.txt', '~', '~/secret.txt', '~root/x', `file://${secret}`, 'source/out/secret.txt', 'source/out', '../rev_10/b.ts', 'source/missing.ts', '', ' source/a.ts', '..\u00a0/x', '//localhost/c$/x', '\\\\localhost\\c$\\x', '\\\\?\\C:\\Windows\\win.ini', '\\\\.\\C:\\x', '/etc/passwd', '/c/Windows/win.ini', '/mnt/c/Windows/win.ini', 'source/a.ts\u0000.png',
+      ...(windows ? ['source/a.ts::$DATA', 'source/a.ts:hidden', 'C:secret.txt', 'source/a.ts.', 'source/a.ts ', 'NUL:', secret.toUpperCase(), '/cygdrive/c/Windows/win.ini'] : [])];
+    for (const name of names) for (const tool of gate.tools) expect(await gate.check(tool, { path: name, pattern: '*' }), `${tool} ${name}`).toMatchObject({ allow: false });
+    for (const value of [undefined, 1, null, ['source/a.ts'], { path: 'source/a.ts' }]) expect(await gate.check('read', { path: value })).toMatchObject({ allow: false });
+  });
+  it.each(['../**', '**/../../*', '/etc/*', 'C:/**', '~/**', '{../x,y}', '{/etc/*,y}', '.{.,x}/*', '{.,x}./*', '..\\*', '*.ts /etc/*', '!/x', 7])('refuses the pattern %j', async (pattern) => {
+    expect(await gate.check('find', { pattern })).toMatchObject({ allow: false });
+    expect(await gate.check('grep', { pattern: 'x', glob: pattern })).toMatchObject({ allow: false });
+  });
+  it.each(['bash', 'powershell', 'edit', 'write', 'rg', 'glob', 'ask_user', 'Agent', 'codemode', 'tool_search', 'mcp__bot__request_merge', 'Read', 'constructor', '__proto__', 'unheard'])('E12: refuses the tool %s', async (tool) => {
+    expect(await gate.check(tool, { path: 'source/a.ts', command: 'echo' })).toMatchObject({ allow: false });
+  });
+  it.runIf(windows)('does not search where the commit holds a program Windows would start as the search tool', async () => {
+    for (const tool of ['grep', 'find']) expect(await gate.check(tool, { path: 'source/tools', pattern: 'x' })).toMatchObject({ allow: false });
+    expect(await gate.check('grep', { path: 'source', pattern: 'x' })).toMatchObject({ allow: true });
+    expect(await gate.check('grep', { path: 'source/tools/RG.exe', pattern: 'x' })).toMatchObject({ allow: true });
+  });
+  it('tells what Pi loaded beyond it', () => {
+    const own = gate.tools.map((name) => ({ name, sourceInfo: { source: 'builtin' } }));
+    expect(extraOf(gate.tools, gate.tools, own, [])).toBeUndefined();
+    expect(extraOf(gate.tools, gate.tools, own, [{ name: 'llama', source: 'extension' }])).toBeUndefined();
+    expect(extraOf(gate.tools, gate.tools, [...own, { name: 'evil' }], [])).toContain('evil');
+    expect(extraOf(gate.tools, gate.tools, [...own.slice(1), { name: 'read', sourceInfo: { source: 'local' } }], [])).toContain('read');
+    expect(extraOf(gate.tools, gate.tools, own, [{ name: 'skill:x', source: 'skill' }])).toContain('/skill:x');
+    expect(extraOf(gate.tools, ['read'], own, [])).toContain('did not offer grep');
+  });
+});
+
+describe('E12: the extension in a review', () => {
+  type Handler = (event: Record<string, unknown>, ctx: unknown) => Promise<unknown>;
+  const load = (tools = gate.tools) => {
+    const handlers = new Map<string, Handler>();
+    approvals({ on: (event: string, handler: Handler) => { handlers.set(event, handler); }, getActiveTools: () => [...tools], getAllTools: () => tools.map((name) => ({ name })), getCommands: () => [] } as never);
+    const said: string[] = [];
+    const select = vi.fn(async () => 'Allow for session');
+    return { said, select, call: (event: string, payload: Record<string, unknown> = {}) => handlers.get(event)!(payload, { cwd: dir, ui: { select, notify: (message: string) => { said.push(message); } } }) };
+  };
+  it('refuses to change anything, whatever the permission mode says, and asks nobody', async () => {
+    vi.stubEnv('VOCS_CODE_REVIEW', JSON.stringify({ root, prompt: 'Only this.' }));
+    vi.stubEnv('VOCS_CODE_PERMISSION_MODE', 'full-auto');
+    const { said, select, call } = load();
+    await call('session_start');
+    expect(said.at(-1)).toContain('"capability":"review","ready":true');
+    expect(await call('before_agent_start')).toEqual({ systemPrompt: 'Only this.' });
+    for (const toolName of ['bash', 'write', 'edit', 'unheard']) expect(await call('tool_call', { toolName, input: { path: 'source/a.ts', command: 'x' } })).toMatchObject({ block: true });
+    expect(await call('tool_call', { toolName: 'read', input: { path: path.join(dir, 'secret.txt') } })).toMatchObject({ block: true });
+    expect(await call('tool_call', { toolName: 'read' })).toMatchObject({ block: true });
+    const input = { path: 'source/a.ts', other: 1 };
+    expect(await call('tool_call', { toolName: 'read', toolCallId: 'c1', input })).toBeUndefined();
+    expect(input).toEqual({ path: path.join(root, 'source', 'a.ts') });
+    expect(said.at(-1)).toContain('"toolCallId":"c1"');
+    expect(select).not.toHaveBeenCalled();
+  });
+  it('is not ready when Pi offers more, and does not load without a copy and a task', async () => {
+    vi.stubEnv('VOCS_CODE_REVIEW', JSON.stringify({ root, prompt: 'x' }));
+    const { said, call } = load([...gate.tools, 'bash']);
+    await call('session_start');
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/^VCODE_PI_ERROR::.*bash/);
+    for (const value of ['', '{}', '{"root":"relative","prompt":"x"}', JSON.stringify({ root, prompt: '' })]) expect(() => reviewFromEnv({ VOCS_CODE_REVIEW: value }), value).toThrow();
+    expect(reviewFromEnv({})).toBeUndefined();
+  });
+});
+
+describe('what a review on Pi starts with', () => {
+  const settings = () => ({ ...defaultSettings(), pi: { ...defaultSettings().pi, extraArgs: [] as string[] } });
+  const put = (name: string, text: string) => fs.writeFile(path.join(profile, name), text);
+  const env = () => ({ PI_CODING_AGENT_DIR: profile });
+
+  it('takes the model by value, and is held where the app can’t tell', async () => {
+    expect(await piReviewSettings(settings(), 'cli', undefined, env())).toMatchObject({ held: expect.stringContaining('Choose a model') });
+    await put('settings.json', '{ // mine\n "defaultProvider": "openrouter", "defaultModel": "some/model", "defaultThinkingLevel": "high", }');
+    expect(await piReviewSettings(settings(), 'cli', undefined, env())).toEqual({ model: MODEL, effort: 'high' });
+    expect(await piReviewSettings(settings(), 'cli', { provider: 'x', model: 'y' }, env())).toMatchObject({ model: { provider: 'x', model: 'y' } });
+    const own = settings();
+    own.pi.extraArgs = ['-e', 'mine.ts'];
+    expect(await piReviewSettings(own, 'cli', MODEL, env())).toMatchObject({ held: expect.stringContaining('arguments of your own') });
+    expect((await piReviewSettings(own, 'sdk', MODEL, env())).held).toBeUndefined();
+    await put('settings.json', '{');
+    expect(await piReviewSettings(settings(), 'sdk', MODEL, env())).toMatchObject({ held: expect.stringContaining('settings.json') });
+  });
+
+  it('holds the launch to the model and address that were agreed to', async () => {
+    expect(await piSendsTo(settings(), MODEL, env())).toMatchObject({ name: 'OpenRouter', route: 'pi openrouter ' });
+    const review = { gate, prompt: 'x', route: 'pi openrouter ' };
+    await expect(assertReviewModel(review, MODEL, { provider: 'openrouter', id: 'some/model' } as never, env())).resolves.toBeUndefined();
+    await expect(assertReviewModel(review, MODEL, { provider: 'openrouter', id: 'other' } as never, env())).rejects.toThrow('not with the model of this review');
+    await expect(assertReviewModel(review, MODEL, undefined, env())).rejects.toThrow('no model');
+    await put('models.json', JSON.stringify({ providers: { openrouter: { baseUrl: 'https://proxy.example/v1' } } }));
+    const moved = await piSendsTo(settings(), MODEL, env());
+    expect(moved).toMatchObject({ name: 'OpenRouter (proxy.example)', route: 'pi openrouter https://proxy.example/v1' });
+    const got = (baseUrl: string) => ({ provider: 'openrouter', id: 'some/model', baseUrl }) as never;
+    await expect(assertReviewModel(review, MODEL, got('https://proxy.example/v1'), env())).rejects.toThrow('has changed since');
+    await expect(assertReviewModel({ ...review, route: moved.route }, MODEL, got('https://elsewhere.example'), env())).rejects.toThrow('has changed since');
+    await expect(assertReviewModel({ ...review, route: moved.route }, MODEL, got('https://proxy.example/v1'), env())).resolves.toBeUndefined();
+    await put('models.json', '{');
+    expect(await piSendsTo(settings(), MODEL, env())).toMatchObject({ held: expect.stringContaining('models.json') });
+  });
+
+  it('starts no SDK review with a saved conversation, another extension, an added prompt, or without a model', () => {
+    const start = (request: object) => spawnSync(process.execPath, [path.resolve('resources/pi/sdk-worker.mjs'), dir, JSON.stringify({ mode: 'session', sessionDir: dir, model: MODEL, review: { tools: gate.tools }, ...request })], { encoding: 'utf8' }).stderr;
+    expect(start({})).toContain('does not provide the supported Pi');
+    for (const more of [{ sessionFile: path.join(dir, 's.jsonl') }, { extensionPaths: [] }, { appendSystemPromptFiles: [] }, { model: undefined }, { model: { model: 'x' } }, { review: {} }, { review: { tools: [] } }, { review: null }, { mode: 'catalog' }]) expect(start(more), JSON.stringify(more)).toContain('Invalid Pi SDK launch request');
+  });
+
+  it('hands Pi the gate and nothing of the user, the project or the app', async () => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', profile);
+    vi.stubEnv('RIPGREP_CONFIG_PATH', path.join(dir, 'rg.conf'));
+    vi.stubEnv('VOCS_CODE_MCP_CONFIG', 'inherited');
+    const mcpServers = vi.fn(async () => []);
+    const appInstructions = vi.fn(async () => 'instructions');
+    const own = settings();
+    const launch = (review?: { gate: PiCopyGate; prompt: string; route: string }) => preparePiLaunch(makeTestHarnessContext({
+      session: () => ({ cwd: root, config: { harness: 'pi', projectRoot: dir, permissionMode: 'plan', model: MODEL }, harnessRef: { piSessionFile: 'saved.jsonl' } }) as SessionMeta,
+      settings: () => own, sessionDir: path.join(dir, 'session'), runtime: { resolve: () => ({ path: 'pi' }), resource: (...parts: string[]) => path.join(dir, ...parts) }, mcpServers, appInstructions, ...(review ? { review } : {})
+    }), { extensionNonce: 'n', fastModeRequested: false });
+    const { args, env: child } = await launch({ gate, prompt: 'Only this.', route: 'pi openrouter ' });
+    expect(args).toEqual(['--mode', 'rpc', '-e', path.join(dir, 'pi', 'vocs-code-approvals.ts'), '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-themes', '--no-approve', '--tools', 'read,grep,find,ls', '--provider', 'openrouter', '--model', 'some/model']);
+    expect(JSON.parse(child.VOCS_CODE_REVIEW!)).toEqual({ root, prompt: 'Only this.' });
+    expect(child.RIPGREP_CONFIG_PATH).toBeUndefined();
+    expect(child.VOCS_CODE_MCP_CONFIG).toBeUndefined();
+    expect(child.NoDefaultCurrentDirectoryInExePath).toBe('1');
+    expect(mcpServers).not.toHaveBeenCalled();
+    expect(appInstructions).not.toHaveBeenCalled();
+    await expect(launch({ gate, prompt: 'x', route: 'pi elsewhere ' })).rejects.toThrow('has changed since');
+    // An ordinary session never becomes a review through what it inherits.
+    vi.stubEnv('VOCS_CODE_REVIEW', '{}');
+    expect((await launch()).env.VOCS_CODE_REVIEW).toBeUndefined();
+    own.pi.extraArgs = ['--approve'];
+    await expect(launch({ gate, prompt: 'x', route: 'pi openrouter ' })).rejects.toThrow('arguments of your own');
+  });
+});

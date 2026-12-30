@@ -139,6 +139,11 @@ Opt-in runs:
   Windows, the package dir can be a local install (`node_modules/.bin/pi.cmd`) or the app's own
   `npm install -g --prefix` install (`<appRuntimeDir>/pi-sdk/<version>/node_modules/@earendil-works/pi-coding-agent`,
   shim at `<prefix>/pi.cmd`). `e2e.pi-tools` still uses Pi 0.85.1 to check CLI wrappers and arguments.
+- **Reviewer on Pi (no Electron, no credit):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/review-pi-escape.test.ts`.
+  A scripted model tries to leave the review copy through the real Pi 1.8.0, SDK and CLI, with a profile that adds a tool,
+  a skill, context, a server and extensions. Set `VOCS_CODE_PI_PACKAGE_DIR` to try another CLI version. Without either it is skipped;
+  `tests/review-pi-gate.test.ts` checks the gate and the launch without Pi.
 - **Pi SDK child checks (no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-runtime.test.ts tests/pi-sdk-worker.test.ts tests/pi-background-parity.integration.test.ts`.
   These cover Fast request fields, trust on reload, direct and nested native MCP resource approvals,
