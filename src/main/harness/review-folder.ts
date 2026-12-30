@@ -16,7 +16,10 @@ export async function makeReviewFolder(dir: string): Promise<void> {
   if (process.platform !== 'win32') return;
   const tool = (name: string) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name);
   const [sid] = /S-1-[\d-]+/.exec((await runCapture(tool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { timeoutMs: 10_000 })).stdout) ?? [];
-  const locked = sid && (await runCapture(tool('icacls.exe'), [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`], { timeoutMs: 10_000 })).code === 0;
+  const icacls = (...args: string[]) => runCapture(tool('icacls.exe'), [dir, ...args], { timeoutMs: 10_000 });
+  // A new folder can have entries of its own beside the inherited ones: the first call drops those, the second the others.
+  const locked = sid && (await icacls('/reset')).code === 0 && (await icacls('/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`)).code === 0
+    && ((await icacls()).stdout.match(/:\(/g) ?? []).length === 1;
   if (!locked) {
     await fs.rm(dir, { recursive: true, force: true });
     throw new Error('Windows did not let the app lock the folder for the reviewer’s sign-in, so nothing was put there. Nothing was sent.');

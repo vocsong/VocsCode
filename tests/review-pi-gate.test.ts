@@ -318,7 +318,10 @@ describe('what a review on Pi starts with', () => {
   });
 
   it('closes that folder to everybody but the user, before anything is in it', async () => {
-    const own = path.join(dir, 'locked');
+    const own = path.join(dir, 'open to all', 'locked');
+    await fs.mkdir(path.dirname(own));
+    // Entries a new folder inherits, and gets as its own.
+    if (windows) for (const flags of ['(OI)(CI)(R)', '(OI)(CI)(IO)(M)', '(CI)(R)']) spawnSync(path.join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [path.dirname(own), '/grant', `*S-1-1-0:${flags}`]);
     await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ openrouter: { type: 'api_key', key: 'x' } }));
     await makeReviewProfile(own, MODEL, { ...env() });
     for (const target of [own, path.join(own, 'auth.json')]) {
