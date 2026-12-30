@@ -397,6 +397,7 @@ export class BotService implements SessionBots {
       if (!profile.jobHarness) delete draft.jobHarness;
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
+      if (profile.maxWorkingJobs === undefined) delete draft.maxWorkingJobs;
     }));
     if ((profile.maxWorkingJobs ?? WORKING_JOBS.default) > (before.maxWorkingJobs ?? WORKING_JOBS.default)) this.jobs.launchReady(botId);
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });

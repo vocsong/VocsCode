@@ -110,11 +110,12 @@ describe('what the owner can change', () => {
 
   it('applies a new name, harness and model to the conversation, and an unset model really clears', async () => {
     const world = await makeWorld();
-    const bot = await world.service.create(world.profile({ model: { provider: 'anthropic', model: 'one' } }));
+    const bot = await world.service.create(world.profile({ maxWorkingJobs: 1, model: { provider: 'anthropic', model: 'one' } }));
     await world.service.update(bot.id, world.profile({ name: 'Renamed', harness: 'pi' }));
     const [saved] = world.service.snapshot().bots;
     expect(saved).toMatchObject({ id: bot.id, name: 'Renamed', harness: 'pi' });
     expect(saved).not.toHaveProperty('model');
+    expect(saved).not.toHaveProperty('maxWorkingJobs');
     expect(world.manager.get(bot.chatSessionId!)).toMatchObject({ title: 'Renamed', config: { harness: 'pi' } });
   });
 
