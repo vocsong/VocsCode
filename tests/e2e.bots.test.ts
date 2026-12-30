@@ -288,6 +288,12 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(worktrees()).toBe(1);
     expect(git(world!.project, 'branch', '--list', job!.worktree!.branch)).toBe('');
     expect(await world!.invoke('sessions:get', { id: session!.id })).toMatchObject({ archived: true });
+    const archivedTranscript = await world!.invoke('sessions:transcript', { id: session!.id });
+    const turnsBeforeRetry = world!.model.turns.length;
+    await expect(world!.invoke('sessions:send', { id: session!.id, input: { text: 'Follow up', mode: 'now' } }))
+      .rejects.toThrow(/archived.*new job from the bot chat/i);
+    expect(await world!.invoke('sessions:transcript', { id: session!.id })).toEqual(archivedTranscript);
+    expect(world!.model.turns).toHaveLength(turnsBeforeRetry);
     await shot('done');
     // One wake for the finished work and one for the merge, however many events stood behind them.
     expect(world!.model.turns.filter((turn) => isBot(turn) && turn.step === 0 && turn.prompt.includes('Updates from Vocs Code'))).toHaveLength(2);
