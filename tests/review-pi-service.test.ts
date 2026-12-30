@@ -15,7 +15,7 @@ import { scriptedModel, type ScriptedModel } from './support/scripted-model';
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 const MODEL = { provider: 'scripted', model: 'scripted-model' };
 const sdk = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR;
-let models: ScriptedModel[] = [];
+const models: ScriptedModel[] = [];
 
 afterEach(async () => { await closeWorlds(); await Promise.all(models.splice(0).map((model) => model.close())); vi.unstubAllEnvs(); });
 
