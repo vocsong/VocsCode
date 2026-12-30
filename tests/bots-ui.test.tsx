@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Bot, BotJob, BotsSnapshot, JobRecap } from '../src/shared/bots';
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
+import type { VerificationView } from '../src/shared/verification';
 
 const { answers, invoke, pushes } = vi.hoisted(() => {
   const answers: Record<string, (request: any) => unknown> = {};
@@ -740,6 +741,85 @@ describe('a review on a job’s card', () => {
     expect(screen.getByTestId('review-panel').textContent).toContain('A clean review of the latest commit');
     expect(panel([{ ...passed, status: 'changes' as never }, { ...failed, status: 'passed' as never, findings: [] }]).dataset.status).toBe('changes');
     expect(panel([passed, { ...failed, status: 'interrupted' as never, findings: [] }]).textContent).toContain('Review: Interrupted');
+  });
+});
+
+describe('what holds a job’s change, on its card', () => {
+  const pr = { url: 'https://github.com/o/r/pull/7', number: 7, state: 'open' as const, head: 'a'.repeat(40), base: 'develop', checks: 'passed' as const, merge: 'ready' as const };
+  const view = (develop: VerificationView['develop'], head = pr.head): VerificationView => ({
+    subject: { repository: 'o/r', pullRequest: 7, baseBranch: 'develop', headBranch: 'x', base: 'b'.repeat(40), head, draft: false }, trusted: { policySha256: 'p', helperBlob: 'h' },
+    engine: { outcome: 'PASS', current: true, level: 'V1', version: null, environment: { platform: 'win32', arch: null, node: null }, reasons: [] },
+    checklist: { result: 'clear', current: true, blocked: [], evidence: [], advisory: [] }, develop, requirements: [], decisions: []
+  });
+  const toggle = async () => { await act(async () => { fireEvent.click(screen.getByText(/^What holds this change/)); await new Promise((resolve) => setTimeout(resolve)); }); };
+  const title = () => screen.getByText(/^What holds this change/).textContent;
+
+  it('is one line that claims nothing and asks nobody until it is opened, and then reads without starting anything', async () => {
+    answers['bots:verification'] = () => ({ view: view('held'), at: Date.now() });
+    render(<JobCard job={job({ pr })} />);
+    expect(title()).toBe('What holds this change');
+    expect(calls('bots:verification')).toEqual([]);
+    expect(screen.queryByTestId('verification-sources')).toBeNull();
+    await toggle();
+    expect(title()).toBe('What holds this change: Held');
+    expect([...screen.getByTestId('verification-sources').querySelectorAll('h4')].map((name) => name.textContent)).toEqual(['Engine outcome', 'Develop checklist', 'Hosted CI', 'People’s decisions']);
+    expect(invoke.mock.calls).toEqual([['bots:verification', { id: 'job_aaaaaa' }]]);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Read again' })); });
+    expect(calls('bots:verification')).toHaveLength(2);
+  });
+
+  it('reads again for a new commit, and drops a late answer about the one before', async () => {
+    const waiting: ((answer: unknown) => void)[] = [];
+    answers['bots:verification'] = () => new Promise((resolve) => { waiting.push(resolve); });
+    const { rerender } = render(<JobCard job={job({ pr })} />);
+    await toggle();
+    rerender(<JobCard job={job({ pr: { ...pr, head: 'c'.repeat(40) } })} />);
+    await act(async () => undefined);
+    expect(waiting).toHaveLength(2);
+    await act(async () => { waiting[0]!({ view: view('ready'), at: Date.now() }); });
+    expect(title()).toBe('What holds this change');
+    await act(async () => { waiting[1]!({ view: view('held', 'c'.repeat(40)), at: Date.now() }); });
+    expect(title()).toBe('What holds this change: Held');
+    expect(screen.getByTestId('verification-panel').textContent).toContain('commit cccccccc');
+  });
+
+  it('keeps the details of the same commit while CI changes, without a verdict until it has read again', async () => {
+    const waiting: ((answer: unknown) => void)[] = [];
+    answers['bots:verification'] = () => new Promise((resolve) => { waiting.push(resolve); });
+    const { rerender } = render(<JobCard job={job({ pr })} />);
+    await toggle();
+    await act(async () => { waiting[0]!({ view: view('ready'), at: Date.now() }); });
+    expect(title()).toBe('What holds this change: Ready by the develop rules');
+    rerender(<JobCard job={job({ pr: { ...pr, checks: 'failed' } })} />);
+    await act(async () => undefined);
+    expect(title()).toBe('What holds this change');
+    expect(screen.getByTestId('verification-sources')).toBeTruthy();
+    await act(async () => { waiting[1]!({ view: view('held'), at: Date.now() }); });
+    expect(title()).toBe('What holds this change: Held');
+  });
+
+  it('turns to unknown when it can’t be read, instead of keeping what it said before', async () => {
+    answers['bots:verification'] = () => ({ view: view('ready'), at: Date.now() });
+    render(<JobCard job={job({ pr })} />);
+    await toggle();
+    expect(title()).toBe('What holds this change: Ready by the develop rules');
+    answers['bots:verification'] = () => { throw new Error('No access'); };
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Read again' })); });
+    expect(title()).toBe('What holds this change: Unknown');
+    expect(screen.getByTestId('verification-panel').textContent).toContain('No access');
+    expect(screen.queryByTestId('verification-sources')).toBeNull();
+    answers['bots:verification'] = () => ({ held: 'main has no verification policy.' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Read again' })); });
+    expect(title()).toBe('What holds this change: Unknown');
+    expect(screen.getByTestId('verification-panel').textContent).toContain('main has no verification policy.');
+  });
+
+  it('is not there without a pull request, in a plain folder or once the job ended', () => {
+    for (const over of [{}, { pr, plain: true }, { pr, ended: { outcome: 'landed' as const, summary: '', at: 1 } }]) {
+      render(<JobCard job={job(over)} />);
+      expect(screen.queryByTestId('verification-panel')).toBeNull();
+      cleanup();
+    }
   });
 });
 

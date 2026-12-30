@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BOT_STORE_FILENAME } from '../src/main/bots/private-files';
+import { canonicalJson, sha256 } from '../src/main/verification/records';
 import type { BotJob } from '../src/shared/bots';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
 import type { ModelAnswer, ModelTurn } from './support/scripted-model';
@@ -511,6 +512,80 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await new Promise((resolve) => setTimeout(resolve, 3000));
     expect(world!.model.turns.slice(asked).filter(({ prompt }) => /Review packet|in this folder/.test(prompt))).toEqual([]);
   }, 240_000);
+
+  it('shows what exactly holds a job’s pull request, from the engine’s records, the target’s rules, CI and people', async () => {
+    const check = (id: string, over: object) => ({ id, description: id, kinds: ['lint'], source: 'run', report: 'exit', ...over });
+    const checks = [
+      check('static.lint', { description: 'Lint' }), check('offline.changed-tests', { description: 'Tests this change affects', kinds: ['unit'], report: 'junit' }),
+      { id: 'live.approval', description: 'Live approval check', kinds: ['release'], source: 'attested', attestedBy: ['runner', 'approver'], waivable: true }
+    ];
+    const rule = { id: 'default', require: checks.map(({ id }) => id) };
+    const policy = JSON.stringify({ version: 2, checks, rules: [], fallback: rule });
+    const { win, shot, project, origin, invoke, setGithub } = await open({
+      files: { '.gitignore': 'node_modules/\n.vocs-code/\n.vstack-state/\n', '.vstack/policy.json': policy, '.vstack/develop.mjs': "throw new Error('must not run');\n" },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 1000 } },
+      answer: (turn) => {
+        if (isBot(turn)) return !turn.prompt.includes('Fix the title') ? { text: 'All right.' } : turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Fix the title', brief: 'Correct title.txt and open a pull request.' } }] };
+        if (!turn.prompt.includes('Correct title.txt')) return { text: 'Title' };
+        return turn.step ? { text: 'Done: https://github.com/acme/desktop/pull/1' } : { calls: [{ tool: 'Bash', args: { description: 'Fix, push and open a pull request', command: "echo Title > title.txt && git add -A && git commit -qm 'Fix the title' && git push -q -u origin HEAD && gh pr create --base develop --title 'Fix the title' --body 'Checked by hand.'" } }] };
+      }
+    });
+    git(project, 'push', '-q', 'origin', 'main:develop');
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Fix the title, please');
+    await expect.poll(async () => (await jobs())[0]?.pr?.number, soon).toBe(1);
+    const [job] = await jobs();
+    const [base, head] = [git(origin, 'rev-parse', 'develop'), git(origin, 'rev-parse', job!.worktree!.branch)];
+
+    // What the engine and the helper would have saved: one suite with a skipped test, and a live check nobody ran.
+    const pins = { schemaVersion: 2, vstack: '0.3.0', profile: 'project', level: 'V1', policySource: { mode: 'base', path: '.vstack/policy.json' }, binding: { base, candidate: head, patchId: 'patch', policySha256: sha256(policy), taskSha256: 'f'.repeat(64) } };
+    const at = new Date().toISOString();
+    const result = (entry: (typeof checks)[number], over: object) => ({ id: entry.id, source: entry.source, definitionSha256: sha256(canonicalJson(entry)), inputsSha256: '1'.repeat(64), ...over });
+    const plan = JSON.stringify({ ...pins, checks, rules: [rule], approvals: [], reviews: [{ role: 'reviewer', agentAllowed: true }], violations: [], errors: [], reasons: [] });
+    const report = JSON.stringify({ ...pins, runtime: { platform: process.platform }, startedAt: at, finishedAt: at, outcome: 'FAIL', reasons: [{ code: 'CHECK_FAILED', check: 'offline.changed-tests' }, { code: 'CHECK_NOT_RUN', check: 'live.approval' }], checks: [
+      result(checks[0]!, { status: 'PASS', exitCode: 0 }), result(checks[1]!, { status: 'FAIL', reason: 'MISSING_OR_INCOMPLETE_TEST_SUMMARY', exitCode: 0, counts: { tests: 42, pass: 41, fail: 0, skipped: 1, cancelled: 0, todo: 0 } }), result(checks[2]!, { status: 'NOT_RUN' })
+    ] });
+    const evidence = path.join(project, '.vstack-state', 'evidence');
+    await fs.mkdir(evidence, { recursive: true });
+    await fs.writeFile(path.join(evidence, 'x.plan.json'), plan);
+    await fs.writeFile(path.join(evidence, 'x.vstack-report.json'), report);
+    await fs.writeFile(path.join(evidence, 'x.develop.json'), JSON.stringify({
+      schemaVersion: 1, helperBlob: git(project, 'rev-parse', `${base}:.vstack/develop.mjs`), planSha256: sha256(plan), reportSha256: sha256(report), exitCode: 2,
+      output: { baseRefName: 'develop', headRefName: job!.worktree!.branch, baseRefOid: base, headRefOid: head, blocked: [], evidence: ['offline.changed-tests: review 1 skips against base', 'live.approval'], advisory: [] }
+    }));
+    await setGithub((state) => { state.prs[0]!.statusCheckRollup = [{ __typename: 'CheckRun', name: 'typecheck · test · build (ubuntu)', workflowName: 'CI', status: 'IN_PROGRESS', conclusion: '', startedAt: at }]; });
+    const state = async () => [git(project, 'for-each-ref'), (await fs.readdir(evidence)).join(), (await invoke('sessions:list', undefined)).map(({ id }) => id).join()];
+    const before = await state();
+
+    const panel = win.getByTestId('bot-job').last().getByTestId('verification-panel');
+    await panel.locator('> summary').click();
+    await panel.getByText('What holds this change: Held').waitFor(soon);
+    const text = await panel.innerText();
+    for (const part of [/Engine outcome\s+FAIL\s+No test failed\. It says FAIL because tests were skipped\.\s+41 tests run, 1 skipped/, /Develop checklist\s+Evidence needed\s+Nothing is blocked\./, /Hosted CI\s+Running/, /People’s decisions\s+0 of 2 given/,
+      /Who can act: a separate reviewer \(1\)/, /Who can act: the repository’s owner \(1\)[\s\S]*Live approval check[\s\S]*NOT_RUN/, /Who can act: GitHub \(1\)/, /Who can act: nobody in the app yet \(1\)[\s\S]*Tests this change affects/]) expect(text).toMatch(part);
+    // Unfolding it in the conversation leaves the strip above the composer as it was.
+    expect(await win.getByTestId('ongoing-jobs').getByTestId('verification-sources').count()).toBe(0);
+    for (const theme of ['light', 'dark'] as const) {
+      await invoke('settings:update', { theme });
+      await win.locator(`html[data-theme="${theme}"]`).waitFor();
+      await win.waitForTimeout(400);
+      await panel.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+      await shot(`holds-${theme}`);
+    }
+    await invoke('settings:update', { theme: 'light' });
+    await win.setViewportSize({ width: 520, height: 1000 });
+    await win.locator('.sidebar-backdrop').click({ position: { x: 400, y: 600 } });
+    // The app sees CI running on its next look, which makes the panel read again.
+    await win.getByTestId('bot-job').last().locator('.bot-pill').getByText('Checks running').waitFor(soon);
+    await panel.getByText('What holds this change: Held').waitFor(soon);
+    await win.waitForTimeout(400);
+    await panel.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    expect(await panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    await shot('holds-narrow');
+    // Looking opened no session and changed nothing.
+    expect(await state()).toEqual(before);
+    expect(await jobs()).toMatchObject([{ id: job!.id, pr: { state: 'open' } }]);
+  }, 180_000);
 
   it('validates and saves concurrent jobs in Bot settings', async () => {
     const { win, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });

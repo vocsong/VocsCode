@@ -62,6 +62,8 @@ const engineCheck = z.looseObject({
   source: z.string(),
   status: z.enum(['PASS', 'FAIL', 'ERROR', 'BLOCKED', 'STALE', 'WAIVED', 'NOT_RUN']),
   exitCode: z.number().nullish(),
+  reason: z.string().nullish(),
+  signal: z.string().nullish(),
   durationMs: z.number().nonnegative().optional(),
   counts: counts.optional(),
   log: z.looseObject({ sha256: digest.optional() }).optional(),

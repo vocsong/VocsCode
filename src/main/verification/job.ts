@@ -1,0 +1,100 @@
+/** What exactly holds a bot job's pull request: finds the records of it and has them judged. Starts and changes nothing. */
+import path from 'node:path';
+import type { BotJob } from '../../shared/bots';
+import { githubRepoFromUrl } from '../../shared/github-pull-request';
+import { isLiveReview, type JobReview } from '../../shared/review';
+import type { Decision, JobVerification } from '../../shared/verification';
+import { gh, git } from '../git/exec';
+import { diskFs as fs } from '../util/disk-fs';
+import type { PullRequestFacts } from './github';
+import { readRecord, readVerification, type VerificationReaders, type VerificationRequest } from './read';
+import { checklistSchema, planSchema, reportSchema } from './records';
+
+/** Where the playbooks' engine wrapper saves its output, in the main checkout. */
+const EVIDENCE = ['.vstack-state', 'evidence'];
+const KINDS = { plan: '.plan.json', report: '.vstack-report.json', checklist: '.develop.json' } as const;
+/** The newest of each kind that are looked into. */
+const MOST_FILES = 60;
+
+type Files = VerificationRequest['files'];
+
+/**
+ * Picks this change's records by what they say they are about; a file's name only decides when none is about it, so
+ * that an outdated one is shown as outdated. The newest report counts, with the plan and checklist that belong to it.
+ */
+async function findRecords(folder: string, { head, headBranch }: PullRequestFacts): Promise<Files> {
+  // A folder that is there but can't be listed is an error to show, not an empty one.
+  const names = await fs.readdir(folder).catch((error: NodeJS.ErrnoException): string[] => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const newest = async (ending: string): Promise<string[]> => {
+    const found = await Promise.all(names.filter((name) => name.endsWith(ending)).map(async (name) => {
+      const file = path.join(folder, name);
+      return { file, at: await fs.stat(file).then((stat) => stat.mtimeMs, () => 0) };
+    }));
+    return found.sort((a, b) => b.at - a.at).slice(0, MOST_FILES).map(({ file }) => file);
+  };
+  const read = async (ending: string) => Promise.all((await newest(ending)).map(async (file) => ({ file, record: await readRecord(file) })));
+  const [plans, reports, checklists] = await Promise.all([read(KINDS.plan), read(KINDS.report), read(KINDS.checklist)]);
+  const key = headBranch.replaceAll('%', '%25').replaceAll('/', '%2F').replaceAll('\\', '%5C');
+  const named = (ending: string) => names.includes(key + ending) ? path.join(folder, key + ending) : undefined;
+
+  const ownReports = reports.flatMap(({ file, record }) => {
+    const { data } = reportSchema.safeParse(record.state === 'read' ? record.value : undefined);
+    return data?.binding.candidate === head && record.state === 'read' ? [{ file, data, sha256: record.sha256 }] : [];
+  }).sort((a, b) => Date.parse(b.data.finishedAt) - Date.parse(a.data.finishedAt));
+  const report = ownReports[0];
+  const ownPlans = plans.flatMap(({ file, record }) => {
+    const { data } = planSchema.safeParse(record.state === 'read' ? record.value : undefined);
+    return data?.binding.candidate === head ? [{ file, data }] : [];
+  });
+  const plan = ownPlans.find(({ data }) => report && (['base', 'patchId', 'policySha256', 'taskSha256'] as const).every((pin) => data.binding[pin] === report.data.binding[pin])) ?? ownPlans[0];
+  const ownChecklists = checklists.flatMap(({ file, record }) => {
+    const { data } = checklistSchema.safeParse(record.state === 'read' ? record.value : undefined);
+    return data?.output.headRefOid === head ? [{ file, data }] : [];
+  });
+  const checklist = ownChecklists.find(({ data }) => data.reportSha256 === report?.sha256) ?? ownChecklists[0];
+  return { plan: plan?.file ?? named(KINDS.plan), report: report?.file ?? named(KINDS.report), checklist: checklist?.file ?? named(KINDS.checklist) };
+}
+
+type Round = JobReview['rounds'][number] & { axis?: string };
+
+/** The app's own reviews of the job. One that is not over, or ended without an answer, is no yes. Each question it asks has a reviewer of its own. */
+export function reviewDecisions(review: JobReview | undefined, pr: Pick<PullRequestFacts, 'repository' | 'number' | 'baseBranch'>): Decision[] {
+  return (review?.rounds ?? []).map((round: Round): Decision => {
+    const outcome = round.status === 'passed' ? 'given' : round.status === 'changes' ? 'refused' : 'inconclusive';
+    const at = new Date(round.endedAt ?? (isLiveReview(round) ? Date.now() : round.startedAt ?? 0)).toISOString();
+    const why = round.unverifiable ? 'its report is gone or was changed'
+      : round.target.name.replace(/^origin\//, '') !== pr.baseBranch ? `it compared the commit with ${round.target.name}` : undefined;
+    return {
+      schemaVersion: 1, id: round.id, kind: 'review', subject: { repository: pr.repository, pullRequest: pr.number, head: round.head }, policySha256: null,
+      who: { name: round.axis && round.axis !== 'standards' ? `The app’s ${round.axis} reviewer` : 'The app’s reviewer', kind: 'agent', role: 'reviewer' }, source: { kind: 'app' }, outcome,
+      independence: { fresh: true, readOnly: true, family: round.independence ?? 'unknown' },
+      reason: null, risk: null, limits: [`Compared with ${round.target.name} at ${round.target.sha.slice(0, 8)}`], at, ...(why ? { ended: { at, why } } : {})
+    };
+  });
+}
+
+export async function jobVerification(job: Pick<BotJob, 'pr' | 'plain' | 'projectRoot'>, review: JobReview | undefined, readers: VerificationReaders = { git, gh }): Promise<JobVerification> {
+  const repository = githubRepoFromUrl(job.pr?.url);
+  if (job.plain || !job.pr || !repository) return { held: 'There is no pull request yet, so nothing can be said about one.' };
+  const view = await readVerification({
+    cwd: job.projectRoot, repository, pullRequest: job.pr.number, files: {},
+    about: async (pr) => {
+      const common = await readers.git(job.projectRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      return {
+        files: common.code === 0 ? await findRecords(path.join(path.dirname(common.stdout.trim()), ...EVIDENCE), pr) : {},
+        decisions: reviewDecisions(review, pr)
+      };
+    }
+  }, readers);
+  const { base, baseBranch } = view.subject;
+  if (base && (!view.trusted.policySha256 || !view.trusted.helperBlob)) {
+    // Absent is something else than unreadable: other projects have rules this app can't read yet.
+    const listed = await readers.git(job.projectRoot, ['--no-replace-objects', 'ls-tree', '-z', '--name-only', base, '--', '.vstack/policy.json', '.vstack/develop.mjs']);
+    const names = listed.stdout.split('\0').filter(Boolean);
+    if (listed.code === 0 && names.length < 2) return { held: `${baseBranch} has no verification policy with a develop checklist, so the app can’t tell what this project requires.` };
+  }
+  return { view, at: Date.now() };
+}

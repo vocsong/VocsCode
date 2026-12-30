@@ -34,6 +34,7 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:reviewQuote', one, (bots, input) => bots.reviewQuote(input.id));
   on('bots:review', z.discriminatedUnion('action', [z.strictObject({ id, action: z.literal('start'), head: z.string().regex(/^[0-9a-f]{40,64}$/), agreement: z.string().regex(/^[0-9a-f]{64}$/), repair: z.boolean(), criteria: z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count).optional(), more: z.boolean().optional() }), z.strictObject({ id, action: z.enum(['stop', 'repair', 'no-repair']) })]),
     async (bots, { id: jobId, ...action }) => ({ message: await bots.reviewAction(jobId, action) }));
+  on('bots:verification', one, (bots, input) => bots.verification(input.id));
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));
   on('bots:limit', z.strictObject({ id, action: z.enum(['continue', 'hold']) }), async (bots, input) => ({ message: await bots.limitAction(input.id, input.action) }));
   on('bots:suggestion', z.strictObject({ id, answer: z.enum(['started', 'later', 'never']) }), (bots, input) => bots.answerSuggestion(input.id, input.answer));

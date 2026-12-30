@@ -166,6 +166,12 @@ function engineRun(check: EngineCheck, report: Report, pr: PullRequestFacts): Ch
   };
 }
 
+/** The engine's FAIL when nothing failed: it counts a run with a skipped test as incomplete. The same test as in `develop.mjs`. */
+function failedOnlyBySkips({ source, status, reason, exitCode, signal, counts }: EngineCheck): boolean {
+  return source === 'run' && status === 'FAIL' && reason === 'MISSING_OR_INCOMPLETE_TEST_SUMMARY' && exitCode === 0 && !signal && counts !== undefined &&
+    counts.pass > 0 && counts.skipped > 0 && counts.tests === counts.pass + counts.skipped && !counts.fail && !counts.cancelled && !counts.todo;
+}
+
 /** Did enough really run? */
 function testProblems(run: CheckRun, needsTests: boolean): VerificationReason[] {
   const { run: ran, skipped, failed } = run.tests;
@@ -366,11 +372,20 @@ export function evaluateVerification(input: VerificationInput): VerificationView
       const id = decision.subject.check ?? '';
       reasons.push(...waiverProblems(decision, definitions.get(id), engineChecks.get(id)));
     }
-    if (decision.outcome === 'refused' && !reasons.length) usable.push(decision);
-    else if (decision.outcome === 'inconclusive') reasons.push(why('review-inconclusive'));
-    else if (!reasons.length) usable.push(decision);
+    // One without a clear result is no yes, but it is this person's newest answer and ends an earlier one.
+    if (!reasons.length) usable.push(decision);
+    if (decision.outcome === 'inconclusive') reasons.push(why('review-inconclusive'));
     view.decisions.push({ decision, counts: !reasons.length, reasons });
   }
+  /** What each person says now about one question. What they said before is shown as over. */
+  const answersNow = (question: Decision[]): Decision[] => {
+    const now = latestByPerson(question);
+    for (const entry of view.decisions) if (entry.counts && question.includes(entry.decision) && !now.includes(entry.decision)) {
+      entry.counts = false;
+      entry.reasons.push(why('decision-ended', `${entry.decision.who.name} answered again later`));
+    }
+    return now;
+  };
 
   // 4. Every check of the plan.
   const blocked = new Set(list?.output.blocked);
@@ -379,10 +394,14 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   const mentioned = new Set<string>();
   for (const check of plan?.checks ?? []) {
     const engine = engineChecks.get(check.id);
-    const item = requirement(check.id, typeof check.description === 'string' ? check.description : check.id, 'engine', 'open');
+    const item = requirement(check.id, typeof check.description === 'string' ? check.description : check.id, 'engine', 'open', [], {
+      hasTests: check.source === 'run' ? check.report !== undefined && check.report !== 'exit' : check.kinds.some((kind) => TEST_KINDS.has(kind)),
+      ...(check.attestedBy ? { suppliedBy: check.attestedBy } : {})
+    });
     add(item);
     if (!engine || !report || input.report.state !== 'read') { item.reasons.push(why('check-not-run')); continue; }
     item.engineStatus = engine.status;
+    if (failedOnlyBySkips(engine)) item.onlySkips = true;
     const own = engineRun(engine, report, pr);
     if (engine.status !== 'NOT_RUN') item.runs.push(own);
     const mixed = `${check.id}: review ${engine.counts?.skipped ?? 0} skips against base`;
@@ -422,10 +441,11 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     item.runs.push(...runs);
     // An actual failure on this commit counts, even beside a pass.
     const failed = judged.find(({ reasons }) => reasons.some(({ code }) => code === 'check-failed' || code === 'check-error'));
-    const reviews = needsTests ? [] : latestByPerson(usable.filter((decision) => decision.kind === 'review' && decision.subject.check === check.id &&
+    const reviews = needsTests ? [] : answersNow(usable.filter((decision) => decision.kind === 'review' && decision.subject.check === check.id &&
       (roles.includes(decision.who.role) || (decision.who.role === 'owner' && roles.includes('approver'))) &&
       (decision.who.kind === 'person' || (decision.independence?.fresh === true && agentReviewer(plan)))));
     const refused = reviews.find((decision) => decision.outcome === 'refused');
+    const given = reviews.filter((decision) => decision.outcome === 'given');
     // The owner's newest answer decides, whether it is yes or no.
     const answers = usable.filter((decision) => decision.kind === 'waiver' && decision.subject.check === check.id)
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -436,9 +456,9 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     }
     if (failed) item.reasons.push(...failed.reasons);
     else if (refused) item.reasons.push(why('review-refused', refused.who.name));
-    else if (judged.some(({ reasons }) => !reasons.length) || reviews.length) {
+    else if (judged.some(({ reasons }) => !reasons.length) || given.length) {
       item.state = 'met';
-      item.decisions.push(...reviews.map((decision) => decision.id));
+      item.decisions.push(...given.map((decision) => decision.id));
     } else if (waiver?.outcome === 'refused') {
       item.decisions.push(waiver.id);
       item.reasons.push(engineReason, why('waiver-refused', waiver.who.name));
@@ -515,7 +535,9 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     else review.decisions.push(decision.id);
   }
   if (!standing.length) review.reasons.push(why('review-missing'));
-  if (review.decisions.length && !standing.some((decision) => decision.outcome === 'refused')) review.state = 'met';
+  // The app's reviewers each answer another question, so a yes of one does not make up for one that gave no answer.
+  const unanswered = standing.some(({ source, outcome, subject }) => source.kind === 'app' && outcome === 'inconclusive' && subject.head === pr.head);
+  if (review.decisions.length && !unanswered && !standing.some((decision) => decision.outcome === 'refused')) review.state = 'met';
 
   const proofRuns = suppliedRuns.items.filter((run) => run.check === 'independent-verification');
   const proof = proofRuns.map((run) => runProblems(run, target, ['verifier'], true));
@@ -526,7 +548,7 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   ], { runs: proofRuns }));
 
   const approval = (id: string, title: string, roles: string[], notBy: string[] = []): void => {
-    const answers = latestByPerson(usable.filter((decision) => decision.kind === 'approval' && decision.subject.hold === id));
+    const answers = answersNow(usable.filter((decision) => decision.kind === 'approval' && decision.subject.hold === id));
     const refused = answers.find((decision) => decision.outcome === 'refused');
     const allowed = answers.filter((decision) => decision.outcome === 'given' && decision.who.kind === 'person' && roles.includes(decision.who.role));
     const given = allowed.find((decision) => !notBy.includes(decision.who.name));

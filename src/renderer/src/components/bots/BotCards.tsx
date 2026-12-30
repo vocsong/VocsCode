@@ -12,6 +12,7 @@ import { askConfirm, Button, Icon, Spinner } from '../ui';
 import { LimitButtons, type LimitAction } from './BotLimit';
 import { useMinutes } from './minutes';
 import { useReview } from './ReviewPanel';
+import { VerificationPanel } from './VerificationPanel';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {
@@ -156,6 +157,7 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
         {kept.map((point) => <RestoreButton key={point.id} point={point} named={kept.length > 1} />)}
       </div>
       {review.panel}
+      <VerificationPanel job={job} />
     </>
   );
 }

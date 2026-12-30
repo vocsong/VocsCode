@@ -5,6 +5,7 @@ import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
 import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
 import type { ReviewAction, ReviewQuote } from './review';
+import type { JobVerification } from './verification';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
@@ -268,6 +269,8 @@ export interface IpcContract {
   /** What a review of this job would cost, or why it can't be reviewed now. Starts nothing. */
   'bots:reviewQuote': [{ id: string }, ReviewQuote];
   'bots:review': [{ id: string } & ReviewAction, { message: string }];
+  /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
+  'bots:verification': [{ id: string }, JobVerification];
   /** What an ended job still holds right now. */
   'bots:jobWork': [{ id: string }, BotJobWork];
   /** The same two for the bot itself, whose jobs are decided on one by one. */
