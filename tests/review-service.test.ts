@@ -18,7 +18,7 @@ describe('round one', () => {
     let copied: string[] = [];
     let servers: unknown;
     const seen = script(world, { reviews: [async (turn) => { copied = await fs.readdir(path.join(turn.meta.cwd, 'source')); servers = await turn.ctx.mcpServers(); turn.say(report(), OPUS); }] });
-    expect(await quiet(world)).toMatchObject({ head, target: 'main', harness: 'claude', model: { model: OPUS }, effort: 'high', round: 1, used: 0, sessions: { planned: 2, most: 4 } });
+    expect(await quiet(world)).toMatchObject({ head, target: 'main', harness: 'claude', model: { model: OPUS }, effort: 'high', round: 1, used: 0, sessions: { planned: 5, most: 9 } });
     expect(world.manager.list().some((meta) => meta.bot?.role === 'review')).toBe(false);
     expect(await there(companion(world))).toBe(false);
     await start(world);
@@ -31,7 +31,7 @@ describe('round one', () => {
     expect(turn!.ctx.review?.gate.tools).toEqual(['Read', 'Glob', 'Grep']);
     expect(servers).toEqual([]);
     expect(turn!.text).toBe('Review the commit in this folder. Start with input/brief.md and input/diff.patch.');
-    expect(reviewOf(world)).toMatchObject({ used: 1, most: 4, repair: false, rounds: [{ round: 1, why: 'first', head, independence: 'same', settings: { reported: { model: OPUS }, source: { model: 'bot', effort: 'bot' } } }] });
+    expect(reviewOf(world)).toMatchObject({ used: 1, most: 9, repair: false, rounds: [{ round: 1, why: 'first', head, independence: 'same', settings: { reported: { model: OPUS }, source: { model: 'bot', effort: 'bot' } } }] });
     // Nothing of it stays behind, and the job is as it was.
     await eventually(() => expect(world.manager.get(turn!.meta.id)?.archived).toBe(true));
     await vi.waitFor(async () => { expect(await there(turn!.meta.cwd)).toBe(false); }, { timeout: 5000 });

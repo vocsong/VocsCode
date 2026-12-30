@@ -68,6 +68,25 @@ describe('its outcome', () => {
   });
 });
 
+describe('E05: what Spec says of each criterion', () => {
+  const unmet = { ...finding, classification: 'criterion' };
+  const met = (id: string) => ({ id, result: 'pass', seen: 'It runs once.', evidence: ['source/src/a.ts:12'] });
+  const fails = (id: string) => ({ id, result: 'fail', seen: 'It runs twice.', evidence: ['F1'] });
+  const spec = (over: object) => readReport(say({ ...base, axis: 'spec', outcome: 'pass', findings: [], criteria: [met('AC1'), met('AC2')], ...over }), 'spec', known, beside, ['AC1', 'AC2']);
+  it('is a pass only if every one is met', () => {
+    expect(spec({})).toMatchObject({ report: { status: 'passed', criteria: [{ id: 'AC1', evidence: ['src/a.ts:12'] }, { id: 'AC2' }] } });
+    expect(spec({ criteria: [met('AC1'), { id: 'AC2', result: 'unclear', seen: 'Which one?' }] })).toMatchObject({ report: { status: 'inconclusive', detail: expect.stringContaining('AC2 is met') } });
+    expect(spec({ criteria: [met('AC1'), fails('AC2')], findings: [unmet] })).toMatchObject({ report: { status: 'inconclusive' } });
+    expect(spec({ outcome: 'changes_requested', criteria: [met('AC1'), fails('AC2')], findings: [unmet] })).toMatchObject({ report: { status: 'changes', findings: [{ ref: 'F1', fails: ['AC2'], actionable: true }] } });
+    expect(spec({ outcome: 'changes_requested', criteria: [met('AC1'), { id: 'AC2', result: 'unclear', seen: 'Which one?' }], findings: [{ ...finding, classification: 'taste' }] })).toMatchObject({ report: { status: 'inconclusive' } });
+  });
+  it.each([
+    ['without one', { criteria: [met('AC1')] }, 'AC2 needs exactly one answer'], ['without any', { criteria: undefined }, 'AC1 needs exactly one answer'], ['with one twice', { criteria: [met('AC1'), met('AC1'), met('AC2')] }, 'AC1 needs exactly one answer'], ['with one nobody set', { criteria: [met('AC1'), met('AC2'), met('AC3')] }, '“AC3” is no criterion'],
+    ['with a pass on nothing', { criteria: [met('AC1'), { ...met('AC2'), evidence: [] }] }, 'AC2 passes without any evidence'], ['with evidence from elsewhere', { criteria: [met('AC1'), { ...met('AC2'), evidence: ['../other.ts:1'] }] }, 'neither a finding nor a file'],
+    ['with a failure that shows nothing', { outcome: 'changes_requested', criteria: [met('AC1'), { ...fails('AC2'), evidence: ['src/a.ts:1'] }] }, 'AC2 fails, but'], ['with a failure by taste', { outcome: 'changes_requested', criteria: [met('AC1'), fails('AC2')], findings: [{ ...finding, classification: 'taste' }] }, 'AC2 fails, but']
+  ])('is refused %s', (_name, over, problem) => { expect(spec(over)).toMatchObject({ problem: expect.stringContaining(problem) }); });
+});
+
 it('knows which files a test may be put in', () => {
   for (const name of ['tests/a.test.ts', 'src/[id]/a.test.ts', 'a_test.go']) expect(safeTestFile(name), name).toBe(true);
   for (const name of ['../a.ts', '/etc/x', 'C:/x', '~/x', 'a//b', '.git/hooks/x', 'a/./b', 'a:b', 'a.', 'a/ ']) expect(safeTestFile(name), name).toBe(false);

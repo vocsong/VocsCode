@@ -1,4 +1,5 @@
 /** One resolver for every session of a job, and what may be said about independence (N15, R03, R05). */
+import { criteriaIn, criteriaOf } from '../src/shared/review';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,5 +112,17 @@ describe('who gets the code', () => {
     expect(sendsTo(provider({}), model, {})).toEqual({ name: 'Gateway (gateway.example.invalid)', route: 'https://gateway.example.invalid/v1' });
     expect(sendsTo(provider({ baseUrl: '' }), model, {}).name).toBe('Anthropic');
     expect(sendsTo({ providers: [] } as unknown as AppSettings, undefined, { ANTHROPIC_BASE_URL: 'https://proxy.example.invalid' }).name).toBe('proxy.example.invalid');
+  });
+});
+
+describe('E04: the user’s criteria', () => {
+  it('are one per line, whatever list they were copied from', () => {
+    expect(criteriaOf('1. One\n- Two\n\n  * [ ] Three\nAC4: Four\nTwo\n2.5 seconds at most')).toEqual(['One', 'Two', 'Three', 'Four', '2.5 seconds at most']);
+  });
+  it('are suggested from a task that names them, and from no other', () => {
+    expect(criteriaIn('Fix it.\n\n## Acceptance criteria\n\n- Runs once\n  also when late\n- Shows it\n\n## Notes\n- Not this')).toEqual(['Runs once also when late', 'Shows it']);
+    expect(criteriaIn('When I close the app, it recovers.\n\n1. Never twice.\n2. No badge.')).toEqual(['Never twice.', 'No badge.']);
+    expect(criteriaIn('Tidy it.\n- a.ts\n- b.ts')).toEqual([]);
+    expect(criteriaIn('Criteria:\nNone so far.\n- a.ts')).toEqual([]);
   });
 });

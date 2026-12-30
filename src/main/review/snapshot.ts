@@ -106,7 +106,8 @@ async function blobs(repo: string, entries: readonly Entry[]): Promise<Buffer[]>
   });
 }
 
-const changedFiles = async (root: string, from: string, to: string): Promise<string[]> =>
+/** With both names of a renamed file. */
+export const changedFiles = async (root: string, from: string, to: string): Promise<string[]> =>
   (await read(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to])).toString('utf8').split('\0').filter(Boolean);
 const patch = (root: string, from: string, to: string): Promise<Buffer> => read(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--full-index', '-M', from, to]);
 

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { FINDING_CLASSES, REVIEW_STATUSES, type ReviewState } from '../../shared/review';
+import { FINDING_CLASSES, REVIEW_AXES, REVIEW_STATUSES, type ReviewState } from '../../shared/review';
 import { BOT_HARNESSES } from '../../shared/bots';
 import { REVIEW_STORE_FILENAME } from '../bots/private-files';
 import type { Logger } from '../log';
@@ -23,13 +23,14 @@ const v = z.literal(1);
 // Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.
 const scope = z.looseObject({
   v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(), route: z.string().optional(),
-  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time })).min(1), createdAt: time, updatedAt: time
+  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), partial: z.boolean().optional(), createdAt: time, updatedAt: time
 });
 const candidate = z.looseObject({
-  v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time
+  v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time,
+  notRun: z.array(z.object({ axis: z.enum(REVIEW_AXES), why: z.string(), attemptId: z.string().optional() })).optional()
 });
 const attempt = z.looseObject({
-  v, id, scopeId: id, candidateId: id, axis: z.enum(['standards']), round: z.number().int().positive(), why: z.enum(['first', 'recheck', 'replacement']), generation: z.number().int().positive(),
+  v, id, scopeId: id, candidateId: id, axis: z.enum(REVIEW_AXES), round: z.number().int().positive(), why: z.enum(['first', 'recheck', 'replacement', 'criteria']), generation: z.number().int().positive(),
   sessionId: z.string().optional(),
   settings: z.object({
     harness: z.enum(BOT_HARNESSES), asked: z.object({ model: model.optional(), effort: effort.optional() }), source: z.object({ harness: source, model: source, effort: source }),
@@ -37,10 +38,11 @@ const attempt = z.looseObject({
   }).optional(),
   builderModel: z.string().optional(), independence: z.enum(['same', 'different', 'unknown']).optional(), manifest: z.string().optional(), status: z.enum(REVIEW_STATUSES), detail: z.string().optional(),
   report: z.string().optional(), inspected: z.array(z.string()).optional(), limitations: z.array(z.string()).optional(), corrected: z.boolean().optional(),
+  criteria: z.array(z.object({ id, result: z.enum(['pass', 'fail', 'unclear']), seen: z.string(), evidence: z.array(z.string()) })).optional(),
   createdAt: time, startedAt: time.optional(), endedAt: time.optional()
 });
 const finding = z.looseObject({
-  v, id, attemptId: id, ref: z.string(), classification: z.enum(FINDING_CLASSES), impact: z.string(), location: z.string(), expected: z.string(), observed: z.string(), path: z.array(z.string()),
+  v, id, attemptId: id, ref: z.string(), classification: z.enum(FINDING_CLASSES), fails: z.array(z.string()).optional(), impact: z.string(), location: z.string(), expected: z.string(), observed: z.string(), path: z.array(z.string()),
   test: z.object({ file: z.string(), name: z.string(), body: z.string(), failsWith: z.string() }).optional(), actionable: z.boolean(),
   proof: z.object({
     state: z.enum(['confirmed', 'not-failing', 'unseen']), detail: z.string(), run: z.object({ command: z.string(), exitCode: z.number().optional(), output: z.string() }).optional(),
@@ -49,7 +51,7 @@ const finding = z.looseObject({
   answer: z.object({ said: z.enum(['fixed', 'not-confirmed', 'disputed']), reason: z.string() }).optional()
 });
 const operation = z.looseObject({
-  v, id, scopeId: id, attemptId: id, action: z.enum(['start-review', 'send-repair']), generation: z.number().int().positive(), head: id, state: z.enum(['intent', 'sent', 'done', 'held', 'failed']),
+  v, id, scopeId: id, attemptId: id, attemptIds: z.array(id).optional(), action: z.enum(['start-review', 'send-repair']), generation: z.number().int().positive(), head: id, state: z.enum(['intent', 'sent', 'done', 'held', 'failed']),
   detail: z.string().optional(), at: time, settledAt: time.optional()
 });
 const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation) });

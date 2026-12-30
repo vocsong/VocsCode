@@ -16,6 +16,15 @@ export const DEFECT = { id: 'F1', classification: 'defect', impact: 'Wrong sums.
 export const report = (over: object = {}) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.js'], limitations: [], ...over })}\n\`\`\``;
 export const CHANGES = report({ outcome: 'changes_requested', findings: [DEFECT] });
 
+/** The Spec reviewer's report. `answers`: pass, fail or unclear, one for each criterion. */
+export const spec = (answers: ('pass' | 'fail' | 'unclear')[], over: object = {}) => report({
+  axis: 'spec', outcome: answers.includes('fail') ? 'changes_requested' : answers.includes('unclear') ? 'inconclusive' : 'pass',
+  criteria: answers.map((result, at) => ({ id: `AC${at + 1}`, result, seen: 'Read it.', evidence: result === 'fail' ? ['F1'] : result === 'pass' ? ['add.js:1'] : [] })), findings: answers.includes('fail') ? [UNMET] : [], ...over
+});
+export const NAMED = "import { expect, it } from 'vitest';\nit('is named sum', () => {\n  expect(names).toContain('sum');\n});\n";
+/** Named F1 like the Standards one: neither reviewer knows of the other. */
+export const UNMET = { id: 'F1', classification: 'criterion', impact: 'Nobody finds it.', location: 'add.js:1', expected: 'It is called sum', observed: 'It is called add', path: ['Import sum'], test: { file: 'tests/name.test.js', name: 'is named sum', body: NAMED, failsWith: "expected [ 'add' ] to include 'sum'" } };
+
 /** A job that built and committed something. `build` may say more about its later turns. */
 export async function built(world: World, title = TITLE, profile: Parameters<typeof withJob>[2] = {}) {
   const react = world.job;
@@ -54,10 +63,10 @@ export const says = (text: string) => ({ say }: Turn) => say(text, OPUS);
 export const never = () => new Promise<void>(() => undefined);
 export const reviewOf = (world: World, title = TITLE): JobReview | undefined => world.service.snapshot().reviews?.find(({ jobId }) => jobId === world.jobOf(title).id);
 export const statuses = (world: World, title = TITLE) => reviewOf(world, title)?.rounds.map(({ status }) => status);
-export const start = async (world: World, repair = false, title = TITLE) => {
+export const start = async (world: World, repair = false, title = TITLE, criteria?: string[], more?: boolean) => {
   const quote = await quiet(world, title);
-  expect(quote.held).toBeUndefined();
-  return world.service.reviewAction(world.jobOf(title).id, { action: 'start', head: quote.head!, agreement: quote.agreement, repair });
+  if (!quote.revisable) expect(quote.held).toBeUndefined();
+  return world.service.reviewAction(world.jobOf(title).id, { action: 'start', head: quote.head!, agreement: quote.agreement, repair, ...(criteria ? { criteria } : {}), ...(more ? { more } : {}) });
 };
 export const companion = (world: World) => path.join(world.dir, 'data', 'bot-reviews.json');
 export const file = async (world: World) => JSON.parse(await fs.readFile(companion(world), 'utf8')) as Record<string, Record<string, unknown>[]>;

@@ -86,11 +86,17 @@
   .review-panel ul { margin: 2px 0 0; padding-left: 18px; }
   .review-panel summary { cursor: pointer; }
   .review-panel pre { max-height: 180px; margin: 4px 0; padding: 6px 8px; overflow: auto; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: 11.5px; white-space: pre-wrap; }
+  .review-axis { padding-top: 5px; border-top: 1px solid var(--border); }
+  .review-axis-head b { color: var(--fg); font-weight: 600; }
+  .review-criteria { list-style: none; }
+  .review-panel ul.review-criteria { padding-left: 0; }
+  [data-result='fail'] .review-class { color: var(--amber); }
   .review-class { color: var(--fg); font-weight: 600; }
   .review-proof[data-state='confirmed'] { color: var(--fg); }
   .review-held { color: var(--fg-muted); font-size: 12.5px; }
   .review-costs { font-size: 13px; line-height: 1.5; }
-  .review-costs > :is(p, ul) { margin: 0 0 8px; }
+  .review-costs > :is(p, ul, .field) { margin: 0 0 8px; }
+  .review-costs textarea { resize: vertical; }
   .review-costs > ul { padding-left: 18px; }
   .review-repair { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
   .review-repair input { flex: none; width: auto; margin-top: 3px; }

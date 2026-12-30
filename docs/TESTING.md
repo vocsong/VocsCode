@@ -117,7 +117,7 @@ Coverage these areas must retain:
   jobs run at the bot's own effort, and only a turn that answers you can go above it;
   what still runs in the background is shown on the job and holds nothing up; a job that stands still wakes its bot once, and a quiet one that works never does; a usage
   limit makes everything on that account wait and go on by itself, a job you stopped never does, and one that waits for a limit is never called stuck; a finished job that
-  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point; bots loaded from the last good copy are all there, and nothing starts, is sent or merges until you say so; a job's commit is reviewed in a read-only copy, repaired once and rechecked. `tests/e2e.bots.test.ts` runs real
+  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point; bots loaded from the last good copy are all there, and nothing starts, is sent or merges until you say so; a job's commit is reviewed in read-only copies, for defects and for your criteria, repaired once for both and rechecked. `tests/e2e.bots.test.ts` runs real
   Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey and the usage limit on an installed Pi.
 - **Closing with work running:** closing asks first while anything is at work, and never holds up Windows, an update or
   an automated run. E2E runs (`VOCS_CODE_E2E_UI`, `HARNESS_E2E`) skip the question unless `VOCS_CODE_CLOSE_WARNING=1`,
