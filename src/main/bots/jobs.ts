@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { inTurn, type BotJobLive } from '../../shared/bot-activity';
 import {
-  attentionText, botEffort, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint
+  attentionText, botEffort, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, WORKING_JOBS, type Bot, type BotJob, type BotJobCleanup, type BotJobOutcome, type BotJobPr, type BotJobWork, type BotRestorePoint, userTurnsOnly
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
@@ -1268,9 +1268,10 @@ export class BotJobs {
     if (!this.looked.has(draft.id)) this.showCutOff(draft);
   }
 
-  /** A bot that is switched off says nothing, so the job itself has to show it. */
+  /** A bot that is switched off, or that the app may not prompt, says nothing, so the job itself has to show it. */
   private showCutOff(draft: BotJob): void {
-    if (!draft.cutOff || draft.ended || this.ctx.bot(draft.botId).proactivity !== 'off') return;
+    const bot = this.ctx.bot(draft.botId);
+    if (!draft.cutOff || draft.ended || bot.proactivity !== 'off' && !userTurnsOnly(bot)) return;
     const running = Object.values(draft.cutOff).flat();
     draft.attention ??= {
       kind: 'closed', at: this.ctx.now(),
@@ -1278,7 +1279,7 @@ export class BotJobs {
     };
   }
 
-  /** The user switched its updates off, maybe before the bot heard of this. */
+  /** Updates stopped reaching it, maybe before the bot heard of this. */
   async switchedOff(botId: string): Promise<void> {
     const cut = (job: BotJob) => job.botId === botId && !!job.cutOff && !this.looked.has(job.id);
     if (this.ctx.state.jobs.some(cut)) await this.ctx.update((draft) => { for (const job of draft.jobs.filter(cut)) this.showCutOff(job); });

@@ -1,7 +1,7 @@
 /** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
+import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan, userTurnsOnly } from '../../shared/bots';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ResolvedServer } from '../mcp/effective';
@@ -415,7 +415,7 @@ export class BotService implements SessionBots {
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
     if (chat && effort && (before.harness !== profile.harness || before.effort !== profile.effort)) await this.deps.sessions.setEffort(chat.id, effort);
-    if (profile.proactivity !== 'off') this.wakes.schedule(botId);
+    if (profile.proactivity !== 'off' && !userTurnsOnly(profile)) this.wakes.schedule(botId);
     else await this.jobs.switchedOff(botId);
     return this.ctx.bot(botId);
   }
