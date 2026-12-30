@@ -197,7 +197,7 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     if (runtime === 'cli') {
       // An extension of the right name that says nothing.
       await put(path.join(dir, 'resources', 'pi', 'vocs-code-approvals.ts'), 'export default () => undefined;');
-      await expect(attempt(read, { resource: (...parts) => path.join(dir, 'resources', ...parts) })).rejects.toThrow('did not confirm the reviewer’s limits');
+      await expect(attempt(read, { resource: (...parts) => path.join(dir, 'resources', ...parts) })).rejects.toThrow(/did not (?:confirm the|start with a) reviewer’s limits/);
     }
     expect(model.turns).toHaveLength(from);
   }, 60_000);

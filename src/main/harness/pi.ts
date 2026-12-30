@@ -228,6 +228,7 @@ export class PiAdapter implements HarnessAdapter {
       if (checkFolder && await checkMissingPiSessionDir(meta.cwd)) {
         throw new Error(`Pi could not start: session folder is missing or not a directory: ${meta.cwd}. Restore the folder or use an existing worktree.`);
       }
+      if (this.ctx.review && !this.extensionCapabilities.has('review') && /^pi exited/.test(errorMessage(error))) throw new Error('Pi did not start with a reviewer’s limits. This version may be too old for them; update Pi. Nothing was sent.');
       throw error;
     }
     ready = true;

@@ -62,6 +62,7 @@ import {
   type SessionManagerDeps,
   type SharedSkillResolver
 } from './session-types';
+import { canReview } from '../shared/review';
 import type { Routine } from '../shared/routines';
 import type { RoutineDelivery, RoutineSessionState } from './routines/scheduler';
 
@@ -782,7 +783,7 @@ export class SessionManager {
     const review = meta.bot?.role === 'review' ? this.deps.bots?.review?.(meta) : undefined;
     if (meta.bot?.role === 'review' && !review) throw new Error('This review is over.');
     // No other adapter knows the gate.
-    if (review && meta.config.harness !== 'claude' && meta.config.harness !== 'pi') throw new Error('This harness can’t keep a reviewer inside its copy.');
+    if (review && !canReview(meta.config.harness)) throw new Error('This harness can’t keep a reviewer inside its copy.');
     return {
       sessionId: id,
       session,
