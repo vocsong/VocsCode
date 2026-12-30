@@ -6,6 +6,7 @@ import type { TranscriptPage } from '../shared/transcript-page';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { DiagnosticsLogger } from './diagnostics';
 import type { Logger } from './log';
+import { cleanSessionTempDir } from './session-env';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import {
   buildTranscriptIndex,
@@ -366,6 +367,9 @@ export class SessionStore {
       }
       await this.queueTranscriptWrite(id, async () => {
         this.cancelSidecarWrite(id);
+        await cleanSessionTempDir(this.sessionDir(id)).catch((error: unknown) => {
+          this.log('warn', `[${id}] session temp cleanup failed during delete: ${error instanceof Error ? error.message : String(error)}`);
+        });
         await rmrf(this.sessionDir(id));
         await this.clearTranscriptWriteState(id, false);
         this.hooks.onRemove?.(id);

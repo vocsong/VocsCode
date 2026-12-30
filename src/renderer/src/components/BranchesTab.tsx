@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { GitBranchOverviewItem, GitIssue, GitPullRequest, GitSetupStatus, SessionMeta } from '../../../shared/types';
 import { NATIVE_RETIRED } from '../../../shared/harness-meta';
-import { invoke } from '../api';
+import { invoke, invokeErrorMessage } from '../api';
+import { parseWorktreeLeaseConflict } from '../../../shared/worktree-leases';
 import { basename, relTime } from '../format';
 import type { GitPanelCache } from '../git-panel-cache';
 import { useStore } from '../store';
@@ -207,12 +208,36 @@ function RepositoryGitTab({ session, polling, onMerged }: {
 
   const newSessionOnBranch = async (b: GitBranchOverviewItem) => {
     if (!canUseHarness()) return;
+    const req = { config: { ...session.config, useWorktree: false }, title: b.name, checkoutBranch: b.name };
     try {
-      const meta = await invoke('sessions:create', { config: { ...session.config, useWorktree: false }, title: b.name, checkoutBranch: b.name });
+      const meta = await invoke('sessions:create', req);
       await setActive(meta.id);
       toast(`Session started on ${b.name}`, 'success');
     } catch (e) {
-      toast(String((e as Error).message ?? e), 'error');
+      const conflict = parseWorktreeLeaseConflict(e);
+      if (conflict) {
+        const ok = await askConfirm({
+          title: 'Branch worktree is already in use',
+          body: (
+            <>
+              <strong>{conflict.holderTitle}</strong> is currently active in <code>{conflict.cwd}</code>. Open another session in the same worktree anyway?
+            </>
+          ),
+          confirmLabel: 'Open anyway',
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          const meta = await invoke('sessions:create', { ...req, overrideWriterLease: true });
+          await setActive(meta.id);
+          toast(`Session started on ${b.name}`, 'success');
+          return;
+        } catch (retryError) {
+          toast(invokeErrorMessage(retryError), 'error');
+          return;
+        }
+      }
+      toast(invokeErrorMessage(e), 'error');
     }
   };
 

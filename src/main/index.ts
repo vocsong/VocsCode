@@ -16,7 +16,7 @@ import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-foc
 import { incidentWriter } from './incidents';
 import { DiagnosticsLogger } from './diagnostics';
 import { watchEventLoop } from './diag';
-import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitLog } from './git';
+import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitDiagnostics, setGitLog } from './git';
 import { otherProfiles, resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
 import { registerRoutineHandlers } from './handlers/routines';
@@ -53,6 +53,8 @@ import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './v
 import { createVocsHub, VOCS_HUB_VAULT_IDS } from './vocs-hub';
 import { connectorVaultIds, forgetInactive } from './mcp/connector-grants';
 import { SessionManager } from './session-manager';
+import { WorktreeLeaseManager } from './worktree-leases';
+import { WorktreeLifecycleManager } from './worktree-lifecycle';
 import { deliverSessionNotificationBanner } from './session-notification-banner';
 import { deliverSessionNotificationSound } from './session-notification-sound';
 import { retireLegacyMissionData } from './legacy-mission';
@@ -197,6 +199,7 @@ async function main(): Promise<void> {
   const flushIncidents = incidentWriter(logsDir, app.getVersion());
   const incidentTimer = setInterval(() => void flushIncidents(), 60_000).unref();
   setGitLog(logTo);
+  setGitDiagnostics(diagnostics);
   installAppProcessHandlers();
   const settings = new SettingsStore(userData, logTo);
   // The relay identity, a Vocs sign-in kept on this computer and a Vocs MCP Hub connection never
@@ -505,12 +508,16 @@ async function main(): Promise<void> {
     });
     n.show();
   };
+  const worktreeLeases = new WorktreeLeaseManager({ diagnostics, log: logTo });
   sessions = new SessionManager({
     routines,
     store,
     settings,
     runtime,
     analytics,
+    diagnostics,
+    leases: worktreeLeases,
+    recordRestorePoint: (point) => bots ? bots.recordRestorePoint(point) : Promise.resolve(),
     getSecret: providerSecrets((id) => secrets.get(id)),
     cachedCodexModels: async () => (await modelCatalog.peek('codex')) ?? [],
     // Read on turn end only, long after the tracker below exists.
@@ -616,6 +623,7 @@ async function main(): Promise<void> {
     lastSign: (sessionId) => processesRef?.lastSign(sessionId),
     leftRunning: (sessionId, since) => processesRef?.leftRunning(sessionId, since) ?? [],
     otherProfiles: otherProfiles(app.getPath('appData'), userData),
+    leasedFolders: () => worktreeLeases.leasedFolders(),
     notify: notifySession,
     changed: () => pushAll(PUSH_CHANNELS.botsChanged, botService.snapshot()),
     log: logTo
@@ -939,6 +947,18 @@ async function main(): Promise<void> {
     () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
   void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
   void botService.start().catch((error) => log('warn', `bots: startup failed: ${describeError(error)}`));
+  const worktreeLifecycle = new WorktreeLifecycleManager({
+    sessionsRoot: path.join(userData, 'sessions'),
+    projectRoots: () => [...settings.get().folders, ...projects.projectRoots()],
+    listSessions: () => sessionsRef.list({ refreshGit: false }),
+    activeSessionIds: () => sessionsRef.activeSessionIds(),
+    botInUse: () => botService.inUse(),
+    leasedFolders: () => worktreeLeases.leasedFolders(),
+    recordRestorePoint: (point) => botService.recordRestorePoint(point),
+    diagnostics,
+    log: logTo
+  });
+  worktreeLifecycle.start();
 
   winController.open();
   // Resume the relay connection across restarts AFTER opening the window so a slow/offline relay
@@ -1024,6 +1044,7 @@ async function main(): Promise<void> {
       registry,
       sharedGitnexus,
       processes,
+      worktreeLifecycle,
       diagnostics,
       log: logTo
     })).then(() => withTimeout(flushIncidents(true), 1000, 'Diagnostics shutdown')

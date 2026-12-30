@@ -1,6 +1,6 @@
 /** Branch listing, overview, checkout, fast-forward update, deletion, fetch-prune, and worktree pruning. */
 import type { GitBranchInfo, GitBranchOverview, GitBranchOverviewItem } from '../../shared/types';
-import { BASE_BRANCHES, BRANCH_NAME_RE, canonicalDir, git, gitRoot, timedOut } from './exec';
+import { BASE_BRANCHES, BRANCH_NAME_RE, canonicalDir, git, gitRoot, timedOut, withRepoGitMutex } from './exec';
 import { gitPrMap } from './github';
 import { gitWorktrees } from './worktrees';
 
@@ -145,22 +145,24 @@ export async function gitUpdateBranch(cwd: string, branch: string): Promise<{ ok
   const root = await gitRoot(cwd);
   if (!root) return { ok: false, error: 'Not a git repository' };
   if (!BRANCH_NAME_RE.test(branch)) return { ok: false, error: 'Invalid branch name' };
-  const local = (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
-  if (!local) return { ok: false, error: `Branch ${branch} does not exist locally.` };
-  const wts = await gitWorktrees(root);
-  const wt = wts.worktrees.find((w) => w.branch === branch);
-  if (wt) {
-    // Checked out in a worktree: fetch there and fast-forward, so the shared ref cannot move behind the checkout.
-    const dirty = await git(wt.path, ['status', '--porcelain=v1']);
-    if (dirty.stdout.trim()) return { ok: false, error: 'Uncommitted changes in the worktree — commit or stash them first.' };
-    const fetch = await git(wt.path, ['fetch', 'origin', branch], 120_000);
-    if (fetch.code !== 0) return { ok: false, error: (fetch.stderr || fetch.stdout).trim() || 'git fetch failed' };
-    const merge = await git(wt.path, ['merge', '--ff-only', 'FETCH_HEAD'], 120_000);
-    return { ok: merge.code === 0, error: merge.code === 0 ? undefined : (merge.stderr || merge.stdout).trim() || 'git merge failed' };
-  }
-  // Not checked out anywhere: fetch directly into the ref; git refuses a non-fast-forward.
-  const ff = await git(root, ['fetch', 'origin', `${branch}:${branch}`], 120_000);
-  return { ok: ff.code === 0, error: ff.code === 0 ? undefined : (ff.stderr || ff.stdout).trim() || 'git fetch failed' };
+  return withRepoGitMutex(root, 'branch.update', async () => {
+    const local = (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
+    if (!local) return { ok: false, error: `Branch ${branch} does not exist locally.` };
+    const wts = await gitWorktrees(root);
+    const wt = wts.worktrees.find((w) => w.branch === branch);
+    if (wt) {
+      // Checked out in a worktree: fetch there and fast-forward, so the shared ref cannot move behind the checkout.
+      const dirty = await git(wt.path, ['status', '--porcelain=v1']);
+      if (dirty.stdout.trim()) return { ok: false, error: 'Uncommitted changes in the worktree — commit or stash them first.' };
+      const fetch = await git(wt.path, ['fetch', 'origin', branch], 120_000);
+      if (fetch.code !== 0) return { ok: false, error: (fetch.stderr || fetch.stdout).trim() || 'git fetch failed' };
+      const merge = await git(wt.path, ['merge', '--ff-only', 'FETCH_HEAD'], 120_000);
+      return { ok: merge.code === 0, error: merge.code === 0 ? undefined : (merge.stderr || merge.stdout).trim() || 'git merge failed' };
+    }
+    // Not checked out anywhere: fetch directly into the ref; git refuses a non-fast-forward.
+    const ff = await git(root, ['fetch', 'origin', `${branch}:${branch}`], 120_000);
+    return { ok: ff.code === 0, error: ff.code === 0 ? undefined : (ff.stderr || ff.stdout).trim() || 'git fetch failed' };
+  });
 }
 
 /** Drops administrative entries for worktrees whose directories were deleted by hand. */

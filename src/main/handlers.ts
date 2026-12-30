@@ -162,10 +162,16 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel === 'sessions:send' && typeof req.id === 'string' && sessionMeta(req.id)?.config.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
+    if (channel === 'sessions:send' && req.input && typeof req.input === 'object' && (req.input as Record<string, unknown>).overrideWriterLease === true) {
+      throw new Error('Overriding an active workspace writer lease requires explicit user confirmation.');
+    }
     if (channel === 'sessions:switchHarness' && req.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
     if (channel === 'sessions:create') {
+      if (req.overrideWriterLease === true) {
+        throw new Error('Overriding an active workspace writer lease requires explicit user confirmation.');
+      }
       const config = req.config && typeof req.config === 'object' ? (req.config as Record<string, unknown>) : {};
       if (config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
     }

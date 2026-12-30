@@ -4,7 +4,7 @@ import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, 
 import { errorMessage, shortId, truncate } from '../util/async';
 import { toCodex } from '../mcp/effective';
 import { bundledCodexPath, spawnableCodex, type ResolvedBinary } from '../runtime';
-import { withSessionId } from '../session-env';
+import { withSessionEnv } from '../session-env';
 import { applyCodexMcpSuppression, readCodexMcpServers } from './codex-mcp-config';
 import { codexModelSpeedTiers, listCodexModels } from './codex-models';
 import { CODEX_FAST_PRICING_UNAVAILABLE_MSG, codexFastModeCapability, codexFastModeStatus, codexFastServiceTier, writeCodexSessionImage } from './codex-provider';
@@ -85,9 +85,9 @@ export class CodexExecAdapter implements HarnessAdapter {
     await applyCodexMcpSuppression(mcpServers, this.ctx.ownedMcpIds(), () => {
       const executable = override ?? bundledCodexPath(this.ctx.runtime.runtimePaths.appRoot);
       if (!executable) throw new Error('Codex SDK runtime not found. Select a native Codex executable in Settings.');
-      return readCodexMcpServers(executable, meta.cwd, withSessionId(inherited, this.ctx.sessionId));
+      return readCodexMcpServers(executable, meta.cwd, withSessionEnv(inherited, this.ctx.sessionId, this.ctx.tempDir));
     });
-    const env = withSessionId({ ...inherited, ...mcpEnv }, this.ctx.sessionId);
+    const env = withSessionEnv({ ...inherited, ...mcpEnv }, this.ctx.sessionId, this.ctx.tempDir);
     this.model = (meta.config.model ?? meta.activeModel)?.model;
     this.modelProvider = (meta.config.model ?? meta.activeModel)?.provider;
     this.fastMode = meta.config.fastMode === true;

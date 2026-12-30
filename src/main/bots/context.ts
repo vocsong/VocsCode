@@ -68,6 +68,8 @@ export interface BotsDeps {
   leftRunning?: (sessionId: string, since: number) => string[];
   /** Profiles of other copies of the app: their sessions use worktrees of the same repositories. */
   otherProfiles?: readonly string[];
+  /** Directories held by active desktop `cwd` writer/read leases so Leftovers and bot cleanup treat them as in-use. */
+  leasedFolders?: () => readonly string[];
   notify: (sessionId: string, title: string, body: string, sound?: NotificationSoundEvent) => void;
   /** The saved state changed; the window gets a new snapshot. */
   changed: () => void;
@@ -165,12 +167,13 @@ export class BotContext {
     return [...sessions.list(), ...(await Promise.all(otherProfiles.map(sessionsOfProfile))).flat()].filter((meta) => !meta.archived);
   }
 
-  /** Folders and branches that a live session or an open job accounts for. */
+  /** Folders and branches that a live session, active lease, or an open job accounts for. */
   async inUse(): Promise<{ folders: string[]; branches: string[] }> {
     const live = await this.liveSessions();
     const places = this.state.jobs.filter(isOpenJob).flatMap((job) => [...(job.worktree ? [job.worktree] : []), ...job.extras]);
+    const leased = this.deps.leasedFolders?.() ?? [];
     return {
-      folders: [...live.map((meta) => meta.cwd), ...places.map((place) => place.path)],
+      folders: [...live.map((meta) => meta.cwd), ...places.map((place) => place.path), ...leased],
       branches: [...live.flatMap((meta) => meta.worktreeBranch ?? []), ...places.map((place) => place.branch)].filter(Boolean)
     };
   }

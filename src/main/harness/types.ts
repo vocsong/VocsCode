@@ -29,6 +29,8 @@ export interface HarnessContext {
   runtime: RuntimeResolver;
   /** Per-session scratch/storage directory. */
   sessionDir: string;
+  /** Isolated per-session temp directory (`<sessionDir>/tmp`) injected as `TMPDIR`/`TEMP`/`TMP`. */
+  readonly tempDir?: string;
   permissionMode(): PermissionMode;
   /** A bot's conversation: it reads and uses the bot's own tools, and never changes anything itself. */
   readonly conversationOnly?: boolean;

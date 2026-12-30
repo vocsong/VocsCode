@@ -587,6 +587,19 @@ export class BotService implements SessionBots {
     return branch;
   }
 
+  /** Records a 30-day Git restore point created outside a bot job (e.g. force-dropping a dirty session worktree). */
+  async recordRestorePoint(point: import('../../shared/bots').BotRestorePoint): Promise<void> {
+    if (this.deps.store.problem) return;
+    await this.ctx.update((draft) => {
+      if (!draft.restore.some((entry) => entry.id === point.id)) draft.restore.push(point);
+    });
+  }
+
+  /** Folders and branches held by open bot jobs and other app profiles (for the unified worktree janitor). */
+  inUse(): Promise<{ folders: string[]; branches: string[] }> {
+    return this.ctx.inUse();
+  }
+
   /** Only folders the app already knows as projects. */
   scanLeftovers(root: string): Promise<LeftoverScan> {
     const known = [...this.deps.settings().folders, ...this.deps.sessions.list().map((meta) => meta.config.projectRoot)];

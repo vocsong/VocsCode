@@ -57,6 +57,8 @@ export interface UserInput {
   commandSuffix?: string;
   /** Internal link to the persisted user item; adapters use it to checkpoint rewindable context. */
   transcriptItemId?: string;
+  /** Explicit user confirmation to write in a `cwd` already held by another active writer lease. */
+  overrideWriterLease?: boolean;
 }
 
 export interface FileChange {

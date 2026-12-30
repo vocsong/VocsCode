@@ -50,6 +50,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   });
 
   handle('sessions:list', () => sessions.list());
+  handle('sessions:leases', (req) => sessions.listLeases(req && typeof req === 'object' ? req.cwd : undefined));
 
   const importSourceSchema = z.strictObject({ source: z.enum(['claude', 'codex']) });
   handle('sessions:importList', async (req) => {

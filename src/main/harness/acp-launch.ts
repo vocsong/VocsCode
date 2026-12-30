@@ -5,7 +5,7 @@ import { HARNESS_BY_ID } from '../../shared/harness-meta';
 import type { AcpAgentPreset, McpServerDef } from '../../shared/types';
 import { toAcp } from '../mcp/effective';
 import { which } from '../runtime';
-import { withSessionId } from '../session-env';
+import { withSessionEnv } from '../session-env';
 import { errorMessage } from '../util/async';
 import { ANTIGRAVITY_ACP_ARGS, antigravityAccountEnv } from './antigravity';
 import { freehandLaunch } from './freehand';
@@ -28,12 +28,12 @@ export async function resolveAcpLaunch(
   if (id === 'freehand') {
     const launch = freehandLaunch(ctx.runtime, 'acp', ctx.session().config.model);
     const preset = { id, name: HARNESS_BY_ID[id].name, description: '', ...launch };
-    return { preset, ...launch, env: withSessionId({ ...process.env }, ctx.sessionId) };
+    return { preset, ...launch, env: withSessionEnv({ ...process.env }, ctx.sessionId, ctx.tempDir) };
   }
   if (id === 'vocs-harness') {
     const { env, ...launch } = await vocsHarnessLaunch(ctx);
     const preset = { id, name: HARNESS_BY_ID[id].name, description: '', ...launch };
-    return { preset, ...launch, env: withSessionId(env, ctx.sessionId) };
+    return { preset, ...launch, env: withSessionEnv(env, ctx.sessionId, ctx.tempDir) };
   }
   if (id === 'antigravity') {
     const binary = ctx.runtime.resolve('agy');
@@ -42,7 +42,7 @@ export async function resolveAcpLaunch(
       id, name: HARNESS_BY_ID[id].name, description: '',
       command: binary.path, args: [...ANTIGRAVITY_ACP_ARGS]
     };
-    return { preset, command: preset.command, args: preset.args, env: withSessionId(antigravityAccountEnv(), ctx.sessionId) };
+    return { preset, command: preset.command, args: preset.args, env: withSessionEnv(antigravityAccountEnv(), ctx.sessionId, ctx.tempDir) };
   }
   const preset = resolveAcpPreset(ctx);
   const env = { ...process.env, ...preset.env };
@@ -68,7 +68,7 @@ export async function resolveAcpLaunch(
       }
     }
   }
-  return { preset, command, args, env: withSessionId(env, ctx.sessionId) };
+  return { preset, command, args, env: withSessionEnv(env, ctx.sessionId, ctx.tempDir) };
 }
 
 /**

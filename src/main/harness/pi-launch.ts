@@ -7,7 +7,7 @@ import { expandTilde, piAgentDir, userHome } from '../harness-homes';
 import { GATEWAY_SERVERS, isGatewayDefinition } from '../mcp/gateway-servers';
 import { codexModelsForPi, piCatalogSupplement } from '../models/pi-catalog';
 import { installPiAgentOverrides } from '../pi-agents';
-import { withSessionId } from '../session-env';
+import { withSessionEnv } from '../session-env';
 import { errorMessage, withTimeout } from '../util/async';
 import { writeJson } from '../util/fs';
 import { piSdkEnv } from '../pi/sdk-runtime';
@@ -335,7 +335,7 @@ export async function preparePiLaunch(
         if (key) env[envKey] = key;
       }
     }
-    return { ...common, mode: 'cli', command, args, env: withSessionId(env, ctx.sessionId) };
+    return { ...common, mode: 'cli', command, args, env: withSessionEnv(env, ctx.sessionId, ctx.tempDir) };
   }
 
   // Keep SDK prompt text out of the worker's serialized request and process argv.
@@ -352,7 +352,7 @@ export async function preparePiLaunch(
     return { ...common, mode: 'sdk', removePromptFiles, ...selected.launch({
       mode: 'session', sessionDir, sessionFile: piSessionFile, model, thinkingLevel: level,
       extensionPaths: extensionPaths.map((ext) => path.resolve(ext)), appendSystemPromptFiles: promptFiles,
-    }), env: withSessionId(env, ctx.sessionId) };
+    }), env: withSessionEnv(env, ctx.sessionId, ctx.tempDir) };
   } catch (error) {
     await removePromptFiles();
     throw error;
