@@ -121,6 +121,8 @@ export interface ClaudeAgentTypesInfo {
 export interface IpcContract {
   'app:info': [void, { version: string; platform: string; userData: string; isPackaged: boolean }];
   'app:doctor': [void, DoctorReport];
+  /** Local desktop owner only: saves a redacted diagnostics bundle via the native save dialog (never accepts a destination path). */
+  'app:exportDiagnostics': [void, { path: string | null; bytes?: number }];
   'app:openExternal': [{ url: string }, void];
   'app:openPath': [{ path: string; sessionId: string }, void];
   /** Desktop only: shows a local file in the system file manager, even outside the session; never opens it. */

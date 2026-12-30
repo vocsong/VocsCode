@@ -43,6 +43,7 @@ function makeTargets(overrides: Partial<ShutdownTargets> = {}) {
     registry: { shutdown: trackAsync('registry.shutdown') },
     sharedGitnexus: { stop: track('sharedGitnexus.stop') },
     processes: { close: trackAsync('processes.close') },
+    diagnostics: { close: trackAsync('diagnostics.close') },
     log,
     capMs: 500,
     ...overrides
@@ -88,10 +89,13 @@ describe('runGracefulShutdown', () => {
       'knowledgeUsage.close',
       'registry.shutdown',
       'sharedGitnexus.stop',
-      'processes.close'
+      'processes.close',
+      'diagnostics.close'
     ]) {
       expect(order).toContain(label);
     }
+    // Diagnostics drains last so shutdown completion and teardown failures are flushed.
+    expect(order.indexOf('diagnostics.close')).toBe(order.length - 1);
     expect(log).toHaveBeenCalledWith('info', 'quitting: 1 live session(s), 1 terminal tab(s)');
     expect(log).toHaveBeenCalledWith('info', expect.stringMatching(/^shutdown complete in \d+ms$/));
   });

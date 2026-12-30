@@ -34,6 +34,7 @@ export interface ShutdownTargets {
   registry: { shutdown(): Promise<void> };
   sharedGitnexus: { stop(): void };
   processes: { close(): Promise<void> | void };
+  diagnostics?: { close(): Promise<void> | void } | null;
   log: Logger;
   capMs?: number;
 }
@@ -132,6 +133,19 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
     log('warn', `shutdown exceeded the ${capMs}ms cap; exiting with any remaining state left for the next launch`);
   } else {
     log('info', `shutdown complete in ${durationMs}ms`);
+  }
+  if (targets.diagnostics) {
+    const diagCapMs = Math.min(capMs, 1000);
+    let diagTimer: ReturnType<typeof setTimeout> | null = null;
+    const diagCap = new Promise<void>((resolve) => {
+      diagTimer = setTimeout(resolve, diagCapMs);
+    });
+    await Promise.race([
+      safeInvoke('diagnostics close', () => targets.diagnostics?.close()).finally(() => {
+        if (diagTimer) clearTimeout(diagTimer);
+      }),
+      diagCap
+    ]);
   }
   return { timedOut, durationMs };
 }
