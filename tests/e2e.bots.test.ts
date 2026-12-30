@@ -142,8 +142,16 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const replies = async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
       .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
     await expect.poll(replies, soon).toBe(1);
+    const recap = win.getByTestId('job-recap');
+    await recap.getByText('Turn completed', { exact: true }).waitFor();
+    expect(await recap.count()).toBe(1);
+    expect(await recap.innerText()).toContain('Review notes');
     await say(win, 'Double check');
     await expect.poll(replies, soon).toBe(2);
+    await recap.nth(1).getByText('Turn completed', { exact: true }).waitFor();
+    expect(await recap.count()).toBe(2);
+    expect(await recap.first().innerText()).toContain('Started');
+    await shot('job-recap');
     expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
   }, 120_000);
 

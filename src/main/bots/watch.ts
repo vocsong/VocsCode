@@ -320,7 +320,7 @@ export class JobWatch {
     const at = this.ctx.now();
     void this.jobs.tell({
       botId: job.botId, jobId: job.id, key: `${STALL_NEWS}${job.id}:${key}`, title: `${job.id} · ${job.title}`,
-      text: `The app noticed this by itself, and says it once. ${seen}\nLook into it with read_job. If the job should go on, message it; in the middle of a turn it gets that only once the turn is over. Tell the user only if you need them or if it is really stuck. If it is fine as it is, or they know already, call nothing_to_report.`
+      text: `The app noticed this by itself, and says it once. ${seen}\nLook into it with read_job. If the job should go on, message it; in the middle of a turn it gets that only once the turn is over. Report new findings or decisions promptly. The app already noted the progress check in Job updates; call nothing_to_report only if there is nothing to add.`
     }, this.ctx.jobChange(job.id, (draft) => { draft.stalls = [...draft.stalls ?? [], { key, at }]; }))
       .catch(this.warn(job.id)).finally(() => {
         telling.delete(key);
