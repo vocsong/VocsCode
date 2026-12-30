@@ -84,6 +84,7 @@ import type { DictationLocalStatus, DictationResult, LocalModelId } from './dict
 import type { WorkspaceImage } from './image-files';
 import type { CloseChoice, CloseState } from './closing';
 import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } from './processes';
+import type { WorktreeLeaseInfo } from './worktree-leases';
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
 export type WorkspaceFileResolution =
@@ -340,6 +341,8 @@ export interface IpcContract {
   'processes:end': [{ targets: ProcessTarget[] }, ProcessEndResult];
 
   'sessions:list': [void, SessionMeta[]];
+  /** Active canonical `cwd` writer/read leases across sessions (globally or for one checkout). */
+  'sessions:leases': [{ cwd?: string } | void, WorktreeLeaseInfo[]];
   /** Desktop-only explicit discovery; the renderer never supplies filesystem paths. */
   'sessions:importList': [{ source: ChatImportSource }, ChatImportPreview];
   'sessions:import': [{ source: ChatImportSource; ids: string[]; repairOnly?: boolean }, { imported: SessionMeta[]; skipped: number }];

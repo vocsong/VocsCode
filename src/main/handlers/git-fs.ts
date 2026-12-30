@@ -35,7 +35,6 @@ import {
   gitSummary,
   gitUpdateBranch,
   gitWorktrees,
-  removeWorktree,
   repoSlug,
   type SessionPrQuery
 } from '../git';
@@ -43,6 +42,7 @@ import { mergePullRequest, previewMerge } from '../git/pr-merge';
 import type { PrResult } from '../git/exec';
 import { BotPrivateFiles } from '../bots/private-files';
 import { errorMessage } from '../util/async';
+import { forceDropWorktree } from '../worktree-lifecycle';
 import {
   listWorkspaceFiles,
   readLocalFile,
@@ -278,10 +278,22 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   // client cannot ask for an arbitrary directory deletion.
   handle('git:removeWorktree', async ({ sessionId, path: p }) => {
     const target = path.resolve(p);
-    const { worktrees } = await gitWorktrees(cwdOf(sessionId));
-    if (!worktrees.some((w) => w.path === target)) return { ok: false, error: 'Not a registered worktree' };
+    const cwd = cwdOf(sessionId);
+    const { worktrees } = await gitWorktrees(cwd);
+    const match = worktrees.find((w) => w.path === target);
+    if (!match) return { ok: false, error: 'Not a registered worktree' };
     try {
-      await removeWorktree(cwdOf(sessionId), target);
+      const bots = deps.bots;
+      await forceDropWorktree({
+        projectRoot: cwd,
+        wtPath: target,
+        branch: match.branch,
+        label: match.branch ?? path.basename(target),
+        sessionId,
+        recordRestorePoint: bots ? (point) => bots.recordRestorePoint(point) : undefined,
+        diagnostics: deps.diagnostics,
+        log: deps.log
+      });
       return { ok: true };
     } catch (e) {
       return { ok: false, error: errorMessage(e) };

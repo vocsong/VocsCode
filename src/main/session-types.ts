@@ -17,8 +17,11 @@ import type {
 import { modelName } from '../shared/model-names';
 import type { NotificationSoundEvent } from '../shared/notification-sounds';
 import type { LimitedTurn } from '../shared/usage-limit';
+import type { BotRestorePoint } from '../shared/bots';
 import type { AnalyticsStore } from './analytics';
+import type { DiagnosticsLogger } from './diagnostics';
 import type { HarnessAdapter } from './harness/types';
+import type { WorktreeLeaseManager } from './worktree-leases';
 import type { ResolvedServer } from './mcp/effective';
 import type { RuntimeResolver } from './runtime';
 import type { SettingsStore } from './settings';
@@ -79,6 +82,12 @@ export interface SessionManagerDeps {
   };
   /** The bots feature; absent in hosts without it. */
   bots?: SessionBots;
+  /** Structured NDJSON diagnostics sink; absent in isolated unit tests that omit it. */
+  diagnostics?: DiagnosticsLogger;
+  /** Canonical `cwd` writer lease coordinator; created internally when omitted. */
+  leases?: WorktreeLeaseManager;
+  /** Persists 30-day Git restore points created when a dirty session worktree is force-dropped. */
+  recordRestorePoint?: (point: BotRestorePoint) => Promise<void>;
   /** Test seam: how long an ordinary Stop waits for its adapter's disposal before releasing the session. */
   disposeWaitMs?: number;
 }

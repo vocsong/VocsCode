@@ -249,6 +249,8 @@ export interface CreateSessionRequest {
   goal?: string;
   /** Start the session in a worktree on this existing branch (reusing one when it exists). */
   checkoutBranch?: string;
+  /** Explicit user confirmation to share a `cwd` already held by another active writer lease. */
+  overrideWriterLease?: boolean;
   /** With `config.useWorktree`: the name after the branch prefix (slugified); absent derives it from the title or prompt. */
   worktreeName?: string;
   /** With `config.useWorktree`: the local branch the new branch starts from; absent is the repository's HEAD. */

@@ -35,6 +35,7 @@ export interface ShutdownTargets {
   registry: { shutdown(): Promise<void> };
   sharedGitnexus: { stop(): void };
   processes: { close(): Promise<void> | void };
+  worktreeLifecycle?: { close(): Promise<void> | void } | null;
   diagnostics?: { close(): Promise<void> | void } | null;
   log: Logger;
   capMs?: number;
@@ -126,7 +127,8 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
     safeInvoke('knowledge usage flush', () => targets.knowledgeUsage.close()),
     safeInvoke('registry shutdown', () => targets.registry.shutdown()),
     safeInvoke('gitnexus shared stop', () => targets.sharedGitnexus.stop()),
-    safeInvoke('process tracker close', () => targets.processes.close())
+    safeInvoke('process tracker close', () => targets.processes.close()),
+    safeInvoke('worktree lifecycle close', () => targets.worktreeLifecycle?.close())
   ]);
 
   let capTimer: ReturnType<typeof setTimeout> | null = null;

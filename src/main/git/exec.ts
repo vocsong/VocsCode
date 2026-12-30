@@ -1,13 +1,19 @@
-/** Shared git/gh subprocess runners, path helpers, and logging for `src/main/git/*`. */
+/** Shared git/gh subprocess runners, path helpers, per-repo mutation mutex, and logging for `src/main/git/*`. */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import type { BotPrivateFiles } from '../bots/private-files';
+import type { DiagnosticsLogger } from '../diagnostics';
 import type { Logger } from '../log';
 import { runCapture, which, type CaptureResult } from '../runtime';
 import { disk, diskFs as fs } from '../util/disk-fs';
 import { SingleFlight } from './singleflight';
 
 const gitRootFlight = new SingleFlight<string | null>();
+/** Re-entrancy tracker so compound `withRepoGitMutex` scopes do not deadlock on inner `git()` calls. */
+const heldRepoMutexes = new AsyncLocalStorage<Set<string>>();
+/** Per canonical common `.git` dir FIFO tail queue serializing mutating Git operations. */
+const repoMutexTails = new Map<string, Promise<void>>();
 
 export const gitBin = () => which('git') ?? 'git';
 export const ghBin = () => which('gh');
@@ -18,14 +24,111 @@ export const GH_REQUIRED = 'GitHub CLI (gh) is required — install it and run `
 
 /** Module-level on purpose: these helpers are plain functions called from many places, and the log is one. */
 let gitLog: Logger = () => undefined;
+let gitDiagnostics: DiagnosticsLogger | null = null;
 
 /** Routes git/gh diagnostics (timeouts, non-zero exits) into the main log. Off until the host calls it. */
 export function setGitLog(log: Logger): void {
   gitLog = log;
 }
 
+/** Routes structured Git mutex/worktree spans into `logs/diagnostics.jsonl`. */
+export function setGitDiagnostics(diagnostics: DiagnosticsLogger | null): void {
+  gitDiagnostics = diagnostics;
+}
+
 export function logGit(level: 'debug' | 'info' | 'warn' | 'error', message: string): void {
   gitLog(level, message);
+}
+
+/** Global options that take a separate following argument before the Git subcommand. */
+const GLOBAL_VALUE_FLAGS = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+
+const ALWAYS_MUTATING_SUBCOMMANDS = new Set([
+  'add',
+  'am',
+  'apply',
+  'bisect',
+  'checkout',
+  'cherry-pick',
+  'clean',
+  'commit',
+  'commit-tree',
+  'fetch',
+  'gc',
+  'init',
+  'merge',
+  'mv',
+  'notes',
+  'pack-refs',
+  'prune',
+  'pull',
+  'push',
+  'read-tree',
+  'rebase',
+  'repack',
+  'reset',
+  'revert',
+  'rm',
+  'stash',
+  'submodule',
+  'switch',
+  'update-index',
+  'update-ref',
+  'write-tree'
+]);
+
+const MUTATING_WORKTREE_SUBCOMMANDS = new Set(['add', 'remove', 'prune', 'move', 'lock', 'unlock', 'repair']);
+const MUTATING_REMOTE_SUBCOMMANDS = new Set(['add', 'remove', 'rm', 'rename', 'set-url', 'set-head', 'set-branches', 'prune', 'update']);
+const READ_BRANCH_FLAGS = new Set(['--list', '-l', '--show-current', '--contains', '--no-contains', '--merged', '--no-merged', '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose']);
+const MUTATING_BRANCH_FLAGS = new Set(['-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy', '-f', '--force', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description']);
+const READ_CONFIG_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l', '--show-origin', '--show-scope', '--name-only']);
+
+/** Classifies whether a Git argv mutates repository or index state and therefore must acquire the per-repo mutex. */
+export function isMutatingGitArgs(args: readonly string[]): { mutating: boolean; operation: string } {
+  let i = 0;
+  while (i < args.length) {
+    const token = args[i];
+    if (!token || !token.startsWith('-')) break;
+    if (GLOBAL_VALUE_FLAGS.has(token)) {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  const cmd = args[i];
+  if (!cmd) return { mutating: false, operation: 'git' };
+  const rest = args.slice(i + 1);
+  if (ALWAYS_MUTATING_SUBCOMMANDS.has(cmd)) return { mutating: true, operation: `git.${cmd}` };
+  if (cmd === 'worktree') {
+    const sub = rest.find((arg) => !arg.startsWith('-')) ?? '';
+    return { mutating: MUTATING_WORKTREE_SUBCOMMANDS.has(sub), operation: sub ? `git.worktree.${sub}` : 'git.worktree' };
+  }
+  if (cmd === 'remote') {
+    const sub = rest.find((arg) => !arg.startsWith('-')) ?? '';
+    return { mutating: MUTATING_REMOTE_SUBCOMMANDS.has(sub), operation: sub ? `git.remote.${sub}` : 'git.remote' };
+  }
+  if (cmd === 'branch') {
+    if (rest.some((arg) => MUTATING_BRANCH_FLAGS.has(arg))) return { mutating: true, operation: 'git.branch' };
+    if (rest.length === 0 || rest.some((arg) => READ_BRANCH_FLAGS.has(arg))) return { mutating: false, operation: 'git.branch' };
+    const positionals = rest.filter((arg) => !arg.startsWith('-'));
+    return { mutating: positionals.length > 0, operation: 'git.branch' };
+  }
+  if (cmd === 'config') {
+    if (rest.some((arg) => READ_CONFIG_FLAGS.has(arg))) return { mutating: false, operation: 'git.config' };
+    return { mutating: rest.length > 0, operation: 'git.config' };
+  }
+  if (cmd === 'symbolic-ref') {
+    if (rest.includes('-d') || rest.includes('--delete')) return { mutating: true, operation: 'git.symbolic-ref' };
+    const positionals = rest.filter((arg) => !arg.startsWith('-'));
+    return { mutating: positionals.length >= 2, operation: 'git.symbolic-ref' };
+  }
+  if (cmd === 'tag') {
+    if (rest.length === 0 || rest.some((arg) => arg === '-l' || arg === '--list' || arg === '-v' || arg === '--verify')) {
+      return { mutating: false, operation: 'git.tag' };
+    }
+    return { mutating: true, operation: 'git.tag' };
+  }
+  return { mutating: false, operation: `git.${cmd}` };
 }
 
 export type GitRun = { code: number | null; stdout: string; stderr: string; timedOut?: boolean; truncated?: boolean };
@@ -75,13 +178,133 @@ export async function readCapped(file: string, maxBytes: number, policy?: BotPri
   }
 }
 
-export async function git(cwd: string, args: string[], timeoutMs = 20_000): Promise<GitRun> {
+async function runGitRaw(cwd: string, args: string[], timeoutMs = 20_000): Promise<GitRun> {
   const r = await runCapture(gitBin(), args, { cwd, timeoutMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' } });
   // Probes fail routinely (no repo, unborn branch, no upstream), so a non-zero exit is debug; a
   // timeout means the panel showed a partial or empty result and deserves a visible line.
   if (timedOut(r)) gitLog('warn', `git ${describeArgs(args)} in ${cwd} timed out after ${timeoutMs}ms`);
   else if (r.code !== 0) gitLog('debug', `git ${describeArgs(args)} in ${cwd} exited ${r.code ?? 'null'}: ${firstLine(failure(r))}`);
   return r;
+}
+
+/**
+ * Resolves the canonical repository common `.git` directory for `cwd` (mapping the main checkout
+ * and every linked worktree of the same repo to one key). Fast-paths direct `.git` inspection and
+ * falls back to `git rev-parse --git-common-dir` for nested subdirectories or bare repos.
+ */
+export async function gitCommonDir(cwd: string): Promise<string | null> {
+  const start = path.resolve(cwd);
+  try {
+    const startStat = await fs.lstat(start);
+    if (!startStat.isDirectory()) return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    gitLog('debug', `gitCommonDir stat failed for ${cwd}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+
+  let cursor = start;
+  while (true) {
+    const dotGit = path.join(cursor, '.git');
+    try {
+      const stat = await fs.lstat(dotGit);
+      if (stat.isDirectory()) return await canonicalDir(dotGit);
+      if (stat.isFile()) {
+        const content = await fs.readFile(dotGit, 'utf8');
+        const match = /^gitdir:\s*(.+)$/m.exec(content);
+        if (match?.[1]) {
+          const gitDir = path.resolve(cursor, match[1].trim());
+          try {
+            const commonRel = (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim();
+            if (commonRel) return await canonicalDir(path.resolve(gitDir, commonRel));
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+              gitLog('debug', `gitCommonDir commondir read failed for ${gitDir}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+          return await canonicalDir(gitDir);
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        gitLog('debug', `gitCommonDir .git stat failed for ${cursor}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+
+  const probe = await runGitRaw(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], 10_000);
+  if (probe.code !== 0 || probe.truncated) return null;
+  const resolved = probe.stdout.trim();
+  return resolved ? canonicalDir(path.resolve(cwd, resolved)) : null;
+}
+
+/**
+ * Serializes mutating Git operations per canonical common `.git` directory so concurrent sessions
+ * and worktrees in the same repository cannot race on `.git/index.lock` or `.git/worktrees/`.
+ * Re-entrant within the same async call chain via `AsyncLocalStorage`, and emits structured
+ * `worktree` diagnostic spans for lock wait + execution duration.
+ */
+export async function withRepoGitMutex<T>(cwd: string, operation: string, fn: () => Promise<T>): Promise<T> {
+  const key = (await gitCommonDir(cwd)) ?? (await canonicalDir(cwd));
+  const held = heldRepoMutexes.getStore();
+  if (held?.has(key)) return fn();
+
+  const enqueuedAt = performance.now();
+  const previous = repoMutexTails.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => gate);
+  repoMutexTails.set(key, tail);
+
+  await previous;
+  const startedAt = performance.now();
+  const waitMs = Math.max(0, Math.round(startedAt - enqueuedAt));
+  let ok = true;
+  let errorDetail: string | undefined;
+  const nextHeld = new Set(held ?? []);
+  nextHeld.add(key);
+  try {
+    return await heldRepoMutexes.run(nextHeld, fn);
+  } catch (error) {
+    ok = false;
+    errorDetail = error instanceof Error ? error.message : String(error);
+    throw error;
+  } finally {
+    const runMs = Math.max(0, Math.round(performance.now() - startedAt));
+    const durationMs = waitMs + runMs;
+    release();
+    if (repoMutexTails.get(key) === tail) repoMutexTails.delete(key);
+    gitDiagnostics?.emit({
+      level: ok ? 'info' : 'warn',
+      subsystem: 'worktree',
+      event: 'git.mutex',
+      durationMs,
+      ok,
+      meta: {
+        operation,
+        waitMs,
+        runMs,
+        contended: waitMs > 0,
+        ...(errorDetail ? { error: errorDetail } : {})
+      }
+    });
+  }
+}
+
+export async function git(cwd: string, args: string[], timeoutMs = 20_000): Promise<GitRun> {
+  const classification = isMutatingGitArgs(args);
+  if (classification.mutating) {
+    return withRepoGitMutex(cwd, classification.operation, () => runGitRaw(cwd, args, timeoutMs));
+  }
+  return runGitRaw(cwd, args, timeoutMs);
 }
 
 /** Runs the GitHub CLI; `input` is written to its stdin (for `--body-file -`). */

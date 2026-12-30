@@ -5,7 +5,7 @@ import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from '../bots/private-files'
 import { isOutsideWorkspace, requiresPathApproval } from '../harness/permissions';
 import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
-import { canonicalDir, failure, git, gitRoot, readCapped, timedOut } from './exec';
+import { canonicalDir, failure, git, gitRoot, readCapped, timedOut, withRepoGitMutex } from './exec';
 import { SingleFlight } from './singleflight';
 
 const summaryFlight = new SingleFlight<GitSummary>();
@@ -323,14 +323,16 @@ export async function gitRangeEvidence(cwd: string, base: string, head?: string)
 }
 
 export async function gitCommit(cwd: string, message: string, policy?: BotPrivateFiles, { initial = false } = {}): Promise<{ ok: boolean; output: string }> {
-  if (initial) {
-    if (!await gitRoot(cwd)) return { ok: false, output: 'Not a git repository' };
-    const head = await git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
-    if (head.code === 0) return { ok: false, output: 'This repository already has commits.' };
-  }
-  const stage = await stageAll(cwd, policy);
-  if (!stage.ok && stage.refused) return { ok: false, output: stage.error };
-  // A failed add can leave a usable index. Let Git commit what was already staged.
-  const r = await git(cwd, ['commit', ...(initial ? ['--allow-empty'] : []), '-m', initial ? message.trim() || 'Initial commit' : message]);
-  return { ok: r.code === 0, output: (r.stdout + r.stderr).trim() || (initial ? (r.code === 0 ? 'Created the initial commit.' : 'git commit failed') : '') };
+  return withRepoGitMutex(cwd, 'commit', async () => {
+    if (initial) {
+      if (!await gitRoot(cwd)) return { ok: false, output: 'Not a git repository' };
+      const head = await git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+      if (head.code === 0) return { ok: false, output: 'This repository already has commits.' };
+    }
+    const stage = await stageAll(cwd, policy);
+    if (!stage.ok && stage.refused) return { ok: false, output: stage.error };
+    // A failed add can leave a usable index. Let Git commit what was already staged.
+    const r = await git(cwd, ['commit', ...(initial ? ['--allow-empty'] : []), '-m', initial ? message.trim() || 'Initial commit' : message]);
+    return { ok: r.code === 0, output: (r.stdout + r.stderr).trim() || (initial ? (r.code === 0 ? 'Created the initial commit.' : 'git commit failed') : '') };
+  });
 }

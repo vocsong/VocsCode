@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import type { FileChange } from '../../../shared/types';
 import { which } from '../../runtime';
-import { withSessionId } from '../../session-env';
+import { withSessionEnv } from '../../session-env';
 import { diskFs as fs } from '../../util/disk-fs';
 import { makeFileChange } from '../../util/file-changes';
 import { killTree } from '../spawn';
@@ -300,7 +300,7 @@ async function terminate(child: ChildProcess): Promise<void> {
   }
 }
 
-export async function runBash(cwd: string, command: string, timeoutMs: number, signal: AbortSignal, onOutput?: (chunk: string) => void, sessionId?: string): Promise<ToolExecResult> {
+export async function runBash(cwd: string, command: string, timeoutMs: number, signal: AbortSignal, onOutput?: (chunk: string) => void, sessionId?: string, tempDir?: string): Promise<ToolExecResult> {
   if (signal.aborted) return { output: '[interrupted before execution; exit code: not started]', isError: true, exitCode: null };
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { output: 'timeout_ms must be a positive number in milliseconds.', isError: true };
   const duration = Math.min(Math.max(timeoutMs, 1000), 600_000);
@@ -310,7 +310,7 @@ export async function runBash(cwd: string, command: string, timeoutMs: number, s
     let reason = '';
     let done = false;
     let termination: Promise<void> | undefined;
-    const env = sessionId === undefined ? process.env : withSessionId(process.env, sessionId);
+    const env = sessionId === undefined ? process.env : withSessionEnv(process.env, sessionId, tempDir);
     const child = spawn(sh.file, sh.args(command), { cwd, env, windowsHide: true, windowsVerbatimArguments: sh.windowsVerbatimArguments, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
     const stop = (why: string) => {
       if (done || termination) return;
