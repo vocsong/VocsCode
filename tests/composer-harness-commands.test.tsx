@@ -55,6 +55,18 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('keeps the exact draft and shows recovery when a job was archived before send', async () => {
+  const c = mount(session('s1', 'claude'));
+  const draft = '  Follow up on this change\n';
+  const message = 'This job is archived. Start a new job from the bot chat.';
+  c.type(draft);
+  invokeMock.mockRejectedValueOnce(new Error(message));
+  c.key('Enter');
+  await waitFor(() => expect(JSON.stringify(useStore.getState().toasts)).toContain(message));
+  expect(c.ta.value).toBe(draft);
+  expect(sent()).toHaveLength(1);
+});
+
 describe('composer harness commands', () => {
   it('lists the harness’s own commands under its name — first on a bare /, after the app’s once typing — with names that carry - and :', () => {
     const c = mount(session('s1', 'claude', { harnessCommandList: CLAUDE_COMMANDS }));
