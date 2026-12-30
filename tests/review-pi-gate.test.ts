@@ -10,6 +10,7 @@ import approvals from '../resources/pi/vocs-code-approvals';
 import { preparePiLaunch } from '../src/main/harness/pi-launch';
 import { assertReviewModel, piReviewSettings, piSendsTo } from '../src/main/harness/pi-review';
 import { makeReviewProfile } from '../src/main/harness/pi-sign-in';
+import * as runtime from '../src/main/runtime';
 import { clearReviewFolders, leftReviewFolders } from '../src/main/harness/review-folder';
 import type { ReviewGate } from '../src/main/review/gate';
 import { defaultSettings } from '../src/main/settings';
@@ -318,20 +319,29 @@ describe('what a review on Pi starts with', () => {
   });
 
   it('closes that folder to everybody but the user, before anything is in it', async () => {
-    const own = path.join(dir, 'open to all', 'locked');
-    await fs.mkdir(path.dirname(own));
-    // Entries a new folder inherits, and gets as its own.
-    if (windows) for (const flags of ['(OI)(CI)(R)', '(OI)(CI)(IO)(M)', '(CI)(R)']) spawnSync(path.join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [path.dirname(own), '/grant', `*S-1-1-0:${flags}`]);
+    const icacls = (...args: string[]) => spawnSync(path.join(process.env.SystemRoot!, 'System32', 'icacls.exe'), args, { encoding: 'utf8' }).stdout;
     await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ openrouter: { type: 'api_key', key: 'x' } }));
-    await makeReviewProfile(own, MODEL, { ...env() });
-    for (const target of [own, path.join(own, 'auth.json')]) {
-      if (windows) {
-        const { stdout } = spawnSync(path.join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [target], { encoding: 'utf8' });
-        const entries = stdout.replace(target, '').split('\n').map((line) => line.trim()).filter((line) => line.includes(':('));
-        expect(entries).toHaveLength(1);
-        expect(entries[0]!.toLowerCase()).toContain(`\\${os.userInfo().username.toLowerCase()}:`);
-      } else expect((await fs.stat(target)).mode & 0o077).toBe(0);
+    await fs.mkdir(path.join(dir, 'open to all'));
+    if (windows) icacls(path.join(dir, 'open to all'), '/grant', '*S-1-1-0:(OI)(CI)(M)');
+    for (const own of [path.join(dir, 'locked'), path.join(dir, 'open to all', 'locked')]) {
+      await makeReviewProfile(own, MODEL, { ...env() });
+      for (const target of [own, path.join(own, 'auth.json')]) {
+        if (windows) {
+          const entries = icacls(target).replace(target, '').split('\n').map((line) => line.trim()).filter((line) => line.includes(':('));
+          expect(entries).toEqual([expect.stringMatching(new RegExp(`\\\\${os.userInfo().username}:`, 'i'))]);
+        } else expect((await fs.stat(target)).mode & 0o077).toBe(0);
+      }
     }
+  });
+
+  it('puts no sign-in into a folder others can still open', async () => {
+    if (!windows) return;
+    // The two calls that lock it say they did, and the look afterwards still finds somebody else.
+    const own = path.join(dir, 'still open');
+    const { runCapture } = runtime;
+    const spy = vi.spyOn(runtime, 'runCapture').mockImplementation(async (tool, args, options) => tool.endsWith('icacls.exe') && args.length > 1 ? { code: 0, stdout: '', stderr: '' } as never : runCapture(tool, args, options));
+    await expect(makeReviewProfile(own, MODEL, { ...env() })).rejects.toThrow('did not let the app lock the folder').finally(() => { spy.mockRestore(); });
+    await expect(fs.stat(own)).rejects.toThrow('ENOENT');
   });
 
   it('clears what an earlier run left, also of a session nobody lists, and says what it could not delete', async () => {
