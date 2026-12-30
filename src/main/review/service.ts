@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { botProjects, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, type Bot, type BotJob } from '../../shared/bots';
 import { INDEPENDENCE_WORDS, isAnswered, isLiveReview, REVIEW_HARNESS, REVIEW_LIMITS, STATUS_WORDS, type DeliveryScope, type JobReview, type ReviewAttempt, type ReviewCandidate, type ReviewFinding, type ReviewOperation, type ReviewQuote, type ReviewState, type ReviewStatus } from '../../shared/review';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
+import { WorktreeLeaseConflictError } from '../../shared/worktree-leases';
 import { usageLimitOf, type UsageLimit } from '../../shared/usage-limit';
 import { harnessShort } from '../../shared/session-title';
 import { Lanes, UNKNOWN_BUILDER, type BotContext, type NewEvent } from '../bots/context';
@@ -88,6 +89,8 @@ export class ReviewService {
   private readonly admitted = new Map<string, number>();
   /** The packet that is on its way to a builder. */
   private readonly sending = new Map<string, AbortController>();
+  /** Jobs in whose folder somebody else writes, and when to look again. */
+  private readonly occupied = new Map<string, number>();
   /** Reviews whose kept report is gone or was changed. */
   private readonly lost = new Set<string>();
   private timer?: NodeJS.Timeout | undefined;
@@ -628,7 +631,7 @@ export class ReviewService {
   private async sendFindings(scope: DeliveryScope, job: BotJob, attempt: ReviewAttempt): Promise<void> {
     const candidate = this.candidate(attempt);
     // The user's words go first, and so does whatever else the job still has to do.
-    if (!candidate || !this.jobs.isQuiet(job) || !this.jobs.hasRoom(job) || this.limits.blocksJob(job)) return;
+    if (!candidate || !this.jobs.isQuiet(job) || !this.jobs.hasRoom(job) || this.limits.blocksJob(job) || Date.now() < (this.occupied.get(job.id) ?? 0)) return;
     const halt = new AbortController();
     // From here on a stop finds it, also while it is being saved.
     this.sending.set(job.id, halt);
@@ -657,8 +660,10 @@ export class ReviewService {
       await this.jobs.message(job.id, text, { mode: 'queue', byUser: false, now: { against, signal } });
       await this.settlePacket(operation.id, 'sent');
     } catch (error) {
-      // Somebody was faster. Nothing went out, so it gets its turn after that.
-      if (error instanceof AtWork) await this.update((draft) => { draft.operations = draft.operations.filter((entry) => entry.id !== operation.id || !this.isPending(entry)); });
+      // Somebody was faster, or writes in its folder right now. Nothing went out, so it gets its turn after that.
+      const occupied = error instanceof WorktreeLeaseConflictError;
+      if (occupied) this.occupied.set(job.id, Date.now() + this.ctx.waits.pollMs);
+      if (occupied || error instanceof AtWork) await this.update((draft) => { draft.operations = draft.operations.filter((entry) => entry.id !== operation.id || !this.isPending(entry)); });
       else await this.settlePacket(operation.id, 'held', errorMessage(error));
     }
   }

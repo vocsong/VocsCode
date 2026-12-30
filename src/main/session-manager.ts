@@ -255,7 +255,8 @@ export class SessionManager {
   }
 
   private leaseMode(meta: Pick<SessionMeta, 'config' | 'bot'>): WorktreeLeaseMode {
-    if (meta.bot?.role === 'chat') return 'read';
+    // A reviewer only reads, and only its own copy, whatever its settings say.
+    if (meta.bot?.role === 'chat' || meta.bot?.role === 'review') return 'read';
     return closestPermissionMode(meta.config.harness, meta.config.permissionMode) === 'plan' ? 'read' : 'write';
   }
 

@@ -2,7 +2,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeWorlds, eventually, makeWorld, there } from './support/bots';
+import { withRepoGitMutex } from '../src/main/git/exec';
+import { WorktreeLifecycleManager } from '../src/main/worktree-lifecycle';
+import { closeWorlds, eventually, git, makeWorld, there } from './support/bots';
 import { aWhile, built, CHANGES, companion, file, holdSave, never, OPUS, quiet, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -238,6 +240,51 @@ describe('round one', () => {
     await eventually(() => expect(world.manager.get(id)?.archived).toBe(true));
     await expect(world.manager.send(id, { text: 'Go on' })).rejects.toThrow();
     expect(seen.reviews).toHaveLength(1);
+  });
+
+  it('only reads its own copy: it takes no folder from its builder, and nothing it waits for takes the project’s Git', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [never] });
+    // Somebody writes in the repository for a long time: files Git was told to overlook need their own look.
+    git(job.worktree!.path, 'update-index', '--assume-unchanged', 'app.txt');
+    let free = () => undefined as void;
+    const writing = withRepoGitMutex(world.repo, 'test', () => new Promise<void>((resolve) => { free = resolve; }));
+    try {
+      await start(world);
+      await eventually(() => expect(statuses(world)).toEqual(['running']));
+      const { id, cwd } = seen.reviews[0]!.meta;
+      expect(world.manager.leases.snapshot().filter(({ sessionId }) => sessionId === id)).toMatchObject([{ mode: 'read', cwd }]);
+      expect(cwd).toContain('review-copies');
+      // By its role, not only by the settings it was started with.
+      expect(world.manager['leaseMode']({ ...seen.reviews[0]!.meta, config: { ...seen.reviews[0]!.meta.config, permissionMode: 'full-auto' } })).toBe('read');
+      expect(world.manager.leases.acquireSync({ sessionId: 'mine', title: 'Mine', cwd: job.worktree!.path, mode: 'write' })).toMatchObject({ ok: true });
+      // Asking for it openly gets nobody past it either.
+      await expect(world.manager.send(id, { text: 'Fix it', overrideWriterLease: true })).rejects.toThrow('This is a review');
+      expect(world.manager.leases.snapshot().filter(({ sessionId }) => sessionId === id)).toMatchObject([{ mode: 'read' }]);
+    } finally { free(); await writing; }
+  });
+
+  it('keeps its copy and the job’s worktree when worktrees nobody uses are cleaned up', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [never] });
+    await start(world);
+    await eventually(() => expect(statuses(world)).toEqual(['running']));
+    const { cwd } = seen.reviews[0]!.meta;
+    // Merged and clean, so only being in use keeps it.
+    git(world.repo, 'merge', '-q', '--no-edit', job.worktree!.branch);
+    const janitor = new WorktreeLifecycleManager({
+      sessionsRoot: path.join(world.dir, 'data', 'sessions'), projectRoots: () => [world.repo], listSessions: () => world.manager.list(), activeSessionIds: () => world.manager.activeSessionIds(),
+      botInUse: () => world.service.inUse(), leasedFolders: () => world.manager.leases.leasedFolders(), graceMs: 0
+    });
+    const { pruned, kept } = await janitor.runSweep();
+    await janitor.close();
+    expect(pruned).toEqual([]);
+    expect(kept.find(({ branch }) => branch === job.worktree!.branch)).toMatchObject({ reason: 'in_use' });
+    expect(await there(path.join(cwd, 'source', 'add.js'))).toBe(true);
+    expect(await there(job.worktree!.path)).toBe(true);
+    expect(statuses(world)).toEqual(['running']);
   });
 
   it('E17: leaves a folder alone that somebody else made under the same name', async () => {
