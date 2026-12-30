@@ -57,7 +57,7 @@ export const profileSchema = z.strictObject({
   role: text(BOT_LIMITS.role),
   color: z.enum(BOT_COLORS),
   harness: z.enum(BOT_HARNESSES),
-  jobHarness: z.literal('antigravity').optional(),
+  jobHarness: z.enum(BOT_HARNESSES).optional(),
   model: model.optional(),
   effort: effort.optional(),
   projects: z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(100)]),

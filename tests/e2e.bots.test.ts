@@ -68,6 +68,28 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
+  it('delegates from a read-only Antigravity conversation through the bot MCP server', async () => {
+    const { win, dir, shot } = await open({ scriptedAgy: true, answer: () => ({ text: 'Reviewed.' }) });
+    await tab(win, 'Bots').click();
+    await win.getByTestId('new-bot').click();
+    const editor = win.getByRole('dialog', { name: 'New bot' });
+    await editor.getByLabel('Name', { exact: true }).fill('Notes reviewer');
+    await editor.getByLabel(/What is it for/).fill('Check the release checklist first.');
+    await editor.getByRole('button', { name: /Antigravity/ }).click();
+    const runtime = editor.getByLabel(/Job runtime/);
+    expect(await runtime.locator('option').evaluateAll((rows) => rows.map((row) => row.getAttribute('value')))).toEqual(['', 'claude', 'pi', 'antigravity']);
+    await runtime.selectOption('claude');
+    await shot('agy-chat');
+    await editor.getByRole('button', { name: 'Create bot' }).click();
+    await editor.waitFor({ state: 'detached' });
+    await say(win, 'Review the notes');
+    await expect.poll(async () => (await jobs())[0]?.sessionIds.length, soon).toBe(1);
+    const log = await fs.readFile(path.join(dir, 'agy-prompts.jsonl'), 'utf8');
+    expect(log).toContain('Check the release checklist first.');
+    expect(log).toContain('"mode":"plan"');
+    await shot('agy-dispatch');
+  }, 120_000);
+
   it('keeps Claude chat while dispatching a saved Antigravity job runtime to agy', async () => {
     const brief = 'Check notes.txt for outdated release instructions.';
     let jobId = '';
