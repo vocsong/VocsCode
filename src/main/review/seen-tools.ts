@@ -44,10 +44,9 @@ function piEdit(steps: readonly { oldText: string; newText: string }[], before: 
     if (found.some(({ at }, index) => { const last = found[index - 1]; return last && at < last.at + last.length; })) return undefined;
     return found.toReversed().reduce((left, { at, length, next }) => left.slice(0, at) + next + left.slice(at + length), text);
   }
-  // In a part of the file nobody has seen here, unless it touches a line that was.
-  const known = new Set(alike(text).split('\n').map((line) => line.trim()).filter(Boolean));
-  const elsewhere = !whole && steps.every(({ oldText }) => !alike(lf(oldText)).split('\n').some((line) => known.has(line.trim()))) && found.every(({ times }) => times === 0);
-  return elsewhere ? [text, ...steps.map(({ newText }) => lf(newText))].join('\n') : undefined;
+  // The first thing seen of a file that was there before. After that, an edit the app can't place may have touched what it saw.
+  const [only, more] = steps;
+  return !whole && !text && only && !more ? lf(only.newText) : undefined;
 }
 
 const PI_SHELLS: Record<string, string> = { bash: 'Bash', powershell: 'PowerShell' };
@@ -82,5 +81,6 @@ function pi(item: ToolItem): SeenTool {
 export const readTool: Record<ReviewHarness, (item: ToolItem) => SeenTool> = { claude, pi };
 /** Claude's shell keeps its folder from one command to the next. Pi begins each one in the project. */
 export const KEEPS_FOLDER: Record<ReviewHarness, boolean> = { claude: true, pi: false };
-/** On Pi, a command that names the test without being a run of it may have changed it. */
-export const NAMING_IS_DOUBT: Record<ReviewHarness, boolean> = { claude: false, pi: true };
+/** On Pi, any command after the test was written may have changed it, unless it is a run of it or only looks. */
+export const COMMANDS_ARE_DOUBT: Record<ReviewHarness, boolean> = { claude: false, pi: true };
+export const onlyLooks = (command: string): boolean => /^\s*(?:ls|cat|head|tail|pwd|wc|git (?:status|diff|log))(?:\s|$)/.test(command) && !/[;&|<>`$()\n]|--output|--ext-diff/.test(command);

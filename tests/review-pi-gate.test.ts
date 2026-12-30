@@ -9,6 +9,7 @@ import { extraOf, PiCopyGate, reviewFromEnv } from '../resources/pi/review-gate'
 import approvals from '../resources/pi/vocs-code-approvals';
 import { preparePiLaunch } from '../src/main/harness/pi-launch';
 import { assertReviewModel, piReviewSettings, piSendsTo } from '../src/main/harness/pi-review';
+import { makeReviewProfile } from '../src/main/harness/pi-sign-in';
 import type { ReviewGate } from '../src/main/review/gate';
 import { defaultSettings } from '../src/main/settings';
 import type { SessionMeta } from '../src/shared/types';
@@ -144,7 +145,8 @@ describe('what a review on Pi starts with', () => {
   });
 
   it('holds the launch to the model and address that were agreed to', async () => {
-    expect(await piSendsTo(settings(), MODEL, env())).toMatchObject({ name: 'OpenRouter', held: expect.stringContaining('has no address for openrouter/some/model') });
+    expect(await piSendsTo(settings(), MODEL, env())).toEqual({ name: 'OpenRouter (openrouter.ai)', route: ROUTE });
+    expect(await piSendsTo(settings(), { provider: 'fireworks', model: 'x' }, env())).toMatchObject({ name: 'fireworks', held: expect.stringContaining('doesn’t know the address of fireworks') });
     await put('models-store.json', LISTED);
     expect(await piSendsTo(settings(), MODEL, env())).toEqual({ name: 'OpenRouter (openrouter.ai)', route: ROUTE });
     const review = { gate, prompt: 'x', route: ROUTE };
@@ -181,21 +183,18 @@ describe('what a review on Pi starts with', () => {
       expect(await held()).toContain('by running a command');
       await inProfile('auth.json', { openrouter: { type: 'api_key', key: 'x', env: { SOME_URL: 'https://b.example' } } });
       expect(await held()).toContain('can change the address');
-      // Pi asks every provider as it starts.
+      // The reviewer's own Pi folder has no other provider in it.
       await inProfile('auth.json', { openrouter: { type: 'api_key', key: 'x' }, other: { type: 'api_key', key: '!get-key' } });
-      expect(await held()).toContain('Pi signs in to other by running a command');
-      await inProfile('auth.json', {});
-      await inProfile('models.json', { providers: { another: { baseUrl: 'https://a.example', apiKey: '!get-key' } } });
-      expect(await held()).toContain('Pi signs in to another by running a command');
-      await inProfile('models.json', {});
+      await inProfile('models.json', { providers: { another: { baseUrl: 'https://a.example', apiKey: '!get-key' }, openrouter: { models: [{ id: 'other', name: '!Important', headers: { a: '!b' } }] } } });
+      expect(await held()).toBeUndefined();
+      await inProfile('auth.json', { openrouter: { type: 'oauth', access: 'x', refresh: 'y', expires: Date.now() + 60_000 } });
+      expect(await held()).toContain('runs out within a quarter of an hour');
       await inProfile('auth.json', '{');
       expect(await held()).toContain('can’t be read');
     });
 
     it('by a provider or variable whose address is made up later', async () => {
       for (const name of ['github-copilot', 'azure-openai-responses', 'amazon-bedrock', 'google-vertex', 'cloudflare-ai-gateway']) expect(await held({ provider: name, model: 'x' })).toContain('from your sign-in or environment');
-      expect(await held({ provider: 'kimi-coding', model: 'x' })).toBeUndefined();
-      expect(await held({ provider: 'kimi-coding', model: 'x' }, { KIMI_OAUTH_HOST: 'https://a.example' })).toContain('environment variable');
     });
 
     it.each([
@@ -221,9 +220,8 @@ describe('what a review on Pi starts with', () => {
       expect(await held()).toContain('can’t be read');
     });
 
-    it('by a command for packages, or a choice among models', async () => {
-      await inProfile('settings.json', { npmCommand: ['node', 'x.js'], enabledModels: ['anthropic/*'], defaultProvider: 'openrouter', defaultModel: 'some/model' });
-      expect((await piReviewSettings(settings(), 'cli', MODEL, [project], env())).held).toContain('npmCommand');
+    it('by a choice among models', async () => {
+      await inProfile('settings.json', { enabledModels: ['anthropic/*'], defaultProvider: 'openrouter', defaultModel: 'some/model' });
       expect(await held()).toBeUndefined();
       expect((await piReviewSettings(settings(), 'sdk', undefined, [project], env())).held).toContain('enabledModels');
       await inProfile('settings.json', { defaultProvider: 'openrouter', defaultModel: 'some/model' });
@@ -255,6 +253,36 @@ describe('what a review on Pi starts with', () => {
     expect(own.name).toContain('through the proxy 127.0.0.1:9');
     expect(new Set([plain.route, inEnv.route, own.route]).size).toBe(3);
     await expect(assertReviewModel({ gate, prompt: 'x', route: plain.route }, MODEL, { provider: 'openrouter', id: 'some/model', baseUrl: 'https://openrouter.ai/api/v1' } as never, env())).rejects.toThrow('has changed since');
+  });
+
+  it.each([
+    [{ HTTPS_PROXY: 'http://a:1', HTTP_PROXY: 'http://b:2' }, {}, 'a:1', 'b:2'], [{ ALL_PROXY: 'http://a:1' }, { httpProxy: 'http://c:3' }, 'c:3', 'c:3'], [{ ALL_PROXY: 'http://a:1' }, {}, undefined, undefined],
+    [{ HTTP_PROXY: 'http://b:2' }, { httpProxy: 'http://c:3' }, 'c:3', 'b:2'], [{ HTTP_PROXY: 'http://b:2' }, {}, 'b:2', 'b:2'], [{ http_proxy: 'http://b:2', NO_PROXY: 'x.example, .model.example' }, {}, undefined, undefined], [{ HTTP_PROXY: 'http://b:2', no_proxy: 'model.example:81' }, {}, 'b:2', 'b:2']
+  ])('names the one proxy Pi would take, and hands Pi only that: %j %j', async (variables, file, secure, plain) => {
+    await put('settings.json', JSON.stringify(file));
+    for (const [scheme, proxy] of [['https', secure], ['http', plain]] as const) {
+      await put('models.json', JSON.stringify({ providers: { openrouter: { baseUrl: `${scheme}://api.model.example/v1` } } }));
+      const child: NodeJS.ProcessEnv = { ...env(), ...variables };
+      expect((await piSendsTo(settings(), MODEL, child)).name).toBe(`OpenRouter (api.model.example)${proxy ? ` through the proxy ${proxy}` : ''}`);
+      await makeReviewProfile(path.join(dir, 'own'), MODEL, child);
+      expect(Object.fromEntries(Object.entries(child).filter(([name]) => /proxy/i.test(name)))).toEqual(proxy ? { HTTP_PROXY: `http://${proxy}`, HTTPS_PROXY: `http://${proxy}` } : {});
+    }
+  });
+
+  it('gives the reviewer a Pi folder with its one model and sign-in, which it can’t renew', async () => {
+    const wanted = { id: MODEL.model, baseUrl: 'https://a.example' };
+    await put('models.json', JSON.stringify({ providers: { openrouter: { compat: { a: 1 }, models: [wanted, { id: 'other', headers: { a: '!b' } }] }, another: { apiKey: '!get-key' } } }));
+    await put('models-store.json', LISTED);
+    await put('auth.json', JSON.stringify({ openrouter: { type: 'oauth', access: 'A', refresh: 'LASTING', expires: Date.now() + 3_600_000, accountId: 'me' }, another: { type: 'api_key', key: '!get-key' } }));
+    await put('settings.json', JSON.stringify({ packages: ['npm:x'], npmCommand: ['x'], apiKeys: { another: '!get-key' } }));
+    const child: NodeJS.ProcessEnv = { ...env(), PATH: 'before' };
+    await makeReviewProfile(path.join(dir, 'own'), MODEL, child);
+    expect(child).toMatchObject({ PI_CODING_AGENT_DIR: path.join(dir, 'own'), PATH: [path.join(profile, 'bin'), 'before'].join(path.delimiter) });
+    const own = async (name: string) => JSON.parse(await fs.readFile(path.join(dir, 'own', name), 'utf8')) as unknown;
+    expect((await fs.readdir(path.join(dir, 'own'))).sort()).toEqual(['auth.json', 'models-store.json', 'models.json', 'settings.json']);
+    expect(await own('models.json')).toEqual({ providers: { openrouter: { compat: { a: 1 }, models: [wanted] } } });
+    expect(await own('auth.json')).toEqual({ openrouter: { type: 'oauth', access: 'A', refresh: '', expires: expect.any(Number), accountId: 'me' } });
+    expect(await own('settings.json')).toEqual({});
   });
 
   it('starts no SDK review with a saved conversation, another extension, an added prompt, or without a model', () => {

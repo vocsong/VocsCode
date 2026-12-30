@@ -120,7 +120,7 @@ describe('what can be reviewed', () => {
   it('is held with the reason where Pi is set up in a way a reviewer can’t follow', async () => {
     await builtOnPi('cli');
     await put('auth.json', { scripted: { type: 'api_key', key: '!get-key' } });
-    expect((await quiet(world)).held).toBe('Pi signs in to scripted by running a command of yours, and does so in every session. A reviewer may run nothing, so it can’t start. Not reviewed.');
+    expect((await quiet(world)).held).toBe('Pi signs in to scripted by running a command of yours. A reviewer may run nothing, so it can’t sign in that way. Not reviewed.');
   });
 });
 

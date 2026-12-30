@@ -1,10 +1,12 @@
 /** What a review on Pi starts with, and what is settled before one may: the model, who gets the code, and what would hold it. */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { isEffortLevel } from '../../shared/harness-meta';
 import type { AppSettings, EffortLevel, ModelRef, PiRuntime } from '../../shared/types';
 import type { PiModel } from './pi-models';
 import { piThinkingLevel, PI_ENV_KEYS } from './pi-models';
 import type { selectPiRuntime } from './pi-runtime';
-import { piRoute, piSignInHold, readPiFile, readProjectSettings, text } from './pi-sign-in';
+import { makeReviewProfile, piRoute, piSignInHold, readPiFile, readProjectSettings, text } from './pi-sign-in';
 import type { HarnessContext, ReviewContext } from './types';
 
 export interface PiReviewSettings { held?: string; model?: ModelRef; effort?: EffortLevel }
@@ -19,8 +21,6 @@ export async function piReviewSettings(settings: Pick<AppSettings, 'pi'>, runtim
   } catch {
     return { held: 'Pi’s settings.json can’t be read, so the app can’t tell how Pi is set up.' };
   }
-  // Pi's CLI asks it where packages are, even when it installs none.
-  if (runtime !== 'sdk' && file.npmCommand) return { held: 'Pi’s settings name a command of your own for packages (npmCommand), which Pi runs as it starts. A reviewer may run nothing.' };
   if (!model && [file, ...projects].some(({ enabledModels }) => Array.isArray(enabledModels) && enabledModels.length)) return { held: 'Pi’s settings limit the models (enabledModels), so the app can’t tell which one Pi would take. Choose a model for this bot.' };
   if (!model && projects.some((project) => project.defaultProvider || project.defaultModel)) return { held: 'The project’s own Pi settings choose a model, which a reviewer doesn’t load. Choose a model for this bot.' };
   const [provider, id] = [text(file.defaultProvider), text(file.defaultModel)];
@@ -37,7 +37,7 @@ export async function piSendsTo(settings: Pick<AppSettings, 'providers'>, model:
     const { address, proxy, route } = await piRoute(model, env);
     const hostOf = (url: string) => URL.canParse(url) && new URL(url).host || 'an address that can’t be read';
     const shown = `${address ? `${name} (${hostOf(address)})` : name}${proxy ? ` through the proxy ${hostOf(proxy)}` : ''}`;
-    return { ...(address ? {} : { held: `Pi’s model list has no address for ${model.provider}/${model.model}, so the app can’t tell who would get the code. Use this model once in Pi, or set its baseUrl in Pi’s models.json.` }), name: shown, route };
+    return { ...(address ? {} : { held: `The app doesn’t know the address of ${model.provider}, so it can’t tell who would get the code. Use this model once in Pi, or set its baseUrl in Pi’s models.json.` }), name: shown, route };
   } catch {
     return { held: 'Pi’s models.json, models-store.json or settings.json can’t be read, so the app can’t tell who would get the code.', name, route: '' };
   }
@@ -59,7 +59,7 @@ export async function assertReviewModel(review: ReviewContext, asked: ModelRef |
 const ONLY_READING = ['--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-themes', '--no-approve'];
 
 /** Command, arguments and environment. No profile override, server, instruction, saved conversation or argument of the user takes part. */
-export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ command: string; args: string[] }> {
+export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ command: string; args: string[]; removePromptFiles: () => Promise<void> }> {
   const { config } = ctx.session();
   const { model } = config;
   const { held } = await piReviewSettings(ctx.settings(), selected.mode, model, [config.projectRoot]);
@@ -73,16 +73,20 @@ export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, s
   env.VOCS_CODE_REVIEW = JSON.stringify({ root: review.gate.root, prompt: review.prompt });
   // Pi starts its search tool by name, in the folder it searches; Windows would look for it there first.
   env.NoDefaultCurrentDirectoryInExePath = '1';
-  // Pi would otherwise install missing packages and tools as it starts, and fetch a newer model list with other addresses.
+  // Pi would otherwise fetch tools as it starts, and a newer model list with other addresses.
   env.PI_OFFLINE = '1';
+  // Among the session's temporary files, which the app also clears away after a crash.
+  const profile = path.join(ctx.tempDir ?? sessionDir, 'pi-profile');
+  await makeReviewProfile(profile, model, env);
+  const removePromptFiles = () => fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => { ctx.log('warn', 'Could not remove the private Pi folder of a reviewer.'); });
   const level = piThinkingLevel(ctx.effort());
-  if (selected.mode === 'sdk') return selected.launch({ mode: 'session', sessionDir, model, thinkingLevel: level, review: { tools: review.gate.tools } });
+  if (selected.mode === 'sdk') return { ...selected.launch({ mode: 'session', sessionDir, model, thinkingLevel: level, review: { tools: review.gate.tools } }), removePromptFiles };
   for (const [provider, name] of Object.entries(PI_ENV_KEYS)) {
     const key = env[name] ? undefined : await ctx.getApiKey(provider);
     if (key) env[name] = key;
   }
   return {
-    command: selected.bin.path,
+    removePromptFiles, command: selected.bin.path,
     args: ['--mode', 'rpc', '-e', ctx.runtime.resource('pi', 'vocs-code-approvals.ts'), ...ONLY_READING, '--tools', review.gate.tools.join(','), '--provider', model.provider, '--model', model.model, ...(level ? ['--thinking', level] : [])]
   };
 }

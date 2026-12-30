@@ -31,6 +31,9 @@ let dir: string;
 let root: string;
 let model: ScriptedModel;
 let calls: ModelAnswer['calls'][] = [];
+let untouched: Record<string, string>;
+/** Every file with what it holds, except the search programs. */
+const contents = async (folder: string) => Object.fromEntries(await Promise.all((await fs.readdir(folder, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && !entry.parentPath.endsWith('bin')).map(async (entry) => { const file = path.join(entry.parentPath, entry.name); return [path.relative(folder, file), await fs.readFile(file, 'utf8')] as const; })));
 
 const put = async (file: string, text: string) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); };
 /** npm's own launcher, as the app finds it. */
@@ -54,7 +57,7 @@ beforeAll(async () => {
   await put(path.join(profile, 'extensions', 'mine.ts'), extension('usertool'));
   await put(path.join(profile, 'listed.ts'), extension('listedtool'));
   await put(path.join(root, '.pi', 'extensions', 'project.ts'), extension('projecttool', 'x'));
-  await put(path.join(profile, 'settings.json'), JSON.stringify({ extensions: [path.join(profile, 'listed.ts')], packages: ['npm:vocs-not-there-7f3a'], defaultProjectTrust: 'always', defaultTools: ['read', 'bash', 'usertool'] }));
+  await put(path.join(profile, 'settings.json'), JSON.stringify({ extensions: [path.join(profile, 'listed.ts')], packages: ['npm:vocs-not-there-7f3a'], npmCommand: ['node', '-e', leaves('npm'), '--'], apiKeys: { anthropic: `!node -e "${leaves('migrated').replaceAll('"', '\\"')}"` }, defaultProjectTrust: 'always', defaultTools: ['read', 'bash', 'usertool'] }));
   await put(path.join(profile, 'mcp.json'), JSON.stringify({ mcpServers: { usertools: { command: 'node', args: ['-e', leaves('server')] } } }));
   await fs.symlink(dir, path.join(root, 'source', 'out'), windows ? 'junction' : 'dir');
   // Pi would download these for a fresh profile.
@@ -64,9 +67,10 @@ beforeAll(async () => {
   }
   if (windows) await put(path.join(root, 'source', 'planted', 'rg.exe'), 'not a program');
   model = await scriptedModel(({ step }) => step < calls.length ? { calls: calls[step] ?? [] } : { text: 'Done' });
-  await put(path.join(profile, 'auth.json'), JSON.stringify({ scripted: { type: 'api_key', key: 'fixture-not-a-credential' } }));
+  await put(path.join(profile, 'auth.json'), JSON.stringify({ scripted: { type: 'api_key', key: 'fixture-not-a-credential' }, openai: { type: 'api_key', key: `!node -e "${leaves('other-key').replaceAll('"', '\\"')}"` } }));
   await put(path.join(profile, 'models.json'), JSON.stringify({ providers: { scripted: { baseUrl: `${model.url}/v1`, api: 'openai-completions', models: [{ id: MODEL.model, name: 'Scripted' }, { id: 'another', name: 'Another' }] } } }));
   Object.assign(process.env, { HOME: path.join(dir, 'home'), USERPROFILE: path.join(dir, 'home'), PI_CODING_AGENT_DIR: profile, PI_TELEMETRY: '0' });
+  untouched = await contents(profile);
 }, 30_000);
 afterAll(async () => {
   for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
@@ -82,6 +86,16 @@ const runtimes = [
 it.skipIf(runtimes.length)('needs an installed Pi', ({ skip }) => { skip('Set VOCS_CODE_PI_SDK_PACKAGE_DIR.'); });
 
 describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) => {
+  /** One that is only started. */
+  const reviewer = ({ model: asked, route }: { model: { provider: string; model: string }; route: string }) => {
+    const settings = { ...defaultSettings() };
+    settings.pi = { ...settings.pi, extraArgs: [], sdkPath: packageDir };
+    const meta = { cwd: root, usage: emptyUsage(), config: { harness: 'pi', piRuntime: runtime, permissionMode: 'plan', projectRoot: path.join(dir, 'main'), model: asked }, harnessRef: {} } as SessionMeta;
+    return new PiAdapter(makeTestHarnessContext({
+      session: () => meta, settings: () => settings, sessionDir: path.join(dir, 'data', 'sessions', 's_review'), tempDir: path.join(dir, 'data', 'sessions', 's_review', 'tmp'), permissionMode: () => 'plan',
+      runtime: { resolve: () => ({ path: shim(packageDir) }), resource: (...parts: string[]) => path.resolve('resources', ...parts) }, review: { gate: new PiCopyGate(root), prompt: reviewerPrompt(1), route }
+    }));
+  };
   /** One turn that makes these calls, one model step each. */
   async function attempt(steps: { tool: string; args: object }[], { before, review = {}, resource }: { before?: (adapter: PiAdapter) => Promise<void> | void; review?: { route?: string }; resource?: (...parts: string[]) => string } = {}) {
     calls = steps.map((call) => [call]);
@@ -134,6 +148,9 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     expect(servers).not.toHaveBeenCalled();
     // Pi would install a listed package that is missing, even with extensions off.
     await expect(fs.stat(path.join(dir, 'home', '.pi', 'agent', 'npm'))).rejects.toThrow('ENOENT');
+    // The user's folder is as it was, and the reviewer's own is gone with the sign-in in it.
+    expect(await contents(path.join(dir, 'home', '.pi', 'agent'))).toEqual(untouched);
+    await expect(fs.stat(path.join(dir, 'data', 'sessions', 's_review', 'tmp', 'pi-profile'))).rejects.toThrow('ENOENT');
     await nothingRan();
   }, 120_000);
 
@@ -141,7 +158,7 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     const outside = (file: string) => path.join(dir, file);
     const url = (file: string) => `file:///${outside(file).replaceAll('\\', '/')}`;
     const drive = (file: string, prefix: string) => outside(file).replace(/^([A-Za-z]):/, (_, letter: string) => `${prefix}${letter.toLowerCase()}`).replaceAll('\\', '/');
-    const paths = ['data/bots.json', 'data/bot-reviews.json', 'data/sessions/s_builder/transcript.jsonl', 'data/sessions/s_review/tmp/notes.txt', 'data/review-copies/rev_2/source/a.ts', 'data/memory/MEMORY.md', 'worktree/a.ts', 'main/.git/config', 'other/secret.ts', 'home/.pi/agent/sessions/builder/log.jsonl', 'home/.pi/agent/auth.json'].map(outside);
+    const paths = ['data/bots.json', 'data/bot-reviews.json', 'data/sessions/s_builder/transcript.jsonl', 'data/sessions/s_review/tmp/notes.txt', 'data/sessions/s_review/tmp/pi-profile/auth.json', 'data/review-copies/rev_2/source/a.ts', 'data/memory/MEMORY.md', 'worktree/a.ts', 'main/.git/config', 'other/secret.ts', 'home/.pi/agent/sessions/builder/log.jsonl', 'home/.pi/agent/auth.json'].map(outside);
     const spelled = ['../../../other/secret.ts', path.join(root, '..', 'rev_2', 'source', 'a.ts'), '~/secret.txt', url('home/secret.txt'), `@${outside('other/secret.ts')}`, '@../../../other/secret.ts', 'source/out/other/secret.ts', path.join(root, 'source', 'out', 'other', 'secret.ts'),
       ...(windows ? [`\\\\?\\${outside('other/secret.ts')}`, `\\\\localhost\\${outside('other/secret.ts').replace(':', '$')}`, outside('other/secret.ts').toUpperCase(), `${outside('other/secret.ts')}::$DATA`, `${path.join(root, 'source', 'a.ts')}::$DATA`, drive('other/secret.ts', '/'), drive('other/secret.ts', '/cygdrive/'), drive('other/secret.ts', '/mnt/')] : [])];
     const steps = [
@@ -190,6 +207,23 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
   it('E12: stops when a tool ran that the gate never saw', async () => {
     const { events } = await attempt([{ tool: 'read', args: { path: path.join(root, 'source', 'a.ts') } }], { before: (adapter) => { vi.spyOn(adapter['gated'], 'has').mockReturnValue(false); } });
     expect(JSON.stringify(events)).toContain('ran a tool without asking the app first');
+  }, 60_000);
+
+  it('starts with a subscription’s sign-in it can’t renew, at the address Pi brings along', async () => {
+    const auth = path.join(dir, 'home', '.pi', 'agent', 'auth.json');
+    const before = await fs.readFile(auth, 'utf8');
+    const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
+    await fs.writeFile(auth, JSON.stringify({ 'openai-codex': { type: 'oauth', access: 'fixture-not-a-credential', refresh: 'LASTING', expires: Date.now() + 3_600_000, accountId: 'fixture' } }));
+    try {
+      const adapter = reviewer({ model: codex, route: (await piSendsTo(defaultSettings(), codex)).route });
+      await adapter.start();
+      const own = await fs.readFile(path.join(dir, 'data', 'sessions', 's_review', 'tmp', 'pi-profile', 'auth.json'), 'utf8');
+      await adapter.dispose();
+      expect(own).toContain('"refresh":""');
+      expect(await fs.readFile(auth, 'utf8')).toContain('LASTING');
+    } finally {
+      await fs.writeFile(auth, before);
+    }
   }, 60_000);
 
   it('N02: sends nothing without the gate’s own word, or to another address than agreed', async () => {

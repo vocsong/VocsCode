@@ -4,7 +4,7 @@ import { canReview, criterionId, type DescribedTest, type FindingProof, type Rev
 import type { HarnessId, TranscriptItem } from '../../shared/types';
 import { redactSecrets } from '../log';
 import { truncate } from '../util/async';
-import { KEEPS_FOLDER, NAMING_IS_DOUBT, readTool, type SeenTool, type ToolItem } from './seen-tools';
+import { COMMANDS_ARE_DOUBT, KEEPS_FOLDER, onlyLooks, readTool, type SeenTool, type ToolItem } from './seen-tools';
 
 type Finding = Pick<ReviewFinding, 'ref' | 'classification' | 'impact' | 'location' | 'expected' | 'observed' | 'path' | 'test' | 'fails'> & { axis?: ReviewAxis };
 
@@ -165,8 +165,8 @@ export function seenRepair(items: readonly TranscriptItem[], findings: readonly 
     if (!test) return [ref, { state: 'unseen', detail: 'No test was described, so the app can’t confirm it.' } satisfies FindingProof];
     const steps = seen.map(({ item, code, cut }, at) => ({ item, at, code, cut, ran: SHELLS.has(item.name) && runs(commandOf(item), test.file, cwd, homes[at] === true) }));
     const own = edits.filter(({ name }) => name === key(test.file));
-    const names = canReview(harness) && NAMING_IS_DOUBT[harness] ? path.posix.basename(key(test.file)) : undefined;
-    const doubts = steps.flatMap(({ item, at, ran }) => (seen[at]?.blind || names && !ran && SHELLS.has(item.name) && key(commandOf(item)).includes(names) && !own.some((edit) => edit.at === at) ? [at] : []));
+    const began = own[0]?.at ?? Infinity;
+    const doubts = steps.flatMap(({ item, at, ran }) => (at > began && (seen[at]?.blind || canReview(harness) && COMMANDS_ARE_DOUBT[harness] && SHELLS.has(item.name) && !ran && !onlyLooks(commandOf(item))) && !own.some((edit) => edit.at === at) ? [at] : []));
     return [ref, prove(test, steps, own, firstChange, doubts)];
   }));
   const confirmed = [...proofs.values()].some(({ state }) => state === 'confirmed');
