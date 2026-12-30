@@ -619,6 +619,11 @@ async function main(): Promise<void> {
       const running = (await processesRef?.list())?.processes.filter(({ owner }) => !!owner.sessionId && sessionIds.includes(owner.sessionId)) ?? [];
       if (running.length) await processesRef?.end(running.map(({ pid, startedAt }) => ({ pid, startedAt })));
     },
+    endStarted: async (sessionIds, stop) => {
+      if (processesRef) return processesRef.endStarted(sessionIds, stop);
+      for (const id of sessionIds) await stop(id);
+      return false;
+    },
     // Without the tracker nobody can tell.
     lastSign: (sessionId) => processesRef?.lastSign(sessionId),
     leftRunning: (sessionId, since) => processesRef?.leftRunning(sessionId, since) ?? [],

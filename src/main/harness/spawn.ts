@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { withProcessOwner } from '../process-context';
 
 const isWin = process.platform === 'win32';
 
@@ -55,7 +56,8 @@ export async function killTree(child: ChildProcess): Promise<void> {
       const backstop = setTimeout(finish, 5000);
       backstop.unref();
       try {
-        const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        // The app's own doing, not a sign that the session has started something again.
+        const killer = withProcessOwner({ label: 'Stopping a harness' }, () => spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }));
         killer.on('close', finish);
         killer.on('error', finish);
       } catch {

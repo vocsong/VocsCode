@@ -17,7 +17,7 @@ vi.mock('@openai/codex-sdk', () => ({ Codex: class {
   startThread(options: unknown) { return mocks.startThread(options); }
   resumeThread(id: string, options: unknown) { return mocks.resumeThread(id, options); }
 } }));
-vi.mock('../src/main/harness/spawn', () => ({ spawnTool: mocks.spawn }));
+vi.mock('../src/main/harness/spawn', () => ({ spawnTool: (...args: unknown[]) => mocks.spawn(...args) ?? {} }));
 vi.mock('../src/main/harness/jsonrpc', () => ({ JsonRpcStdioClient: class {
   request = mocks.request;
   onNotification(method: string, cb: (p: unknown) => void) { mocks.notifications.set(method, cb); }

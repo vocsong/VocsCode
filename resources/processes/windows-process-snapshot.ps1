@@ -9,7 +9,8 @@
 # Protocol, one request per stdin line, every reply terminated by a line holding a single '.':
 #   snap                               -> pid TAB ppid TAB createdMs TAB cpuMs TAB workingSetBytes TAB exeName
 #   cmd <pid> ...                      -> pid TAB commandLine   (only for processes this user may query)
-#   adopt <owner> <pid>:<createdMs>... -> pid TAB ok | pid TAB !reason   (createdMs 0: not checked)
+#   adopt <owner> <pid>:<createdMs>[:<latestMs>:<ppid>]... -> pid TAB ok | pid TAB !reason   (createdMs 0: only checked against the other two, if given)
+#   windows <pid> ...                  -> pid TAB window | pid TAB gui | pid TAB none   (left out if it can't be read)
 #   jobs                               -> owner TAB pid pid ...   (live members of each owner's Job)
 # A failed request answers '!' followed by the message, then '.'. Nothing here signals a process.
 $ErrorActionPreference = 'Stop'
@@ -69,12 +70,17 @@ public static class VocsProcessSnapshot {
     const long UnixEpochFileTime = 116444736000000000;
     static readonly IntPtr Invalid = new IntPtr(-1);
 
+    [DllImport("kernel32.dll")] static extern void GetSystemTimePreciseAsFileTime(out long time);
+
     static string Clean(string text) {
         return text == null ? "" : text.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
     }
 
     public static string Snap() {
         var output = new StringBuilder();
+        // Before the snapshot, so that nothing created since can pass for something in it.
+        long taken;
+        GetSystemTimePreciseAsFileTime(out taken);
         IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (snapshot == Invalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         try {
@@ -88,7 +94,8 @@ public static class VocsProcessSnapshot {
                     try {
                         long created, exited, kernel, user;
                         if (GetProcessTimes(process, out created, out exited, out kernel, out user)) {
-                            createdMs = created > UnixEpochFileTime ? (created - UnixEpochFileTime) / 10000 : 0;
+                            // Newer than the snapshot: the PID may have gone to another process, whose parent and name these are not. The next one tells.
+                            createdMs = created > UnixEpochFileTime && created <= taken ? (created - UnixEpochFileTime) / 10000 : 0;
                             cpuMs = (kernel + user) / 10000;
                         }
                         var counters = new MEMORY_COUNTERS();
@@ -133,6 +140,59 @@ public static class VocsProcessSnapshot {
         return output.ToString();
     }
 
+    delegate bool WindowVisitor(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowVisitor visitor, IntPtr state);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref int size);
+
+    /** Whether the file is marked as a program for the desktop, not for a console. Throws if it can't be read. */
+    static bool IsDesktopProgram(string file) {
+        using (var stream = new System.IO.FileStream(file, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+        using (var reader = new System.IO.BinaryReader(stream)) {
+            stream.Position = 0x3C;
+            stream.Position = reader.ReadInt32() + 0x5C;
+            return reader.ReadUInt16() == 2;
+        }
+    }
+
+    /** `window`: it shows one now, other than a console. `gui`: it is made to, and may have one out of sight. */
+    public static string Windows(string[] pids) {
+        var showing = new HashSet<uint>();
+        if (!EnumWindows((window, state) => {
+            if (!IsWindowVisible(window)) return true;
+            var name = new StringBuilder(64);
+            GetClassName(window, name, name.Capacity);
+            string kind = name.ToString();
+            uint owner;
+            if (kind != "ConsoleWindowClass" && kind != "PseudoConsoleWindow" && GetWindowThreadProcessId(window, out owner) != 0) showing.Add(owner);
+            return true;
+        }, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        var output = new StringBuilder();
+        foreach (var raw in pids) {
+            uint pid;
+            if (!uint.TryParse(raw, out pid)) continue;
+            if (showing.Contains(pid)) { output.Append(pid).Append("\twindow\n"); continue; }
+            IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (process == IntPtr.Zero) continue;
+            try {
+                var file = new StringBuilder(32768);
+                int size = file.Capacity;
+                if (QueryFullProcessImageName(process, 0, file, ref size)) output.Append(pid).Append(IsDesktopProgram(file.ToString()) ? "\tgui\n" : "\tnone\n");
+            } catch (System.IO.IOException) { } catch (UnauthorizedAccessException) { } finally { CloseHandle(process); }
+        }
+        return output.ToString();
+    }
+
+    /** The process that started this one, or 0 if Windows doesn't say. */
+    static long ParentOf(IntPtr process) {
+        int size = 6 * IntPtr.Size, returned;
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try { return NtQueryInformationProcess(process, 0, buffer, size, out returned) == 0 ? (long)Marshal.ReadIntPtr(buffer, 5 * IntPtr.Size) : 0; }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
     static IntPtr JobFor(string owner) {
         IntPtr job;
         if (jobs.TryGetValue(owner, out job)) return job;
@@ -156,14 +216,17 @@ public static class VocsProcessSnapshot {
         foreach (var item in items) {
             var parts = item.Split(':');
             uint pid;
-            long expected = 0;
+            long expected = 0, latest = 0, parent = 0;
             if (!uint.TryParse(parts[0], out pid)) continue;
             if (parts.Length > 1) long.TryParse(parts[1], out expected);
+            if (parts.Length > 2) long.TryParse(parts[2], out latest);
+            if (parts.Length > 3) long.TryParse(parts[3], out parent);
             IntPtr process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
             if (process == IntPtr.Zero) { output.Append(pid).Append("\t!open ").Append(Marshal.GetLastWin32Error()).Append('\n'); continue; }
             try {
                 long created, exited, kernel, user;
-                if (expected != 0 && GetProcessTimes(process, out created, out exited, out kernel, out user) && (created - UnixEpochFileTime) / 10000 != expected) {
+                long createdMs = GetProcessTimes(process, out created, out exited, out kernel, out user) ? (created - UnixEpochFileTime) / 10000 : 0;
+                if ((expected != 0 || latest != 0) && createdMs == 0 || expected != 0 && createdMs != expected || latest != 0 && createdMs > latest || parent != 0 && ParentOf(process) != parent) {
                     output.Append(pid).Append("\t!reused\n");
                     continue;
                 }
@@ -213,6 +276,7 @@ while ($true) {
         if ($parts[0] -eq 'snap') { $out.Write([VocsProcessSnapshot]::Snap()) }
         elseif ($parts[0] -eq 'cmd') { $out.Write([VocsProcessSnapshot]::CommandLines([string[]]@($parts | Select-Object -Skip 1))) }
         elseif ($parts[0] -eq 'adopt' -and $parts.Count -ge 2) { $out.Write([VocsProcessSnapshot]::Adopt($parts[1], [string[]]@($parts | Select-Object -Skip 2))) }
+        elseif ($parts[0] -eq 'windows') { $out.Write([VocsProcessSnapshot]::Windows([string[]]@($parts | Select-Object -Skip 1))) }
         elseif ($parts[0] -eq 'jobs') { $out.Write([VocsProcessSnapshot]::Members()) }
         elseif ($parts[0] -eq 'exit') { break }
         elseif ($parts[0]) { $out.Write("!unknown request`n") }

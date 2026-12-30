@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSettings, type SettingsStore } from '../src/main/settings';
 import { SessionManager } from '../src/main/session-manager';
 import { SessionStore } from '../src/main/store';
-import { observeOwnedSpawns } from '../src/main/process-context';
+import { asHarness, observeOwnedSpawns, withProcessOwner } from '../src/main/process-context';
 import type { AnalyticsStore } from '../src/main/analytics';
 import type { RuntimeResolver } from '../src/main/runtime';
 import type { ProcessOwner } from '../src/shared/processes';
@@ -124,6 +124,16 @@ async function fixture(ids: string[]) {
 }
 
 describe('session process ownership', () => {
+  it('tells a harness from what is started beside it, also from its own events', async () => {
+    const reported: ProcessOwner[] = [];
+    stop = observeOwnedSpawns((_pid, owner) => reported.push(owner));
+    await withProcessOwner({ sessionId: 's_a' }, async () => {
+      const harness = asHarness(spawn(process.execPath, ['-e', ''], { stdio: 'ignore' }));
+      await new Promise<void>((resolve) => harness.once('exit', () => { spawn(process.execPath, ['-e', ''], { stdio: 'ignore' }).once('exit', () => resolve()); }));
+    });
+    expect(reported).toEqual([{ sessionId: 's_a', harness: true }, { sessionId: 's_a' }]);
+  });
+
   it('reports what a harness starts across its lifecycle as its session\'s, without changing the lifecycle', async () => {
     const reported: [number, ProcessOwner][] = [];
     stop = observeOwnedSpawns((pid, owner) => reported.push([pid, owner]));

@@ -9,7 +9,8 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { ProcessTracker, type ProcessTrackerOptions } from '../src/main/process-tracker';
-import type { ProcessSource, RawProcess } from '../src/main/process-snapshot';
+import { spawn } from 'node:child_process';
+import { PosixProcessSource, WindowsProcessSource, type ProcessSource, type RawProcess, type WindowKind } from '../src/main/process-snapshot';
 import * as registryFs from '../src/main/util/fs';
 import type { ProcessSummary, TrackedProcess } from '../src/shared/processes';
 
@@ -398,6 +399,453 @@ describe('process tracker', () => {
     expect(signals).toEqual([[2000, 'SIGTERM'], [2001, 'SIGTERM'], [2000, 0], [2001, 0], [2001, 'SIGKILL']]);
   });
 
+  describe('stopping a session', () => {
+    /** Ends for real in the made-up table, unless it refuses. */
+    const deadly = (refuses: number[] = []) => (pid: number, sig: NodeJS.Signals | 0) => {
+      if (!source.table.some((p) => p.pid === pid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      if (sig === 0) return;
+      signals.push([pid, sig]);
+      if (refuses.includes(pid)) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+      source.table = source.table.filter((p) => p.pid !== pid);
+    };
+    /** Its harness goes, and what that had started stays. `parent`: what the system then calls their parent. */
+    const gone = (pid: number, parent = pid) => async () => {
+      source.table = source.table.filter((p) => p.pid !== pid).map((p) => p.ppid === pid ? { ...p, ppid: parent } : p);
+    };
+    const ended = () => [...new Set(signals.map(([pid]) => pid))].sort((a, b) => a - b);
+
+    it('ends what the session started, with its children, and nothing of anybody else', async () => {
+      const jobs = new JobSource([
+        ...source.table,
+        proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'bash.exe'), proc(2003, 2002, T0 - 19_000, 'node.exe'),
+        // Detached: its launcher had exited before anybody looked.
+        proc(3000, 2500, T0 - 5_000, 'node.exe'), proc(3001, 3000, T0 - 4_000, 'esbuild.exe'),
+        // Another session, the user's own terminal tab, an app service, and the same program started by the user.
+        proc(4000, APP, T0 - 30_000, 'claude.exe'), proc(4001, 4000, T0 - 20_000, 'node.exe'),
+        proc(7100, APP, T0 - 8_000, 'pwsh.exe'), proc(7101, 7100, T0 - 7_000, 'node.exe'),
+        proc(8000, APP, T0 - 8_000, 'node.exe'), proc(5000, 900, T0 - 10_000, 'node.exe')
+      ]);
+      jobs.members.set('s1', new Set([2000, 3000, 3001]));
+      source = jobs;
+      const t = tracker({ signal: deadly(), terminalRoots: () => [{ pid: 7100, sessionId: 's2', terminalId: 't1' }] });
+      t.claim(2000, { sessionId: 's1' });
+      t.claim(4000, { sessionId: 's2' });
+      expect(await t.endStarted(['s1'], gone(2000))).toBe(true);
+      expect(ended()).toEqual([2002, 2003, 3000, 3001]);
+      expect(t.leftRunning('s1', 0)).toEqual([]);
+      signals = [];
+      expect(await t.endStarted(['s2'], gone(4000))).toBe(true);
+      expect(ended(), 'the tab is the user’s, though it is in the same session').toEqual([4001]);
+    });
+
+    it('names what would not end, once with what is under it', async () => {
+      source.table.push(proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe'), proc(2003, 2002, T0 - 19_000, 'node.exe'), proc(2004, 2000, T0 - 18_000, 'node.exe'));
+      source.commands.set(2002, 'node stubborn.js').set(2003, 'node worker.js').set(2004, 'node vite.js');
+      const t = tracker({ signal: deadly([2002, 2003]) });
+      t.claim(2000, { sessionId: 's1' });
+      expect(await t.endStarted(['s1'], gone(2000))).toBe(true);
+      expect(source.table.map((p) => p.pid)).not.toContain(2004);
+      expect(t.leftRunning('s1', 0)).toEqual(['stubborn.js']);
+      source.table = source.table.filter((p) => p.pid !== 2002 && p.pid !== 2003);
+      await t.refresh();
+      expect(t.leftRunning('s1', 0), 'until it is over').toEqual([]);
+    });
+
+    it('ends what was seen under the harness on POSIX, where it gets another parent, and forces only what ignores the first signal', async () => {
+      source.table.push(proc(2000, APP, T0 - 30_000, 'claude'), proc(2002, 2000, T0 - 20_000, 'node'), proc(2003, 2002, T0 - 19_000, 'node'), proc(5000, 1, T0 - 10_000, 'node'));
+      const end = deadly();
+      const t = tracker({ platform: 'linux', signal: (pid, sig) => pid === 2003 && sig === 'SIGTERM' ? void signals.push([pid, sig]) : end(pid, sig) });
+      t.claim(2000, { sessionId: 's1' });
+      expect(await t.endStarted(['s1'], gone(2000, 1))).toBe(true);
+      expect(signals).toEqual([[2002, 'SIGTERM'], [2003, 'SIGTERM'], [2003, 'SIGKILL']]);
+    });
+
+    it('leaves and names what may come from the user’s terminal tab, or from a stranger with a reused PID', async () => {
+      const jobs = new JobSource([
+        ...source.table, proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'bash.exe'),
+        proc(7100, APP, T0 - 8_000, 'pwsh.exe'), proc(3000, 2500, T0 - 5_000, 'node.exe')
+      ]);
+      // The tab is in the session's Job too, so that Job can't tell which of the two started 3000.
+      jobs.members.set('s1', new Set([2000, 7100, 3000]));
+      jobs.commands.set(3000, 'node server.js').set(3100, 'node late.js');
+      source = jobs;
+      const t = tracker({ signal: deadly(), terminalRoots: () => [{ pid: 7100, sessionId: 's1', terminalId: 't1' }] });
+      t.claim(2000, { sessionId: 's1' });
+      await t.refresh();
+      expect(await t.endStarted(['s1'], async () => {
+        await gone(2000)();
+        // All that speaks for it is the number of a parent that is gone.
+        source.table = [...source.table.filter((p) => p.pid !== 2002), proc(3100, 2002, T0, 'node.exe')];
+      })).toBe(true);
+      expect(signals).toEqual([]);
+      expect(t.leftRunning('s1', 0).sort()).toEqual(['late.js', 'server.js']);
+      expect((await t.list()).processes.map((p) => p.pid)).toEqual(expect.arrayContaining([3000, 3100, 7100]));
+    });
+
+    describe('programs with a window', () => {
+      const kinds = new Map<number, WindowKind>();
+      const withWindows = (over: Partial<Record<'fails', boolean>> = {}) => {
+        kinds.clear();
+        const jobs = new JobSource([...source.table, proc(2000, APP, T0 - 30_000, 'claude.exe')]);
+        source = Object.assign(jobs, { windowPrograms: async (ps: readonly { pid: number }[]) => {
+          if (over.fails) throw new Error('no answer');
+          return new Map(ps.flatMap(({ pid }) => kinds.has(pid) ? [[pid, kinds.get(pid)!] as const] : []));
+        } });
+        const t = tracker({ signal: deadly() });
+        t.claim(2000, { sessionId: 's1' });
+        kinds.set(2000, 'gui');
+        return { t, jobs };
+      };
+
+      it('leaves one with what was started from it, also when it closed since, and ends the rest', async () => {
+        const { t, jobs } = withWindows();
+        source.table.push(proc(2002, 2000, T0 - 20_000, 'node.exe'), proc(2010, 2000, T0 - 20_000, 'code.exe'), proc(2011, 2010, T0 - 19_000, 'node.exe'), proc(2012, 2011, T0 - 18_000, 'bash.exe'));
+        for (const pid of [2002, 2011, 2012]) kinds.set(pid, 'none');
+        kinds.set(2010, 'window');
+        await t.refresh();
+        clock += 10_000;
+        // The editor is gone, and something of it nobody had seen shows up in the session's Job.
+        source.table = source.table.filter((p) => p.pid !== 2010).concat(proc(2013, 2010, T0 - 1_000, 'node.exe'), proc(3000, 2500, T0 - 1_000, 'node.exe'));
+        jobs.members.get('s1')!.add(2013).add(3000);
+        kinds.set(2013, 'none').set(3000, 'none');
+        await t.endStarted(['s1'], gone(2000));
+        expect(ended()).toEqual([2002]);
+        expect(t.leftRunning('s1', 0)).toHaveLength(3);
+      });
+
+      it('counts one made for the desktop without a window, unless it was told to run without any', async () => {
+        const { t } = withWindows();
+        source.table.push(proc(2010, 2000, T0 - 20_000, 'tray.exe'), proc(2020, 2000, T0 - 20_000, 'chrome.exe'), proc(2021, 2020, T0 - 19_000, 'chrome.exe'), proc(2030, 2000, T0 - 20_000, 'chrome.exe'));
+        source.commands.set(2020, 'chrome.exe --headless=new --remote-debugging-port=0').set(2021, 'chrome.exe --type=gpu-process').set(2030, 'chrome.exe --headless');
+        for (const pid of [2010, 2020, 2021]) kinds.set(pid, 'gui');
+        kinds.set(2030, 'window');
+        await t.endStarted(['s1'], gone(2000));
+        expect(ended()).toEqual([2020, 2021]);
+      });
+
+      it('leaves what it can’t look at', async () => {
+        const one = withWindows();
+        source.table.push(proc(2002, 2000, T0 - 20_000, 'node.exe'), proc(2003, 2000, T0 - 19_000, 'secret.exe'));
+        kinds.set(2002, 'none');
+        await one.t.endStarted(['s1'], gone(2000));
+        expect(ended()).toEqual([2002]);
+        signals = [];
+        source.table = source.table.filter((p) => p.pid !== 2003);
+        const all = withWindows({ fails: true });
+        source.table.push(proc(2002, 2000, T0 - 20_000, 'node.exe'));
+        await all.t.endStarted(['s1'], gone(2000));
+        expect(signals).toEqual([]);
+        expect(all.t.leftRunning('s1', 0)).toHaveLength(1);
+      });
+    });
+
+    describe('what an independent check found', () => {
+      type Row = [pid: number, ppid: number, at: number, name?: string, command?: string];
+      const world = (rows: Row[], over: Partial<ProcessTrackerOptions> = {}) => {
+        const kinds = new Map<number, WindowKind | undefined>();
+        const s = { kinds, looks: 0, onLook: (_n: number): void => undefined, members: new Map<string, number[]>(), add: (...[pid, ppid, at, name = 'node.exe', command = `${name} ${pid}.js`]: Row) => {
+          source.table.push(proc(pid, ppid, T0 + at, name));
+          source.commands.set(pid, command);
+        } };
+        source = Object.assign(new FakeSource(), {
+          table: source.table,
+          snapshot: async () => { s.onLook(++s.looks); return source.table.map((p) => ({ ...p })); },
+          jobs: async () => s.members,
+          windowPrograms: async (ps: readonly { pid: number }[]) => new Map(ps.flatMap(({ pid }) => { const kind = kinds.has(pid) ? kinds.get(pid) : 'none'; return kind ? [[pid, kind] as const] : []; }))
+        });
+        s.add(2000, APP, -30_000, 'claude.exe');
+        for (const row of rows) s.add(...row);
+        const t = tracker({ signal: deadly(), ...over });
+        t.claim(2000, { sessionId: 's1', harness: true });
+        return { s, t };
+      };
+
+      it('looks again for a window and a terminal tab right before it ends anything', async () => {
+        let tabs: { pid: number; terminalId: string; sessionId: string }[] = [];
+        const { s, t } = world([[2002, 2000, -20_000], [2003, 2000, -20_000], [2004, 2000, -20_000]], { terminalRoots: () => tabs });
+        // The third look is the one it ends things on.
+        s.onLook = (n) => { if (n === 3) { s.kinds.set(2002, 'window'); tabs = [{ pid: 2003, terminalId: 'mine', sessionId: 's1' }]; } };
+        await t.endStarted(['s1'], gone(2000));
+        expect(ended()).toEqual([2004]);
+      });
+
+      it.each([['notepad.exe', 'notepad.exe C:\\docs\\mcp.txt'], ['editor.exe', 'editor.exe --headless-profile']])('is not fooled by what %s was told to open', async (name, command) => {
+        const { s, t } = world([[2002, 2000, -20_000, name, command]]);
+        s.kinds.set(2002, 'gui');
+        await t.endStarted(['s1'], gone(2000));
+        expect(signals).toEqual([]);
+      });
+
+      it('leaves what was started by something it can’t look at', async () => {
+        const { s, t } = world([[2002, 2000, -20_000, 'locked.exe'], [2003, 2002, -19_000]]);
+        s.kinds.set(2002, undefined);
+        await t.endStarted(['s1'], gone(2000));
+        expect(signals).toEqual([]);
+      });
+
+      it('leaves a harness that someone started again before the old one was gone', async () => {
+        const { s, t } = world([[2002, 2000, -20_000]]);
+        await t.endStarted(['s1'], async () => {
+          await gone(2000)();
+          clock += 10;
+          s.add(2100, APP, 10, 'claude.exe');
+          s.add(2101, 2100, 10);
+          t.claim(2100, { sessionId: 's1', harness: true });
+          clock += 20;
+        });
+        expect(ended()).toEqual([2002]);
+      });
+
+      it.each(['the Jobs', 'one of its processes'])('says that it can’t be sure when it could not read %s', async (what) => {
+        const { s, t } = world([]);
+        expect(await t.endStarted(['s1'], async () => {
+          await gone(2000)();
+          source.table.push(proc(3000, 999, what === 'the Jobs' ? T0 : 0, 'node.exe'));
+          s.members.set('s1', [3000]);
+          if (what === 'the Jobs') Object.assign(source, { jobs: async () => { throw new Error('no answer'); } });
+        })).toBe(false);
+        expect(signals).toEqual([]);
+      });
+
+      it('saves that something has got a window since', async () => {
+        const { s, t } = world([[2002, 2000, -20_000]]);
+        const saved = async () => { await Promise.allSettled(registryWrites); return (JSON.parse(await fs.readFile(path.join(dir, 'processes.json'), 'utf8')) as { processes: { pid: number; unproven?: boolean }[] }).processes.find((p) => p.pid === 2002)?.unproven; };
+        await t.refresh();
+        expect(await saved()).toBeUndefined();
+        s.kinds.set(2002, 'window');
+        await t.refresh();
+        expect(await saved()).toBe(true);
+      });
+
+      it('leaves a process that has the PID of the harness by the time anybody looks', async () => {
+        const { s, t } = world([]);
+        source.table = source.table.filter((p) => p.pid !== 2000);
+        // At once, and it got into the Job by that number.
+        s.add(2000, 888, 5, 'user-shell.exe');
+        s.add(2001, 2000, 10);
+        s.members.set('s1', [2000, 2001]);
+        clock += 1_000;
+        await t.endStarted(['s1'], async () => undefined);
+        expect(signals).toEqual([]);
+      });
+
+      it.each(['by the last look', 'before Stop looks at all'])('leaves what a new turn started, also when its harness is gone %s', async (when) => {
+        const { s, t } = world([[2002, 2000, -20_000]]);
+        const over = () => { source.table = source.table.filter((p) => p.pid !== 2100); };
+        if (when === 'by the last look') s.onLook = (n) => { if (n === 3) over(); };
+        await t.endStarted(['s1'], async () => {
+          await gone(2000)();
+          clock += 10;
+          t.claim(2100, { sessionId: 's1', harness: true });
+          s.add(2100, APP, 10, 'claude.exe');
+          s.add(2101, 2100, 15);
+          if (when === 'by the last look') return;
+          // The app looks by itself every few seconds, too.
+          await t.refresh();
+          over();
+        });
+        expect(ended()).toEqual([2002]);
+      });
+
+      it.each([
+        ['a program for the desktop right under the launcher of a harness', 'gui', 'editor.exe'],
+        ['an editor with a file that is called --headless', 'gui', 'editor.exe -- "--headless"'],
+        ['an editor with --headless in the name of its file', 'gui', 'editor.exe "C:\\notes\\draft --headless meeting.txt"']
+      ] as const)('leaves %s', async (what, kind, command) => {
+        const { s, t } = world([[2002, 2000, -20_000, 'editor.exe', command]]);
+        if (what.includes('launcher')) source.table = source.table.map((p) => p.pid === 2000 ? { ...p, name: 'cmd.exe' } : p);
+        s.kinds.set(2002, kind);
+        await t.endStarted(['s1'], gone(2000));
+        expect(signals).toEqual([]);
+        expect(t.leftRunning('s1', 0).join()).toContain('editor');
+      });
+
+      it('knows whose child it is when both started in the same millisecond', async () => {
+        const { s, t } = world([[2003, 2002, -20_000], [2002, 2000, -20_000, 'editor.exe']]);
+        await t.endStarted(['s1'], async () => {
+          await gone(2000)();
+          s.members.set('s1', [2003, 2002]);
+          s.kinds.set(2002, 'window');
+        });
+        expect(signals).toEqual([]);
+      });
+
+      it('forces nothing on POSIX that opened a window while it had time to end', async () => {
+        const { s, t } = world([[2002, 2000, -20_000]], { platform: 'linux', signal: (pid, sig) => { signals.push([pid, sig]); s.kinds.set(pid, 'gui'); } });
+        await t.endStarted(['s1'], gone(2000, 1));
+        expect(signals).toEqual([[2002, 'SIGTERM']]);
+        expect(t.leftRunning('s1', 0)).toHaveLength(1);
+      });
+
+      it.each(['a member of its Job that the table lacks', 'one it knew whose age it can’t read any more', 'nothing before it stopped the harness'])('says that it can’t be sure after it read %s', async (what) => {
+        const { s, t } = world([[2002, 2000, -20_000]]);
+        await t.refresh();
+        const read = source.snapshot.bind(source);
+        if (what.startsWith('nothing')) source.snapshot = async () => { throw new Error('busy'); };
+        const sure = await t.endStarted(['s1'], async () => {
+          source.snapshot = read;
+          await gone(2000)();
+          if (what.startsWith('a member')) s.members.set('s1', [3999]);
+          if (what.startsWith('one it knew')) source.table = source.table.map((p) => p.pid === 2002 ? { ...p, startedAt: 0 } : p);
+        });
+        expect(sure).toBe(false);
+      });
+
+      it('leaves what a new turn started on POSIX, where a start is only known to the second', async () => {
+        const { s, t } = world([[2002, 2000, -20_000]], { platform: 'linux' });
+        clock = T0 + 700;
+        await t.endStarted(['s1'], async () => {
+          await gone(2000, 1)();
+          t.claim(2100, { sessionId: 's1', harness: true });
+          s.add(2100, APP, 0, 'claude');
+          s.add(2101, 2100, 0);
+          await t.refresh();
+          // Its harness is gone, and it has another parent.
+          source.table = source.table.filter((p) => p.pid !== 2100).map((p) => p.pid === 2101 ? { ...p, ppid: 1 } : p);
+        });
+        expect(ended()).toEqual([2002]);
+      });
+
+      it('still knows whose a process is when its age and the Jobs could not be read at once', async () => {
+        const { s, t } = world([[2002, 2000, -20_000]]);
+        const age = (startedAt: number) => { source.table = source.table.map((p) => p.pid === 2002 ? { ...p, startedAt } : p); };
+        const read = (source as ProcessSource).jobs?.bind(source);
+        s.onLook = (n) => { if (n === 3) { age(T0 - 20_000); Object.assign(source, { jobs: read }); } };
+        expect(await t.endStarted(['s1'], async () => { await gone(2000)(); age(0); Object.assign(source, { jobs: async () => { throw new Error('busy'); } }); })).toBe(true);
+        expect(ended()).toEqual([2002]);
+      });
+
+      it('still knows whose a process is after its age could not be read for a moment', async () => {
+        const { s, t } = world([[2002, 2000, -20_000]]);
+        const age = (startedAt: number) => { source.table = source.table.map((p) => p.pid === 2002 ? { ...p, startedAt } : p); };
+        s.onLook = (n) => { if (n === 3) age(T0 - 20_000); };
+        expect(await t.endStarted(['s1'], async () => { await gone(2000)(); age(0); })).toBe(true);
+        expect(ended()).toEqual([2002]);
+      });
+
+      it('saves whose a process is once that is known better, and is done with that when it closes', async () => {
+        let tabs: { pid: number; terminalId: string; sessionId: string }[] = [];
+        const { t } = world([[2002, 2000, -20_000]], { terminalRoots: () => tabs });
+        await t.refresh();
+        await Promise.allSettled(registryWrites);
+        tabs = [{ pid: 2002, terminalId: 'mine', sessionId: 's1' }];
+        await t.close();
+        const saved = JSON.parse(await fs.readFile(path.join(dir, 'processes.json'), 'utf8')) as { processes: { pid: number; owner: object }[] };
+        expect(saved.processes.find((p) => p.pid === 2002)?.owner).toEqual({ sessionId: 's1', terminalId: 'mine' });
+      });
+
+      it('forces nothing on POSIX whose PID went to another process while it had time to end', async () => {
+        const { t } = world([[2002, 2000, -20_000]], { platform: 'linux', signal: (pid, sig) => {
+          signals.push([pid, sig]);
+          if (sig === 'SIGTERM') source.table = [...source.table.filter((p) => p.pid !== pid), proc(pid, 1, T0 + 5, 'editor')];
+        } });
+        await t.endStarted(['s1'], gone(2000, 1));
+        expect(signals).toEqual([[2002, 'SIGTERM']]);
+      });
+    });
+
+    it('trusts what the last run saved only if that run knew what it had inferred', async () => {
+      const saved = (marks: object, more: object = {}) => fs.writeFile(path.join(dir, 'processes.json'), JSON.stringify({ version: 1, savedAt: T0, ...marks, processes: [{ pid: 5000, ppid: 4000, startedAt: T0 - 90_000, name: 'node.exe', owner: { sessionId: 's1' }, ...more }] }));
+      const stop = async () => {
+        signals = [];
+        source.table = [...source.table.filter((p) => p.pid !== 5000), proc(5000, 4000, T0 - 90_000, 'node.exe')];
+        const t = tracker({ signal: deadly() });
+        await t.endStarted(['s1'], async () => undefined);
+        await Promise.allSettled(registryWrites);
+        return { ended: ended(), left: t.leftRunning('s1', 0) };
+      };
+      await saved({});
+      expect(await stop(), 'an older version').toEqual({ ended: [], left: ['node'] });
+      const file = JSON.parse(await fs.readFile(path.join(dir, 'processes.json'), 'utf8')) as object;
+      expect(file, 'the older version still reads it').toMatchObject({ version: 1, marks: 1, processes: [{ pid: 5000, startedAt: T0 - 90_000, owner: { sessionId: 's1' }, unproven: true }] });
+      expect(await stop(), 'and it stays that way').toEqual({ ended: [], left: ['node'] });
+      await saved({ marks: 1 });
+      expect(await stop(), 'this version').toEqual({ ended: [5000], left: [] });
+    });
+
+    it('leaves the session alone if it goes on meanwhile', async () => {
+      source.table.push(proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe'));
+      const t = tracker({ signal: deadly() });
+      t.claim(2000, { sessionId: 's1' });
+      t.claim(4000, { sessionId: 's2' });
+      await t.endStarted(['s1', 's2'], async (id) => {
+        if (id === 's1') return gone(2000)();
+        // Someone wrote to the first while the second was being stopped.
+        clock += 1_000;
+        t.claim(2100, { sessionId: 's1' });
+        source.table.push(proc(2100, APP, clock, 'claude.exe'), proc(2101, 2100, clock + 10, 'node.exe'));
+      });
+      expect(ended()).toEqual([2002]);
+    });
+
+    it('ends nothing and says so when what runs can’t be read', async () => {
+      source.table.push(proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe'));
+      const t = tracker({ signal: deadly() });
+      t.claim(2000, { sessionId: 's1' });
+      const stop = vi.fn(async () => { source.snapshot = async () => { throw new Error('no answer'); }; });
+      expect(await t.endStarted(['s1'], stop)).toBe(false);
+      expect(stop).toHaveBeenCalledExactlyOnceWith('s1');
+      expect(signals).toEqual([]);
+    });
+
+    it('says so when it could look only once the harness was gone', async () => {
+      source.table.push(proc(2000, APP, T0 - 30_000, 'claude'), proc(2002, 2000, T0 - 20_000, 'node'));
+      const read = source.snapshot.bind(source);
+      source.snapshot = async () => { throw new Error('not yet'); };
+      const t = tracker({ signal: deadly(), platform: 'linux' });
+      t.claim(2000, { sessionId: 's1' });
+      expect(await t.endStarted(['s1'], async () => { await gone(2000, 1)(); source.snapshot = read; })).toBe(false);
+      expect(signals).toEqual([]);
+    });
+
+    it('does it to real processes, and leaves an identical one of the user alone', async () => {
+      const real = process.platform === 'win32' ? new WindowsProcessSource(path.resolve(__dirname, '..', 'resources', 'processes', 'windows-process-snapshot.ps1')) : new PosixProcessSource();
+      const code = 'setInterval(() => {}, 1000)';
+      const start = (script: string) => spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const user = start(code);
+      const grandchild = `const c = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(code)}], { stdio: 'ignore' }); console.log(process.pid + ' ' + c.pid); ${code}`;
+      const harness = start(`require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }); ${code}`);
+      const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      let started: number[] = [];
+      const t = tracker({ source: real, rootPid: process.pid, internalPids: () => [process.pid], platform: process.platform, signal: undefined, now: undefined, registryFile: undefined });
+      try {
+        t.claim(harness.pid!, { sessionId: 's1' });
+        started = await new Promise<number[]>((resolve) => harness.stdout!.once('data', (d: Buffer) => resolve(String(d).trim().split(' ').map(Number))));
+        expect(started.map(alive)).toEqual([true, true]);
+        await t.refresh();
+        expect(await t.endStarted(['s1'], async () => {
+          const over = new Promise((resolve) => harness.once('exit', resolve));
+          harness.kill('SIGKILL');
+          await over;
+        })).toBe(true);
+        expect(started.map(alive)).toEqual([false, false]);
+        expect(alive(user.pid!)).toBe(true);
+        expect(t.leftRunning('s1', 0)).toEqual([]);
+      } finally {
+        for (const pid of [user.pid!, harness.pid!, ...started]) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+        await t.close();
+      }
+    }, 150_000);
+  });
+
+  it('knows a harness by who started it, through its launcher, but not what it starts', async () => {
+    source.table.push(proc(2000, APP, T0 - 30_000, 'cmd.exe'), proc(2001, 2000, T0 - 29_000, 'node.exe'), proc(2002, 2001, T0 - 20_000, 'node.exe'));
+    source.commands.set(2000, 'cmd.exe /d /s /c ""C:\\npm\\pi.cmd" --mode rpc --session x"').set(2001, 'node C:\\some\\cli.js --mode rpc').set(2002, 'node server.js');
+    const t = tracker();
+    t.claim(2000, { sessionId: 's1', harness: true });
+    await t.refresh();
+    expect(t.leftRunning('s1', 0)).toEqual(['server.js']);
+    source.table = source.table.filter((p) => p.pid !== 2002);
+    clock += 10_000;
+    await t.refresh();
+    expect(t.leftRunning('s1', 0)).toEqual([]);
+    expect(t.lastSign('s1')?.at, 'only the end of the server was one').toBe(clock);
+    source.table = source.table.map((p) => p.pid === 2001 ? { ...p, cpuMs: 60_000 } : p);
+    clock += 10_000;
+    await t.refresh();
+    expect(t.lastSign('s1')?.at, 'a busy harness is no work').toBe(clock - 10_000);
+  });
+
   it('attributes a process started through a launcher that has exited to its session, through the session Job', async () => {
     // claude.exe ran a PowerShell tool that Start-Processed a server window and exited: the window's
     // recorded parent (2500) was never sampled, so no parent chain leads back to the app.
@@ -435,7 +883,8 @@ describe('process tracker', () => {
     // At spawn, before the harness can start anything: no creation time is known yet.
     t.claim(2000, { sessionId: 's1' });
     await expect.poll(() => jobs.calls.length).toBe(1);
-    expect(jobs.calls[0]).toEqual(['s1', [{ pid: 2000, startedAt: 0 }]]);
+    // Only one that was there by then: later that PID may be anybody's.
+    expect(jobs.calls[0]).toEqual(['s1', [{ pid: 2000, startedAt: 0, latest: T0 + 50, parent: APP }]]);
     t.claim(3000, { label: 'GitNexus server' });
     expect(jobs.calls).toHaveLength(1);
 

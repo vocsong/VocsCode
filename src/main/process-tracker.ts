@@ -19,9 +19,9 @@
  * A PID alone is never trusted: every comparison also matches the creation time.
  */
 import type { ProcessEndResult, ProcessList, ProcessOwner, ProcessSummary, ProcessTarget, SessionOngoingProcess, TrackedProcess } from '../shared/processes';
-import { classifySessionOngoingProcesses, canSeeInto, CONSOLE_HOSTS, processKey, sessionCommands } from '../shared/processes';
+import { classifySessionOngoingProcesses, canSeeInto, CONSOLE_HOSTS, describeAmong, isMcpInfrastructure, processKey, sessionCommands, splitCommandLine } from '../shared/processes';
 import { readJson, writeJson } from './util/fs';
-import { JOB_OWNER, type ProcessSource, type RawProcess } from './process-snapshot';
+import { JOB_OWNER, type AdoptTarget, type ProcessSource, type RawProcess } from './process-snapshot';
 import { observeOwnedSpawns } from './process-context';
 
 export interface TerminalRoot {
@@ -65,8 +65,12 @@ export interface ProcessTrackerOptions {
 interface Claim {
   owner: ProcessOwner;
   at: number;
+  /** Which one it was since the app began, because two can come in one millisecond. */
+  nth: number;
   startedAt?: number;
 }
+
+interface Stopped { at: number; nth: number }
 
 interface SavedProcess {
   pid: number;
@@ -75,11 +79,14 @@ interface SavedProcess {
   name: string;
   command?: string;
   owner: ProcessOwner;
+  unproven?: boolean;
 }
 
 interface Registry {
   version: 1;
   savedAt: number;
+  /** It says which processes are `unproven`. Versions that don't know that leave it out, and nothing they saved is proven. */
+  marks?: 1;
   processes: SavedProcess[];
 }
 
@@ -94,11 +101,22 @@ const FRESH_MS = 1_500;
 const CLAIM_TTL_MS = 60_000;
 /** Slack between the clock that stamps creation times and the one that stamps samples. */
 const CLOCK_SLACK_MS = 1_000;
+/** Windows stamps milliseconds. One created later than this after the app heard of its start only has the same PID. */
+const SPAWN_SLACK_MS = 50;
 const POSIX_GRACE_MS = 1_500;
+/** What a stopped session left is ended this often, since some of it starts something while it is being ended. */
+const END_ROUNDS = 3;
+/** Windows takes a moment to take down a process that was ended. */
+const END_SETTLE_MS = 300;
+/** Stopping a session waits this long for a look at what runs before it, and after it. */
+const LOOK_BEFORE_MS = 500;
+const LOOK_AFTER_MS = 10_000;
 /** Processor time that counts as having done something. An idle process gathers a few milliseconds now and then. */
 const SIGN_CPU_MS = 100;
 /** An older sample says nothing about now. */
 const SIGN_FRESH_MS = 60_000;
+
+interface Sample { list: ProcessList; tracked: Map<string, TrackedProcess>; raw: RawProcess[] }
 
 export interface SignOfLife { at: number; clear: boolean }
 
@@ -112,7 +130,25 @@ export class ProcessTracker {
   /** What each session's commands were at their last sign of life. */
   private readonly signs = new Map<string, { keys: string; cpuMs: number; at: number; clear: boolean }>();
   private bySession: Record<string, SessionOngoingProcess[]> = {};
-  private latest: { list: ProcessList; tracked: Map<string, TrackedProcess>; raw: RawProcess[] } | null = null;
+  /** Sessions the user had a terminal tab in. What only their Job knows may come from there. */
+  private readonly withTerminals = new Set<string>();
+  /** Sessions that opened a program with a window. What only their Job knows may have been started from there. */
+  private readonly withWindows = new Set<string>();
+  /** What this sample knows from its session's Job alone. */
+  private jobOnly = new Set<string>();
+  /** What this sample could not read well enough to tell whether it has a window. */
+  private unread = new Set<string>();
+  /** What runs on after its session was stopped, because it would not end or can't be proven to be the session's. */
+  private readonly unended = new Map<string, Set<string>>();
+  /** Processes known before whose creation time can't be read any more, with their session, for as long as that PID is there. */
+  private readonly faded = new Map<number, TrackedProcess>();
+  /** How many claims there were. */
+  private claimed = 0;
+  /** The last claim for each session. It stands once that process is gone again. */
+  private readonly startedFor = new Map<string, number>();
+  /** Sessions with something that could not be made out in this sample. True: no Job could be read. */
+  private incomplete: true | Set<string> = new Set();
+  private latest: Sample | null = null;
   private inflight: Promise<ProcessList> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -120,6 +156,7 @@ export class ProcessTracker {
   private stopObserving: (() => void) | null = null;
   /** Undefined until the live list is saved, even if it is empty and replaces an old registry. */
   private savedSignature?: string;
+  private saving: Promise<void> = Promise.resolve();
   /** Serialized last summary pushed to `onSummary`, so unchanged idle badges are not re-broadcast. */
   private lastSummarySignature?: string;
   /** True after `start()` has been called and before `close()`. */
@@ -187,11 +224,12 @@ export class ProcessTracker {
   /** Attributes a process the app just started; bound to its creation time on the next sample. */
   claim(pid: number, owner: ProcessOwner): void {
     if (pid <= 0) return;
-    this.claims.set(pid, { owner, at: this.now() });
+    this.claims.set(pid, { owner, at: this.now(), nth: ++this.claimed });
+    if (owner.sessionId) this.startedFor.set(owner.sessionId, this.claimed);
     this.ensurePolling();
     // Into the session's Job straight away, before the harness has started anything of its own.
     const job = this.jobKey(owner);
-    if (job) void this.adopt(job, [{ pid, startedAt: 0 }]);
+    if (job) void this.adopt(job, [{ pid, startedAt: 0, latest: this.now() + SPAWN_SLACK_MS, parent: this.opts.rootPid }]);
   }
 
   /** The Job a process working for `owner` joins, or null when it joins none. */
@@ -200,7 +238,7 @@ export class ProcessTracker {
     return owner.sessionId;
   }
 
-  private async adopt(job: string, targets: { pid: number; startedAt: number }[]): Promise<void> {
+  private async adopt(job: string, targets: AdoptTarget[]): Promise<void> {
     try {
       const results = await this.opts.source.adopt!(job, targets);
       for (const target of targets) {
@@ -246,13 +284,15 @@ export class ProcessTracker {
   /**
    * Ends each target and everything under it, parents first so nothing respawns a child already
    * ended. Only processes in a fresh sample's tracked set can be named; the app itself never is.
+   * `only`: what of that sample may be ended. Nothing else is, not even below a target.
    */
-  async end(targets: ProcessTarget[]): Promise<ProcessEndResult> {
+  async end(targets: ProcessTarget[], only?: (latest: Sample) => ReadonlySet<string>): Promise<ProcessEndResult> {
     const fresh = await this.refresh();
     const latest = this.latest;
     const failed: ProcessEndResult['failed'] = [];
     // Never act on an older sample: by now its PIDs may name other processes.
     if (fresh.error || !latest || latest.list !== fresh) return { ended: 0, failed: targets.map((t) => ({ pid: t.pid, error: fresh.error ?? 'Processes could not be read.' })) };
+    const allowed = only?.(latest);
     const children = childMap(latest.raw);
     const victims: RawProcess[] = [];
     const seen = new Set<string>();
@@ -266,12 +306,13 @@ export class ProcessTracker {
       while (queue.length) {
         const p = queue.shift()!;
         const key = processKey(p);
-        if (seen.has(key) || !latest.tracked.has(key)) continue;
+        if (seen.has(key) || !latest.tracked.has(key) || allowed && !allowed.has(key)) continue;
         seen.add(key);
         victims.push(p);
         for (const child of children.get(p.pid) ?? []) if (startedUnder(child, p)) queue.push(child);
       }
     }
+    const mayEnd = (p: RawProcess, latestNow: Sample) => latestNow.tracked.has(processKey(p)) && (!only || only(latestNow).has(processKey(p)));
     const signal = this.opts.signal ?? ((pid: number, sig: NodeJS.Signals | 0) => void process.kill(pid, sig));
     const windows = (this.opts.platform ?? process.platform) === 'win32';
     let ended = 0;
@@ -288,7 +329,11 @@ export class ProcessTracker {
     }
     if (!windows && victims.length) {
       await new Promise((r) => setTimeout(r, POSIX_GRACE_MS));
+      // One that is gone has left its PID to anybody, and one that asks what to save has a window now.
+      const after = await this.refresh();
+      const now = after.error ? null : this.latest;
       for (const v of victims) {
+        if (!now || !mayEnd(v, now)) continue;
         try {
           signal(v.pid, 0);
           signal(v.pid, 'SIGKILL');
@@ -300,6 +345,83 @@ export class ProcessTracker {
     this.opts.log?.('info', `processes: ended ${ended} process(es)${failed.length ? `, ${failed.length} failed` : ''}`);
     if (this.latest) this.latest = { ...this.latest, list: { ...this.latest.list, sampledAt: 0 } };
     return { ended, failed };
+  }
+
+  /**
+   * Stops these sessions and ends what they started and left running. Never what runs in a terminal tab, what the
+   * session starts if it goes on meanwhile, what can hold a window of the user's, or what is only inferred to be theirs. `leftRunning` names what stays.
+   * False: what runs could not be read, so nothing more was ended, or not before its harness was gone, so some of it may be missed.
+   */
+  async endStarted(sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>): Promise<boolean> {
+    // Without a Job, only what was seen under the harness is known to be the session's once the harness is gone.
+    const before = await this.look(LOOK_BEFORE_MS);
+    const stopped = new Map<string, Stopped>();
+    for (const id of sessionIds) {
+      this.unended.delete(id);
+      // Someone can write to it as soon as its harness is told to go, and what starts then is not to be ended.
+      stopped.set(id, { at: this.now(), nth: this.claimed });
+      await stop(id);
+    }
+    for (let round = 0; ; round++) {
+      const latest = await this.look(LOOK_AFTER_MS);
+      if (!latest) return false;
+      const missed = [...stopped.keys()].some((id) => this.incomplete === true || this.incomplete.has(id));
+      const { own, spared } = this.startedBy(stopped, latest);
+      if ((own.length || missed) && round < END_ROUNDS) {
+        if (own.length) await this.end(own, (now) => new Set(this.startedBy(stopped, now).own.map(processKey)));
+        await new Promise((resolve) => setTimeout(resolve, END_SETTLE_MS));
+        continue;
+      }
+      for (const p of [...own, ...spared]) {
+        const id = p.owner.sessionId;
+        if (!id) continue;
+        this.unended.set(id, (this.unended.get(id) ?? new Set()).add(processKey(p)));
+      }
+      if (own.length) this.opts.log?.('warn', `processes: ${own.length} process(es) of a stopped session would not end`);
+      return !!before && !missed;
+    }
+  }
+
+  /** A sample begun after this call. Null if it failed or took too long. */
+  private async look(withinMs: number): Promise<Sample | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), withinMs); });
+    const sampled = (async () => {
+      await Promise.allSettled([this.inflight]);
+      return this.refresh();
+    })().catch((e: unknown) => {
+      this.opts.log?.('warn', `processes: could not look at what a session left (${e instanceof Error ? e.message : String(e)})`);
+      return null;
+    });
+    const list = await Promise.race([sampled, late]);
+    clearTimeout(timer);
+    return list && !list.error ? this.latest : null;
+  }
+
+  /** What these sessions started before they were stopped. */
+  private startedBy(stopped: ReadonlyMap<string, Stopped>, { tracked, raw }: Sample): { own: TrackedProcess[]; spared: TrackedProcess[] } {
+    const own: TrackedProcess[] = [];
+    const spared: TrackedProcess[] = [];
+    // `ps` rounds down to the second, and may be off by one.
+    const slack = (this.opts.platform ?? process.platform) === 'win32' ? 0 : 2 * CLOCK_SLACK_MS;
+    const byPid = new Map(raw.map((p) => [p.pid, p]));
+    const claimedSince = (p: TrackedProcess, { nth }: Stopped): boolean => {
+      for (let next: Pick<RawProcess, 'pid' | 'ppid' | 'startedAt'> | undefined = p, hops = 0; next && hops < 64; hops++) {
+        const claim = this.claims.get(next.pid);
+        if (claim && claim.startedAt === next.startedAt && claim.nth > nth) return true;
+        const parent = byPid.get(next.ppid);
+        next = parent && startedUnder(next, parent) ? parent : undefined;
+      }
+      return false;
+    };
+    for (const p of tracked.values()) {
+      const stop = stopped.get(p.owner.sessionId ?? '');
+      if (!stop || p.owner.terminalId || CONSOLE_HOSTS.has(p.name.toLowerCase())) continue;
+      // Someone wrote to it again. What only may be the new harness's is left as well, but named.
+      if (claimedSince(p, stop)) continue;
+      ((this.startedFor.get(p.owner.sessionId ?? '') ?? 0) > stop.nth && p.startedAt >= stop.at - slack || p.unproven || p.windowed || this.unread.has(processKey(p)) ? spared : own).push(p);
+    }
+    return { own: own.sort((a, b) => a.startedAt - b.startedAt || a.pid - b.pid), spared };
   }
 
   async close(): Promise<void> {
@@ -323,6 +445,8 @@ export class ProcessTracker {
     this.soonTimer = null;
     this.timer = null;
     this.opts.source.close();
+    // What the next run may end depends on it.
+    await this.saving;
   }
 
   private load(): Promise<void> {
@@ -332,9 +456,10 @@ export class ProcessTracker {
         // A corrupt file is quarantined and reported by readJson; tracking starts from the live tree.
         const saved = await readJson<Registry | null>(this.opts.registryFile, null, { log: this.opts.log });
         if (!saved || saved.version !== 1 || !Array.isArray(saved.processes)) return;
+        const marked = saved.marks === 1;
         for (const p of saved.processes) {
           if (!p || typeof p.pid !== 'number' || typeof p.startedAt !== 'number' || !p.startedAt) continue;
-          const record: TrackedProcess = { pid: p.pid, ppid: p.ppid, startedAt: p.startedAt, name: p.name, command: p.command, owner: p.owner ?? {}, orphaned: true, previousRun: true };
+          const record: TrackedProcess = { pid: p.pid, ppid: p.ppid, startedAt: p.startedAt, name: p.name, command: p.command, owner: p.owner ?? {}, orphaned: true, previousRun: true, ...(p.unproven || !marked ? { unproven: true } : {}) };
           this.known.set(processKey(record), record);
         }
       })().catch((e) => this.opts.log?.('warn', `processes: could not read the saved process list (${e instanceof Error ? e.message : String(e)})`));
@@ -352,10 +477,24 @@ export class ProcessTracker {
       return { error: e instanceof Error ? e.message : String(e), sampledAt: at, processes: [] };
     }
     this.opts.onSnapshot?.(raw);
-    const members = this.opts.source.jobs ? await this.opts.source.jobs().catch(() => new Map<string, number[]>()) : new Map<string, number[]>();
+    const faded = new Set(raw.flatMap((p) => hasCreationTime(p) ? [] : [p.pid]));
+    for (const p of this.known.values()) if (p.owner.sessionId && !p.owner.terminalId && faded.has(p.pid)) this.faded.set(p.pid, p);
+    for (const pid of this.faded.keys()) if (!faded.has(pid)) this.faded.delete(pid);
+    let members = new Map<string, number[]>();
+    this.incomplete = new Set();
+    try {
+      members = await this.opts.source.jobs?.() ?? members;
+      // One that is not in the table at all has started since.
+      const readable = new Set(raw.flatMap((p) => hasCreationTime(p) ? [p.pid] : []));
+      this.incomplete = new Set([...[...members].flatMap(([owner, pids]) => pids.every((pid) => readable.has(pid)) ? [] : [owner]), ...[...this.faded.values()].flatMap((p) => p.owner.sessionId ?? [])]);
+    } catch (e) {
+      this.incomplete = true;
+      this.opts.log?.('debug', `processes: jobs unavailable (${e instanceof Error ? e.message : String(e)})`);
+    }
     const tracked = this.classify(raw, at, members);
     await this.adoptNew(tracked, members);
     await this.fillCommands(tracked);
+    await this.markWindows(tracked, raw);
     // Chromium helpers that getAppMetrics did not name (crashpad) carry the app's own image and a --type switch.
     const root = raw.find((p) => p.pid === this.opts.rootPid);
     for (const [key, p] of tracked) {
@@ -373,9 +512,10 @@ export class ProcessTracker {
 
     this.noteSigns([...tracked.values()], (key) => byKey.get(key)?.cpuMs ?? 0, at);
 
-    this.known = tracked;
+    this.known = new Map([...[...this.faded.values()].map((p) => [processKey(p), p] as const), ...tracked]);
     this.knownAt = at;
     this.pruneClaims(raw, at);
+    for (const [id, keys] of this.unended) if (![...keys].some((key) => tracked.has(key))) this.unended.delete(id);
     const processes = [...tracked.values()].filter((p) => !CONSOLE_HOSTS.has(p.name.toLowerCase())).sort((a, b) => a.startedAt - b.startedAt || a.pid - b.pid);
     const list: ProcessList = { sampledAt: at, processes };
     this.latest = { list, tracked, raw };
@@ -424,8 +564,14 @@ export class ProcessTracker {
 
   /** What a session left running that its harness may not know of, such as a server that detached itself. Only a sample from after `since` can tell. */
   leftRunning(sessionId: string, since: number): string[] {
-    if (!this.latest || this.latest.list.sampledAt <= since) return [];
-    return (this.bySession[sessionId] ?? []).filter((entry) => !entry.terminalId).map((entry) => entry.label);
+    if (!this.latest) return [];
+    // What was left when it was stopped is named whatever it is, each with what is under it as one.
+    const { tracked } = this.latest;
+    const unended = [...this.unended.get(sessionId) ?? []].flatMap((key) => tracked.get(key) ?? []);
+    const roots = unended.filter((p) => !unended.some((parent) => parent !== p && parent.pid === p.ppid && parent.startedAt <= p.startedAt));
+    const named = new Set(unended.map(processKey));
+    const rest = this.latest.list.sampledAt <= since ? [] : (this.bySession[sessionId] ?? []).filter((entry) => !entry.terminalId && !named.has(processKey(entry)));
+    return [...roots.map((p) => describeAmong(p, unended)), ...rest.map((entry) => entry.label)];
   }
 
   /** Puts every session process not yet in its session's Job into it, so its future children are too. */
@@ -456,20 +602,23 @@ export class ProcessTracker {
     const terminals = new Map<number, ProcessOwner>();
     for (const t of this.opts.terminalRoots?.() ?? []) {
       if (!t.pid) continue;
+      this.withTerminals.add(t.sessionId);
       terminals.set(t.pid, { sessionId: t.sessionId, terminalId: t.terminalId, label: t.title });
     }
     const tracked = new Map<string, TrackedProcess>();
+    this.jobOnly = new Set();
     const visited = new Set<string>();
 
     const ownerOf = (p: RawProcess, inherited: ProcessOwner): ProcessOwner => {
       const claim = this.claims.get(p.pid);
-      if (claim && (claim.startedAt === undefined ? p.startedAt <= claim.at + CLOCK_SLACK_MS : claim.startedAt === p.startedAt)) {
+      // What the app starts is its own child. Another process with that PID is not.
+      if (claim && (claim.startedAt === undefined ? p.ppid === this.opts.rootPid && p.startedAt <= claim.at + (windows ? SPAWN_SLACK_MS : CLOCK_SLACK_MS) : claim.startedAt === p.startedAt)) {
         claim.startedAt = p.startedAt;
         return claim.owner;
       }
       return terminals.get(p.pid) ?? inherited;
     };
-    const walk = (start: RawProcess, owner: ProcessOwner, flags: { orphaned?: boolean; previousRun?: boolean }, includeStart: boolean) => {
+    const walk = (start: RawProcess, owner: ProcessOwner, flags: { orphaned?: boolean; previousRun?: boolean; unproven?: boolean; jobOnly?: boolean }, includeStart: boolean) => {
       const queue: [RawProcess, ProcessOwner][] = [[start, owner]];
       while (queue.length) {
         const [p, inherited] = queue.shift()!;
@@ -483,11 +632,11 @@ export class ProcessTracker {
         if (p !== start || includeStart) {
           if (!internal.has(p.pid)) {
             own = ownerOf(p, inherited);
-            tracked.set(key, { pid: p.pid, ppid: p.ppid, startedAt: p.startedAt, name: p.name, command: p.command ?? this.commands.get(key), memory: p.memory, owner: own, ...(flags.orphaned ? { orphaned: true } : {}), ...(flags.previousRun ? { previousRun: true } : {}) });
+            if (flags.jobOnly && !this.known.has(key)) this.jobOnly.add(key);
+            tracked.set(key, { pid: p.pid, ppid: p.ppid, startedAt: p.startedAt, name: p.name, command: p.command ?? this.commands.get(key), memory: p.memory, owner: own, ...(flags.orphaned ? { orphaned: true } : {}), ...(flags.previousRun ? { previousRun: true } : {}), ...(flags.unproven ? { unproven: true } : {}) });
           }
         }
-        // Children work for the same session or terminal; a label names only the root that was started.
-        const forChildren = own.label === undefined ? own : withoutLabel(own);
+        const forChildren = childOwner(own, p.name);
         for (const child of children.get(p.pid) ?? []) if (startedUnder(child, p)) queue.push([child, forChildren]);
       }
     };
@@ -509,14 +658,14 @@ export class ProcessTracker {
         const live = livePids.get(pid);
         if (!live || visited.has(processKey(live)) || internal.has(pid)) continue;
         const prev = this.known.get(processKey(live));
-        walk(live, prev?.owner ?? { sessionId: owner }, { orphaned: true, previousRun: prev?.previousRun }, true);
+        walk(live, prev?.owner ?? { sessionId: owner }, { orphaned: true, previousRun: prev?.previousRun, unproven: prev ? prev.unproven : this.withTerminals.has(owner) || this.claims.has(pid) && live.ppid !== this.opts.rootPid, jobOnly: !prev }, true);
       }
     }
     // Tracked last time and still alive, but no longer under the app: its parent chain broke.
     for (const [key, prev] of this.known) {
       const live = byKey.get(key);
       if (!live || visited.has(key) || internal.has(live.pid)) continue;
-      walk(live, prev.owner, { orphaned: true, previousRun: prev.previousRun }, true);
+      walk(live, prev.owner, { orphaned: true, previousRun: prev.previousRun, unproven: prev.unproven }, true);
     }
     // Started since the last sample by a tracked process that has died since: still the app's.
     // An occupied PID with an unreadable creation time is not evidence that its parent died.
@@ -528,10 +677,54 @@ export class ProcessTracker {
         const key = processKey(p);
         if (!parent || visited.has(key) || internal.has(p.pid) || !hasCreationTime(p)) continue;
         if (p.startedAt < parent.startedAt || p.startedAt < this.knownAt - CLOCK_SLACK_MS || p.startedAt > at + CLOCK_SLACK_MS) continue;
-        walk(p, withoutLabel(parent.owner), { orphaned: true }, true);
+        // The PID of its parent may have been another's for a moment since.
+        walk(p, childOwner(parent.owner, parent.name), { orphaned: true, unproven: true }, true);
       }
     }
     return tracked;
+  }
+
+  /**
+   * Marks what can hold a window of the user's, and what was started from there. A program made for the desktop counts
+   * without a window too: it can be starting, or sit in the tray. One that was told to run without any doesn't.
+   */
+  private async markWindows(tracked: Map<string, TrackedProcess>, raw: readonly RawProcess[]): Promise<void> {
+    this.unread = new Set();
+    if (!this.opts.source.windowPrograms) return;
+    const own = [...tracked.values()].filter((p) => p.owner.sessionId && !p.owner.terminalId && !CONSOLE_HOSTS.has(p.name.toLowerCase())).sort((a, b) => a.startedAt - b.startedAt);
+    if (!own.length) return;
+    let kinds: Awaited<ReturnType<NonNullable<ProcessSource['windowPrograms']>>>;
+    try {
+      kinds = await this.opts.source.windowPrograms(own);
+    } catch (e) {
+      this.opts.log?.('debug', `processes: windows unavailable (${e instanceof Error ? e.message : String(e)})`);
+      kinds = new Map();
+    }
+    // Without Node, the app runs its own MCP servers with itself, which is a program for the desktop.
+    const app = raw.find((p) => p.pid === this.opts.rootPid)?.name;
+    const byPid = new Map(own.map((p) => [p.pid, p]));
+    const headless = new Set<TrackedProcess>();
+    const seen = new Set<TrackedProcess>();
+    // Parents first: two can have started in the same millisecond.
+    const mark = (p: TrackedProcess): void => {
+      if (seen.has(p)) return;
+      seen.add(p);
+      const kind = kinds.get(p.pid);
+      // The app started this itself, for the session, or it is what that launcher starts: a harness runs in a console.
+      if (this.claims.get(p.pid)?.startedAt === p.startedAt || p.owner.harness && kind !== 'window' && kind !== 'gui') return;
+      const above = byPid.get(p.ppid);
+      const parent = above && startedUnder(p, above) ? above : undefined;
+      if (parent) mark(parent);
+      const args = splitCommandLine(p.command ?? '');
+      // What follows a lone `--` is the name of a file.
+      if (args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).some((arg) => /^--headless(?:=|$)/.test(arg)) || parent && headless.has(parent) && parent.name === p.name) headless.add(p);
+      if (kind === 'window' || kind === 'gui' && !headless.has(p) && !(p.name === app && isMcpInfrastructure(p)) || parent?.windowed || this.known.get(processKey(p))?.windowed) {
+        p.windowed = true;
+        if (p.owner.sessionId) this.withWindows.add(p.owner.sessionId);
+      } else if (!kind || parent && this.unread.has(processKey(parent))) this.unread.add(processKey(p));
+    };
+    for (const p of own) mark(p);
+    for (const p of own) if (this.jobOnly.has(processKey(p)) && this.withWindows.has(p.owner.sessionId ?? '')) p.unproven = true;
   }
 
   /** Windows reads command lines separately; each is read once per process and cached. */
@@ -562,15 +755,16 @@ export class ProcessTracker {
   private save(processes: TrackedProcess[]): void {
     const file = this.opts.registryFile;
     if (!file) return;
-    const signature = processes.map(processKey).join(',');
+    const signature = processes.map((p) => `${processKey(p)}${p.unproven || p.windowed ? '?' : ''}${JSON.stringify(p.owner)}`).join(',');
     if (signature === this.savedSignature) return;
     this.savedSignature = signature;
     const registry: Registry = {
       version: 1,
       savedAt: this.now(),
-      processes: processes.filter((p) => p.startedAt).map((p) => ({ pid: p.pid, ppid: p.ppid, startedAt: p.startedAt, name: p.name, command: p.command, owner: p.owner }))
+      marks: 1,
+      processes: processes.filter((p) => p.startedAt).map((p) => ({ pid: p.pid, ppid: p.ppid, startedAt: p.startedAt, name: p.name, command: p.command, owner: p.owner, ...(p.unproven || p.windowed ? { unproven: true } : {}) }))
     };
-    void writeJson(file, registry).catch((e) => {
+    this.saving = writeJson(file, registry).catch((e: unknown) => {
       // Forget what was saved, so the next sample writes again instead of trusting a failed write.
       if (this.savedSignature === signature) this.savedSignature = undefined;
       this.opts.log?.('warn', `processes: could not save the process list (${e instanceof Error ? e.message : String(e)})`);
@@ -578,9 +772,13 @@ export class ProcessTracker {
   }
 }
 
-function withoutLabel(owner: ProcessOwner): ProcessOwner {
-  const { label: _label, ...rest } = owner;
-  return rest;
+/**
+ * Children work for the same session or terminal; a label names only the root that was started. What a harness starts
+ * is not the harness, unless that is only the script that launches it (`pi.cmd`).
+ */
+function childOwner(owner: ProcessOwner, parentName: string): ProcessOwner {
+  const { label: _label, harness, ...rest } = owner;
+  return harness && /^(?:cmd\.exe|(?:ba|da|z)?sh(?:\.exe)?)$/i.test(parentName) ? { ...rest, harness } : rest;
 }
 
 function childMap(raw: RawProcess[]): Map<number, RawProcess[]> {
@@ -593,11 +791,11 @@ function childMap(raw: RawProcess[]): Map<number, RawProcess[]> {
   return children;
 }
 
-function hasCreationTime(process: RawProcess): boolean {
+function hasCreationTime(process: ProcessTarget): boolean {
   return Number.isSafeInteger(process.startedAt) && process.startedAt > 0;
 }
 
 /** A child cannot predate its parent. An unreadable timestamp cannot establish either identity. */
-function startedUnder(child: RawProcess, parent: RawProcess): boolean {
+function startedUnder(child: ProcessTarget, parent: ProcessTarget): boolean {
   return child.pid !== parent.pid && hasCreationTime(child) && hasCreationTime(parent) && child.startedAt >= parent.startedAt;
 }
