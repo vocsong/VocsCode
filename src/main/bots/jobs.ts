@@ -310,6 +310,8 @@ export class BotJobs {
   private settleTimer?: NodeJS.Timeout;
   private pollTimer?: NodeJS.Timeout;
   private closed = false;
+  /** Reviews of these jobs. `holds`: a reviewer is at work, in the job's own place. `isActive`: one goes on by itself. */
+  reviews?: { holds(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown> };
 
   constructor(
     private readonly ctx: BotContext,
@@ -328,7 +330,7 @@ export class BotJobs {
   ) {
     this.watch = new JobWatch(ctx, {
       // A bot that waits for a usage limit, or that the user keeps from going on after one, deals with what it has after that.
-      isExpected: (job) => this.continues(job) || !!ctx.bot(job.botId).held || limits.blocksChat(ctx.bot(job.botId)) || this.isHeld(job.id) || this.reports(job) || ctx.sessionsOf(job).some((meta) => this.finishedTurns.has(meta.id)),
+      isExpected: (job) => !!this.reviews?.isActive(job.id) || this.continues(job) || !!ctx.bot(job.botId).held || limits.blocksChat(ctx.bot(job.botId)) || this.isHeld(job.id) || this.reports(job) || ctx.sessionsOf(job).some((meta) => this.finishedTurns.has(meta.id)),
       mayContinue: (job) => this.continues(job) && !limits.blocksJob(job),
       isStopped: (sessionId) => this.letGo.has(sessionId), tell
     });
@@ -369,6 +371,20 @@ export class BotJobs {
     await this.ctx.update((draft) => { draft.jobs.push(job); also?.(draft); });
     this.launchReady(botId);
     return job;
+  }
+
+  /** Nothing of it runs, waits or is on its way. */
+  isQuiet(job: BotJob): boolean { return !job.ended && !this.hasWork(job) && !this.reports(job) && !this.isLost(job); }
+  isOpenToMessages(job: BotJob): boolean { return !this.isStuck(job); }
+  hasRoom(job: BotJob): boolean { return !this.mustWait(job); }
+
+  /** One more automatic step for a review. It counts like a follow-up of the bot. */
+  async takeAutoTurn(id: string): Promise<boolean> {
+    return await this.ctx.editJob(id, (draft) => {
+      if (draft.autoTurns >= MAX_AUTO_TURNS || draft.checkFailures >= MAX_CHECK_FAILURES) return false;
+      draft.autoTurns++;
+      return true;
+    }) ?? false;
   }
 
   /** One of its sessions is still at work. */
@@ -435,7 +451,7 @@ export class BotJobs {
     const chat = this.ctx.state.bots.find((bot) => bot.id === job.botId)?.chatSessionId;
     const answering = chat ? this.ctx.deps.sessions.get(chat)?.status : undefined;
     const left = this.watch.left(job);
-    const more = this.isWorking(job) || this.reports(job) || answering === 'running' || answering === 'starting' || unread && !this.deaf(job.botId);
+    const more = this.isWorking(job) || !!this.reviews?.isActive(job.id) || this.reports(job) || answering === 'running' || answering === 'starting' || unread && !this.deaf(job.botId);
     return { ...(activeAt === undefined ? {} : { activeAt }), ...(more ? {} : { next: unread ? 'unread' : 'you' }), ...(this.watch.isStuck(job) ? { stuck: true } : {}), ...(left.length ? { left } : {}) };
   }
 
@@ -455,9 +471,10 @@ export class BotJobs {
 
   /** Whether this job has to wait: for a place among the ones that work at once, or for the one in its folder. */
   private mustWait(job: BotJob): boolean {
-    if (this.isWorking(job)) return false;
+    const takesPlace = (other: BotJob) => this.isWorking(other) || !!this.reviews?.holds(other.id);
+    if (takesPlace(job)) return false;
     const limit = this.ctx.bot(job.botId).maxWorkingJobs ?? WORKING_JOBS.default;
-    if (this.openJobs(job.botId).filter((other) => this.isWorking(other)).length >= limit) return true;
+    if (this.openJobs(job.botId).filter(takesPlace).length >= limit) return true;
     // Without worktrees to keep them apart, jobs in one folder take turns, whichever bot they belong to.
     return !!job.plain && this.ctx.state.jobs.some((other) => other.plain && !other.ended && samePath(other.projectRoot, job.projectRoot) && this.isWorking(other));
   }
@@ -943,6 +960,7 @@ export class BotJobs {
   /** Stops its sessions, and takes back what the bot asked to merge and what was still to be sent. Says whether it was going to merge by itself. */
   async stop(id: string, byUser = false): Promise<boolean> {
     this.stops.set(id, (this.stops.get(id) ?? 0) + 1);
+    const review = this.endReview(id, 'The job was stopped.');
     this.countHalt(id);
     this.interrupting.delete(id);
     this.steerAt.delete(id);
@@ -962,8 +980,13 @@ export class BotJobs {
     for (const sessionId of this.ctx.job(id).sessionIds) await this.ctx.deps.sessions.stop(sessionId);
     // Nothing that was on its way there arrives any more, even if a harness that hangs never says so.
     for (const hold of this.holds) if (hold.job === id) this.holds.delete(hold);
+    await review;
     this.launchNext();
     return held;
+  }
+
+  private async endReview(id: string, why: string): Promise<void> {
+    if (this.reviews?.isActive(id)) await this.reviews.stop(id, why).catch(this.warn(`${id} review`));
   }
 
   /** Where a job stands right now. After a restart it never matches what was saved, so the bot decides again. */
@@ -1747,6 +1770,7 @@ export class BotJobs {
       delete draft.cutOff;
       delete draft.paused;
     });
+    await this.endReview(id, 'The job ended.');
     await this.settleCard(asked, 'dismissed');
     return this.clean(id);
   }

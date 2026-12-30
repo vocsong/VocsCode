@@ -30,6 +30,9 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:remove', one, (bots, input) => bots.remove(input.id));
   on('bots:memory', z.strictObject({ id, memoryId: id.optional(), text: z.string().max(BOT_LIMITS.memory) }), (bots, input) => bots.setMemory(input.id, input.text, input.memoryId));
   on('bots:job', z.strictObject({ id, action: z.enum(['stop', 'drop', 'clean', 'start', 'merge', 'ask', 'continue', 'hold', 'keep', 'remove']), agreed: z.array(z.string()).optional() }), async (bots, input) => ({ message: await bots.jobAction(input.id, input.action, input.agreed) }));
+  on('bots:reviewQuote', one, (bots, input) => bots.reviewQuote(input.id));
+  on('bots:review', z.discriminatedUnion('action', [z.strictObject({ id, action: z.literal('start'), head: z.string().regex(/^[0-9a-f]{40,64}$/), repair: z.boolean() }), z.strictObject({ id, action: z.enum(['stop', 'repair', 'no-repair']) })]),
+    async (bots, { id: jobId, ...action }) => ({ message: await bots.reviewAction(jobId, action) }));
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));
   on('bots:limit', z.strictObject({ id, action: z.enum(['continue', 'hold']) }), async (bots, input) => ({ message: await bots.limitAction(input.id, input.action) }));
   on('bots:suggestion', z.strictObject({ id, answer: z.enum(['started', 'later', 'never']) }), (bots, input) => bots.answerSuggestion(input.id, input.answer));

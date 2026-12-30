@@ -35,10 +35,12 @@ export interface Turn {
   text: string;
   meta: SessionMeta;
   ctx: HarnessContext;
-  /** Says something. */
-  say(text: string): void;
+  /** Says something. `model`: what the harness names for it. */
+  say(text: string, model?: string): void;
   /** Records a tool call, as an agent running a command would. */
-  ran(command: string, output?: string): void;
+  ran(command: string, output?: string, status?: 'done' | 'error'): void;
+  /** Records the writing of a file, without writing it. */
+  wrote(file: string, content: string): void;
   /** Calls one of the bot's own tools over its real endpoint. */
   call(tool: string, args?: object): Promise<{ ok: boolean; text: string }>;
 }
@@ -143,7 +145,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
     let busy = false;
     let turns = 0;
-    const say = (text: string) => ctx.emit({ type: 'item.upsert', item: { id: `a_${++item}`, kind: 'assistant', ts: Date.now(), text } });
+    const say = (text: string, model?: string) => ctx.emit({ type: 'item.upsert', item: { id: `a_${++item}`, kind: 'assistant', ts: Date.now(), text, ...(model ? { model } : {}) } });
     const finish = (status: 'completed' | 'interrupted' | 'failed', error?: string) => {
       if (!busy) return;
       busy = false;
@@ -189,8 +191,9 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
           throw new Error(refusal);
         }
         (chat ? world.chatTurns : world.jobTurns).push(input.text);
-        const ran = (command: string, output?: string) => ctx.emit({ type: 'item.upsert', item: { id: `c_${++item}`, kind: 'tool', ts: Date.now(), name: 'Bash', input: { command }, ...(output === undefined ? {} : { output }), status: 'done' } });
-        void Promise.resolve().then(() => (chat ? world.chat : world.job)({ text: input.text, meta, ctx, say, ran, call }))
+        const wrote = (file: string, content: string) => ctx.emit({ type: 'item.upsert', item: { id: `c_${++item}`, kind: 'tool', ts: Date.now(), name: 'Write', input: { file_path: file, content }, status: 'done' } });
+        const ran = (command: string, output?: string, status: 'done' | 'error' = 'done') => ctx.emit({ type: 'item.upsert', item: { id: `c_${++item}`, kind: 'tool', ts: Date.now(), name: 'Bash', input: { command }, ...(output === undefined ? {} : { output }), status } });
+        void Promise.resolve().then(() => (chat ? world.chat : world.job)({ text: input.text, meta, ctx, say, ran, wrote, call }))
           .then(() => { if (turn === turns) finish('completed'); }, (error: Error) => { if (turn === turns) finish('failed', error.message); });
       },
       interrupt: async () => { await world.interrupting; cut(); }, dispose: async () => { await world.interrupting; if (world.leavesOpen) busy = false; else cut(); },

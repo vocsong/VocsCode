@@ -49,7 +49,7 @@ const finding = z.looseObject({
   answer: z.object({ said: z.enum(['fixed', 'not-confirmed', 'disputed']), reason: z.string() }).optional()
 });
 const operation = z.looseObject({
-  v, id, scopeId: id, attemptId: id, action: z.enum(['start-review', 'send-repair']), generation: z.number().int().positive(), head: id, state: z.enum(['intent', 'done', 'held', 'failed']),
+  v, id, scopeId: id, attemptId: id, action: z.enum(['start-review', 'send-repair']), generation: z.number().int().positive(), head: id, state: z.enum(['intent', 'sent', 'done', 'held', 'failed']),
   detail: z.string().optional(), at: time, settledAt: time.optional()
 });
 const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation) });

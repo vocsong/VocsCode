@@ -144,8 +144,8 @@ export interface ReviewOperation {
   generation: number;
   /** The commit it was meant for. */
   head: string;
-  /** `intent`: nobody can tell yet whether it happened. `held`: it did not go out, or that is unclear, and it is not tried again by itself. */
-  state: 'intent' | 'done' | 'held' | 'failed';
+  /** `intent`: nobody can tell yet whether it happened. `sent`: the builder has it, or gets it next. `held`: it did not go out, or that is unclear, and it is not tried again by itself. */
+  state: 'intent' | 'sent' | 'done' | 'held' | 'failed';
   detail?: string;
   at: number;
   settledAt?: number;
@@ -159,6 +159,9 @@ export interface ReviewState {
   findings: ReviewFinding[];
   operations: ReviewOperation[];
 }
+
+/** What the user can do about a job's review. `start` names the commit they were shown. */
+export type ReviewAction = { action: 'start'; head: string; repair: boolean } | { action: 'stop' | 'repair' | 'no-repair' };
 
 /** What pressing Review would do, shown before it does. */
 export interface ReviewQuote {
