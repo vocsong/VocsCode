@@ -2,13 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_LIMITS, BOT_PROACTIVITY, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion } from '../../shared/bots';
+import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
 import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
 import { errorMessage } from '../util/async';
 import { writeJson } from '../util/fs';
 import { explainOld } from './cleanup';
+import { collectRecaps } from './recaps';
 import { BOT_STORE_FILENAME } from './private-files';
 
 /** Something a bot has not been told yet. */
@@ -22,6 +23,7 @@ export interface BotEvent {
   text: string;
   /** Told with the next update or message, but not a reason to wake the bot. */
   quiet?: boolean;
+  turnStatus?: 'completed' | 'interrupted' | 'failed';
   /** The user or a routine asked for it, so it is told even to a bot whose updates are off. */
   owed?: boolean;
   /** The message it went out with, and the last turn that had ended by then. It is gone once the message's own turn ended well. */
@@ -36,6 +38,7 @@ export interface BotState {
   suggestions: BotSuggestion[];
   restore: BotRestorePoint[];
   events: BotEvent[];
+  recaps?: JobRecap[];
   /** Per bot: when it last checked in, and the facts it has already seen. */
   checkIns: Record<string, { at: number; seen: string[] }>;
   /** Routines that carry the user's own request, so their turns may start work. */
@@ -55,6 +58,7 @@ const permissionMode = z.enum(['ask', 'accept-edits', 'plan', 'auto', 'full-auto
 export const profileSchema = z.strictObject({
   name: text(BOT_LIMITS.name).trim().min(1).regex(/^[^\r\n]+$/),
   role: text(BOT_LIMITS.role),
+  maxWorkingJobs: z.number().int().min(WORKING_JOBS.min).max(WORKING_JOBS.max).optional(),
   color: z.enum(BOT_COLORS),
   harness: z.enum(BOT_HARNESSES),
   jobHarness: z.enum(BOT_HARNESSES).optional(),
@@ -101,7 +105,12 @@ const stateSchema = z.object({
   restore: z.array(z.object({
     id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), landed: z.boolean().optional(), label: z.string(), at: time, expiresAt: time
   })),
+  recaps: z.array(z.object({
+    sessionId: z.string(), before: z.string().optional(),
+    rows: z.array(z.object({ jobId: z.string(), title: z.string(), text: z.string(), url: z.string().optional(), source: z.string().optional() }))
+  })).optional(),
   events: z.array(z.object({
+    turnStatus: z.enum(['completed', 'interrupted', 'failed']).optional(),
     id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
@@ -200,6 +209,7 @@ export class BotStore {
       if (this.problem) throw new Error(this.problem);
       const draft = structuredClone(this.state);
       const result = change(draft);
+      collectRecaps(this.state, draft);
       await writeJson(this.file, draft, { mode: 0o600 });
       this.state = draft;
       return result;

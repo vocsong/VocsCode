@@ -1,7 +1,7 @@
 /** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { BOT_LIMITS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
+import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan } from '../../shared/bots';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ResolvedServer } from '../mcp/effective';
@@ -16,6 +16,7 @@ import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
 import { BotLimits } from './limits';
+import { recordDecision } from './recaps';
 import { chatInstructions, jobInstructions, stateText } from './prompts';
 import { newBotId, type BotState } from './store';
 import { BotTools } from './tools';
@@ -144,8 +145,9 @@ export class BotService implements SessionBots {
 
   snapshot(): BotsSnapshot {
     if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
-    const { bots, jobs, suggestions, restore } = this.ctx.state;
+    const { bots, jobs, suggestions, restore, recaps } = this.ctx.state;
     return structuredClone({
+      recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
       jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
     });
@@ -211,13 +213,19 @@ export class BotService implements SessionBots {
 
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
-  typed({ bot }: SessionMeta, { item, text }: { item: string; text: string }): void {
+  typed({ bot, id }: SessionMeta, { item, text }: { item: string; text: string }): void {
     if (!bot) return;
     const { botId } = bot;
     const failed = this.warn(`${botId} message`);
     const jobId = bot.role === 'job' ? bot.jobId : undefined;
     // If the app closes before it has arrived, the bot still has to hear of it.
-    void this.ctx.update((draft) => { draft.unread.push({ botId, ...(jobId ? { jobId } : {}), item, text: text.trim().slice(0, BOT_LIMITS.brief) || '(something without words)' }); }).catch(failed);
+    void this.ctx.update((draft) => {
+      if (bot.role === 'chat') {
+        const recap = draft.recaps?.findLast((entry) => entry.sessionId === id);
+        if (recap && !recap.before && !draft.recaps?.some((entry) => entry.before === item && entry.sessionId === id)) recap.before = item;
+      }
+      draft.unread.push({ botId, ...(jobId ? { jobId } : {}), item, text: text.trim().slice(0, BOT_LIMITS.brief) || '(something without words)' });
+    }).catch(failed);
     if (jobId) {
       void this.jobs.userWritesTo(jobId, item, text).catch(failed);
       return;
@@ -305,6 +313,10 @@ export class BotService implements SessionBots {
       return;
     }
     const { item } = event;
+    if (owner.role === 'job' && item.kind === 'approval') {
+      const resolved = !!item.decision;
+      void this.ctx.update((draft) => recordDecision(draft, owner.jobId, `${sessionId}:${item.id}`, resolved)).catch(this.warn(`${owner.jobId} decision`));
+    }
     // A command such as /context completes a turn without asking the model anything.
     if (item.kind === 'tool' || item.kind === 'turn' && item.status === 'completed' && item.usage?.outputTokens !== 0) this.limits.worked(meta);
     if (item.kind === 'turn') {
@@ -397,7 +409,9 @@ export class BotService implements SessionBots {
       if (!profile.jobHarness) delete draft.jobHarness;
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
+      if (profile.maxWorkingJobs === undefined) delete draft.maxWorkingJobs;
     }));
+    if ((profile.maxWorkingJobs ?? WORKING_JOBS.default) > (before.maxWorkingJobs ?? WORKING_JOBS.default)) this.jobs.launchReady(botId);
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
     if (chat && effort && (before.harness !== profile.harness || before.effort !== profile.effort)) await this.deps.sessions.setEffort(chat.id, effort);

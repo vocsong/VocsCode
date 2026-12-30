@@ -9,6 +9,8 @@ import { canInvoke, invoke, on } from '../api';
 import { relTime } from '../format';
 import { useStore } from '../store';
 import { AnalyticsTabBody, AnalyticsTabs } from './analytics/AnalyticsView';
+import { canUseBots } from '../store/bots';
+import { BotUsage } from './analytics/BotUsage';
 import { Segmented } from './analytics/charts';
 import { buildScope, RANGES } from './analytics/model';
 import { Button, Icon, Spinner } from './ui';
@@ -18,6 +20,7 @@ export function AnalyticsDashboard() {
   const tab = useStore((s) => s.analyticsTab);
   const range = useStore((s) => s.analyticsRange);
   const setAnalyticsView = useStore((s) => s.setAnalyticsView);
+  const [showBots, setShowBots] = useState(false);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pullRequestRefreshError, setPullRequestRefreshError] = useState<string | null>(null);
@@ -77,6 +80,11 @@ export function AnalyticsDashboard() {
         <div className="analytics-title">
           <Button variant="ghost" size="sm" icon="chevronRight" className="rot180" onClick={() => setView('chat')} title="Back" />
           <Icon name="chart" size={16} /> Analytics
+          {canUseBots() && (
+            <Button size="sm" variant={showBots ? 'primary' : 'default'} aria-pressed={showBots} onClick={() => setShowBots(!showBots)}>
+              Bots
+            </Button>
+          )}
         </div>
         <div className="row gap8">
           {updatedAt && (
@@ -90,10 +98,10 @@ export function AnalyticsDashboard() {
           </Button>
         </div>
       </div>
-      <AnalyticsTabs tab={tab} onTab={(next) => setAnalyticsView({ tab: next })} />
-      <div className={`analytics-body ${loading && summary ? 'refetching' : ''}`} role="tabpanel">
+      {!showBots && <AnalyticsTabs tab={tab} onTab={(next) => setAnalyticsView({ tab: next })} />}
+      <div className={`analytics-body ${loading && summary ? 'refetching' : ''}`} role={showBots ? undefined : 'tabpanel'}>
         {error && <div className="callout warn">{error}</div>}
-        {tab === 'pullRequests' && pullRequestRefreshError !== null && (
+        {!showBots && tab === 'pullRequests' && pullRequestRefreshError !== null && (
           <div className="callout warn" role="alert">Couldn't refresh pull requests: {pullRequestRefreshError}</div>
         )}
         {!summary && !error && (
@@ -101,7 +109,9 @@ export function AnalyticsDashboard() {
             <Spinner size={20} /> Loading usage data…
           </div>
         )}
-        {summary && scope && <AnalyticsTabBody tab={tab} scope={scope} summary={summary} />}
+        {summary && scope && (showBots
+          ? <BotUsage rows={summary.botUsage ?? []} onBack={() => setShowBots(false)} />
+          : <AnalyticsTabBody tab={tab} scope={scope} summary={summary} />)}
       </div>
     </div>
   );

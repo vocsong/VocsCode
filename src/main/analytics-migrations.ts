@@ -57,6 +57,8 @@ export interface StoredPullRequests {
 }
 
 export interface AnalyticsFile {
+  /** Local attribution only; deliberately outside the sync projection. */
+  botActivity?: import('./bot-analytics').BotActivity;
   /**
    * 1 → the codex cached-input double count; 2 → the Claude fallback-rate repricing; 3 → fork
    * inheritance taken back. The fork sweep is the only one that reads every transcript, so it is

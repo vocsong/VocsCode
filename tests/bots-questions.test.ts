@@ -40,18 +40,21 @@ it.each([
   expect(chat).toContain('Resolve coordination questions yourself within scope');
   expect(chat).toContain('never guess or override the scheduler');
   if (harness === 'antigravity') {
-    expect(chat).toContain('Ask questions in text');
+    expect(chat).toContain('native ask_question tool with one question per card');
+    expect(chat).toContain('Only if the tool is unavailable, ask one question in text');
+    expect(chat).toContain('A skipped or cancelled card is not an answer');
     expect(chat).toContain('only delivers direct user turns');
     expect(chat).toContain('never substitute commands');
     expect(chat).not.toMatch(/ask_user|AskUserQuestion|show the question card/);
   } else {
     expect(chat).toContain(`must call ${harness === 'pi' ? 'ask_user' : 'AskUserQuestion'}`);
     expect(chat).not.toContain(harness === 'pi' ? 'AskUserQuestion' : 'ask_user');
-    expect(chat).not.toContain('Ask questions in text');
+    expect(chat).not.toContain('ask_question');
     expect(chat).toContain('On background updates, defer the question');
   }
+  expect(chat).not.toContain('Ask questions in text');
   expect(chat).toContain('required written request');
-  expect(world.service.instructions(world.sessionOf(job))).not.toMatch(/ask_user|AskUserQuestion/);
+  expect(world.service.instructions(world.sessionOf(job))).not.toMatch(/ask_user|AskUserQuestion|ask_question/);
 });
 
 it('instructs the bot to distinguish status from blockers and keep permissions out of Q&A', async () => {

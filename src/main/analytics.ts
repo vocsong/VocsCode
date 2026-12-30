@@ -23,6 +23,7 @@ import { modelKeyLabel, UNKNOWN_MODEL_KEY } from '../shared/model-names';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import { addCounters, addFileUsage, addSlice, addToolUsage, COUNTER_FIELDS, emptyCounters, emptyDimensions, emptyFileUsage, emptyToolUsage, emptySlice, harnessModelKey } from '../shared/usage-rollup';
 import { addSpeed, addTotals, dayKey, emptySpeed, hasUsageSliceActivity, sessionModelKey, summarize, type UsageSummary } from '../shared/analytics/usage-summary';
+import { attributeBackground, attributeBotTurn, attributeBotUsage, botReport, moveBotCost, recoverBotTurns } from './bot-analytics';
 import { buildAnalyticsSnapshot, SNAPSHOT_RANGES, type AnalyticsSnapshot, type AnalyticsSnapshotMeta, type AnalyticsSnapshotSource, type SnapshotReports } from '../shared/analytics/snapshot';
 import { codeOutputReport, type CodeOutputReport } from '../shared/analytics/code-output';
 import type { ExecutionRecord, TurnRecord } from '../shared/analytics/records';
@@ -353,6 +354,7 @@ export class AnalyticsStore {
     }
     this.data = {
       version: this.forkSweepPending ? 2 : 3,
+      botActivity: stored?.botActivity ?? {},
       days: stored?.days && typeof stored.days === 'object' ? stored.days : {},
       recorded: stored?.recorded && typeof stored.recorded === 'object' ? stored.recorded : {},
       sessions: stored?.sessions && typeof stored.sessions === 'object' ? stored.sessions : {},
@@ -399,6 +401,10 @@ export class AnalyticsStore {
     if (estimated) this.deps.log('info', `analytics: estimated per-model slices for ${estimated} day(s) recorded before slice tracking`);
     const recovered = recoverHarnessModelDays(this.data);
     if (recovered) this.deps.log('info', `analytics: recovered the harness × model split for ${recovered} day(s) recorded before that dimension existed`);
+    const activity = this.data.botActivity ??= {};
+    const legacyBots = existing.filter((meta) => meta.bot && !activity[JSON.stringify(meta.id)]);
+    recoverBotTurns(activity, legacyBots, this.executions.allTurns());
+    for (const meta of legacyBots) attributeBotUsage(activity, meta, this.data.recorded[meta.id] ?? meta.usage, '');
     let backfilled = 0;
     for (const meta of existing) {
       if (this.data.recorded[meta.id]) {
@@ -633,6 +639,7 @@ export class AnalyticsStore {
       costUsd: delta.costUsd ?? 0,
       turns: delta.turns ?? 0
     };
+    if (meta.bot) attributeBotUsage(this.data.botActivity ??= {}, meta, usageIncrement, dayKey(now));
     if (session.byHarness) {
       addTotals(ensureHarnessSlice(session, meta.config.harness).usage, usageIncrement);
     }
@@ -645,7 +652,7 @@ export class AnalyticsStore {
     addDay(day, delta);
     attribute(day, attributionOf(meta), delta);
     if (subagentCostByModel?.length) this.queueSubagentCost(meta.id, subagentCostByModel);
-    this.flushSubagentCost(meta, day);
+    this.flushSubagentCost(meta, day, dayKey(now));
     this.scheduleWrite();
   }
 
@@ -654,6 +661,7 @@ export class AnalyticsStore {
    * so without this the delegated work is invisible to the tool volume and reliability views.
    */
   recordSubagent(meta: SessionMeta, completion: SubagentCompletion, now = Date.now()): void {
+    if (meta.bot && !attributeBackground(this.data.botActivity ??= {}, meta, completion, dayKey(now))) return;
     const uses = Math.max(0, Math.floor(completion.toolUses));
     const usage = completion.usage;
     if (!uses && !usage) return;
@@ -729,7 +737,7 @@ export class AnalyticsStore {
    * and the completion land in different turns. The harness × model slice carries the same cost,
    * so it moves in lockstep: only the amount both slices can give up is ever moved.
    */
-  private flushSubagentCost(meta: SessionMeta, day: UsageDay): void {
+  private flushSubagentCost(meta: SessionMeta, day: UsageDay, date: string): void {
     const pending = this.pendingSubagentCost.get(meta.id);
     const active = meta.activeModel;
     if (!pending?.size || !active?.provider || !active.model) return;
@@ -745,6 +753,7 @@ export class AnalyticsStore {
       }
       const moved = Math.min(c.costUsd, from.costUsd, fromHarness.costUsd);
       if (moved <= 0) continue;
+      if (meta.bot) moveBotCost(this.data.botActivity ??= {}, meta, date, key === UNKNOWN_MODEL_KEY ? 'Unknown' : key, moved);
       from.costUsd -= moved;
       const to = (by.model[key] ??= emptySlice(modelKeyLabel(key)));
       to.costUsd += moved;
@@ -764,6 +773,10 @@ export class AnalyticsStore {
    * output-speed sample (turn counts come through the usage deltas).
    */
   recordTurn(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>, now = Date.now()): void {
+    if (meta.bot) {
+      attributeBotTurn(this.data.botActivity ??= {}, meta, turn, dayKey(now));
+      this.scheduleWrite();
+    }
     // Every terminal turn closes the execution log's turn, whatever its status; only completed turns time anything.
     this.executions.recordTurn(meta.id, turn, this.executionContextOf(meta.config.harness, meta.config.projectRoot, meta.activeModel, undefined, 'live', now));
     if (turn.status !== 'completed') return;
@@ -944,7 +957,7 @@ export class AnalyticsStore {
   /** Summary over the last `dayLimit` days (0 = all time), with the preceding window for comparison. */
   summary(dayLimit = 30, now = Date.now()): AnalyticsSummary {
     const sessions = Object.values(this.data.sessions);
-    return { ...summarize(sessions, this.data.days, this.data.tools, this.data.modelTools, this.data.harnessModelTools, this.data.files, dayLimit, now, this.data.harnessTools), reliability: this.reliability(dayLimit, now), codeOutput: this.codeOutput(dayLimit, now), pullRequests: { ...pullRequestReport(this.pullRequestRecords(), dayLimit, now), status: this.prStatus } };
+    return { botUsage: botReport(this.data.botActivity, dayLimit, now), ...summarize(sessions, this.data.days, this.data.tools, this.data.modelTools, this.data.harnessModelTools, this.data.files, dayLimit, now, this.data.harnessTools), reliability: this.reliability(dayLimit, now), codeOutput: this.codeOutput(dayLimit, now), pullRequests: { ...pullRequestReport(this.pullRequestRecords(), dayLimit, now), status: this.prStatus } };
   }
 
   private reportKey(dayLimit: number, now: number): string {

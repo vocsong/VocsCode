@@ -1774,6 +1774,11 @@ export class SessionManager {
   private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, receipt?: HostReceipt): Promise<void> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    // Cleanup can remove the worktree while its transcript is still open. Reject before
+    // recording input so the composer keeps the draft and no harness starts in a stale cwd.
+    if (meta.archived && meta.bot?.role === 'job') {
+      throw new Error('This job is archived. Its working folder may have been removed. Start a new job from the bot chat and paste your message there.');
+    }
     assertRunnableHarness(meta.config.harness);
     const antigravityJob = meta.config.harness === 'antigravity' && source === 'bot' && meta.bot?.role === 'job';
     if (meta.config.harness === 'antigravity' && !antigravityJob && source !== 'user') {

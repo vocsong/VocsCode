@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk';
+import { isBuiltinReadOnlyTool } from '../../shared/builtin-tools';
 import { assertPermissionModeOffered, isEffortLevel } from '../../shared/harness-meta';
 import type { AcpAgentPreset, ApprovalOption, EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { deferred, errorMessage, shortId, sleep, withTimeout } from '../util/async';
@@ -45,6 +46,7 @@ const TIERS: readonly PermissionMode[] = ['plan', 'ask', 'accept-edits', 'auto',
 
 type ActivePrompt = {
   startedAt: number;
+  hasReply?: boolean;
   quietTimer?: NodeJS.Timeout;
   cancelTimer?: NodeJS.Timeout;
   recovering?: boolean;
@@ -432,6 +434,18 @@ export class AcpAdapter implements HarnessAdapter {
       // reads the plan, then picks the tier to carry it out in.
       return reject();
     }
+    // Bot chats run in Plan even when their metadata says Ask. agy classifies MCP as
+    // execute. Only the injected conversation controls go through to BotTools, which
+    // still checks the turn origin, arguments and bot scope on every invocation.
+    if (this.id === 'antigravity' && this.ctx.conversationOnly && kind === 'execute') {
+      const { ServerName, ToolName, Arguments } = raw;
+      if (params.sessionId !== this.sessionId || !this.prompt || this.prompt.cancelTimer ||
+          ServerName !== 'vocs-bots' || !this.injectedMcp.has(ServerName) ||
+          typeof ToolName !== 'string' || !isBuiltinReadOnlyTool(ServerName, ToolName) ||
+          !Arguments || typeof Arguments !== 'object' || Array.isArray(Arguments) ||
+          Object.keys(raw).length !== 3 || tc.locations?.length || tc.title !== `MCP Tool ${ToolName}`) return reject();
+      return allow();
+    }
     const mcpTool = vocsHarness ? vocsHarnessMcpTool(tc) : undefined;
     if (mcpTool && isVocsHarnessReadOnlyMcp(mcpTool, this.injectedMcp)) return allow();
     // vh offers "always" twice (session and project). Vocs Code keeps one grant, and only where it would apply.
@@ -535,6 +549,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (block.type === 'text' && block.text) {
           const a = this.ensureAssistant();
           a.text += block.text;
+          if (this.prompt && block.text.trim()) this.prompt.hasReply = true;
           if (this.compaction) this.compaction.reply += block.text;
           this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: block.text });
         }
@@ -592,6 +607,7 @@ export class AcpAdapter implements HarnessAdapter {
         let cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
         // vh leaves out a cost of zero. Its first total after a resume is the baseline, so that has to be
         // said, or the next one is compared with what other harnesses spent in this session.
+        this.usage.observe([], cost);
         if (this.resumeUsage) cost ??= 0;
         this.resumeUsage?.resolve();
         this.resumeUsage = undefined;
@@ -686,7 +702,12 @@ export class AcpAdapter implements HarnessAdapter {
     if (this.ctx.conversationOnly) {
       const instructions = await this.ctx.appInstructions?.();
       if (!instructions) throw new Error('Missing bot conversation instructions.');
-      blocks.unshift({ type: 'text', text: instructions });
+      const toolContext = this.id === 'antigravity' ? [
+        'Earlier tool results are historical. Check the current vocs-bots tool list for this request.',
+        'Report a tool as denied this turn only if its current result says so. If not attempted, say so; do not predict another tool will be denied.',
+        'Respect user refusals and standing restrictions; never retry or bypass a denial. Tool discovery is not authorization.'
+      ].join(' ') : '';
+      blocks.unshift({ type: 'text', text: toolContext ? `${instructions}\n\n${toolContext}` : instructions });
     }
     if (this.id === 'freehand' && input.commandSuffix && input.text.endsWith(input.commandSuffix)) {
       // Only the user's final block may invoke a skill. Never expand commands from a handoff.
@@ -703,7 +724,14 @@ export class AcpAdapter implements HarnessAdapter {
     void this.conn.prompt({ sessionId: this.sessionId, prompt: blocks } as acp.PromptRequest).then(
       (res) => {
         if (this.prompt !== turn || turn.recovering) return;
-        const { status, error } = mapAcpStopReason(res.stopReason);
+        let { status, error } = mapAcpStopReason(res.stopReason);
+        // agy can end normally after denying MCP access, leaving only thought chunks.
+        // Keep the reported usage and never infer who denied access or retry the tool.
+        if (this.id === 'antigravity' && res.stopReason === 'end_turn' && !turn.hasReply &&
+            [...this.toolItems.values()].some(item => item.status === 'error' && /^permission check failed for mcp\b/i.test(item.output ?? ''))) {
+          status = 'failed';
+          error = 'Antigravity reported a tool permission denial and returned no reply. Review the failed tool and its permissions before retrying.';
+        }
         this.finishPrompt(turn, status, error, true, acpTurnUsage(res.usage));
         this.drainQueue();
       },
@@ -726,14 +754,18 @@ export class AcpAdapter implements HarnessAdapter {
         if (item.status === 'running') this.ctx.emit({ type: 'item.upsert', item: { ...item, status: 'error' } });
       }
     }
-    if (reported) this.usage.addUsage({ ...reported, costUsd: this.estimateTurnCost(reported) });
+    if (reported) {
+      const costUsd = this.estimateTurnCost(reported);
+      this.usage.observe(Object.values(reported), costUsd);
+      this.usage.addUsage({ ...reported, costUsd });
+    }
     const completed = this.usage.finishTurn(count);
     // A failed turn isn't counted, but tokens it reported still belong in the session totals.
     if (count || reported) this.ctx.emit({ type: 'usage', totals: completed.totals });
     // Only a turn the agent reported tokens for carries them, so an agent that reports none never
     // shows a 0-token turn or contributes a speed sample.
     const usage = reported ? completed.usage : undefined;
-    this.ctx.emit({ type: 'item.upsert', item: { id: shortId('turn_'), kind: 'turn', ts: Date.now(), status, durationMs: Date.now() - turn.startedAt, usage, costUsd: usage?.costUsd, error } });
+    this.ctx.emit({ type: 'item.upsert', item: { id: shortId('turn_'), kind: 'turn', ts: Date.now(), status, durationMs: Date.now() - turn.startedAt, usage, coverage: this.usage.coverage, costUsd: this.usage.coverage.cost && this.ctx.session().bot ? completed.usage?.costUsd : usage?.costUsd, error } });
     this.prompt = null;
     this.ongoing.emitTasks();
     if (this.compaction) {

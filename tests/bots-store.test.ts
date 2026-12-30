@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { recordDecision } from '../src/main/bots/recaps';
 import { BotStore, emptyState, profileSchema } from '../src/main/bots/store';
 import type { BotProfile } from '../src/shared/bots';
 import { closeWorlds, git, makeWorld, there, withJob } from './support/bots';
@@ -25,6 +26,39 @@ afterEach(async () => {
 });
 
 describe('the saved file', () => {
+  it('serializes interleaved job recaps independently of wake delivery, cleanup and restart', async () => {
+    const world = await makeWorld();
+    const bot = await world.service.create(world.profile());
+    const dir = await home();
+    const store = new BotStore(dir);
+    const job = { botId: bot.id, brief: 'private', projectRoot: dir, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} };
+    await store.update((draft) => {
+      draft.bots.push(bot, { ...bot, id: 'other', chatSessionId: 'other-chat' });
+      draft.jobs.push({ ...job, id: 'a', title: 'Alpha' }, { ...job, id: 'b', title: 'Beta' }, { ...job, id: 'c', botId: 'other', title: 'Gamma' });
+    });
+    const poll = () => store.update((draft) => { draft.jobs[0]!.pr = { url: 'https://github.com/a/b/pull/4', number: 4, state: 'open', merge: 'unknown', checks: 'failed' }; });
+    await Promise.all([poll(), store.update((draft) => { draft.jobs[1]!.attention = { kind: 'start', text: 'private', at: 3 }; }), poll()]);
+    const notify = (id: string) => store.update((draft) => {
+      draft.events.push({ id, botId: bot.id, jobId: 'b', key: 'turn:t', title: 'Beta', text: 'private', turnStatus: 'failed', quiet: true, at: 3 });
+      draft.jobs[1]!.seenTurns = { session: 't' };
+      recordDecision(draft, 'b', 'session:approval', false);
+    });
+    await notify('first');
+    await store.update((draft) => { draft.events = []; });
+    await notify('retry');
+    await store.update((draft) => { draft.jobs[0]!.pr!.checks = 'passed'; });
+    await store.update((draft) => { draft.jobs[0]!.ended = { outcome: 'landed', summary: 'private', at: 4 }; draft.jobs[0]!.cleanup = { state: 'done', at: 4 }; });
+    await store.update((draft) => { draft.jobs = []; draft.events = []; });
+    const reload = new BotStore(dir);
+    await reload.load();
+    const rows = reload.current.recaps?.find((r) => r.sessionId === bot.chatSessionId)?.rows;
+    expect(rows?.map((r) => r.jobId)).toEqual(['a', 'b', 'a', 'b', 'b', 'b', 'a', 'a']);
+    expect(rows?.[2]).toMatchObject({ text: 'PR #4 open · Checks: failed', url: 'https://github.com/a/b/pull/4' });
+    expect(rows?.slice(4, 7).map((row) => row.text)).toEqual(['Decision needed in job session', 'Turn failed', 'Checks: passed']);
+    expect(JSON.stringify(rows)).not.toContain('private');
+    expect(rows?.at(-1)?.text).toContain('Cleanup complete');
+    expect(reload.current.recaps?.find((r) => r.sessionId === 'other-chat')?.rows.map((r) => r.jobId)).toEqual(['c']);
+  });
   it('shows a change only once it is on disk, and recovers after a failed write', async () => {
     const dir = await home();
     const store = new BotStore(dir);
@@ -88,20 +122,34 @@ describe('what the owner can change', () => {
     const world = await makeWorld();
     const good = world.profile();
     expect(profileSchema.safeParse(good).success).toBe(true);
+    for (const maxWorkingJobs of [1, 20]) expect(profileSchema.parse({ ...good, maxWorkingJobs }).maxWorkingJobs).toBe(maxWorkingJobs);
     const bad: Partial<Record<keyof BotProfile, unknown>>[] = [
+      ...[0, 21, 1.5, '2', null, true, NaN, Infinity].map((maxWorkingJobs) => ({ maxWorkingJobs })),
       { name: ' ' }, { name: 'two\nlines' }, { harness: 'cursor' }, { projects: [] }, { hours: { from: 9, to: 9 } }, { merge: 'always' }, { proactivity: 'max' }, { permissionMode: 'root' }
     ];
     for (const patch of bad) expect(profileSchema.safeParse({ ...good, ...patch }).success, JSON.stringify(patch)).toBe(false);
     expect(profileSchema.safeParse({ ...good, chatSessionId: 's_other' }).success).toBe(false);
   });
 
+  it('reloads legacy and customized job limits together', async () => {
+    const world = await makeWorld();
+    const legacy = await world.service.create(world.profile());
+    const custom = await world.service.create({ ...world.profile(), name: 'Custom', maxWorkingJobs: 20 });
+    const dir = await home();
+    const store = new BotStore(dir);
+    await fs.writeFile(store.file, JSON.stringify({ ...emptyState(), bots: [legacy, custom] }));
+    await store.load();
+    expect(store.current.bots.map((bot) => bot.maxWorkingJobs ?? 3)).toEqual([3, 20]);
+  });
+
   it('applies a new name, harness and model to the conversation, and an unset model really clears', async () => {
     const world = await makeWorld();
-    const bot = await world.service.create(world.profile({ model: { provider: 'anthropic', model: 'one' } }));
+    const bot = await world.service.create(world.profile({ maxWorkingJobs: 1, model: { provider: 'anthropic', model: 'one' } }));
     await world.service.update(bot.id, world.profile({ name: 'Renamed', harness: 'pi' }));
     const [saved] = world.service.snapshot().bots;
     expect(saved).toMatchObject({ id: bot.id, name: 'Renamed', harness: 'pi' });
     expect(saved).not.toHaveProperty('model');
+    expect(saved).not.toHaveProperty('maxWorkingJobs');
     expect(world.manager.get(bot.chatSessionId!)).toMatchObject({ title: 'Renamed', config: { harness: 'pi' } });
   });
 

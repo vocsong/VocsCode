@@ -25,7 +25,7 @@ export const BOT_COLORS = ['blue', 'violet', 'green', 'amber', 'rose', 'teal'] a
 export type BotColor = (typeof BOT_COLORS)[number];
 
 /** Jobs that may work at once for one bot; the rest queue. */
-export const MAX_WORKING_JOBS = 3;
+export const WORKING_JOBS = { min: 1, default: 3, max: 20 } as const;
 /** Follow-ups a bot may send to one job before the user has to weigh in. */
 export const MAX_AUTO_TURNS = 10;
 export const MAX_CHECK_FAILURES = 3;
@@ -35,6 +35,7 @@ export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100
 /** What the user chooses. */
 export interface BotProfile {
   name: string;
+  maxWorkingJobs?: number;
   /** What this bot is for and how it should work. */
   role: string;
   color: BotColor;
@@ -247,7 +248,15 @@ export interface BotSuggestion {
   at: number;
 }
 
+export interface JobRecap {
+  sessionId: string;
+  /** The real chat message that closed this interval, absent while growing. */
+  before?: string;
+  rows: { jobId: string; title: string; text: string; url?: string; source?: string }[];
+}
+
 export interface BotsSnapshot {
+  recaps?: JobRecap[];
   bots: Bot[];
   jobs: BotJob[];
   suggestions: BotSuggestion[];

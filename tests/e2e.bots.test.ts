@@ -99,6 +99,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect((await invoke('bots:snapshot', undefined)).bots[0]?.model).toBeUndefined();
     const log = await fs.readFile(path.join(dir, 'agy-prompts.jsonl'), 'utf8');
     expect(log).toContain('Check the release checklist first.');
+    expect(log).toContain('native ask_question tool with one question per card');
     expect(log).toContain('"mode":"plan"');
     await shot(`agy-dispatch-${harness}`);
   }, 120_000);
@@ -142,8 +143,16 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const replies = async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
       .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
     await expect.poll(replies, soon).toBe(1);
+    const recap = win.getByTestId('job-recap');
+    await recap.getByText('Turn completed', { exact: true }).waitFor();
+    expect(await recap.count()).toBe(1);
+    expect(await recap.innerText()).toContain('Review notes');
     await say(win, 'Double check');
     await expect.poll(replies, soon).toBe(2);
+    await recap.nth(1).getByText('Turn completed', { exact: true }).waitFor();
+    expect(await recap.count()).toBe(2);
+    expect(await recap.first().innerText()).toContain('Started');
+    await shot('job-recap');
     expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
   }, 120_000);
 
@@ -297,6 +306,12 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(worktrees()).toBe(1);
     expect(git(world!.project, 'branch', '--list', job!.worktree!.branch)).toBe('');
     expect(await world!.invoke('sessions:get', { id: session!.id })).toMatchObject({ archived: true });
+    const archivedTranscript = await world!.invoke('sessions:transcript', { id: session!.id });
+    const turnsBeforeRetry = world!.model.turns.length;
+    await expect(world!.invoke('sessions:send', { id: session!.id, input: { text: 'Follow up', mode: 'now' } }))
+      .rejects.toThrow(/archived.*new job from the bot chat/i);
+    expect(await world!.invoke('sessions:transcript', { id: session!.id })).toEqual(archivedTranscript);
+    expect(world!.model.turns).toHaveLength(turnsBeforeRetry);
     await shot('done');
     // One wake for the finished work and one for the merge, however many events stood behind them.
     expect(world!.model.turns.filter((turn) => isBot(turn) && turn.step === 0 && turn.prompt.includes('Updates from Vocs Code'))).toHaveLength(2);
@@ -326,6 +341,30 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await again.getByText('OK.', { exact: true }).waitFor(soon);
     expect(world!.model.turns.at(-1)!.system).toContain('Ask before touching the updater.');
   }, 240_000);
+
+  it('validates and saves concurrent jobs in Bot settings', async () => {
+    const { win, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Helper');
+    const edit = win.getByRole('button', { name: 'Bot settings' });
+    await edit.click();
+    const settings = win.getByRole('dialog', { name: 'Helper settings' });
+    const limit = settings.getByLabel('Maximum concurrent jobs');
+    const save = settings.getByRole('button', { name: 'Save' });
+    expect(await limit.inputValue()).toBe('3');
+    for (const invalid of ['', '0', '21', '1.5']) {
+      await limit.fill(invalid);
+      expect(await save.isDisabled()).toBe(true);
+    }
+    await limit.fill('20');
+    await save.click();
+    await settings.waitFor({ state: 'detached' });
+    expect((await invoke('bots:snapshot', undefined)).bots[0]?.maxWorkingJobs).toBe(20);
+    await edit.click();
+    expect(await limit.inputValue()).toBe('20');
+    await limit.scrollIntoViewIfNeeded();
+    await shot('concurrent-jobs');
+  });
 
   it('B-12, B-15, B-21: suggests, merges by itself when allowed, and keeps dropped work restorable', async () => {
     const ideas: Record<string, { title: string; file: string }> = {

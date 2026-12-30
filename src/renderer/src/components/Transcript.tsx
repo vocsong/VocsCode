@@ -6,7 +6,7 @@ import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';
-import { openJobPullRequest, showBotDetails } from '../store/bots';
+import { openJobPullRequest, showBotDetails, useBots } from '../store/bots';
 import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
 import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
@@ -217,7 +217,22 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
 
   const running = session.status === 'running' || session.status === 'starting';
   const midTurn = running || session.status === 'awaiting';
-  const chunks = useMemo(() => plain ? groupBotChat(items, midTurn) : groupTranscript(items, showThinking), [items, showThinking, plain, plain && midTurn]);
+  const messages = useMemo(() => plain ? groupBotChat(items, midTurn) : groupTranscript(items, showThinking), [items, showThinking, plain, plain && midTurn]);
+  const recaps = useBots((s) => plain ? s.recaps : undefined);
+  const chunks = useMemo(() => {
+    const own = recaps?.filter((entry) => entry.sessionId === session.id);
+    if (!own?.length) return messages;
+    const byMessage = new Map(own.map(({ before, rows }, index) => [before, { kind: 'recap' as const, id: `recap:${session.id}:${index}`, rows }]));
+    const result: RenderChunk[] = [];
+    for (const message of messages) {
+      const recap = message.kind === 'single' && message.item.kind === 'user' && byMessage.get(message.item.id);
+      if (recap) result.push(recap);
+      result.push(message);
+    }
+    const active = byMessage.get(undefined);
+    if (active) result.push(active);
+    return result;
+  }, [messages, recaps, session.id]);
   // What only waits for its time is not work, and a hook is over in a moment.
   const worksOn = !!session.ongoing?.some(({ kind, detail }) => kind !== 'hook' && !['wakeup', 'schedule', 'timer', 'cron'].includes(detail ?? ''));
   const pullRequest = session.archived ? undefined : session.pullRequest;
@@ -620,7 +635,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
             <TranscriptRow key={chunkKey(chunk)} chunk={chunk} sessionId={session.id} canEdit={false} showThinking={showThinking} onImageExpand={onImageExpand} measureRow={measureRow} live={chunk.kind === 'work' && chunk.id === liveWorkId} />
           ))}
           {virtual && range.end < chunks.length && <div className="transcript-spacer" style={{ height: tops[chunks.length]! - tops[range.end]! }} aria-hidden />}
-          {plain && loaded && items.length > 0 && <BotStatus text={botStatus(items, chunks, session.status, worksOn)} name={session.title} working={midTurn} replied={repliedLast(items, chunks)} />}
+          {plain && loaded && items.length > 0 && <BotStatus text={botStatus(items, messages, session.status, worksOn)} name={session.title} working={midTurn} replied={repliedLast(items, messages)} />}
           {running && !plain && (
             <div className="working">
               <Spinner size={12} /> {session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…'}
