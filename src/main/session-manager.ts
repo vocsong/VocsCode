@@ -3226,40 +3226,62 @@ export class SessionManager {
     return { content, bytes: Buffer.byteLength(content, 'utf8') };
   }
 
+  private isQuiescentForCompaction(id: string, active: ActiveSession | undefined): boolean {
+    if (this.controlled.has(id)) return false;
+    const meta = this.get(id);
+    if (!meta) return false;
+    if (meta.status === 'running' || meta.status === 'starting' || meta.status === 'awaiting' || meta.queued) return false;
+    if (!active) return true;
+    if (
+      active.adapter.busy ||
+      active.turnPending ||
+      active.tearingDown ||
+      active.dirty.size > 0 ||
+      active.approvals.size > 0 ||
+      this.mergeReads.has(active)
+    ) {
+      return false;
+    }
+    for (const item of active.liveItems.values()) {
+      if ((item.kind === 'assistant' && item.streaming) || (item.kind === 'tool' && item.status === 'running') || (item.kind === 'approval' && !item.decision)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Triggers background transcript compaction only when the session is quiescent (never during an
-   * active streaming turn or controlled lease). When a mounted runtime is idle with all live items
-   * already flushed, resets its live-overlay prefix so byte offsets stay aligned post-compaction.
+   * active streaming turn or controlled lease). When a mounted runtime is idle, first verifies
+   * compaction is actually needed before resetting its live-overlay prefix so ordinary turns never
+   * disturb `transcriptPrefixBytes` or in-flight merge-card lookups.
    */
   private scheduleTranscriptCompaction(id: string, reason: 'idle' | 'archive'): void {
     if (typeof this.deps.store.compactTranscript !== 'function') return;
-    if (this.compactingTranscripts.has(id) || this.controlled.has(id)) return;
-    const meta = this.get(id);
-    if (!meta) return;
-    if (meta.status === 'running' || meta.status === 'starting' || meta.status === 'awaiting' || meta.queued) return;
+    if (this.compactingTranscripts.has(id)) return;
     const active = this.active.get(id);
-    if (active) {
-      if (active.adapter.busy || active.turnPending || active.tearingDown || active.dirty.size > 0 || active.approvals.size > 0) {
+    if (!this.isQuiescentForCompaction(id, active)) return;
+
+    this.compactingTranscripts.add(id);
+    const run = async (): Promise<void> => {
+      if (active) {
+        if (typeof this.deps.store.needsTranscriptCompaction !== 'function') return;
+        const needed = await this.deps.store.needsTranscriptCompaction(id);
+        if (!needed) return;
+        // Re-verify quiescence after the async check; if anything became active, skip cleanly.
+        if (this.active.get(id) !== active || !this.isQuiescentForCompaction(id, active)) return;
+        active.liveItems.clear();
+        active.firstUpsertSeq?.clear();
+        active.itemRevisions?.clear();
+        active.persistedRevisions?.clear();
+        const task = this.deps.store.compactTranscript(id, { reason });
+        active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
+        await task;
         return;
       }
-      for (const item of active.liveItems.values()) {
-        if ((item.kind === 'assistant' && item.streaming) || (item.kind === 'tool' && item.status === 'running') || (item.kind === 'approval' && !item.decision)) {
-          return;
-        }
-      }
-      // Every settled item is already persisted; clear live overlay before queueing compaction so
-      // `transcriptPrefixBytes` re-anchors cleanly behind the compacted file.
-      active.liveItems.clear();
-      active.firstUpsertSeq?.clear();
-      active.itemRevisions?.clear();
-      active.persistedRevisions?.clear();
-    }
-    this.compactingTranscripts.add(id);
-    const task = this.deps.store.compactTranscript(id, { reason });
-    if (active && this.active.get(id) === active) {
-      active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
-    }
-    void task
+      await this.deps.store.compactTranscript(id, { reason });
+    };
+    void run()
       .catch((error) => this.deps.log('debug', `[${id}] transcript compaction skipped: ${errorMessage(error)}`))
       .finally(() => {
         this.compactingTranscripts.delete(id);

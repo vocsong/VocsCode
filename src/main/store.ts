@@ -792,6 +792,21 @@ export class SessionStore {
   }
 
   /**
+   * Cheap read-only check for whether `transcript.jsonl` currently exceeds the compaction waste
+   * thresholds (`>2x` live byte size or `>1 MiB` wasted bytes), reusing the `.idx.json` sidecar.
+   */
+  async needsTranscriptCompaction(id: string): Promise<boolean> {
+    assertValidSessionId(id);
+    if (this.pendingTranscript.get(id)?.size || this.damagedTranscriptTail.has(id)) return false;
+    const index = await this.getTranscriptIndex(id);
+    if (!index || index.orderedIds.length === 0) return false;
+    const bytesBefore = index.stamp.size;
+    const liveBytes = computeLiveTranscriptBytes(index);
+    const wastedBytes = Math.max(0, bytesBefore - liveBytes);
+    return (liveBytes > 0 && bytesBefore > liveBytes * COMPACT_WASTE_RATIO) || wastedBytes > COMPACT_WASTE_BYTES;
+  }
+
+  /**
    * Lazily collapses superseded streaming upsert rows in `transcript.jsonl` when file waste
    * exceeds `>2x` live byte size OR `>1 MiB` wasted bytes (unless `force` is set).
    *
