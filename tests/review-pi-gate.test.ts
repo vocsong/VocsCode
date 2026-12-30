@@ -10,6 +10,7 @@ import approvals from '../resources/pi/vocs-code-approvals';
 import { preparePiLaunch } from '../src/main/harness/pi-launch';
 import { assertReviewModel, piReviewSettings, piSendsTo } from '../src/main/harness/pi-review';
 import { makeReviewProfile } from '../src/main/harness/pi-sign-in';
+import { clearReviewFolders, leftReviewFolders } from '../src/main/harness/review-folder';
 import type { ReviewGate } from '../src/main/review/gate';
 import { defaultSettings } from '../src/main/settings';
 import type { SessionMeta } from '../src/shared/types';
@@ -283,6 +284,39 @@ describe('what a review on Pi starts with', () => {
     expect(await own('models.json')).toEqual({ providers: { openrouter: { compat: { a: 1 }, models: [wanted] } } });
     expect(await own('auth.json')).toEqual({ openrouter: { type: 'oauth', access: 'A', refresh: '', expires: expect.any(Number), accountId: 'me' } });
     expect(await own('settings.json')).toEqual({});
+  });
+
+  it('closes that folder to everybody but the user, before anything is in it', async () => {
+    const own = path.join(dir, 'locked');
+    await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ openrouter: { type: 'api_key', key: 'x' } }));
+    await makeReviewProfile(own, MODEL, { ...env() });
+    for (const target of [own, path.join(own, 'auth.json')]) {
+      if (windows) {
+        const { stdout } = spawnSync(path.join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [target], { encoding: 'utf8' });
+        const entries = stdout.replace(target, '').split('\n').map((line) => line.trim()).filter((line) => line.includes(':('));
+        expect(entries).toHaveLength(1);
+        expect(entries[0]!.toLowerCase()).toContain(`\\${os.userInfo().username.toLowerCase()}:`);
+      } else expect((await fs.stat(target)).mode & 0o077).toBe(0);
+    }
+  });
+
+  it('clears what an earlier run left, also of a session nobody lists, and says what it could not delete', async () => {
+    const sessions = path.join(dir, 'sessions');
+    const [listed, unlisted, other] = ['s_a', 's_gone', 's_b'].map((name) => path.join(sessions, name, 'tmp'));
+    for (const at of [listed!, unlisted!]) { await fs.mkdir(path.join(at, 'pi-profile'), { recursive: true }); await fs.writeFile(path.join(at, 'pi-profile', 'auth.json'), 'x'); }
+    await fs.mkdir(other!, { recursive: true });
+    expect(leftReviewFolders(path.join(dir, 'nowhere'))).toEqual([]);
+    const left = leftReviewFolders(sessions);
+    expect(left.sort()).toEqual([listed, unlisted].map((at) => path.join(at!, 'pi-profile')).sort());
+    const tell = vi.fn();
+    const stuck = vi.spyOn(fs, 'rm').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    await clearReviewFolders(left, tell);
+    stuck.mockRestore();
+    expect(tell.mock.calls).toEqual([[expect.stringMatching(/copy of your Pi sign-in.*could not be deleted.*pi-profile \(EBUSY\)/)]]);
+    await clearReviewFolders(leftReviewFolders(sessions), tell);
+    expect(leftReviewFolders(sessions)).toEqual([]);
+    expect(tell).toHaveBeenCalledTimes(1);
+    await expect(fs.stat(other!)).resolves.toBeDefined();
   });
 
   it('starts no SDK review with a saved conversation, another extension, an added prompt, or without a model', () => {

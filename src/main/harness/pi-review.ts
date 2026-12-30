@@ -1,12 +1,12 @@
 /** What a review on Pi starts with, and what is settled before one may: the model, who gets the code, and what would hold it. */
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import { isEffortLevel } from '../../shared/harness-meta';
 import type { AppSettings, EffortLevel, ModelRef, PiRuntime } from '../../shared/types';
 import type { PiModel } from './pi-models';
 import { piThinkingLevel, PI_ENV_KEYS } from './pi-models';
 import type { selectPiRuntime } from './pi-runtime';
 import { makeReviewProfile, piRoute, piSignInHold, readPiFile, readProjectSettings, text } from './pi-sign-in';
+import { shortId } from '../util/async';
+import { clearReviewFolders, reviewFolder } from './review-folder';
 import type { HarnessContext, ReviewContext } from './types';
 
 export interface PiReviewSettings { held?: string; model?: ModelRef; effort?: EffortLevel }
@@ -75,18 +75,31 @@ export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, s
   env.NoDefaultCurrentDirectoryInExePath = '1';
   // Pi would otherwise fetch tools as it starts, and a newer model list with other addresses.
   env.PI_OFFLINE = '1';
-  // Among the session's temporary files, which the app also clears away after a crash.
-  const profile = path.join(ctx.tempDir ?? sessionDir, 'pi-profile');
-  await makeReviewProfile(profile, model, env);
-  const removePromptFiles = () => fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => { ctx.log('warn', 'Could not remove the private Pi folder of a reviewer.'); });
+  const folder = reviewFolder(ctx.tempDir ?? sessionDir);
+  const removePromptFiles = () => clearReviewFolders([folder], (text) => {
+    ctx.log('warn', text);
+    ctx.emit({ type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'warn', text } });
+  });
+  try {
+    await makeReviewProfile(folder, model, env);
+    return { ...await command(ctx, review, selected, sessionDir, env), removePromptFiles };
+  } catch (error) {
+    await removePromptFiles();
+    throw error;
+  }
+}
+
+async function command(ctx: HarnessContext, review: ReviewContext, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ command: string; args: string[] }> {
+  const { model } = ctx.session().config;
+  if (!model) throw new Error(AGREED);
   const level = piThinkingLevel(ctx.effort());
-  if (selected.mode === 'sdk') return { ...selected.launch({ mode: 'session', sessionDir, model, thinkingLevel: level, review: { tools: review.gate.tools } }), removePromptFiles };
+  if (selected.mode === 'sdk') return selected.launch({ mode: 'session', sessionDir, model, thinkingLevel: level, review: { tools: review.gate.tools } });
   for (const [provider, name] of Object.entries(PI_ENV_KEYS)) {
     const key = env[name] ? undefined : await ctx.getApiKey(provider);
     if (key) env[name] = key;
   }
   return {
-    removePromptFiles, command: selected.bin.path,
+    command: selected.bin.path,
     args: ['--mode', 'rpc', '-e', ctx.runtime.resource('pi', 'vocs-code-approvals.ts'), ...ONLY_READING, '--tools', review.gate.tools.join(','), '--provider', model.provider, '--model', model.model, ...(level ? ['--thinking', level] : [])]
   };
 }

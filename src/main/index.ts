@@ -43,6 +43,7 @@ import { GitnexusIndexer } from './mcp/indexer';
 import { createLogger, describeError, type Logger } from './log';
 import { SharedGitnexusServer } from './mcp/shared-server';
 import { RuntimeResolver, which } from './runtime';
+import { clearReviewFolders, leftReviewFolders } from './harness/review-folder';
 import { HarnessUpdateScheduler, harnessesUsingPackage, modelRefreshTargets } from './harness-update-scheduler';
 import { ModelCatalogCache } from './model-catalog-cache';
 import { SearchIndex } from './search';
@@ -951,6 +952,11 @@ async function main(): Promise<void> {
   const disposeRoutineIpc = registerRoutineHandlers<IpcMainInvokeEvent>(ipcMain, routines,
     () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
   void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
+  // Looked for before any session starts, so none in use is among them.
+  void clearReviewFolders(leftReviewFolders(path.join(userData, 'sessions')), (message) => {
+    log('warn', message);
+    if (Notification.isSupported()) new Notification({ title: 'A copy of your Pi sign-in is still there', body: message }).show();
+  });
   void botService.start().catch((error) => log('warn', `bots: startup failed: ${describeError(error)}`));
   const worktreeLifecycle = new WorktreeLifecycleManager({
     sessionsRoot: path.join(userData, 'sessions'),

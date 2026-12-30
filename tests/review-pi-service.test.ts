@@ -154,5 +154,10 @@ describe.runIf(sdk).each(['cli', 'sdk'] as const)('through the real Pi (%s)', (r
     }
     expect(JSON.stringify(model.turns.map(({ body }) => body))).not.toContain('MARKER-LATER');
     expect(reviewOf(world)?.rounds[0]?.settings).toMatchObject({ harness: 'pi', reported: { model: MODEL.model } });
+    // Neither records, transcripts, saved reports nor the log hold the sign-in, and the folder it was in is gone.
+    const data = path.join(world.dir, 'data');
+    const holds = async () => (await Promise.all((await fs.readdir(data, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile()).map(async (entry) => ({ name: path.join(entry.parentPath, entry.name), text: await fs.readFile(path.join(entry.parentPath, entry.name), 'utf8').catch(() => '') })))).filter(({ name, text }) => text.includes('fixture-not-a-credential') || name.includes('pi-profile')).map(({ name }) => name);
+    await vi.waitFor(async () => { expect(await holds()).toEqual([]); }, { timeout: 15_000, interval: 250 });
+    expect(JSON.stringify(world.log.mock.calls)).not.toContain('fixture-not-a-credential');
   }, 90_000);
 });

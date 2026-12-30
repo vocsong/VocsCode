@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { ModelRef } from '../../shared/types';
 import { piAgentDir } from '../harness-homes';
 import { piPath } from './pi-path';
+import { makeReviewFolder, writeReviewFile } from './review-folder';
 
 type Json = Record<string, unknown>;
 export const record = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -73,15 +74,15 @@ export async function piRoute(model: ModelRef, env: NodeJS.ProcessEnv): Promise<
 
 /**
  * A Pi folder of the reviewer's own, with one provider, one model and one sign-in, so that nothing else of the user's
- * takes part, is run or is changed as Pi starts. The sign-in can't be renewed from here: that would end the user's own.
+ * takes part, is run or is changed as Pi starts. The sign-in is a file, because Pi takes a subscription's from nowhere
+ * else, and a variable would also reach every program Pi starts. It can't be renewed from here: that would end the user's own.
  * Changes `env` to use it, and to go through the proxy that was named or through none.
  */
 export async function makeReviewProfile(dir: string, model: ModelRef, env: NodeJS.ProcessEnv): Promise<void> {
   const [{ stated, listed, signIn }, { proxy }] = await Promise.all([providerOf(model, env), piRoute(model, env)]);
   const bin = path.join(profileOf(env), 'bin');
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  const put = (name: string, value: Json) => fs.writeFile(path.join(dir, name), JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+  await makeReviewFolder(dir);
+  const put = (name: string, value: Json) => writeReviewFile(dir, name, value);
   const only = (value: Json): Json => Object.keys(value).length ? { [model.provider]: value } : {};
   await put('models.json', { providers: only(stated) });
   await put('models-store.json', only(listed));

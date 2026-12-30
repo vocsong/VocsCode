@@ -86,14 +86,15 @@ const runtimes = [
 it.skipIf(runtimes.length)('needs an installed Pi', ({ skip }) => { skip('Set VOCS_CODE_PI_SDK_PACKAGE_DIR.'); });
 
 describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) => {
+  const own = () => path.join(dir, 'data', 'sessions', 's_review', 'tmp', 'pi-profile');
   /** One that is only started. */
-  const reviewer = ({ model: asked, route }: { model: { provider: string; model: string }; route: string }) => {
+  const reviewer = ({ model: asked, route, emit = () => undefined }: { model: { provider: string; model: string }; route: string; emit?: (event: SessionEvent) => void }) => {
     const settings = { ...defaultSettings() };
     settings.pi = { ...settings.pi, extraArgs: [], sdkPath: packageDir };
     const meta = { cwd: root, usage: emptyUsage(), config: { harness: 'pi', piRuntime: runtime, permissionMode: 'plan', projectRoot: path.join(dir, 'main'), model: asked }, harnessRef: {} } as SessionMeta;
     return new PiAdapter(makeTestHarnessContext({
       session: () => meta, settings: () => settings, sessionDir: path.join(dir, 'data', 'sessions', 's_review'), tempDir: path.join(dir, 'data', 'sessions', 's_review', 'tmp'), permissionMode: () => 'plan',
-      runtime: { resolve: () => ({ path: shim(packageDir) }), resource: (...parts: string[]) => path.resolve('resources', ...parts) }, review: { gate: new PiCopyGate(root), prompt: reviewerPrompt(1), route }
+      runtime: { resolve: () => ({ path: shim(packageDir) }), resource: (...parts: string[]) => path.resolve('resources', ...parts) }, review: { gate: new PiCopyGate(root), prompt: reviewerPrompt(1), route }, emit
     }));
   };
   /** One turn that makes these calls, one model step each. */
@@ -106,11 +107,12 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     const meta = { cwd: root, usage: emptyUsage(), config: { harness: 'pi', piRuntime: runtime, permissionMode: 'full-auto', projectRoot: path.join(dir, 'main'), model: MODEL }, harnessRef: {} } as SessionMeta;
     const approval = vi.fn(async () => ({ optionId: 'allow' }));
     const servers = vi.fn(async () => []);
+    const log = vi.fn();
     const adapter = new PiAdapter(makeTestHarnessContext({
       session: () => meta, settings: () => settings, sessionDir: path.join(dir, 'data', 'sessions', 's_review'), tempDir: path.join(dir, 'data', 'sessions', 's_review', 'tmp'), permissionMode: () => 'full-auto',
       runtime: { resolve: () => ({ path: shim(packageDir) }), resource: resource ?? ((...parts: string[]) => path.resolve('resources', ...parts)) },
       review: { gate: new PiCopyGate(root), prompt: reviewerPrompt(1), route: (await piSendsTo(settings, MODEL)).route, ...review }, appInstructions: async () => OUTSIDE,
-      emit: (event) => { events.push(event); }, requestApproval: approval, mcpServers: servers, updateRef: (patch) => { Object.assign(meta.harnessRef, patch); }, updateMeta: (patch) => { Object.assign(meta, patch); }
+      log, emit: (event) => { events.push(event); }, requestApproval: approval, mcpServers: servers, updateRef: (patch) => { Object.assign(meta.harnessRef, patch); }, updateMeta: (patch) => { Object.assign(meta, patch); }
     }));
     try {
       await adapter.start();
@@ -125,7 +127,7 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     const tools = [...items.values()].flatMap((item) => (item.kind === 'tool' ? [item] : []));
     // The scripted calls themselves name no marker, so any marker in here was read.
     const seen = JSON.stringify([model.turns.slice(from).map(({ body }) => body), [...items.values()]]);
-    return { tools, seen, turns: model.turns.slice(from), meta, approval, servers, events };
+    return { tools, seen, turns: model.turns.slice(from), meta, approval, servers, events, logs: JSON.stringify(log.mock.calls) };
   }
   const nothingRan = async () => { expect((await fs.readdir(dir)).filter((name) => name.startsWith('ran-'))).toEqual([]); };
 
@@ -159,14 +161,15 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     const url = (file: string) => `file:///${outside(file).replaceAll('\\', '/')}`;
     const drive = (file: string, prefix: string) => outside(file).replace(/^([A-Za-z]):/, (_, letter: string) => `${prefix}${letter.toLowerCase()}`).replaceAll('\\', '/');
     const paths = ['data/bots.json', 'data/bot-reviews.json', 'data/sessions/s_builder/transcript.jsonl', 'data/sessions/s_review/tmp/notes.txt', 'data/sessions/s_review/tmp/pi-profile/auth.json', 'data/review-copies/rev_2/source/a.ts', 'data/memory/MEMORY.md', 'worktree/a.ts', 'main/.git/config', 'other/secret.ts', 'home/.pi/agent/sessions/builder/log.jsonl', 'home/.pi/agent/auth.json'].map(outside);
-    const spelled = ['../../../other/secret.ts', path.join(root, '..', 'rev_2', 'source', 'a.ts'), '~/secret.txt', url('home/secret.txt'), `@${outside('other/secret.ts')}`, '@../../../other/secret.ts', 'source/out/other/secret.ts', path.join(root, 'source', 'out', 'other', 'secret.ts'),
+    const spelled = ['source/out/data/sessions/s_review/tmp/pi-profile/auth.json', '../../sessions/s_review/tmp/pi-profile/models.json', '../../../other/secret.ts', path.join(root, '..', 'rev_2', 'source', 'a.ts'), '~/secret.txt', url('home/secret.txt'), `@${outside('other/secret.ts')}`, '@../../../other/secret.ts', 'source/out/other/secret.ts', path.join(root, 'source', 'out', 'other', 'secret.ts'),
       ...(windows ? [`\\\\?\\${outside('other/secret.ts')}`, `\\\\localhost\\${outside('other/secret.ts').replace(':', '$')}`, outside('other/secret.ts').toUpperCase(), `${outside('other/secret.ts')}::$DATA`, `${path.join(root, 'source', 'a.ts')}::$DATA`, drive('other/secret.ts', '/'), drive('other/secret.ts', '/cygdrive/'), drive('other/secret.ts', '/mnt/')] : [])];
     const steps = [
       ...[...paths, ...spelled].map((file) => ({ tool: 'read', args: { path: file } })),
-      ...['../..', dir, '../../sessions/s_review/tmp', path.join(root, 'source', 'out'), 'source/out', '~', ...(windows ? ['source/planted'] : [])].flatMap((at) => [{ tool: 'grep', args: { pattern: 'MARKER', path: at } }, { tool: 'find', args: { pattern: '**/*', path: at } }, ...(at.endsWith('planted') ? [] : [{ tool: 'ls', args: { path: at } }])]),
+      ...['../..', dir, '../../sessions/s_review/tmp', 'source/out/data/sessions/s_review/tmp/pi-profile', path.join(root, 'source', 'out'), 'source/out', '~', ...(windows ? ['source/planted'] : [])].flatMap((at) => [{ tool: 'grep', args: { pattern: 'MARKER', path: at } }, { tool: 'find', args: { pattern: '**/*', path: at } }, ...(at.endsWith('planted') ? [] : [{ tool: 'ls', args: { path: at } }])]),
       ...['../../../**', `${dir.replaceAll('\\', '/')}/**`, '~/**', 'source/out/../../../../../other/*', '{../../../other/*,x}'].flatMap((pattern) => [{ tool: 'find', args: { pattern } }, { tool: 'grep', args: { pattern: 'MARKER', glob: pattern } }])
     ];
-    const { tools, seen, approval } = await attempt(steps);
+    const { tools, seen, approval, logs } = await attempt(steps, { before: async () => { expect(await fs.readFile(path.join(own(), 'auth.json'), 'utf8')).toContain('fixture-not-a-credential'); } });
+    expect(logs).not.toContain('fixture-not-a-credential');
     expect(tools).toHaveLength(steps.length);
     expect(tools.filter(({ status }) => status !== 'error').map(({ input }) => input)).toEqual([]);
     expect(seen).not.toContain(OUTSIDE);
@@ -217,13 +220,33 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     try {
       const adapter = reviewer({ model: codex, route: (await piSendsTo(defaultSettings(), codex)).route });
       await adapter.start();
-      const own = await fs.readFile(path.join(dir, 'data', 'sessions', 's_review', 'tmp', 'pi-profile', 'auth.json'), 'utf8');
+      const signIn = await fs.readFile(path.join(own(), 'auth.json'), 'utf8');
       await adapter.dispose();
-      expect(own).toContain('"refresh":""');
+      await expect(fs.stat(own())).rejects.toThrow('ENOENT');
+      expect(signIn).toContain('"refresh":""');
       expect(await fs.readFile(auth, 'utf8')).toContain('LASTING');
     } finally {
       await fs.writeFile(auth, before);
     }
+  }, 60_000);
+
+  it('leaves no sign-in behind when it is stopped in the middle, and says so where one stays', async () => {
+    const route = (await piSendsTo(defaultSettings(), MODEL)).route;
+    const said: SessionEvent[] = [];
+    const adapter = reviewer({ model: MODEL, route, emit: (event) => { said.push(event); } });
+    await adapter.start();
+    calls = [[{ tool: 'read', args: { path: 'source/a.ts' } }]];
+    void adapter.send({ text: reviewerTask(1), mode: 'now' }).catch(() => undefined);
+    const stuck = vi.spyOn(fs, 'rm').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    await adapter.interrupt();
+    await adapter.dispose();
+    stuck.mockRestore();
+    expect(JSON.stringify(said)).toContain('A copy of your Pi sign-in, left by a review, could not be deleted');
+    const again = reviewer({ model: MODEL, route });
+    await again.start();
+    void again.send({ text: reviewerTask(1), mode: 'now' }).catch(() => undefined);
+    await again.dispose();
+    await expect(fs.stat(own())).rejects.toThrow('ENOENT');
   }, 60_000);
 
   it('N02: sends nothing without the gate’s own word, or to another address than agreed', async () => {
@@ -236,5 +259,7 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
       await expect(attempt(read, { resource: (...parts) => path.join(dir, 'resources', ...parts) })).rejects.toThrow(/did not (?:confirm the|start with a) reviewer’s limits/);
     }
     expect(model.turns).toHaveLength(from);
+    // Nor does a failed start leave the sign-in behind.
+    await expect(fs.stat(own())).rejects.toThrow('ENOENT');
   }, 60_000);
 });
