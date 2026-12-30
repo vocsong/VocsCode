@@ -21,7 +21,25 @@ import type { CodeOutputReport } from './code-output';
 import type { ReliabilityReport } from './reliability';
 import type { PullRequestReport } from './pull-requests';
 
+export interface BotUsageRow {
+  botId: string;
+  role: 'chat' | 'job';
+  /** UTC date, or empty for undated historical usage. */
+  day: string;
+  harness: string;
+  model: string;
+  turns: number;
+  tokens: number | null;
+  costUsd: number | null;
+  partial: boolean;
+  completed: number;
+  failed: number;
+  interrupted: number;
+}
+
 export interface AnalyticsSummary {
+  /** Desktop only. Already included in the ordinary usage counters. */
+  botUsage?: BotUsageRow[];
   /** All-time totals across every recorded session, including deleted ones. */
   totals: UsageTotals;
   /** All-time output speed sample (completed turns that reported tokens and duration). */
