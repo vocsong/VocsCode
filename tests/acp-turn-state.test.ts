@@ -397,6 +397,45 @@ describe('acp adapter', () => {
     expect(h.events.at(-1)).toEqual({ type: 'status', status: 'idle' });
   });
 
+  it.each(['ask', 'plan', 'chat'] as const)('routes Antigravity bot MCP requests in %s', async (scope) => {
+    // Chat metadata says Ask, but SessionManager supplies Plan to the adapter.
+    const h = makeHarness({ harness: 'antigravity', permissionMode: scope === 'ask' ? 'ask' : 'plan' });
+    if (scope === 'chat') {
+      Object.assign(h.ctx, { conversationOnly: true, appInstructions: async () => 'Use bot controls.' });
+      h.ctx.mcpServers = async () => [{ def: { id: 'vocs-bots', builtin: 'vocs-bots', transport: 'stdio', command: process.execPath },
+        missing: [], secretEnvKeys: [], secretHeaderKeys: [] }];
+    }
+    const decide = vi.fn(async () => ({ optionId: 'deny' }));
+    h.ctx.requestApproval = decide;
+    scriptBasics(h);
+    h.agent.on('session/new', () => ({ sessionId: 'sess-1', modes: antigravityModes }));
+    h.agent.on('session/set_mode', () => ({}));
+    const answers: string[] = [];
+    h.agent.on('session/prompt', async ({ sessionId }) => {
+      const call = async (ToolName: string, extra = {}, ServerName = 'vocs-bots') => {
+        const response = await h.agent.serverRequest('session/request_permission', {
+          sessionId, toolCall: { toolCallId: String(answers.length), kind: 'execute', title: `MCP Tool ${ToolName}`,
+            rawInput: { ServerName, ToolName, Arguments: ToolName === 'project_status' ? { project: 'fixture' } : {}, ...extra } },
+          options: [{ optionId: 'persist', name: 'Always', kind: 'allow_always' }, { optionId: 'once', name: 'Once', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }]
+        });
+        answers.push(response.result?.outcome?.optionId);
+      };
+      await call('list_jobs');
+      await call('project_status');
+      await call('start_job');
+      await call('list_jobs', { command: 'echo unrelated' });
+      await call('list_jobs', {}, 'other');
+      await call('unknown');
+      return { stopReason: 'end_turn' };
+    });
+    await h.adapter.start();
+    await h.adapter.send({ text: 'Check jobs.' });
+    await vi.waitFor(() => expect(answers).toHaveLength(6));
+    expect(decide).toHaveBeenCalledTimes(scope === 'ask' ? 6 : 0);
+    const expected = scope === 'chat' ? 'once' : 'deny';
+    expect(answers).toEqual([expected, expected, expected, 'deny', 'deny', 'deny']);
+  });
+
   it.each([
     { mode: 'ask', modeId: 'default', stopReason: 'end_turn', turnStatus: 'completed', approvalCount: 1 },
     { mode: 'plan', modeId: 'plan', stopReason: 'cancelled', turnStatus: 'interrupted', approvalCount: 0 }

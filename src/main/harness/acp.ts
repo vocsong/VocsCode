@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk';
+import { isBuiltinReadOnlyTool } from '../../shared/builtin-tools';
 import { assertPermissionModeOffered, isEffortLevel } from '../../shared/harness-meta';
 import type { AcpAgentPreset, ApprovalOption, EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { deferred, errorMessage, shortId, sleep, withTimeout } from '../util/async';
@@ -432,6 +433,18 @@ export class AcpAdapter implements HarnessAdapter {
       // Approving here would move vh out of plan mode while the session still says Plan. The user
       // reads the plan, then picks the tier to carry it out in.
       return reject();
+    }
+    // Bot chats run in Plan even when their metadata says Ask. agy classifies MCP as
+    // execute. Only the injected conversation controls go through to BotTools, which
+    // still checks the turn origin, arguments and bot scope on every invocation.
+    if (this.id === 'antigravity' && this.ctx.conversationOnly && kind === 'execute') {
+      const { ServerName, ToolName, Arguments } = raw;
+      if (params.sessionId !== this.sessionId || !this.prompt || this.prompt.cancelTimer ||
+          ServerName !== 'vocs-bots' || !this.injectedMcp.has(ServerName) ||
+          typeof ToolName !== 'string' || !isBuiltinReadOnlyTool(ServerName, ToolName) ||
+          !Arguments || typeof Arguments !== 'object' || Array.isArray(Arguments) ||
+          Object.keys(raw).length !== 3 || tc.locations?.length || tc.title !== `MCP Tool ${ToolName}`) return reject();
+      return allow();
     }
     const mcpTool = vocsHarness ? vocsHarnessMcpTool(tc) : undefined;
     if (mcpTool && isVocsHarnessReadOnlyMcp(mcpTool, this.injectedMcp)) return allow();
