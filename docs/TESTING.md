@@ -165,6 +165,9 @@ Opt-in runs:
   A final bounds check alone cannot detect a transient flash or focus change.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
   [KNOWLEDGE-BENCHMARK.md](KNOWLEDGE-BENCHMARK.md).
+- **Before and after speed comparison:** `node scripts/benchmark-abba.mjs --plan <plan.json>` compares two
+  prebuilt versions ([guide](ABBA-BENCHMARK.md)). `tests/benchmark-abba.test.ts` checks it with made-up
+  timings and measures nothing.
 
 ### Platform-gated tests
 
