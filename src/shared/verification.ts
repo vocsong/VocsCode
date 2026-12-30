@@ -129,6 +129,7 @@ export const VERIFICATION_REASONS = {
   'waiver-not-allowed': 'This check cannot be waived.',
   'waiver-after-run': 'Only a check that has not run can be waived. This one has a result.',
   'waiver-incomplete': 'It does not give both a reason and the accepted risk.',
+  'waiver-refused': '{} decided not to waive this check.',
   waived: 'Waived by {}. The check has still not run.'
 } as const;
 

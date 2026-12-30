@@ -227,7 +227,8 @@ function waiverProblems(decision: Decision, check: CheckDefinition | undefined, 
   // The owner's waiver is only for manual live checks, whatever else the engine could waive.
   if (!check.waivable || !check.id.startsWith('live.')) reasons.push(why('waiver-not-allowed'));
   if (engine?.status !== 'NOT_RUN') reasons.push(why('waiver-after-run'));
-  if (!decision.reason?.trim() || !decision.risk?.trim()) reasons.push(why('waiver-incomplete'));
+  // A refusal needs no reason: it leaves the check as it is.
+  if (decision.outcome === 'given' && (!decision.reason?.trim() || !decision.risk?.trim())) reasons.push(why('waiver-incomplete'));
   return reasons;
 }
 
@@ -425,13 +426,23 @@ export function evaluateVerification(input: VerificationInput): VerificationView
       (roles.includes(decision.who.role) || (decision.who.role === 'owner' && roles.includes('approver'))) &&
       (decision.who.kind === 'person' || (decision.independence?.fresh === true && agentReviewer(plan)))));
     const refused = reviews.find((decision) => decision.outcome === 'refused');
-    const waiver = usable.find((decision) => decision.kind === 'waiver' && decision.subject.check === check.id);
+    // The owner's newest answer decides, whether it is yes or no.
+    const answers = usable.filter((decision) => decision.kind === 'waiver' && decision.subject.check === check.id)
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const waiver = answers.pop();
+    for (const entry of view.decisions) if (answers.includes(entry.decision)) {
+      entry.counts = false;
+      entry.reasons.push(why('decision-ended', 'the owner decided again later'));
+    }
     if (failed) item.reasons.push(...failed.reasons);
     else if (refused) item.reasons.push(why('review-refused', refused.who.name));
     else if (judged.some(({ reasons }) => !reasons.length) || reviews.length) {
       item.state = 'met';
       item.decisions.push(...reviews.map((decision) => decision.id));
-    } else if (waiver && develop) {
+    } else if (waiver?.outcome === 'refused') {
+      item.decisions.push(waiver.id);
+      item.reasons.push(engineReason, why('waiver-refused', waiver.who.name));
+    } else if (waiver?.outcome === 'given' && develop) {
       item.state = 'waived';
       item.decisions.push(waiver.id);
       item.reasons.push(why('waived', waiver.who.name));

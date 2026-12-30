@@ -308,6 +308,48 @@ describe('E19: an old or foreign waiver', () => {
     }
   });
 
+  describe('when the owner refused it', () => {
+    const answer = (outcome: Decision['outcome'], when: string, over: Partial<Decision> = {}) => decision({
+      id: `${outcome} ${when}`, kind: 'waiver', subject: { repository, pullRequest: number, head, check: 'live.approval' }, outcome, at: when,
+      who: { name: 'owner', kind: 'person', role: 'owner' }, reason: 'Said why', risk: 'Weighed', ...over
+    });
+    const answered = (...answers: Decision[]) => waived([], { input: { decisions: [decision(), ...answers], pullRequest: facts() } });
+    const counting = (view: VerificationView) => view.decisions.filter(({ decision: { kind }, counts }) => kind === 'waiver' && counts).map((entry) => entry.decision.id);
+
+    const silent = { reason: null, risk: null };
+
+    it('stays open for a refusal alone, with or without a reason', () => {
+      for (const over of [{}, silent]) {
+        const view = answered(answer('refused', at, over));
+        expect(open(view)).toEqual({ 'live.approval': ['check-not-run', 'waiver-refused'] });
+        expect(view.develop).toBe('held');
+      }
+    });
+
+    it('stays open when a refusal follows a waiver, in whatever order they are listed', () => {
+      const waiver = answer('given', at);
+      const [no, silentNo] = [answer('refused', later), answer('refused', later, silent)];
+      for (const view of [answered(waiver, no), answered(no, waiver), answered(waiver, silentNo)]) {
+        expect(open(view)).toEqual({ 'live.approval': ['check-not-run', 'waiver-refused'] });
+        expect(counting(view)).toEqual([`refused ${later}`]);
+      }
+    });
+
+    it('counts again when a new waiver follows the refusal', () => {
+      const answers = [answer('refused', at), answer('given', later)];
+      for (const view of [answered(...answers), answered(...answers.reverse())]) {
+        expect(open(view)).toEqual({});
+        expect(one(view, 'live.approval')).toMatchObject({ state: 'waived', decisions: [`given ${later}`] });
+        expect(counting(view)).toEqual([`given ${later}`]);
+      }
+    });
+
+    it('ignores a refusal by somebody who cannot waive', () => {
+      const stranger = answer('refused', later, { who: { name: 'someone', kind: 'person', role: 'other' } });
+      expect(open(answered(answer('given', at), stranger))).toEqual({});
+    });
+  });
+
   it('never covers a check that failed', () => {
     const view = waived([comment(waiver())], { checks: { 'live.approval': { status: 'FAIL' } } });
     expect(open(view)['live.approval']).toContain('check-failed');
