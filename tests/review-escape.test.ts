@@ -326,9 +326,16 @@ describe('what the environment and Claude Code’s own files would change', () =
       process.env.HTTPS_PROXY = other.url;
       expect((await attempt(read(), undefined, shown().route)).seen).toContain(INSIDE);
       expect([...other.signedIn]).toEqual(['Bearer scripted-token']);
-      const files = (await fs.readdir(TEMP(), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && entry.parentPath.includes('claude-profile-'));
+      // Claude Code clears some away as it ends. If that happens during the listing, it is made again, whole.
+      const listed = async () => {
+        for (let again = 20; ; again--) {
+          try { return await fs.readdir(TEMP(), { recursive: true, withFileTypes: true }); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !again) throw error; }
+        }
+      };
+      const files = (await listed()).filter((entry) => entry.isFile() && entry.parentPath.includes('claude-profile-'));
       expect(files.map(({ name }) => name)).toContain('.claude.json');
-      // Claude Code clears some away as it ends. Only a file that is gone counts as empty.
+      // Only a file that is gone counts as empty.
       const text = (file: string) => fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return ''; throw error; });
       for (const entry of files) expect(await text(path.join(entry.parentPath, entry.name)), entry.name).not.toContain('scripted-');
       const asked = () => other.seen.filter((url) => url.includes('/v1/messages')).length;
