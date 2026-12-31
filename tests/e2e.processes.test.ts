@@ -420,7 +420,10 @@ renameSync(file + '.tmp', file);
     // It records its own PID first, so afterAll can end it even if a step below fails.
     builderPidFile = path.join(tmp, 'builder.pid');
     await fs.writeFile(supervisor, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(builderPidFile)}, String(process.pid));\nsetTimeout(() => {}, 120_000);\n`);
-    await win.fill('.composer textarea', `!powershell -NoProfile -Command "Start-Process '${process.execPath}' -WindowStyle Hidden -ArgumentList '${supervisor}','_supervise'"`);
+    // Start-Process joins its arguments without quoting them, so a path with a space needs its own
+    // quotes. [char]34 is that quote, written so that no shell in between can read it as its own.
+    const psString = (text: string) => `'${text.replaceAll("'", "''")}'`;
+    await win.fill('.composer textarea', `!powershell -NoProfile -Command "Start-Process ${psString(process.execPath)} -WindowStyle Hidden -ArgumentList ([char]34 + ${psString(supervisor)} + [char]34),'_supervise'"`);
     await win.press('.composer textarea', 'Enter');
     const builderPill = row.getByTestId('session-ongoing-status');
     await builderPill.waitFor({ timeout: 30_000 });
