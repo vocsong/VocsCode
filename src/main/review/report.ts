@@ -30,7 +30,7 @@ export interface Report {
 }
 
 /** The one JSON block of a message. A test in it may hold fences of its own, so the widest reading goes first. */
-function jsonOf(text: string): unknown {
+export function jsonOf(text: string): unknown {
   const last = text.lastIndexOf('```');
   const starts = [...text.matchAll(/```json\s*\n/g)].map((match) => match.index + match[0].length).filter((at) => at < last);
   const tries = [text, ...starts.map((at) => text.slice(at, last))];

@@ -1,6 +1,6 @@
 /** What goes back to the builder, and what the app itself can see of it afterwards. The builder's own summary proves nothing. */
 import path from 'node:path';
-import { canReview, criterionId, type DescribedTest, type FindingProof, type ReviewAxis, type ReviewFinding } from '../../shared/review';
+import { canReview, criterionId, TEST_PASSED, type DescribedTest, type FindingProof, type ReviewAxis, type ReviewFinding } from '../../shared/review';
 import type { HarnessId, TranscriptItem } from '../../shared/types';
 import { redactSecrets } from '../log';
 import { truncate } from '../util/async';
@@ -196,7 +196,7 @@ function prove(test: DescribedTest, tools: readonly (Pick<SeenTool, 'item' | 'co
   if (!asDescribed) {
     if (run.cut) return { state: 'unseen', detail: 'Part of that run’s output is missing, so the app can’t tell how it ended.', ...seen };
     if (run.item.status === 'error') return { state: 'not-failing', detail: BROKEN.test(run.output) ? 'The test could not be run, which confirms nothing.' : 'The test failed in another way than described.', ...seen };
-    return { state: 'not-failing', detail: nothingRan(run.output) ? 'The command ran no test, which confirms nothing.' : 'The described test passed, so there is nothing to repair.', ...seen };
+    return { state: 'not-failing', detail: nothingRan(run.output) ? 'The command ran no test, which confirms nothing.' : TEST_PASSED, ...seen };
   }
   if (changedTest) return { state: 'unseen', detail: 'The builder ran another check than the one described.', ...seen };
   const lastEdit = edits.at(-1)?.at ?? 0;

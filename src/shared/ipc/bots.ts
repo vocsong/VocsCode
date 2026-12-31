@@ -1,5 +1,5 @@
 import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from '../bots';
-import type { ReviewAction, ReviewQuote } from '../review';
+import type { InvestigationQuote, ReviewAction, ReviewQuote } from '../review';
 import type { OwnQuote, OwnRequest, OwnRunner, OwnWhat } from '../own-review';
 import type { AutoChange, AutoQuote } from '../review-auto';
 import type { JobVerification } from '../verification';
@@ -22,6 +22,8 @@ export interface BotsContract {
   'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove' | 'sync'; agreed?: string[] }, { message: string }];
   /** What a review of this job would cost, or why it can't be reviewed now. Starts nothing. */
   'bots:reviewQuote': [{ id: string }, ReviewQuote];
+  /** What looking into one finding would cost, or why it can't be done now. Starts nothing. */
+  'bots:investigateQuote': [{ id: string; finding: string }, InvestigationQuote];
   'bots:review': [{ id: string } & ReviewAction, { message: string }];
   /** What can be reviewed in a session of the user's own, and what the chosen review would send where. Starts nothing. */
   'bots:ownReviewQuote': [{ sessionId: string; what?: OwnWhat; on?: OwnRunner }, OwnQuote];

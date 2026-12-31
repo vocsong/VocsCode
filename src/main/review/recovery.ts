@@ -18,7 +18,7 @@ const MOST_REPLACED = 2;
 export type Left = { as: 'waits' } | { as: 'limited'; limit?: UsageLimit; at?: number } | { as: 'answered' } | { as: 'cut' };
 
 /** `items`: the transcript of its session. */
-export function leftAs(attempt: Pick<ReviewAttempt, 'status' | 'limited' | 'sessionId'>, meta: SessionMeta | undefined, items: readonly TranscriptItem[]): Left {
+export function leftAs(attempt: Pick<ReviewAttempt, 'limited' | 'sessionId'> & { status: string }, meta: SessionMeta | undefined, items: readonly TranscriptItem[]): Left {
   if (attempt.status === 'queued' && !attempt.limited) return { as: 'waits' };
   if (!attempt.sessionId || !meta || meta.archived) return { as: 'cut' };
   if (attempt.limited) return { as: 'limited' };

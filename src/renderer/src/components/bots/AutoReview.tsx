@@ -31,6 +31,7 @@ function Terms({ quote, repair, onRepair, onCriteria }: { quote: AutoQuote; repa
         <summary>More details</summary>
         <ul>
           <li>When a job says that its commit is ready, a fresh session reads a copy of it, without asking you again. It can’t change or run anything. More commits don’t raise the number of sessions.</li>
+          <li>If the reviewer and the builder still disagree, or a suspicion keeps the review from an answer, one more fresh session looks into it before you are asked, at most once per job. It is one of these sessions, and it only reads as well.</li>
           <li>It begins with the next commit a job hands over. A job that is at work learns of it with its next message.</li>
           <li>If the harness, provider, address or proxy changes, automatic reviews wait until you agree again. If only the model changes, they go on and the card shows it.</li>
           <li>A review is advice and no permission to merge. While one runs, nothing of the job is merged. If findings are left or it gave no answer, you are asked before a merge. If the target branch moves in a way that matters, it is done again first, at most {BASE_LIMITS.redone} times by itself.</li>
@@ -54,7 +55,7 @@ async function switchOn(scope: 'project' | 'job', key: string, name: string, rep
   let criteria = quote.criteria;
   const body = <Terms quote={quote} repair={repairs} onRepair={(on) => { repair = on; }} onCriteria={(next) => { criteria = next; }} />;
   if (!await askConfirm({ title: scope === 'job' ? `Review “${name}” by itself?` : `Review jobs in ${name} by themselves?`, confirmLabel: 'Switch on', body })) return undefined;
-  return (await invoke('bots:auto', { scope, key, mode: repair ? 'repair' : 'review', agreement: quote.agreement, ...(scope === 'job' && criteria ? { criteria } : {}) })).message;
+  return (await invoke('bots:auto', { scope, key, mode: repair ? 'repair' : 'review', agreement: quote.agreement, investigates: true, ...(scope === 'job' && criteria ? { criteria } : {}) })).message;
 }
 
 /** The button for the card's own row, and what is said under it once anything was ever switched. */

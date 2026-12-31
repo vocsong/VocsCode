@@ -133,6 +133,8 @@ export interface CopyRequest {
   brief: string;
   /** Round 2: what was found before, and the commit it was found in. */
   earlier?: { findings: string; head: string };
+  /** For an investigator: its one question with both sides, and what the app saw of a test. */
+  question?: { text: string; seen?: string };
   /** The tip it is to land on, whose rules count. `moved`: something changed there that matters here, in these files or, if none is named, in any. */
   target?: { sha: string; moved?: readonly string[] };
 }
@@ -219,7 +221,7 @@ export class ReviewCopies {
     }
   }
 
-  private async fill(root: string, { id, repo, head, mergeBase, brief, earlier, target }: CopyRequest): Promise<ReviewCopy> {
+  private async fill(root: string, { id, repo, head, mergeBase, brief, earlier, question, target }: CopyRequest): Promise<ReviewCopy> {
     const work = [
       tree(repo, head), tree(repo, mergeBase), changedFiles(repo, mergeBase, head), patch(repo, mergeBase, head), earlier ? patch(repo, earlier.head, head) : Promise.resolve(undefined),
       target?.moved ? patch(repo, mergeBase, target.sha, target.moved) : Promise.resolve(undefined), target ? tree(repo, target.sha) : Promise.resolve(undefined)
@@ -261,6 +263,8 @@ export class ReviewCopies {
     await put('input/diff.patch', diff);
     if (earlier && since) { await put('input/earlier-findings.json', earlier.findings); await put('input/since.patch', since); }
     if (moved) await put('input/target.patch', moved);
+    if (question) await put('input/question.md', question.text);
+    if (question?.seen) await put('input/seen.txt', question.seen);
     await put('input/manifest.json', JSON.stringify({ head, mergeBase, changed, limitations, files: Object.fromEntries(await fingerprint(root)) }, null, 1));
     const all = await fingerprint(root);
     return { id, root, manifest: digest(all), input: new Set([...all.keys()].filter((name) => name.startsWith('input/'))), source: new Set(files.flatMap(({ entry, to }) => (to.startsWith('source/') ? [entry.path] : []))), changed, limitations };

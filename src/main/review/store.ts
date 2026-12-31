@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { FINDING_CLASSES, REVIEW_AXES, REVIEW_STATUSES, type ReviewState } from '../../shared/review';
+import { DIAGNOSES, FINDING_CLASSES, INVESTIGATION_STATUSES, QUESTION_KINDS, REVIEW_AXES, REVIEW_STATUSES, type ReviewState } from '../../shared/review';
 import { BOT_HARNESSES } from '../../shared/bots';
 import { OWN_REVIEW_STORE_FILENAME, REVIEW_STORE_FILENAME } from '../bots/private-files';
 import type { Logger } from '../log';
@@ -27,19 +27,20 @@ const own = z.looseObject({
 // Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.
 const scope = z.looseObject({
   v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(), route: z.string().optional(),
-  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), auto: z.boolean().optional(), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), own: own.optional(), paused: z.object({ at: time }).optional(), createdAt: time, updatedAt: time
+  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), auto: z.boolean().optional(), investigates: z.boolean().optional().catch(undefined), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), own: own.optional(), paused: z.object({ at: time }).optional(), createdAt: time, updatedAt: time
 });
 const candidate = z.looseObject({
   v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), shown: z.boolean().optional(), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time, afterStop: z.boolean().optional(),
   notRun: z.array(z.object({ axis: z.enum(REVIEW_AXES), why: z.string(), attemptId: z.string().optional() })).optional()
 });
+const settings = z.object({
+  harness: z.enum(BOT_HARNESSES), asked: z.object({ model: model.optional(), effort: effort.optional() }), source: z.object({ harness: source, model: source, effort: source }),
+  reported: z.object({ model: z.string().optional(), effort: effort.optional() }).optional()
+});
 const attempt = z.looseObject({
   v, id, scopeId: id, candidateId: id, axis: z.enum(REVIEW_AXES), round: z.number().int().positive(), why: z.enum(['first', 'recheck', 'replacement', 'criteria', 'base']), generation: z.number().int().positive(),
   sessionId: z.string().optional(),
-  settings: z.object({
-    harness: z.enum(BOT_HARNESSES), asked: z.object({ model: model.optional(), effort: effort.optional() }), source: z.object({ harness: source, model: source, effort: source }),
-    reported: z.object({ model: z.string().optional(), effort: effort.optional() }).optional()
-  }).optional(),
+  settings: settings.optional(),
   builderModel: z.string().optional(), independence: z.enum(['same', 'different', 'unknown']).optional(), manifest: z.string().optional(), status: z.enum(REVIEW_STATUSES), detail: z.string().optional(),
   report: z.string().optional(), inspected: z.array(z.string()).optional(), limitations: z.array(z.string()).optional(), corrected: z.boolean().optional(), limited: z.boolean().optional(), replaces: z.string().optional(),
   criteria: z.array(z.object({ id, result: z.enum(['pass', 'fail', 'unclear']), seen: z.string(), evidence: z.array(z.string()) })).optional(),
@@ -62,7 +63,17 @@ const baseCheck = z.looseObject({
   v, id, scopeId: id, candidateId: id, head: id, from: z.object({ name: z.string(), sha: id }), to: id, brief: z.number().int().positive(), files: z.array(z.string()), redo: z.array(z.enum(REVIEW_AXES)), reason: z.string(),
   conflict: z.boolean().optional(), newer: z.boolean().optional(), at: time
 });
-const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional(), auto: z.unknown().optional(), handed: z.unknown().optional() });
+// A value of a later version must not switch reviews off here: it only means less than what is known.
+const investigation = z.looseObject({
+  v, id, scopeId: id, candidateId: id, findingId: id, kind: z.enum(QUESTION_KINDS).catch('unclear'), question: z.string(), by: z.enum(['you', 'app']), generation: z.number().int().positive(), brief: z.number().int().positive(), sendsTo: z.string(), route: z.string(),
+  status: z.enum(INVESTIGATION_STATUSES).catch('interrupted'), detail: z.string().optional(),
+  diagnosis: z.object({
+    result: z.enum(DIAGNOSES).catch('unresolved'), because: z.string(), basis: z.enum(['output', 'code']).optional(), path: z.array(z.string()), evidence: z.array(z.object({ place: z.string(), shows: z.string() })), notChecked: z.array(z.string())
+  }).optional(),
+  sessionId: z.string().optional(), settings: settings.optional(), builderModel: z.string().optional(), independence: z.enum(['same', 'different', 'unknown']).optional(), manifest: z.string().optional(), limitations: z.array(z.string()).optional(), report: z.string().optional(),
+  corrected: z.boolean().optional(), limited: z.boolean().optional(), replaces: z.string().optional(), afterStop: z.boolean().optional(), createdAt: time, startedAt: time.optional(), endedAt: time.optional()
+});
+const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional(), investigations: z.array(investigation).optional(), autoInvestigates: z.unknown().optional(), auto: z.unknown().optional(), handed: z.unknown().optional() });
 
 const emptyState = (): ReviewState => ({ version: 1, scopes: [], candidates: [], attempts: [], findings: [], operations: [] });
 /** What a change returns that has nothing to change. Nothing is written then. */
@@ -144,14 +155,15 @@ export class ReviewStore {
     const gone = await this.update((draft) => {
       const of = ({ scopeId }: { scopeId: string }) => scopes.includes(scopeId);
       const attempts = new Set(draft.attempts.filter(of).map((entry) => entry.id));
-      const reports = draft.attempts.filter(of).flatMap(({ report }) => report ?? []);
+      const reports = [...draft.attempts, ...draft.investigations ?? []].filter(of).flatMap(({ report }) => report ?? []);
       draft.scopes = draft.scopes.filter((entry) => !scopes.includes(entry.id));
       draft.candidates = draft.candidates.filter((entry) => !of(entry));
       draft.operations = draft.operations.filter((entry) => !of(entry));
       draft.attempts = draft.attempts.filter((entry) => !of(entry));
+      if (draft.investigations) draft.investigations = draft.investigations.filter((entry) => !of(entry));
       if (draft.baseChecks) draft.baseChecks = draft.baseChecks.filter((entry) => !of(entry));
       draft.findings = draft.findings.filter((entry) => !attempts.has(entry.attemptId));
-      return reports.filter((name) => !draft.attempts.some(({ report }) => report === name));
+      return reports.filter((name) => ![...draft.attempts, ...draft.investigations ?? []].some(({ report }) => report === name));
     });
     await Promise.all(gone.map((name) => fs.rm(path.join(this.artifacts, name), { force: true })));
   }
