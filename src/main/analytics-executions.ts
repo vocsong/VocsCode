@@ -8,7 +8,6 @@
  * usage store; this log answers the questions that need individual executions: signatures,
  * incidents, recovery, drill-down.
  */
-import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ModelRef, SubagentCompletion, TranscriptItem } from '../shared/types';
@@ -17,10 +16,11 @@ import { classifyExecution, deriveOutcome, type ExecutionFacts } from '../shared
 import { addedLinesOf } from '../shared/analytics/lines';
 import { EXECUTION_RETENTION, modelKeyOf, usageTokens, type ExecutionRecord, type IngestKind, type TurnRecord, type TurnUsageFacts } from '../shared/analytics/records';
 import { ANALYTICS_SCHEMA_VERSION, OUTCOME_CLASSIFIER_VERSION } from '../shared/analytics/taxonomy';
+import { openExecutionDb } from './analytics-executions-db';
 import type { DiagnosticsLogger } from './diagnostics';
 import { SqliteWorkerHost } from './sqlite/host';
-import { isSqliteWorkerError, type AnalyticsExecutionMeta, type AnalyticsOpenResult } from './sqlite/protocol';
-import { appendLine, exists, readJson, readJsonl, writeJson, writeText } from './util/fs';
+import { isSqliteWorkerError, type AnalyticsExecutionMeta } from './sqlite/protocol';
+import { appendLine, readJson, readJsonl, writeJson, writeText } from './util/fs';
 
 export { EXECUTION_RETENTION };
 
@@ -154,85 +154,21 @@ export class ExecutionLog {
     this.host = host;
     this.ownsWorker = owns;
 
-    const nowMs = Date.now();
-    let opened: Omit<AnalyticsOpenResult, 'available'> | null = null;
-    try {
-      opened = await this.openSqliteWithRecovery(host, nowMs);
-    } catch (error) {
-      this.deps.log('warn', `analytics: sqlite load failed, falling back to JSONL: ${error instanceof Error ? error.message : String(error)}`);
-      opened = null;
-    }
-
-    if (!opened) {
-      if (owns) {
-        await host.close().catch((error) => {
-          this.deps.log('debug', `analytics: sqlite worker cleanup after fallback failed: ${error instanceof Error ? error.message : String(error)}`);
-        });
-      }
+    const summary = await openExecutionDb({
+      host,
+      ownsHost: owns,
+      dbPath: this.dbPath,
+      jsonlPath: this.file,
+      metaPath: this.metaFile,
+      retention: this.retention,
+      eagerLimit: this.eagerHydrateLimit,
+      deps: this.deps
+    });
+    if (!summary) {
       this.host = null;
       this.ownsWorker = false;
       this._storageMode = 'jsonl';
       return false;
-    }
-
-    // One-way forward migration whenever legacy `analytics-executions.jsonl` exists on disk.
-    let summary = opened;
-    if (await isRegularFile(this.file)) {
-      const tMig = performance.now();
-      try {
-        const hasMeta = await isRegularFile(this.metaFile);
-        const migrated = await host.call(
-          'analytics.migrateJsonl',
-          {
-            dbPath: this.dbPath,
-            jsonlPath: this.file,
-            ...(hasMeta ? { metaPath: this.metaFile } : {}),
-            nowMs,
-            retention: this.retention,
-            classifierVersion: OUTCOME_CLASSIFIER_VERSION,
-            eagerLimit: this.eagerHydrateLimit
-          },
-          'write'
-        );
-        summary = migrated;
-        await renameToBackup(this.file, `${this.file}.migrated`);
-        if (hasMeta) {
-          await renameToBackup(this.metaFile, `${this.metaFile}.migrated`);
-        }
-        const migMs = Math.round(performance.now() - tMig);
-        this.deps.diagnostics?.emit({
-          level: 'info',
-          subsystem: 'storage',
-          event: 'storage.analytics_migrate',
-          durationMs: migMs,
-          ok: true,
-          meta: {
-            importedExecutions: migrated.importedExecutions,
-            importedTurns: migrated.importedTurns,
-            reclassified: migrated.reclassified,
-            pruned: migrated.pruned,
-            skippedLines: migrated.skippedLines
-          }
-        });
-        this.deps.log(
-          'info',
-          `analytics: migrated ${migrated.importedExecutions} execution(s) and ${migrated.importedTurns} turn(s) from JSONL to SQLite in ${migMs}ms`
-        );
-      } catch (error) {
-        this.deps.log('warn', `analytics: JSONL->SQLite migration failed, falling back to JSONL: ${error instanceof Error ? error.message : String(error)}`);
-        await host.call('analytics.close', { dbPath: this.dbPath }, 'write').catch((closeErr) => {
-          this.deps.log('debug', `analytics: sqlite close during migration fallback failed: ${closeErr instanceof Error ? closeErr.message : String(closeErr)}`);
-        });
-        if (owns) {
-          await host.close().catch((closeErr) => {
-            this.deps.log('debug', `analytics: sqlite worker close during migration fallback failed: ${closeErr instanceof Error ? closeErr.message : String(closeErr)}`);
-          });
-        }
-        this.host = null;
-        this.ownsWorker = false;
-        this._storageMode = 'jsonl';
-        return false;
-      }
     }
 
     this._storageMode = 'sqlite';
@@ -255,90 +191,6 @@ export class ExecutionLog {
         pruned: summary.pruned,
         reclassified: summary.reclassified
       }
-    });
-    return true;
-  }
-
-  private async openSqliteWithRecovery(
-    host: SqliteWorkerHost,
-    nowMs: number
-  ): Promise<Omit<AnalyticsOpenResult, 'available'> | null> {
-    const openParams = {
-      dbPath: this.dbPath,
-      nowMs,
-      retention: this.retention,
-      classifierVersion: OUTCOME_CLASSIFIER_VERSION,
-      eagerLimit: this.eagerHydrateLimit
-    };
-    try {
-      return await host.call('analytics.open', openParams, 'write');
-    } catch (error) {
-      if (isSqliteWorkerError(error) && (error.code === 'SQLITE_UNAVAILABLE' || error.code === 'SHUTDOWN' || error.code === 'WORKER_CRASHED')) {
-        if (error.code === 'SQLITE_UNAVAILABLE') {
-          this.deps.log('warn', 'analytics: node:sqlite unavailable; using JSONL fallback for execution log');
-        }
-        return null;
-      }
-      // Corrupt or unreadable DB: quarantine with backup and rebuild cleanly.
-      const quarantined = await this.quarantineCorruptDb(error);
-      if (!quarantined) return null;
-      try {
-        let reopened: Omit<AnalyticsOpenResult, 'available'> = await host.call('analytics.open', openParams, 'write');
-        // If a `.migrated` backup exists and no active JSONL is waiting, recover records from backup.
-        const migratedBackup = `${this.file}.migrated`;
-        if (!(await isRegularFile(this.file)) && (await isRegularFile(migratedBackup))) {
-          const metaBackup = `${this.metaFile}.migrated`;
-          const hasMetaBackup = await isRegularFile(metaBackup);
-          reopened = await host.call(
-            'analytics.migrateJsonl',
-            {
-              dbPath: this.dbPath,
-              jsonlPath: migratedBackup,
-              ...(hasMetaBackup ? { metaPath: metaBackup } : {}),
-              nowMs,
-              retention: this.retention,
-              classifierVersion: OUTCOME_CLASSIFIER_VERSION,
-              eagerLimit: this.eagerHydrateLimit
-            },
-            'write'
-          );
-        }
-        return reopened;
-      } catch (retryError) {
-        this.deps.log('warn', `analytics: SQLite rebuild after quarantine failed, falling back to JSONL: ${retryError instanceof Error ? retryError.message : String(retryError)}`);
-        return null;
-      }
-    }
-  }
-
-  private async quarantineCorruptDb(error: unknown): Promise<boolean> {
-    const stamp = Date.now();
-    const backupBase = `${this.dbPath}.corrupt-${stamp}`;
-    let movedAny = false;
-    for (const suffix of ['', '-wal', '-shm']) {
-      const src = `${this.dbPath}${suffix}`;
-      if (!(await exists(src))) continue;
-      try {
-        await fs.rename(src, `${backupBase}${suffix}`);
-        movedAny = true;
-      } catch {
-        try {
-          await fs.copyFile(src, `${backupBase}${suffix}`);
-          await fs.rm(src, { force: true });
-          movedAny = true;
-        } catch {
-          return false;
-        }
-      }
-    }
-    const detail = error instanceof Error ? error.message : String(error);
-    this.deps.log('warn', `analytics: quarantined corrupt ${this.dbPath} to ${backupBase} (${detail}); rebuilding cleanly`);
-    this.deps.diagnostics?.emit({
-      level: 'warn',
-      subsystem: 'storage',
-      event: 'storage.analytics_quarantine',
-      ok: false,
-      meta: { error: detail, quarantined: movedAny }
     });
     return true;
   }
@@ -896,19 +748,6 @@ export class ExecutionLog {
       this.deps.log('warn', `analytics: execution log meta write failed: ${String(e)}`);
     }
   }
-}
-
-async function isRegularFile(filePath: string): Promise<boolean> {
-  try {
-    return (await fs.stat(filePath)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-async function renameToBackup(src: string, target: string): Promise<void> {
-  const dest = (await exists(target)) ? `${target}.${Date.now()}` : target;
-  await fs.rename(src, dest);
 }
 
 function isQueuedUser(item: UserItem): boolean {
