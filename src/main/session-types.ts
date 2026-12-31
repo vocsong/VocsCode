@@ -16,6 +16,7 @@ import type {
 } from '../shared/types';
 import { modelName } from '../shared/model-names';
 import type { NotificationSoundEvent } from '../shared/notification-sounds';
+import type { SharedSkillReceipt } from '../shared/shared-skills';
 import type { LimitedTurn } from '../shared/usage-limit';
 import type { BotRestorePoint } from '../shared/bots';
 import type { AnalyticsStore } from './analytics';
@@ -93,6 +94,8 @@ export interface SessionManagerDeps {
 }
 
 export type SessionSendSource = 'user' | 'goal' | 'routine' | 'bot';
+
+export type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillReceipt; content: string }>;
 
 /** What the bots feature adds to its own sessions. */
 export interface SessionBots {
