@@ -74,7 +74,7 @@ describe('a sign-in in Claude Code’s own settings files, which a reviewer does
     }
     return claudeFileSettings(sources, path.join(dir, 'project'), { CLAUDE_CONFIG_DIR: path.join(dir, 'home') });
   }
-  it.each([[{ apiKeyHelper: 'x' }, 'apiKeyHelper'], [{ env: { ANTHROPIC_AUTH_TOKEN: 'secret-value' } }, 'ANTHROPIC_AUTH_TOKEN'], [{ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, 'CLAUDE_CODE_USE_BEDROCK'], [{ awsAuthRefresh: 'x' }, 'awsAuthRefresh']])('holds the review and names it: %j', async (settings, name) => {
+  it.each([[{ apiKeyHelper: 'x' }, 'apiKeyHelper'], [{ env: { ANTHROPIC_AUTH_TOKEN: 'secret-value' } }, 'ANTHROPIC_AUTH_TOKEN'], [{ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, 'CLAUDE_CODE_USE_BEDROCK'], [{ awsAuthRefresh: 'x' }, 'awsAuthRefresh'], [{ proxyAuthHelper: 'secret-value' }, 'proxyAuthHelper']])('holds the review and names it: %j', async (settings, name) => {
     for (const file of ['home/settings.json', 'project/.claude/settings.json', 'project/.claude/settings.local.json']) {
       const { held } = await ask({ [file]: settings });
       expect(held).toContain(name);
@@ -121,10 +121,10 @@ describe('what an administrator’s settings run in every session', () => {
     expect(await answer(async () => { throw new Error('locked'); })).toContain('can’t be read');
     vi.resetModules();
     expect(await answer(async () => ({ effective: { env: { DISABLE_TELEMETRY: '1' }, model: 'opus' } }))).toBeUndefined();
-    for (const effective of [{ env: { HTTPS_PROXY: 'secret-value' } }, { apiKeyHelper: 'secret-value' }, { policyHelper: { path: 'secret-value' } }]) {
+    for (const effective of [{ env: { HTTPS_PROXY: 'secret-value' } }, { apiKeyHelper: 'secret-value' }, { proxyAuthHelper: 'secret-value' }, { policyHelper: { path: 'secret-value' } }]) {
       vi.resetModules();
       const held = await answer(async () => ({ effective }));
-      expect(held).toMatch(/HTTPS_PROXY|apiKeyHelper|policyHelper/);
+      expect(held).toMatch(/HTTPS_PROXY|apiKeyHelper|proxyAuthHelper|policyHelper/);
       expect(held).not.toContain('secret-value');
     }
   });
