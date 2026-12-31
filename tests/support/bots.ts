@@ -308,6 +308,26 @@ export async function closeWorlds(): Promise<void> {
   }
 }
 
+/** Holds the first save that would make this change, and every one after it, as a slow disk does. */
+export function holdSaves(world: World, what: (draft: BotState, before: Readonly<BotState>) => boolean): { reached: Promise<void>; release(): void } {
+  const { store } = world.service['deps'];
+  const update = store.update.bind(store);
+  const reached = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  vi.spyOn(store, 'update').mockImplementation(async (change) => {
+    if (!held) {
+      const draft = structuredClone(store.current) as BotState;
+      change(draft);
+      held = what(draft, store.current);
+      if (held) reached.resolve();
+    }
+    if (held) await gate.promise;
+    return update(change);
+  });
+  return { reached: reached.promise, release: () => gate.resolve() };
+}
+
 /** When the app last started a command, or one of them ended. */
 let moved = 0;
 subscribe('child_process', (message) => {

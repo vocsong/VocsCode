@@ -176,6 +176,12 @@ function looksPostedBy(inputs: readonly { at: number; texts: string[] }[], { aut
   return posting.some((text) => FROM_FILE.test(text)) && around.some(written);
 }
 
+/** Its agent got this brief and began on it, or was stopped there. That it was written down is not enough: it may never have got through. */
+function gotBrief(job: BotJob, items: readonly TranscriptItem[], brief: string): boolean {
+  const at = items.findLastIndex((item) => item.kind === 'user' && !!item.bot && item.text.includes(brief));
+  return at >= 0 && (!!job.halted || items.slice(at + 1).some((item) => item.kind === 'assistant' || item.kind === 'tool' || item.kind === 'turn' && item.status !== 'interrupted'));
+}
+
 /** A comment as it reads now. Edited, it is news again. */
 const versionOf = ({ id, body }: PrComment): string => `${id}:${createHash('sha256').update(body).digest('hex').slice(0, 12)}`;
 
@@ -293,6 +299,8 @@ export class BotJobs {
   private readonly halted = new Map<string, number>();
   /** Jobs being stopped, from the click on. Nothing is sent to them. What they started may still write to their folder, so they keep their place until it has ended. */
   private readonly stopping = new Set<{ job: string }>();
+  /** Stops that are not on file yet. They count all the same: the job does not go on by itself. `failed`: that could not be saved, and is tried again. */
+  private readonly unsavedStops = new Set<{ job: string; save: () => Promise<unknown>; failed?: boolean }>();
   /** Calls off what is on its way to a job, up to the moment its agent gets it. One lasts until the next Stop. */
   private readonly calls = new Map<string, AbortController>();
   /** Stopped jobs whose processes could not be read, until they work again. */
@@ -319,7 +327,7 @@ export class BotJobs {
   private pollTimer?: NodeJS.Timeout;
   private closed = false;
   /** Reviews of these jobs. `holds`: a reviewer is at work, in the job's own place. `isActive`: one goes on by itself. */
-  reviews?: { holds(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown> };
+  reviews?: { holds(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void };
 
   constructor(
     private readonly ctx: BotContext,
@@ -355,6 +363,7 @@ export class BotJobs {
 
   close(): void {
     // What could not be saved when it changed gets one more try.
+    for (const stop of this.unsavedStops) if (stop.failed) void stop.save().catch(this.warn(`${stop.job} stop`));
     this.noteAll();
     this.closed = true;
     clearTimeout(this.settleTimer);
@@ -382,7 +391,7 @@ export class BotJobs {
   }
 
   /** Nothing of it runs, waits or is on its way. */
-  isQuiet(job: BotJob): boolean { return !job.ended && !this.hasWork(job) && !this.reports(job) && !this.isLost(job); }
+  isQuiet(job: BotJob): boolean { return !job.ended && !this.isStopping(job.id) && !this.hasWork(job) && !this.reports(job) && !this.isLost(job); }
   isOpenToMessages(job: BotJob): boolean { return !this.isStuck(job); }
   hasRoom(job: BotJob): boolean { return !this.mustWait(job); }
 
@@ -433,7 +442,7 @@ export class BotJobs {
   }
 
   /** A usage limit stopped it, and it goes on by itself. */
-  private continues(job: BotJob): boolean { return isPaused(job) && !job.paused?.off; }
+  private continues(job: BotJob): boolean { return isPaused(job) && !job.paused?.off && !this.isStopUnsaved(job.id); }
 
   /** Its place is taken from here on, not only once its session runs. */
   private async holding<T>(job: string, step: () => Promise<T>): Promise<T> {
@@ -498,10 +507,42 @@ export class BotJobs {
 
   private isStopping(id: string): boolean { return [...this.stopping].some(({ job }) => job === id); }
 
+  private isStopUnsaved(id: string): boolean { return [...this.unsavedStops].some(({ job }) => job === id); }
+
+  /** Saves a stop, which counts from here on and not only once it is on file. Throws if that fails, and then tries again by itself. */
+  private async saveStop<T>(job: string, save: () => Promise<T>): Promise<T> {
+    const stop: { job: string; save: () => Promise<T>; failed?: boolean } = { job, save };
+    this.unsavedStops.add(stop);
+    const again = () => setTimeout(() => {
+      if (this.closed || !this.unsavedStops.has(stop)) return;
+      void save().then(() => { if (this.unsavedStops.delete(stop)) this.launchNext(); }, (error: unknown) => { this.warn(`${job} stop`)(error); again(); });
+    }, this.ctx.waits.retryMs).unref?.();
+    try {
+      const result = await save();
+      this.unsavedStops.delete(stop);
+      return result;
+    } catch (error) {
+      stop.failed = true;
+      again();
+      throw error;
+    }
+  }
+
+  /** Before the user has it go on: what the stop took back must not come along, nor be taken back later. */
+  private async settleStops(id: string): Promise<void> {
+    if (!this.isStopUnsaved(id)) return;
+    const until = this.untilStopped(id);
+    for (const stop of this.unsavedStops) if (stop.job === id) {
+      await stop.save();
+      this.unsavedStops.delete(stop);
+    }
+    until.throwIfAborted();
+  }
+
   /** Lets waiting jobs work while there is room: what open jobs still have to be told first, then new ones with nothing left to wait for. */
   launchReady(botId: string): void {
     if (this.closed || !this.ctx.state.bots.some((bot) => bot.id === botId && !bot.archived)) return;
-    const jobs = this.openJobs(botId).filter(({ id }) => !this.isStopping(id));
+    const jobs = this.openJobs(botId).filter(({ id }) => !this.isStopping(id) && !this.isStopUnsaved(id));
     for (const job of jobs) if (this.isLost(job) && !this.isStuck(job) && !this.behind.has(job.id)) this.lane(job.id, 'lost session', () => this.askAboutLost(job.id));
     // What a usage limit stopped goes on before anything new starts.
     const first = this.continueLimited(jobs);
@@ -602,6 +643,7 @@ export class BotJobs {
 
   /** The user wants it tried right now, whatever is known about the limit. */
   async continueNow(id: string): Promise<string> {
+    await this.settleStops(id);
     const job = this.ctx.job(id);
     if (!this.limits.shown(job).limit) throw new Error('It is not waiting for a usage limit any more.');
     if (this.isStuck(job)) throw new Error('It needs something else from you first.');
@@ -627,7 +669,7 @@ export class BotJobs {
   }
 
   private begin(id: string, what: string, step: () => Promise<unknown>): void {
-    if (this.isStopping(id)) return;
+    if (this.isStopping(id) || this.isStopUnsaved(id)) return;
     // Not after an error: a job whose trouble can't even be saved would start over at once, again and again.
     void this.holding(id, () => this.lanes.run(id, async () => { if (!this.closed) await step(); })).then(() => this.passOn(id)).catch(this.warn(`${id} ${what}`));
   }
@@ -832,6 +874,7 @@ export class BotJobs {
 
   /** `byUser`: this turn answers something the user wrote, so it does not count against the bot. */
   async message(id: string, text: string, { effort, mode = 'steer', byUser, now }: { effort?: EffortLevel; mode?: 'steer' | 'queue'; byUser: boolean; /** Never kept for later, and not sent if this names a reason at the last moment. */ now?: { against(): Promise<string | undefined>; signal: AbortSignal } }): Promise<string> {
+    await this.settleStops(id);
     const job = this.ctx.job(id);
     if (job.ended && job.cleanup?.state !== 'blocked') throw new Error('That job has ended. Start a new one.');
     if (this.stuck.has(id)) throw new Error('Its last clean-up has not let go of its folder yet. Restart Vocs Code first.');
@@ -998,6 +1041,8 @@ export class BotJobs {
       this.stopping.delete(stopping);
       this.launchNext();
       this.showLive();
+      // It may have waited for this to be over.
+      this.reviews?.soon();
     }
   }
 
@@ -1008,7 +1053,8 @@ export class BotJobs {
     this.interrupting.delete(id);
     this.steerAt.delete(id);
     for (const sessionId of this.ctx.job(id).sessionIds) this.release(sessionId);
-    const held = await this.askFirst([this.ctx.job(id)], byUser, (job) => {
+    let unsaved: unknown;
+    const held = await this.saveStop(id, () => this.askFirst([this.ctx.job(id)], byUser, (job) => {
       withdraw(job);
       // What was kept for a session that is gone goes with the stop, so nothing is left to ask.
       if (this.isLost(job) && job.attention?.text === lostText(job)) delete job.attention;
@@ -1019,7 +1065,7 @@ export class BotJobs {
       job.halted = true;
       job.stopped = true;
       if (Object.keys(job.briefs ?? {}).length) job.attention ??= { kind: 'start', text: NEVER_TOLD, at: this.ctx.now() };
-    });
+    })).catch((error: unknown) => { unsaved = error; return false; });
     const { endStarted, sessions } = this.ctx.deps;
     const stopSession = (sessionId: string) => sessions.stop(sessionId);
     this.unsure.delete(id);
@@ -1034,6 +1080,7 @@ export class BotJobs {
     // Nothing that was on its way there arrives any more, even if a harness that hangs never says so.
     for (const hold of this.holds) if (hold.job === id) this.holds.delete(hold);
     await review;
+    if (unsaved !== undefined) throw new Error(`It was stopped, but that could not be saved: ${errorMessage(unsaved)} The app tries again by itself. If Vocs Code closes before that, the job may go on.`);
     return held;
   }
 
@@ -1057,7 +1104,7 @@ export class BotJobs {
     this.countHalt(id);
     if (midTurn) this.unfiled.set(sessionId, Symbol(sessionId));
     this.release(sessionId);
-    void this.ctx.update((draft) => {
+    void this.saveStop(id, () => this.ctx.update((draft) => {
       this.ctx.jobChange(id, (job) => {
         job.halted = true;
         job.stopped = true;
@@ -1066,7 +1113,11 @@ export class BotJobs {
       })(draft);
       const job = this.ctx.findJob(id);
       this.forgetStall(draft, id, job && this.watch.worksOn(job) ? sessionId : undefined);
-    }).catch(this.warn(`${id} stop`));
+    })).then(() => this.launchNext(), (error: unknown) => {
+      this.warn(`${id} stop`)(error);
+      // Whoever stopped the whole job hears of it there.
+      if (!this.isStopping(id)) this.ctx.deps.sessions.note(sessionId, `This was stopped, but that could not be saved: ${errorMessage(error)} The app tries again by itself. If Vocs Code closes before that, the job may go on.`, 'warn');
+    });
   }
 
   /** Takes back what its bot was told of it standing still, so that a turn that failed on it doesn't repeat it either. */
@@ -1087,6 +1138,8 @@ export class BotJobs {
     this.letGo.delete(sessionId);
     this.looked.add(id);
     this.watch.began(sessionId);
+    // Saved ahead of what follows here, so that what a stop took back does not come along.
+    for (const stop of this.unsavedStops) if (stop.job === id && this.unsavedStops.delete(stop) && stop.failed) void stop.save().catch(this.warn(`${id} stop`));
     const { paused, stalls, stopped } = this.ctx.findJob(id) ?? {};
     // Also when a refusal or a stop is still being saved: this comes after it.
     if (paused || this.refusing.has(sessionId) || stalls || stopped || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
@@ -2325,6 +2378,8 @@ export class BotJobs {
         this.stopFiled(meta.id, stops.get(meta.id));
         continue;
       }
+      // It went out, and the app closed before that was saved. One its harness refused is still to come.
+      if (brief !== undefined && job.attention?.kind !== 'start' && gotBrief(job, items, brief)) await this.ctx.editJob(id, (draft) => { if (draft.briefs) delete draft.briefs[meta.id]; });
       const told = items.findLastIndex((item) => item.kind === 'user' && item.bot?.kind === 'brief');
       const last = items[told];
       if (cut && !job.halted && last?.kind === 'user' && !items.slice(told + 1).some(({ kind }) => kind === 'assistant' || kind === 'tool')) {
