@@ -1458,8 +1458,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await line.getByText('Thinking…').waitFor(soon);
     expect(await states(strip, '.ongoing-desc', '.bot-pill'), 'its jobs stand where they stood').toEqual(above);
     expect(await states(tree.getByTestId('bot-job-row'), '.bot-job-title', '.bot-job-state')).toMatchObject(above);
-    const [status, jobsBox] = [(await line.boundingBox())!, (await win.getByTestId('ongoing-jobs').boundingBox())!];
-    expect(status.y + status.height).toBeLessThanOrEqual(jobsBox.y);
+    // Both at one moment: the chat scrolls on when the merge above the message box grows.
+    const [statusBottom, jobsTop] = await line.evaluate((el) => [el.getBoundingClientRect().bottom, document.querySelector('[data-testid="ongoing-jobs"]')!.getBoundingClientRect().top] as const);
+    expect(statusBottom).toBeLessThanOrEqual(jobsTop);
     await shot('tree-strip-chat');
     answer();
     await win.locator('.transcript').getByText('The flicker, once you say so.').waitFor(soon);
