@@ -1,8 +1,8 @@
 /** Where the new session works: whether it isolates in a git worktree, and the branch that worktree gets. */
 import { useEffect, useState, type RefObject } from 'react';
-import type { AppSettings, ModelRef } from '../../../../shared/types';
-import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../../shared/branch-prefix';
-import { withFolderSessionDefaults, type NewSessionDefaults } from '../../../../shared/session-defaults';
+import type { AppSettings, ModelRef } from '@shared/types';
+import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '@shared/branch-prefix';
+import { withFolderSessionDefaults, type NewSessionDefaults } from '@shared/session-defaults';
 import { invoke } from '../../api';
 import { useStore } from '../../store';
 

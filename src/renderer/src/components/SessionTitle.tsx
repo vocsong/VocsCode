@@ -1,8 +1,8 @@
 import React from 'react';
-import { HARNESSES } from '../../../shared/harness-meta';
-import type { PiRuntime } from '../../../shared/types';
-import { basename, sessionHarnessShort, sessionTitleText } from '../../../shared/session-title';
-import type { SessionTitleMeta } from '../../../shared/session-title';
+import { HARNESSES } from '@shared/harness-meta';
+import type { PiRuntime } from '@shared/types';
+import { basename, sessionHarnessShort, sessionTitleText } from '@shared/session-title';
+import type { SessionTitleMeta } from '@shared/session-title';
 import { HarnessLogo } from './HarnessLogo';
 import './session-title.css';
 

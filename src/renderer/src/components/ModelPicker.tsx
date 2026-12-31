@@ -1,7 +1,7 @@
 /** Searchable model picker with star favorites: shared by the header dropdown and the new-session dialog. */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ModelInfo, ModelRef } from '../../../shared/types';
-import { modelName } from '../../../shared/model-names';
+import type { ModelInfo, ModelRef } from '@shared/types';
+import { modelName } from '@shared/model-names';
 import { invoke } from '../api';
 import { useCanInvoke } from '../capabilities';
 import { fmtTokens } from '../format';

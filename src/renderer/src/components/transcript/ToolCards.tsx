@@ -1,6 +1,6 @@
 /** Leaf transcript cards for tool calls, and plan checklists. */
 import { useEffect, useState } from 'react';
-import type { FileChange, TranscriptItem } from '../../../../shared/types';
+import type { FileChange, TranscriptItem } from '@shared/types';
 import { canInvoke, invoke } from '../../api';
 import { fmtDuration } from '../../format';
 import { useStore } from '../../store';

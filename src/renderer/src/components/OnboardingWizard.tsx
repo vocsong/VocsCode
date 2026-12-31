@@ -1,8 +1,8 @@
 /** First-run setup follows one working agent, not a checklist of unrelated API keys. */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { HarnessId, ModelInfo, ModelRef, ProviderConfig } from '../../../shared/types';
-import { HARNESSES, HARNESS_BY_ID } from '../../../shared/harness-meta';
-import { harnessStatus, type HarnessSetupStatus } from '../../../shared/harness-setup';
+import type { HarnessId, ModelInfo, ModelRef, ProviderConfig } from '@shared/types';
+import { HARNESSES, HARNESS_BY_ID } from '@shared/harness-meta';
+import { harnessStatus, type HarnessSetupStatus } from '@shared/harness-setup';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { ModelPicker } from './ModelPicker';

@@ -13,9 +13,9 @@
  *   in their own sessions, so they show whether or not the bot itself is doing anything.
  */
 import { useEffect, useState } from 'react';
-import type { OngoingItem, SessionMeta } from '../../../shared/types';
-import { ongoingStripHeadline } from '../../../shared/ongoing';
-import { isBuilderSupervisor, type SessionOngoingProcess } from '../../../shared/processes';
+import type { OngoingItem, SessionMeta } from '@shared/types';
+import { ongoingStripHeadline } from '@shared/ongoing';
+import { isBuilderSupervisor, type SessionOngoingProcess } from '@shared/processes';
 import { canInvoke, invoke } from '../api';
 import { fmtDuration } from '../format';
 import { useStore } from '../store';

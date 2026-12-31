@@ -1,6 +1,6 @@
 /** Runs one setup step's action (install, sign in, recheck) and keeps its progress honest. */
 import { useRef, useState } from 'react';
-import type { SetupAction } from '../../../../shared/setup-steps';
+import type { SetupAction } from '@shared/setup-steps';
 import { invoke, invokeErrorMessage } from '../../api';
 import { useStore } from '../../store';
 

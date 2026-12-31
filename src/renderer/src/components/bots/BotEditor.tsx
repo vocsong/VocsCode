@@ -1,10 +1,10 @@
 /** Making and changing a bot: who it is, what it runs on, where it works and how far it goes alone. */
 import { useEffect, useState } from 'react';
-import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, DEFAULT_CONTEXT_LIMITS, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotContextLimit, type BotProfile } from '../../../../shared/bots';
-import { autoCompactionThresholdLabel } from '../../../../shared/compaction';
-import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
-import type { IpcResponse } from '../../../../shared/ipc';
-import type { AppSettings, EffortLevel, PermissionMode } from '../../../../shared/types';
+import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, DEFAULT_CONTEXT_LIMITS, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotContextLimit, type BotProfile } from '@shared/bots';
+import { autoCompactionThresholdLabel } from '@shared/compaction';
+import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '@shared/harness-meta';
+import type { IpcResponse } from '@shared/ipc';
+import type { AppSettings, EffortLevel, PermissionMode } from '@shared/types';
 import { canInvoke, invoke, invokeErrorMessage } from '../../api';
 import { basename } from '../../format';
 import { addProjectFolder } from '../../sessionActions';

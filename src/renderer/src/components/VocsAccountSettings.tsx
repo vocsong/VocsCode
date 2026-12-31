@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { VocsAccountConnection, VocsAccountState, VocsHubConnectionId, VocsHubConnectionState } from '../../../shared/vocs-account';
+import type { VocsAccountConnection, VocsAccountState, VocsHubConnectionId, VocsHubConnectionState } from '@shared/vocs-account';
 import { invoke, on } from '../api';
 import { Button } from './ui';
 import { SettingsGroup, SettingsNote } from './SettingsPrimitives';

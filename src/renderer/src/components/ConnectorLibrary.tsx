@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { connectors, type Connector } from '../../../shared/connectors';
-import type { McpServerDef, McpStoreInfo } from '../../../shared/types';
-import { mcpIdKey } from '../../../shared/mcp-ids';
+import { connectors, type Connector } from '@shared/connectors';
+import type { McpServerDef, McpStoreInfo } from '@shared/types';
+import { mcpIdKey } from '@shared/mcp-ids';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { askConfirm, Button, Icon } from './ui';
 import './connectors.css';
 
-export { safeDestination } from '../../../shared/connectors';
+export { safeDestination } from '@shared/connectors';
 
 export function useConnections(done: () => void) {
   const toast = useStore(s => s.toast);

@@ -1,6 +1,6 @@
 /** Explicit, desktop-only discovery and text import of existing coding-agent conversations. */
 import { useState } from 'react';
-import { CHAT_IMPORT_SKIP_REASON_LABELS, type ChatImportCandidate, type ChatImportSkipCounts, type ChatImportSkipReason, type ChatImportSource } from '../../../shared/chat-import';
+import { CHAT_IMPORT_SKIP_REASON_LABELS, type ChatImportCandidate, type ChatImportSkipCounts, type ChatImportSkipReason, type ChatImportSource } from '@shared/chat-import';
 import { invoke, invokeErrorMessage } from '../api';
 import { useStore } from '../store';
 import { Badge, Button, Icon, Spinner } from './ui';

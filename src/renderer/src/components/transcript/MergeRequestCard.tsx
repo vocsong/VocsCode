@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
-import type { GitMergeMethod, GitMergePreview, MergeCard } from '../../../../shared/types';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '@shared/github-pull-request';
+import type { GitMergeMethod, GitMergePreview, MergeCard } from '@shared/types';
 import { invoke } from '../../api';
 import { useCanInvoke } from '../../capabilities';
 import { toastError, useStore } from '../../store';

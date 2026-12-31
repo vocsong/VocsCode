@@ -1,6 +1,6 @@
 /** Session list grouped by project, with live status badges per harness. */
 import { useCallback, useMemo, useState } from 'react';
-import type { FolderStyle, SessionMeta, SidebarView } from '../../../shared/types';
+import type { FolderStyle, SessionMeta, SidebarView } from '@shared/types';
 import { invoke, modKey } from '../api';
 import { basename } from '../format';
 import { removeFolder } from '../sessionActions';
@@ -14,7 +14,7 @@ import { showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { FolderBranch } from './FolderBranch';
 import { ActivityMenu } from './ActivityTray';
 import { Badge, Button, Icon } from './ui';
-import { projectOf } from '../../../shared/bots';
+import { projectOf } from '@shared/bots';
 import { canUseBots, editBot, summarize, useBots } from '../store/bots';
 import { BotRows } from './bots/BotRows';
 import { groupSidebarFolders, inSidebarView, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarNavStart, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';

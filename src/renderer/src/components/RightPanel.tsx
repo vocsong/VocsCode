@@ -1,8 +1,8 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import type { FsEntry, SessionMeta } from '../../../shared/types';
-import { nativeGoalCommands } from '../../../shared/goal-driver';
-import { runningSubagentCount } from '../../../shared/ongoing';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
+import type { FsEntry, SessionMeta } from '@shared/types';
+import { nativeGoalCommands } from '@shared/goal-driver';
+import { runningSubagentCount } from '@shared/ongoing';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
 import { invoke, invokeErrorMessage } from '../api';
 import { useGitDiff, useGitSummary } from '../gitReads';
 import { GitPanelCache } from '../git-panel-cache';

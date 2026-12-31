@@ -2,8 +2,8 @@
  * Pure sidebar grouping, ordering, and keyboard-navigation helpers.
  * Keeps rendered folder groups and Ctrl+Arrow / Ctrl+Shift+Arrow navigation on one shared model.
  */
-import { isOverJob, type Bot, type BotJob } from '../../../../shared/bots';
-import type { AppSettings, SessionMeta } from '../../../../shared/types';
+import { isOverJob, type Bot, type BotJob } from '@shared/bots';
+import type { AppSettings, SessionMeta } from '@shared/types';
 import { basename } from '../../format';
 import { endedJobs, sessionsOf, withStatus, type OpenJob } from '../../store/bots';
 import { inSidebarView, sidebarViewOf, sortSessionRows } from '../../sessionOrder';

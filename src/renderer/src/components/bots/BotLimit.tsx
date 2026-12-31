@@ -1,10 +1,10 @@
 /** A usage limit that keeps a bot or a job waiting: what it says, and what the user can decide. */
 import { useState } from 'react';
-import { limitText, type BotLimit } from '../../../../shared/bot-limits';
+import { limitText, type BotLimit } from '@shared/bot-limits';
 import { invoke } from '../../api';
 import { toastError, useStore } from '../../store';
 import { useBots } from '../../store/bots';
-import type { SessionMeta } from '../../../../shared/types';
+import type { SessionMeta } from '@shared/types';
 import { Button, Icon } from '../ui';
 import './bots.css';
 

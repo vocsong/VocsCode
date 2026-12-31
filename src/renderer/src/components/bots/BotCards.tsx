@@ -1,8 +1,8 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { background, lastActivity, leftLine } from '../../../../shared/bot-activity';
-import { botEffort, jobDetail, jobPhase, jobStatus, mergesItself, syncText, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
-import { effortOptionsFor, HARNESS_BY_ID } from '../../../../shared/harness-meta';
+import { background, lastActivity, leftLine } from '@shared/bot-activity';
+import { botEffort, jobDetail, jobPhase, jobStatus, mergesItself, syncText, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '@shared/bots';
+import { effortOptionsFor, HARNESS_BY_ID } from '@shared/harness-meta';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { toastError, useStore } from '../../store';

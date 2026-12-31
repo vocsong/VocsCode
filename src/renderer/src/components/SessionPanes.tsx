@@ -8,8 +8,8 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { resizeObserver } from '../resize-observer';
-import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
-import { sessionTitleText } from '../../../shared/session-title';
+import { hasLiveWork, isParkedStatus } from '@shared/ongoing';
+import { sessionTitleText } from '@shared/session-title';
 import { extractDroppedFiles, isFileDrag } from '../attachments';
 import { MIN_PANE_PX, SESSION_DRAG_TYPE, dropZoneAt, visiblePaneSessions, type DropZone, type PaneLayout, type SessionPane } from '../panes';
 import { useLiveBuilders } from '../live-builders';

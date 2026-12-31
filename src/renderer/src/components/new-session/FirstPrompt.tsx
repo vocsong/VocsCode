@@ -1,7 +1,7 @@
 /** The first message with its attachments and dictation, and the optional goal under it. */
 import React, { useId, useRef } from 'react';
-import { modelName as formatModelName } from '../../../../shared/model-names';
-import { isSharedSkillCommand } from '../../../../shared/shared-skills';
+import { modelName as formatModelName } from '@shared/model-names';
+import { isSharedSkillCommand } from '@shared/shared-skills';
 import { modKey } from '../../api';
 import { ComposerAttachments } from '../composer/ComposerAttachments';
 import { DictationControl } from '../DictationControl';

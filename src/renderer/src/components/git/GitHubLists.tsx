@@ -1,6 +1,6 @@
 /** Git panel GitHub views: pull requests and issues lists pulled via gh. */
 import React, { useMemo } from 'react';
-import type { GitIssue, GitIssueList, GitPullRequest, GitPullRequestList } from '../../../../shared/types';
+import type { GitIssue, GitIssueList, GitPullRequest, GitPullRequestList } from '@shared/types';
 import { relTime } from '../../format';
 import { Badge, Button, Icon, Spinner } from '../ui';
 

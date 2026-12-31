@@ -68,6 +68,10 @@ describe('bots E2E scope of a diff', () => {
     write('src/main/manager.ts', "import { deep } from './deep';\nexport type Manager = typeof deep;\n");
     write('src/main/run.ts', 'export const run = (x: unknown) => x;\n');
     write('src/main/deep.ts', 'export const deep = 1;\n');
+    write('src/renderer/src/components/bots/Card.tsx', "import { word } from '@shared/words';\nexport const Card = () => word;\n");
+    write('src/shared/words.ts', "export const word = 'a';\n");
+    write('src/renderer/src/Badge.tsx', "import { limit } from '@shared/bot-limits';\nexport const Badge = () => limit;\n");
+    write('src/shared/bot-limits.ts', 'export const limit = 1;\n');
     write('src/main/wiring.ts', "import {\n  service\n} from './bots/service';\nexport { service };\n");
     write('src/main/typed.ts', "import type { service } from './bots/service';\nexport type S = typeof service;\n");
     write('src/main/other.ts', 'export const other = 1;\n');
@@ -90,6 +94,8 @@ describe('bots E2E scope of a diff', () => {
     ['code the bot code runs', () => write('src/main/run.ts', 'export const run = 1;\n'), true],
     ['code the bot code is handed', () => write('src/main/manager.ts', 'export type Manager = 1;\n'), true],
     ['code that runs bot code', () => write('src/main/wiring.ts', "export { service } from './bots/service';\n// x\n"), true],
+    ['code the bot code runs, imported by alias', () => write('src/shared/words.ts', "export const word = 'b';\n"), true],
+    ['code that runs bot code, imported by alias', () => write('src/renderer/src/Badge.tsx', "export { limit } from '@shared/bot-limits';\n// x\n"), true],
     ['a test helper of a helper', () => write('tests/helper.ts', 'export const helper = () => 1;\n'), true],
     ['a script the guard imports', () => write('scripts/report.mjs', 'export const a = 1;\n'), true],
     ['one bot file among others', () => { write('src/main/other.ts', '\n'); write('src/shared/bots.ts', '\n'); }, true],

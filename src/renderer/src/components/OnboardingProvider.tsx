@@ -1,7 +1,7 @@
 /** One explicit API/local connection at a time. Subscription sign-ins never need this form. */
 import { useEffect, useState } from 'react';
-import type { ProviderConfig, SecretStatus } from '../../../shared/types';
-import type { ProviderAccess } from '../../../shared/harness-setup';
+import type { ProviderConfig, SecretStatus } from '@shared/types';
+import type { ProviderAccess } from '@shared/harness-setup';
 import { invoke } from '../api';
 import { Badge, Button, Field, Spinner, Toggle } from './ui';
 

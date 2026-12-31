@@ -1,10 +1,10 @@
 /** What exactly holds a job's pull request: four sources side by side, then what is open, why, and who can act. Shows only what is known. */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BotJob } from '../../../../shared/bots';
+import type { BotJob } from '@shared/bots';
 import {
   openRequirements, testTotals, VERIFICATION_ACTORS, verificationReasonText, whoCanAct,
   type CheckRun, type JobVerification, type VerificationActor, type VerificationRequirement, type VerificationView
-} from '../../../../shared/verification';
+} from '@shared/verification';
 import { invoke, invokeErrorMessage } from '../../api';
 import { relTime } from '../../format';
 import { useBots } from '../../store/bots';

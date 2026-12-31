@@ -5,8 +5,8 @@
  * through its engine, and this layer is added after the engine's own prompt.
  */
 import { useEffect, useState } from 'react';
-import { APP_INSTRUCTION_HINTS, APP_INSTRUCTION_LABELS, APP_INSTRUCTION_MAX_CHARS, APP_INSTRUCTION_SCOPES } from '../../../shared/app-instructions';
-import type { AppInstructionFile, AppInstructionScope } from '../../../shared/types';
+import { APP_INSTRUCTION_HINTS, APP_INSTRUCTION_LABELS, APP_INSTRUCTION_MAX_CHARS, APP_INSTRUCTION_SCOPES } from '@shared/app-instructions';
+import type { AppInstructionFile, AppInstructionScope } from '@shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { Badge, Button, Field, Spinner } from './ui';

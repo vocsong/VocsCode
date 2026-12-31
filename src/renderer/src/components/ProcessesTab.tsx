@@ -8,8 +8,8 @@
  * process the app did not start.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { SessionMeta } from '../../../shared/types';
-import { describeProcess, groupProcesses, processKey, rootsOf, type ProcessGroup, type ProcessList, type ProcessTarget, type TrackedProcess } from '../../../shared/processes';
+import type { SessionMeta } from '@shared/types';
+import { describeProcess, groupProcesses, processKey, rootsOf, type ProcessGroup, type ProcessList, type ProcessTarget, type TrackedProcess } from '@shared/processes';
 import { invoke } from '../api';
 import { basename, fmtBytes, fmtUptime } from '../format';
 import { useStore } from '../store';

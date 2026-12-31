@@ -1,6 +1,6 @@
 /** Stat tiles, the hero figure and footnotes shared by the analytics tabs. */
 import React from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
+import type { AnalyticsSummary } from '@shared/types';
 import { fmtCost } from '../../format';
 import { Sparkline } from './charts';
 import { fmtDay, plural, type Delta, type Scope } from './model';

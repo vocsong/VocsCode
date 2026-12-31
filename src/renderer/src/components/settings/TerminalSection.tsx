@@ -1,7 +1,7 @@
 /** Settings → Terminal configuration. */
 import { useEffect, useState } from 'react';
-import type { ShellKind, ShellOption, TerminalSettings } from '../../../../shared/terminal';
-import type { AppSettings } from '../../../../shared/types';
+import type { ShellKind, ShellOption, TerminalSettings } from '@shared/terminal';
+import type { AppSettings } from '@shared/types';
 import { invoke, isMac, platform } from '../../api';
 import { SettingsGroup } from '../SettingsPrimitives';
 import { Field, Kbd, Toggle } from '../ui';

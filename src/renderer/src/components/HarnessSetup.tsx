@@ -1,9 +1,9 @@
 /** The same actionable setup card is used by first-run setup and its recovery entry points. */
 import { useEffect, useRef, useState } from 'react';
-import type { HarnessId } from '../../../shared/types';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
-import { harnessStatus, type HarnessSetupStatus } from '../../../shared/harness-setup';
-import { LOGIN_LABELS } from '../../../shared/setup-steps';
+import type { HarnessId } from '@shared/types';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { harnessStatus, type HarnessSetupStatus } from '@shared/harness-setup';
+import { LOGIN_LABELS } from '@shared/setup-steps';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { useStore } from '../store';
 import { Badge, Button, Icon, Spinner } from './ui';

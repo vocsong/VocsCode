@@ -6,9 +6,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { resizeObserver } from '../resize-observer';
 import { createPortal } from 'react-dom';
-import type { AgentItem, AgentProposal } from '../../../shared/agent';
-import { AGENT_NAME } from '../../../shared/agent';
-import type { ImageAttachment } from '../../../shared/types';
+import type { AgentItem, AgentProposal } from '@shared/agent';
+import { AGENT_NAME } from '@shared/agent';
+import type { ImageAttachment } from '@shared/types';
 import { invoke } from '../api';
 import { useStore, toastError } from '../store';
 import { fileToAttachment } from './Composer';

@@ -6,7 +6,7 @@
  * categorical `--chart-N` in a fixed order for mixes, and the reserved status hues only for status.
  */
 import { useMemo, useState } from 'react';
-import type { SessionMeta, TranscriptItem } from '../../../shared/types';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { fmtCost, fmtDuration, fmtRate, fmtSessionSpend, fmtTokens, hasSessionSpend, relTime, speedOfTurns } from '../format';
 import {
   cacheHitRate,
@@ -21,9 +21,9 @@ import {
 } from '../session-usage';
 import { BarList, Meter, Segmented, Sparkline, StackedBar, type BarRow, type Segment } from './analytics/charts';
 import { fmtPct } from './analytics/model';
-import { contextWindowUsage } from '../../../shared/compaction';
-import { harnessShort } from '../../../shared/session-title';
-import { totalTokens } from '../../../shared/usage-rollup';
+import { contextWindowUsage } from '@shared/compaction';
+import { harnessShort } from '@shared/session-title';
+import { totalTokens } from '@shared/usage-rollup';
 import { SubscriptionUsage, SubscriptionUsageLinks } from './SubscriptionUsage';
 import { Icon } from './ui';
 

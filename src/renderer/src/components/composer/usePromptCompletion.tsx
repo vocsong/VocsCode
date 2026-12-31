@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { resizeObserver } from '../../resize-observer';
-import { slashEntries, slashNameRuns, type SlashEntry, type SlashScope } from '../../../../shared/harness-commands';
-import type { SharedSkillInfo } from '../../../../shared/shared-skills';
+import { slashEntries, slashNameRuns, type SlashEntry, type SlashScope } from '@shared/harness-commands';
+import type { SharedSkillInfo } from '@shared/shared-skills';
 import { invoke } from '../../api';
 import { MentionPopover, SlashPopover, type MentionState, type SlashState } from './ComposerPopovers';
 

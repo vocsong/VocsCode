@@ -2,8 +2,8 @@
  *  looked and what you viewed recently, across every folder. Hovering the trigger opens it after a
  *  short pause and leaving closes it; a click pins it open until Escape, a click outside, or a row. */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { SessionMeta } from '../../../shared/types';
-import { hasLiveWork, isParkedStatus, ongoingBadgeLabel, sessionActivityBadge } from '../../../shared/ongoing';
+import type { SessionMeta } from '@shared/types';
+import { hasLiveWork, isParkedStatus, ongoingBadgeLabel, sessionActivityBadge } from '@shared/ongoing';
 import { activitySections } from '../activity';
 import { invoke } from '../api';
 import { relTime } from '../format';

@@ -1,6 +1,6 @@
 /** Git panel Branches view: search/filter toolbar and per-branch row actions. */
 import { useEffect, useMemo, useState } from 'react';
-import type { GitBranchOverview, GitBranchOverviewItem } from '../../../../shared/types';
+import type { GitBranchOverview, GitBranchOverviewItem } from '@shared/types';
 import { invoke } from '../../api';
 import { basename, relTime } from '../../format';
 import { Badge, Button, Dropdown, Icon, MenuItem } from '../ui';

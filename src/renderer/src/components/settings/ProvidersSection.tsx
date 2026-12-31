@@ -1,7 +1,7 @@
 /** Settings → Providers & API keys, manual provider models, endpoints, and capability overrides. */
 import { useEffect, useRef, useState } from 'react';
-import { parseModelOverrideKey } from '../../../../shared/model-overrides';
-import type { AppSettings, ModelInfo, ProviderConfig, ProviderKind, SecretStatus } from '../../../../shared/types';
+import { parseModelOverrideKey } from '@shared/model-overrides';
+import type { AppSettings, ModelInfo, ProviderConfig, ProviderKind, SecretStatus } from '@shared/types';
 import { invoke } from '../../api';
 import { useStore } from '../../store';
 import { SettingsGroup, SettingsNote } from '../SettingsPrimitives';

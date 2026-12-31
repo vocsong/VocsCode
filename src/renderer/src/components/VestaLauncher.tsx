@@ -5,7 +5,7 @@
  * panel module would put the whole floating panel, its transcript rows and its portal back on the
  * first paint, which is exactly what the panel's lazy boundary is meant to avoid.
  */
-import { AGENT_NAME } from '../../../shared/agent';
+import { AGENT_NAME } from '@shared/agent';
 import { invoke } from '../api';
 import { toastError, useStore } from '../store';
 import { Icon, Spinner } from './ui';

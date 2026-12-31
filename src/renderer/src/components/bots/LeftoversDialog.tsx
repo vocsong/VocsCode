@@ -1,6 +1,6 @@
 /** Old worktrees and branches in one project: what each still holds, and which of them can go. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Leftover, LeftoverScan } from '../../../../shared/bots';
+import type { Leftover, LeftoverScan } from '@shared/bots';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
 import { useBots } from '../../store/bots';

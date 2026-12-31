@@ -1,9 +1,9 @@
 /** Sessions: every session active in the range as a searchable, sortable table; click one to open it. */
 import { useMemo, useState } from 'react';
-import type { AnalyticsSummary, UsageSessionRecord } from '../../../../shared/types';
-import { contextWindowUsage } from '../../../../shared/compaction';
-import { modelName } from '../../../../shared/model-names';
-import { speedTps } from '../../../../shared/usage-rollup';
+import type { AnalyticsSummary, UsageSessionRecord } from '@shared/types';
+import { contextWindowUsage } from '@shared/compaction';
+import { modelName } from '@shared/model-names';
+import { speedTps } from '@shared/usage-rollup';
 import { fmtSessionSpend, fmtTokens, harnessShort, relTime } from '../../format';
 import { useStore } from '../../store';
 import { useAnalyticsEnv } from './env';

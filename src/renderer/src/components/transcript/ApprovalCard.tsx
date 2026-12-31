@@ -1,8 +1,8 @@
 /** Interactive permission approval and structured question cards rendered inside transcripts. */
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { insertTranscript } from '../../../../shared/dictation';
-import { validateQuestionResponse } from '../../../../shared/question-response';
-import type { ApprovalDecision, ApprovalRequest, FileChange, TranscriptItem } from '../../../../shared/types';
+import { insertTranscript } from '@shared/dictation';
+import { validateQuestionResponse } from '@shared/question-response';
+import type { ApprovalDecision, ApprovalRequest, FileChange, TranscriptItem } from '@shared/types';
 import { invoke } from '../../api';
 import { useCanInvoke } from '../../capabilities';
 import { fmtStampFull } from '../../format';

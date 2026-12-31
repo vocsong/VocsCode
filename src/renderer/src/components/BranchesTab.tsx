@@ -1,9 +1,9 @@
 /** Git panel tab: GitHub-style branch overview, worktree housekeeping and the repo's pull requests and issues (pulled via gh). */
 import { useEffect, useMemo, useState } from 'react';
-import type { GitBranchOverviewItem, GitIssue, GitPullRequest, GitSetupStatus, SessionMeta } from '../../../shared/types';
-import { NATIVE_RETIRED } from '../../../shared/harness-meta';
+import type { GitBranchOverviewItem, GitIssue, GitPullRequest, GitSetupStatus, SessionMeta } from '@shared/types';
+import { NATIVE_RETIRED } from '@shared/harness-meta';
 import { invoke, invokeErrorMessage } from '../api';
-import { parseWorktreeLeaseConflict } from '../../../shared/worktree-leases';
+import { parseWorktreeLeaseConflict } from '@shared/worktree-leases';
 import { basename, relTime } from '../format';
 import type { GitPanelCache } from '../git-panel-cache';
 import { useStore } from '../store';

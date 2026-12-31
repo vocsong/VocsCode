@@ -4,11 +4,11 @@
  * Permissions stay visible; the context ring toggles Usage. Secondary details live in menus.
  */
 import React from 'react';
-import type { KeepAwakeBridge } from '../../../shared/keep-awake';
-import { contextWindowUsage } from '../../../shared/compaction';
-import type { ModelInfo, SessionMeta } from '../../../shared/types';
-import { HARNESS_BY_ID, PERMISSION_MODE_LABELS } from '../../../shared/harness-meta';
-import { modelName, modelRefName, parseTypedModel } from '../../../shared/model-names';
+import type { KeepAwakeBridge } from '@shared/keep-awake';
+import { contextWindowUsage } from '@shared/compaction';
+import type { ModelInfo, SessionMeta } from '@shared/types';
+import { HARNESS_BY_ID, PERMISSION_MODE_LABELS } from '@shared/harness-meta';
+import { modelName, modelRefName, parseTypedModel } from '@shared/model-names';
 import { invoke, invokeErrorMessage } from '../api';
 import { fmtSessionSpend, fmtTokens } from '../format';
 import { setSessionEffort } from '../sessionActions';

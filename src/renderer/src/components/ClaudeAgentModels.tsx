@@ -14,9 +14,9 @@
  * because the app cannot read them back to keep them.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ModelInfo, SessionMeta } from '../../../shared/types';
-import type { ClaudeAgentTypesInfo } from '../../../shared/ipc';
-import { isClaudeBuiltinAgentType } from '../../../shared/claude-agent-files';
+import type { ModelInfo, SessionMeta } from '@shared/types';
+import type { ClaudeAgentTypesInfo } from '@shared/ipc';
+import { isClaudeBuiltinAgentType } from '@shared/claude-agent-files';
 import { useSessionModels } from '../models';
 import { invoke } from '../api';
 import { Badge, Button, Field, Icon, Spinner } from './ui';

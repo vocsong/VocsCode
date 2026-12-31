@@ -1,7 +1,7 @@
 /** Everything that waits for the user in a bot's chat, in one place above the message box: its questions, merges and questions of its jobs. */
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { BOT_LIMITS, optionEffect, type BotDecision, type BotDecisionOption } from '../../../../shared/bots';
-import type { SessionMeta } from '../../../../shared/types';
+import { BOT_LIMITS, optionEffect, type BotDecision, type BotDecisionOption } from '@shared/bots';
+import type { SessionMeta } from '@shared/types';
 import { invoke } from '../../api';
 import { toastError, useStore } from '../../store';
 import { chatBotId, useBots, useWaiting } from '../../store/bots';

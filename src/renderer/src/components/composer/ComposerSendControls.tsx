@@ -1,5 +1,5 @@
 /** Composer primary action controls: Send, Run (!shell), Steer/Queue + Interrupt. */
-import type { HarnessCapabilities, SessionMeta } from '../../../../shared/types';
+import type { HarnessCapabilities, SessionMeta } from '@shared/types';
 import { invoke } from '../../api';
 import type { DictationPhase } from '../DictationControl';
 import { Button, Dropdown, MenuItem } from '../ui';

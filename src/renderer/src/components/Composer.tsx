@@ -1,16 +1,16 @@
 /** Prompt input: slash commands, @file mentions, and steer-vs-queue while a turn is running. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { AcpAgentPreset, FileAttachment, ImageAttachment, ProviderConfig, SessionMeta } from '../../../shared/types';
-import { contextWindowUsage } from '../../../shared/compaction';
-import { HARNESS_BY_ID, SLASH_COMMANDS } from '../../../shared/harness-meta';
-import { slashRoute, type HarnessCommand, type SlashScope } from '../../../shared/harness-commands';
+import type { AcpAgentPreset, FileAttachment, ImageAttachment, ProviderConfig, SessionMeta } from '@shared/types';
+import { contextWindowUsage } from '@shared/compaction';
+import { HARNESS_BY_ID, SLASH_COMMANDS } from '@shared/harness-meta';
+import { slashRoute, type HarnessCommand, type SlashScope } from '@shared/harness-commands';
 import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
-import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
-import { hasLiveWork } from '../../../shared/ongoing';
-import { modelName } from '../../../shared/model-names';
-import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '../../../shared/dictation';
-import { parseSharedSkillCommand } from '../../../shared/shared-skills';
-import { parseWorktreeLeaseConflict } from '../../../shared/worktree-leases';
+import { MAX_HOUSEKEEP_RECENT_DAYS } from '@shared/housekeep';
+import { hasLiveWork } from '@shared/ongoing';
+import { modelName } from '@shared/model-names';
+import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '@shared/dictation';
+import { parseSharedSkillCommand } from '@shared/shared-skills';
+import { parseWorktreeLeaseConflict } from '@shared/worktree-leases';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
 import { fmtSessionSpend } from '../format';

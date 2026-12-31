@@ -1,9 +1,9 @@
 /**
  * Sessions, transcripts, streaming delta batching, drafts, and composer history slice.
  */
-import { sameHarnessCommands } from '../../../shared/harness-commands';
-import { parseSharedSkillCommand } from '../../../shared/shared-skills';
-import type { SessionMeta, TranscriptItem } from '../../../shared/types';
+import { sameHarnessCommands } from '@shared/harness-commands';
+import { parseSharedSkillCommand } from '@shared/shared-skills';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { invoke } from '../api';
 import * as panes from '../panes';
 import { recordTranscriptDelta } from '../transcript-delta';

@@ -1,8 +1,8 @@
 /** Bots, their jobs and suggestions, mirrored from the main process, and which bot dialog is open. */
 import { create } from 'zustand';
-import { limitShort } from '../../../shared/bot-limits';
-import { EMPTY_BOTS, isOpenJob, isOverJob, jobStatus, type Bot, type BotDecision, type BotJob, type BotJobStatus, type BotsSnapshot, type JobRecap } from '../../../shared/bots';
-import type { MergeCard, SessionMeta } from '../../../shared/types';
+import { limitShort } from '@shared/bot-limits';
+import { EMPTY_BOTS, isOpenJob, isOverJob, jobStatus, type Bot, type BotDecision, type BotJob, type BotJobStatus, type BotsSnapshot, type JobRecap } from '@shared/bots';
+import type { MergeCard, SessionMeta } from '@shared/types';
 import { canInvoke, invoke, on } from '../api';
 import { toastError, useStore } from '../store';
 

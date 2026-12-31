@@ -1,9 +1,9 @@
 /** Settings → Session defaults & Vesta/utility background models. */
 import { useEffect, useState } from 'react';
-import { BUILTIN_BRANCH_PREFIXES, branchPrefixOptions, normalizeBranchPrefix } from '../../../../shared/branch-prefix';
-import { AUTO_COMPACTION_PRESETS } from '../../../../shared/compaction';
-import { HARNESSES, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
-import type { AppSettings, HarnessId, ModelInfo, ProviderConfig } from '../../../../shared/types';
+import { BUILTIN_BRANCH_PREFIXES, branchPrefixOptions, normalizeBranchPrefix } from '@shared/branch-prefix';
+import { AUTO_COMPACTION_PRESETS } from '@shared/compaction';
+import { HARNESSES, PERMISSION_MODE_LABELS } from '@shared/harness-meta';
+import type { AppSettings, HarnessId, ModelInfo, ProviderConfig } from '@shared/types';
 import { invoke } from '../../api';
 import { rememberEffort } from '../../sessionActions';
 import { ModelPicker } from '../ModelPicker';

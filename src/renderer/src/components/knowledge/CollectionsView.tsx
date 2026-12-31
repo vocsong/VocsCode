@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { CollectionMember, CollectionShare, ProjectCollection, ProjectIdentity } from '../../../../shared/intelligence';
+import type { CollectionMember, CollectionShare, ProjectCollection, ProjectIdentity } from '@shared/intelligence';
 import { invoke } from '../../api';
 import { Button } from '../ui';
 import { ConfirmAction } from './controls';
