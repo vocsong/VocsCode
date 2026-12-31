@@ -19,7 +19,15 @@
     "no-eval": "error",
     "no-unsafe-finally": "error",
     "no-useless-escape": "error",
-    "no-unused-vars": "off",
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "destructuredArrayIgnorePattern": "^_"
+      }
+    ],
     "no-control-regex": "off",
     "import/no-duplicates": "error",
     "import/no-default-export": "error",

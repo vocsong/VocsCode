@@ -5,7 +5,7 @@
  */
 import type { AppSettings, HarnessAvailability, HarnessId } from './types';
 import { HARNESS_BY_ID } from './harness-meta';
-import { ANTIGRAVITY_INSTALL_URL, INSTALL_HARNESS, LOGIN_HARNESS, VOCS_HARNESS_INSTALL_URL, type InstallableHarnessId, type LoginHarnessId } from './harness-setup';
+import { ANTIGRAVITY_INSTALL_URL, VOCS_HARNESS_INSTALL_URL, type InstallableHarnessId, type LoginHarnessId } from './harness-setup';
 
 export type StepState = 'done' | 'todo' | 'unknown' | 'checking';
 export type SetupAction =
@@ -42,15 +42,10 @@ export const LOGIN_LABELS: Record<LoginHarnessId, string> = {
   claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Sign in to a provider', antigravity: 'Sign in with Google', cursor: 'Sign in with Cursor', freehand: 'Connect FreeHand'
 };
 
-/** The executable override each harness reads from Settings → Harnesses → Advanced. */
-export const HARNESS_PATH_SETTING: Partial<Record<HarnessId, keyof AppSettings['binaries']>> = {
-  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh', antigravity: 'agy', 'vocs-harness': 'vh'
-};
-
 /** True when an install into the app's runtime folder can't change what this harness runs. */
 export function harnessPinned(settings: Pick<AppSettings, 'binaries' | 'claude' | 'codex'> | null | undefined, harness: HarnessId): boolean {
   if (!settings) return false;
-  const tool = HARNESS_PATH_SETTING[harness];
+  const tool = HARNESS_BY_ID[harness].binary;
   if (tool && settings.binaries?.[tool]?.trim()) return true;
   if (harness === 'claude') return settings.claude?.runtime === 'bundled';
   if (harness === 'codex' || harness === 'codex-exec') return settings.codex?.runtime === 'bundled';
@@ -90,14 +85,14 @@ function installStep({ harness, name, sdk = false, availability: av, catalog, pi
   if (pinned) return { ...base, state: 'todo', detail: `${detail} The path or runtime chosen in Settings is what’s failing, so installing another copy won’t help.`, action: { kind: 'path', label: 'Check the path' } };
   if (harness === 'antigravity') return { ...base, state: 'todo', detail, action: { kind: 'link', url: ANTIGRAVITY_INSTALL_URL, label: 'Get the Antigravity CLI' } };
   if (harness === 'vocs-harness') return { ...base, state: 'todo', detail, action: { kind: 'link', url: VOCS_HARNESS_INSTALL_URL, label: 'Get Vocs Harness' } };
-  const id = INSTALL_HARNESS[harness];
+  const id = HARNESS_BY_ID[harness].installId;
   return { ...base, state: 'todo', detail, ...(id ? { action: { kind: 'install', id, label: id === 'dsh' ? 'Install DeepSeek Harness' : `Install ${name}` } } : {}) };
 }
 
 function signinStep(harness: HarnessId, av: HarnessAvailability | undefined, install: SetupStep): SetupStep {
   const base = { id: 'signin' as const, title: 'Sign in' };
   if (!av || install.state === 'checking') return { ...base, state: 'checking', detail: 'Waiting for the install check' };
-  const login = LOGIN_HARNESS[harness];
+  const login = HARNESS_BY_ID[harness].loginId;
   if (av.authenticated === true) {
     return { ...base, state: 'done', detail: av.authMethod === 'subscription' ? 'Signed in with your subscription' : av.authMethod === 'api-key' ? 'Using an API key' : av.authMethod === 'sdk-account' ? 'Signed in with your Cursor account' : 'Signed in' };
   }

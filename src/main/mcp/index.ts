@@ -8,7 +8,7 @@ import { MCP_BUILTIN_IDS } from '../../shared/types';
 import { recipeFor } from '../../shared/connectors';
 import { activeConnectors } from './connector-access';
 import { mcpIdIssues } from '../../shared/mcp-ids';
-import { HARNESS_BY_ID } from '../../shared/harness-meta';
+import { HARNESS_BY_ID, HARNESSES } from '../../shared/harness-meta';
 import { resolveIntelligenceSettings } from '../../shared/intelligence';
 import { which } from '../runtime';
 import { builtinEntries, effectiveEntries, effectiveServers, normalizeStdio, resolveVars, type ResolvedServer } from './effective';
@@ -95,7 +95,7 @@ export function rejectedServers(globals: readonly McpServerDef[], repo: readonly
 function builtinDefs(settings: AppSettings): McpServerDef[] {
   return [gitnexusBaseDef(which(GITNEXUS_SERVER_ID)), vocsMemoryBaseDef(), cuaBaseDef(settings), {
     id: 'vocs-merge', builtin: 'vocs-merge', transport: 'stdio', command: 'node',
-    harnesses: ['pi', 'claude', 'codex', 'acp', 'antigravity', 'freehand', 'vocs-harness'],
+    harnesses: HARNESSES.filter((h) => !h.capabilities.mergeByReply).map((h) => h.id),
     description: 'Post a pull request for human review in the transcript. Cannot merge.'
   }];
 }
