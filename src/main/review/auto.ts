@@ -10,7 +10,7 @@ import { canReview, criteriaIn, criteriaOf } from '../../shared/review';
 import { harnessShort } from '../../shared/session-title';
 import type { HarnessId } from '../../shared/types';
 import type { BotContext } from '../bots/context';
-import { samePath } from '../util/paths';
+import { pathKey, samePath } from '../util/paths';
 import type { RoleSession } from './roles';
 import type { ReviewStore } from './store';
 
@@ -22,10 +22,10 @@ export interface AutoNow extends Pick<JobAuto, 'mode' | 'from' | 'why'> { shown:
 
 export const routeDigest = (route: string): string => createHash('sha256').update(route).digest('hex');
 const text = z.string().min(1);
-// A value this version doesn't know never counts as a yes.
-const saved = z.object({
+// A value or field this version doesn't know never counts as a yes: the field may be what restricts it.
+const saved = z.strictObject({
   v: z.literal(1), scope: z.enum(AUTO_SCOPES), key: text, mode: z.enum(AUTO_MODES).catch('off'),
-  shown: z.array(z.object({ harness: text, sendsTo: z.string(), route: text, model: z.object({ provider: text, model: text }).optional().catch(undefined) })).optional().catch(undefined),
+  shown: z.array(z.strictObject({ harness: text, sendsTo: z.string(), route: text, model: z.strictObject({ provider: text, model: text }).optional().catch(undefined) })).optional().catch(undefined),
   criteria: z.array(z.string()).optional().catch(undefined), narrows: z.boolean().optional().catch(true), why: z.string().optional().catch(undefined), at: z.number().catch(0)
 });
 const UNREADABLE = 'The switches for automatic reviews were saved in a way this version can’t read, so nothing starts by itself. They have not been changed.';
@@ -39,7 +39,7 @@ export class AutoReviews {
   private readonly touched = new Map<string, number>();
   private read?: { raw: unknown; switches: AutoSwitch[]; problem?: string };
 
-  constructor(private readonly ctx: BotContext, private readonly store: ReviewStore, private readonly role: (job: RoleJob, bot: Bot) => Promise<Role>) {}
+  constructor(private readonly ctx: BotContext, private readonly store: ReviewStore, private readonly role: (job: RoleJob, bot: Bot) => Promise<Role>, private readonly builder: (job: BotJob) => Promise<Role | undefined>) {}
 
   private switches(): { switches: AutoSwitch[]; problem?: string } {
     if (this.store.problem) return { switches: [], problem: this.store.problem };
@@ -82,10 +82,10 @@ export class AutoReviews {
   }
 
   /** Why this is not what the user agreed to. A model may change, and is shown. */
-  unlike(job: BotJob, now: { harness: HarnessId; sendsTo: string; route: string }): string | undefined {
+  unlike(job: BotJob, now: { harness: HarnessId; sendsTo: string; route: string }, repair = false): string | undefined {
     const { shown } = this.of(job);
     if (shown.some(({ harness, sendsTo, route }) => harness === now.harness && sendsTo === now.sendsTo && route === now.route)) return undefined;
-    return `Automatic reviews wait for you: this one would run on ${harnessShort(now.harness)} and send the code to ${now.sendsTo || 'an unknown address'}${shown.some(({ sendsTo }) => sendsTo === now.sendsTo) ? ' in another way than you agreed to' : ', which you have not agreed to'}. Switch them on again if that is all right.`;
+    return `Automatic ${repair ? 'repair waits for you: the builder runs' : 'reviews wait for you: this one would run'} on ${harnessShort(now.harness)} and ${repair ? 'sends' : 'send'} the code to ${now.sendsTo || 'an unknown address'}${shown.some(({ sendsTo }) => sendsTo === now.sendsTo) ? ' in another way than you agreed to' : ', which you have not agreed to'}. ${repair ? 'Send the findings yourself' : 'Switch them on again'} if that is all right.`;
   }
 
   /** What switching it on would mean. Changes and starts nothing. */
@@ -98,13 +98,17 @@ export class AutoReviews {
     if (!root) throw new Error('That folder is not one of your projects.');
     const asked = job ? [{ bot: this.ctx.bot(job.botId), job: job as RoleJob }] : bots.filter((bot) => !bot.archived && this.find('bot', bot.id)?.mode !== 'off' && botProjects(bot, folders).some((folder) => samePath(folder, root)))
       .map((bot) => ({ bot, job: { projectRoot: root, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}) } }));
+    const roles = await Promise.all(asked.map(async ({ bot, job: of }) => ({ name: bot.name, role: await this.role(of, bot) })));
+    // A builder that began before its bot was changed goes another way than its reviewers, and gets the repair.
+    const builder = job && await this.builder(job);
+    const reviewer = roles[0]?.role;
+    if (builder && reviewer && (builder.harness !== reviewer.harness || builder.goesTo.route !== reviewer.goesTo.route)) roles.push({ name: 'The builder, for a repair', role: builder });
     const runs: AutoQuote['runs'] = [];
     const shown: AutoShown[] = [];
-    for (const { bot, job: of } of asked) {
-      const { harness, model, effort, goesTo, held } = await this.role(of, bot);
+    for (const { name, role: { harness, model, effort, goesTo, held } } of roles) {
       const run = { harness, ...(model ? { model } : {}), ...(effort ? { effort } : {}), sendsTo: goesTo.name, ...(held ? { held } : {}) };
       const known = runs.find(({ bots: _bots, ...other }) => JSON.stringify(other) === JSON.stringify(run));
-      if (known) known.bots.push(bot.name); else runs.push({ bots: [bot.name], ...run });
+      if (known) known.bots.push(name); else runs.push({ bots: [name], ...run });
       if (!held && canReview(harness)) shown.push({ harness, sendsTo: goesTo.name, route: routeDigest(goesTo.route), ...(model ? { model } : {}) });
     }
     const own = job && this.find('job', job.id);
@@ -122,7 +126,7 @@ export class AutoReviews {
 
   /** What it takes away counts before this returns for the first time. What it adds counts once it is saved. */
   async change({ scope, key, mode, agreement, criteria }: AutoChange, why?: string): Promise<void> {
-    const id = `${scope}:${key}`;
+    const id = `${scope}:${scope === 'project' ? pathKey(key) : key}`;
     const turn = (this.touched.get(id) ?? 0) + 1;
     this.touched.set(id, turn);
     const job = scope === 'job' ? this.ctx.job(key) : undefined;

@@ -330,7 +330,7 @@ export class BotJobs {
   private pollTimer?: NodeJS.Timeout;
   private closed = false;
   /** Reviews of these jobs. `holds`: a reviewer is at work, in the job's own place. `isActive`: one goes on by itself. `blocks`: nothing may be merged past it. */
-  reviews?: { holds(id: string): boolean; blocks(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void; beforeMerge(id: string, pr: { url: string; head: string; base: string }, may: () => boolean): Promise<MergeHold> };
+  reviews?: { holds(id: string): boolean; blocks(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void; builderStopped(id: string): void; beforeMerge(id: string, pr: { url: string; head: string; base: string }, may: () => boolean): Promise<MergeHold> };
 
   constructor(
     private readonly ctx: BotContext,
@@ -397,6 +397,7 @@ export class BotJobs {
   isQuiet(job: BotJob): boolean { return !job.ended && !this.isStopping(job.id) && !this.hasWork(job) && !this.reports(job) && !this.isLost(job); }
   isOpenToMessages(job: BotJob): boolean { return !this.isStuck(job); }
   hasRoom(job: BotJob): boolean { return !this.mustWait(job); }
+  isStopped(id: string): boolean { return this.isStopping(id) || this.halts.has(id) || !!this.ctx.findJob(id)?.stopped; }
 
   /** One more automatic step for a review. It counts like a follow-up of the bot. */
   async takeAutoTurn(id: string): Promise<boolean> {
@@ -1108,6 +1109,7 @@ export class BotJobs {
     this.touch(id);
     if (this.ctx.findJob(id)?.ended || this.steeringHalt === sessionId) return;
     this.halts.add(id);
+    this.reviews?.builderStopped(id);
     this.countHalt(id);
     if (midTurn) this.unfiled.set(sessionId, Symbol(sessionId));
     this.release(sessionId);

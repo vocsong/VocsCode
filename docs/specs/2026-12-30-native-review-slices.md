@@ -144,9 +144,9 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **As built:**
   - The switches are saved in `bot-reviews.json`, beside the reviews. An older version refuses a bot with an unknown field, and leaves this file alone. What can't be read is never a yes and stays as it was.
   - A project's switch is the base. A bot can only take away from it. A job can take away too, or have a yes of its own, which the user agrees to separately.
-  - A yes covers the harness, the provider with its address, and the way there (proxy). Anything else waits for a new yes, also right before a session or a repair starts. Another model goes on and is named on the card.
+  - A yes covers the harness, the provider with its address, and the way there (proxy). Anything else waits for a new yes, also right before a session or a repair starts. Another model goes on and is named on the card. A builder that began on another provider than its reviewers is listed in the job's own dialog, and gets no repair by itself until the user agreed there.
   - The app never guesses that a job is done: only the builder's `submit_candidate` starts a review. A builder that forgets it gets none, and **Review** stays. The tool is offered only while the app owns the review.
-  - **Stop review** also switches automatic reviews off for that job. Stopping the job only drops what waits or runs.
+  - **Stop review** also switches automatic reviews off for that job. Stopping the job or its builder's session only drops what waits or runs.
   - A builder that starts a reviewer itself switches them off for its job, seen from its tool calls (`review/own-review.ts`). A reviewer started from inside a script isn't seen.
   - What is handed over and hasn't started is kept in memory. S6 lets it go on after a restart.
 

@@ -2,7 +2,7 @@
  * Reviews of a job, from the user's click to the result: which commit, which session, how often, and what comes of
  * it. A review is advice. It never merges or pushes, and it is no permission for either.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { botProjects, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, type Bot, type BotJob } from '../../shared/bots';
 import { AXIS_WORDS, axesOf, BASE_LIMITS, criteriaIn, criteriaOf, criterionId, INDEPENDENCE_WORDS, isAnswered, isLiveReview, canReview, REVIEW_AXES, REVIEW_LIMITS, sameCriteria, STATUS_WORDS, type BaseCheck, type DeliveryScope, type JobReview, type ReviewAxis, type ReviewAttempt, type ReviewCandidate, type ReviewFinding, type ReviewOperation, type ReviewQuote, type ReviewState } from '../../shared/review';
 import type { AutoChange, AutoQuote, AutoView } from '../../shared/review-auto';
@@ -36,6 +36,8 @@ export interface ReviewJobs {
   isOpenToMessages(job: BotJob): boolean;
   /** It has its place among the jobs that work at once, or there is one free. */
   hasRoom(job: BotJob): boolean;
+  /** Somebody stopped it, or one of its sessions, and nothing began since. */
+  isStopped(id: string): boolean;
   /** Counts one more automatic step. False once the job has used them up. */
   takeAutoTurn(id: string): Promise<boolean>;
   /** `now`: never kept for later, and not sent if this names a reason at the last moment. Throws `AtWork` if it can't go at once. */
@@ -72,7 +74,6 @@ const UNCONFIRMED = 'You have confirmed no criteria for this job, so Spec did no
 const isConclusive = (attempt: ReviewAttempt | undefined): boolean => attempt?.status === 'passed' || attempt?.status === 'changes';
 const allUsed = (limit: number, left: number): string => (left ? `Only ${left} of the ${limit} review sessions of this job ${left === 1 ? 'is' : 'are'} left.` : `All ${limit} review sessions of this job are used.`);
 const withCriteria = (brief: string, criteria: readonly string[]): string => `${brief}\n\n# Acceptance criteria\n\nSet by the user. They count where the task says something else.\n\n${criteria.map((text, at) => `- ${criterionId(at)}: ${text}`).join('\n')}\n`;
-const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 const short = (sha: string): string => sha.slice(0, 8);
 /** The last answer of the same axis from an earlier round. Under other criteria than now, an answer of Spec is only history. */
 function earlierOf({ attempts, candidates }: Pick<ReviewState, 'attempts' | 'candidates'>, { scopeId, axis, round, candidateId }: ReviewAttempt): ReviewAttempt | undefined {
@@ -121,7 +122,7 @@ export class ReviewService {
     this.store = new ReviewStore(ctx.deps.userData, ctx.deps.log);
     this.copies = new ReviewCopies(ctx.deps.userData);
     this.runner = new ReviewRunner(ctx, this.copies, () => this.closed);
-    this.auto = new AutoReviews(ctx, this.store, (job, bot) => this.role(job, bot));
+    this.auto = new AutoReviews(ctx, this.store, (job, bot) => this.role(job, bot), (job) => this.builderRole(job));
   }
 
   private warn(what: string) { return (error: unknown) => this.ctx.deps.log('warn', `reviews: ${what}: ${errorMessage(error)}`); }
@@ -316,6 +317,22 @@ export class ReviewService {
     return reviewerOn(settings, resolveRoleSession(axis, job, bot, settings), { who: 'This job', roots: [builder?.cwd ?? job.projectRoot, job.projectRoot], piRuntime: builder?.config.piRuntime });
   }
 
+  /** The way what a repair needs would go: the builder's session keeps the model it was opened with. */
+  private async builderRole(job: BotJob): Promise<Reviewer | undefined> {
+    const config = this.ctx.builderOf(job)?.config;
+    if (!config || !canReview(config.harness)) return undefined;
+    const { model: _chosen, ...bot } = this.ctx.bot(job.botId);
+    const { jobHarness: _asked, ...own } = job;
+    return this.role(own, { ...bot, harness: config.harness, ...(config.model ? { model: config.model } : {}) });
+  }
+
+  /** Why an automatic repair would go another way than the user agreed to. */
+  private async strays(job: BotJob, scope: DeliveryScope): Promise<string | undefined> {
+    if (!scope.auto) return undefined;
+    const role = await this.builderRole(job);
+    return role && (role.held?.replace(' Not reviewed.', ' Nothing was sent.') ?? this.auto.unlike(job, { harness: role.harness, sendsTo: role.goesTo.name, route: routeDigest(role.goesTo.route) }, true));
+  }
+
   /** What a click on Review would do right now. */
   async quote(jobId: string): Promise<ReviewQuote> { return (await this.assess(jobId)).quote; }
 
@@ -376,7 +393,7 @@ export class ReviewService {
       if (state.changed.length) return held(`Commit these first, or they would be left out: ${state.changed.slice(0, 5).join(', ')}${state.changed.length > 5 ? ` and ${state.changed.length - 5} more` : ''}.`);
       if (!target) return held('Git can’t find the branch this is to land on.');
       if (await isAncestor(job.projectRoot, head, target.sha)) return held('There is no commit to review yet.');
-      const agreement = digest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, route, quote.round, attempts.length, role.piRuntime, again]));
+      const agreement = routeDigest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, route, quote.round, attempts.length, role.piRuntime, again]));
       return { route, quote: { ...quote, head, agreement, target: target.name, ...(axesOf(quote, quote.criteria).length ? {} : { held: DONE_BEFORE, revisable: true }) } };
     } catch (error) {
       if (error instanceof ReviewHeld) return held(error.message);
@@ -421,7 +438,7 @@ export class ReviewService {
       const allowed = () => {
         const { mode, why } = this.auto.of(job);
         if (mode === 'off') throw new Error(`Nothing was handed over, because automatic reviews are off. ${why ?? ''} Report as usual.`);
-        if ((this.stops.get(job.id) ?? 0) !== stops || this.ctx.findJob(job.id)?.ended !== undefined) throw new Error('Nothing was handed over, because the job was stopped.');
+        if ((this.stops.get(job.id) ?? 0) !== stops || this.jobs.isStopped(job.id) || this.ctx.findJob(job.id)?.ended !== undefined) throw new Error('Nothing was handed over, because the job was stopped.');
       };
       allowed();
       const head = await this.headOf(job);
@@ -545,6 +562,11 @@ export class ReviewService {
     return said;
   }
 
+  /** The user stopped one of the job's sessions. What they started by hand goes on, and nothing else. */
+  builderStopped(jobId: string): void {
+    if (this.waitsForStart(jobId) || this.scopeOf(jobId)?.auto && this.isActive(jobId)) void this.stop(jobId, 'The job was stopped.').catch(this.warn(`${jobId} stop`));
+  }
+
   /** A tool call of one of the job's own sessions. Says it once if that begins a review beside the app's. */
   saw(jobId: string, sessionId: string, item: Extract<TranscriptItem, { kind: 'tool' }>): void {
     const id = `${sessionId}:${item.id}`;
@@ -577,6 +599,8 @@ export class ReviewService {
       const now = this.ctx.findJob(job.id);
       if (!now || now.ended || (this.stops.get(job.id) ?? 0) !== stops) throw new ReviewHeld('It was stopped before it began.');
       if ((allowed ? allowed.auto : before?.auto) && this.auto.of(now).mode === 'off') throw new ReviewHeld('Automatic reviews were switched off before it began.');
+      // Taken away meanwhile, it must not wait in here for the next yes.
+      if (allowed?.auto) allowed = { ...allowed, repair: allowed.repair && this.auto.of(now).mode === 'repair' };
       if (base && draft.attempts.some((entry) => isLiveReview(entry) && entry.scopeId === before?.id)) throw new ReviewHeld('Another review of it has just begun.');
       let scope = draft.scopes.find((entry) => entry.jobId === job.id);
       if (!scope) draft.scopes.push(scope = { v: 1, id: newId('scope'), botId: job.botId, jobId: job.id, jobTitle: job.title, projectRoot: job.projectRoot, target: target.name, builderSessionId, generation: 1, repair: allowed?.repair === true, ...(allowed ? { sendsTo: allowed.sendsTo, route: allowed.route } : {}), ...(allowed?.auto ? { auto: true } : {}), briefs: [{ revision: 1, text: job.brief, at, ...(allowed?.criteria ? { criteria: allowed.criteria } : {}) }], createdAt: at, updatedAt: at });
@@ -983,7 +1007,7 @@ export class ReviewService {
     const attemptIds = due.map(({ id }) => id);
     const findings = this.toSend(attemptIds);
     const operation: ReviewOperation = { v: 1, id: newId('op'), scopeId: scope.id, attemptId: findings[0]?.attemptId ?? attemptIds[0] ?? '', attemptIds, action: 'send-repair', generation: scope.generation, head: candidate.head, state: 'intent', at: this.ctx.now() };
-    const why = (changed ? undefined : UNSURE) ?? this.revoked(job) ?? (this.outOfTurns(job) ? 'The job has used up its automatic turns, so nothing was sent. Write to the bot to go on.' : undefined) ?? (this.jobs.isOpenToMessages(job) ? undefined : 'The job waits for you, so nothing was sent.') ?? (await this.lookAtHead(job) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.');
+    const why = (changed ? undefined : UNSURE) ?? this.revoked(job) ?? (this.outOfTurns(job) ? 'The job has used up its automatic turns, so nothing was sent. Write to the bot to go on.' : undefined) ?? (this.jobs.isOpenToMessages(job) ? undefined : 'The job waits for you, so nothing was sent.') ?? (await this.lookAtHead(job) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.') ?? await this.strays(job, scope);
     if (why) { await this.update((draft) => { draft.operations.push({ ...operation, state: 'held', detail: why, settledAt: operation.at }); }); return; }
     if (signal.aborted) return;
     const text = repairPacket({ id: operation.id, head: candidate.head, brief: scope.briefs.at(-1)?.text ?? job.brief, criteria: scope.briefs.at(-1)?.criteria ?? [], findings, uncommitted: changed ?? [] });
@@ -996,6 +1020,8 @@ export class ReviewService {
       const current = (await checkoutState(now.worktree?.path ?? '')).changed;
       if (!current) return UNSURE;
       if (JSON.stringify(current) !== JSON.stringify(changed)) throw new AtWork();
+      const strays = await this.strays(now, allowed);
+      if (strays) return strays;
       return this.revoked(now) ?? (await this.lookAtHead(now) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.');
     };
     try {

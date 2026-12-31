@@ -68,6 +68,7 @@ describe('off until the user switches it on', () => {
   it.each([
     ['a mode of a later version', (key: string) => [{ v: 1, scope: 'project', key, mode: 'always', at: 1 }]],
     ['a later version’s switch', (key: string) => [{ v: 1, scope: 'project', key, mode: 'review', at: 1, shown: [] }, { v: 2, scope: 'team', key: 'x', mode: 'off' }]],
+    ['a restriction of a later version', (key: string) => [{ v: 1, scope: 'project', key, mode: 'repair', shown: [], pausedUntil: 9, at: 1 }]],
     ['no list at all', () => 'on'],
     ['a yes to nothing', (key: string) => [{ v: 1, scope: 'project', key, mode: 'review', at: 1 }]]
   ])('takes %s for no yes, and keeps it as it was', async (_what, value) => {
@@ -153,6 +154,34 @@ describe('project, bot, job', () => {
     expect(auto(world)?.mode).toBe('off');
   });
 
+  it.runIf(process.platform === 'win32')('takes one folder for one project, however it is written', async () => {
+    const world = await makeWorld();
+    await built(world);
+    const { agreement } = await world.service.autoReviewQuote('project', world.repo);
+    const yes = set(world, { scope: 'project', key: world.repo, mode: 'review', agreement });
+    const no = set(world, { scope: 'project', key: world.repo.toUpperCase().replaceAll('\\', '/'), mode: 'off' });
+    await expect(yes).rejects.toThrow('changed this again');
+    await no;
+    expect(auto(world)?.mode).toBe('off');
+  });
+
+  it('keeps no permission to repair that was taken away while the review was being saved', async () => {
+    const { world, go, seen } = await opted('repair', 'project', [says(CHANGES)]);
+    const queued = holdSave(world, (state) => state.includes('"queued"'));
+    await go();
+    await queued.reached;
+    const narrowed = set(world, { scope: 'project', key: world.repo, mode: 'review' });
+    queued.release();
+    await narrowed;
+    await eventually(() => expect(statuses(world)).toEqual(['changes']));
+    expect(reviewOf(world)?.repair).toBe(false);
+    await agree(world, 'project', 'repair');
+    await quiet(world);
+    await aWhile();
+    expect(seen.packets).toHaveLength(0);
+    expect(auto(world)?.mode).toBe('repair');
+  });
+
   it('counts a no before it is saved: for what waits, runs, and is about to be sent', async () => {
     const { world, go, seen } = await opted('repair', 'project', [says(CHANGES)]);
     const packet = holdSave(world, (state) => state.includes('"send-repair"'));
@@ -225,6 +254,31 @@ describe('what the user agrees to', () => {
     await eventually(() => expect(statuses(world)).toEqual(['interrupted']));
     expect(reviewOf(world)?.rounds[0]?.detail).toContain('Automatic reviews wait for you');
     expect(seen.reviews).toHaveLength(0);
+  });
+});
+
+describe('a repair', () => {
+  it('goes to the builder only the way the user agreed to', async () => {
+    const { world, go, seen } = await opted('repair', 'project', [async (turn) => { vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:8080'); says(CHANGES)(turn); }]);
+    await go();
+    await eventually(() => expect(reviewOf(world)?.repairing).toMatchObject({ state: 'held', detail: expect.stringContaining('Automatic repair waits for you') }));
+    expect(reviewOf(world)?.repairing?.detail).toContain('proxy.example:8080');
+    expect(seen.packets).toHaveLength(0);
+  });
+
+  it('asks again for a builder that goes another way than its reviewers, and shows both for that job', async () => {
+    const world = await makeWorld();
+    world.settings.providers = [{ id: 'anthropic', name: 'Anthropic', kind: 'anthropic', models: [] }, { id: 'mine', name: 'Mine', kind: 'anthropic', baseUrl: 'http://127.0.0.1:9', models: [] }] as never;
+    const { job, botId } = await built(world, TITLE, { model: { provider: 'mine', model: OPUS } });
+    world.job = handsOver(world, []);
+    const seen = script(world, { reviews: [says(CHANGES)] });
+    await world.service.update(botId, world.profile({ model: { provider: 'anthropic', model: OPUS } }));
+    await agree(world, 'project', 'repair');
+    const { runs } = await world.service.autoReviewQuote('job', job.id);
+    expect(runs.map(({ bots, sendsTo }) => [bots, sendsTo])).toEqual([[['Desktop Dev'], 'Anthropic'], [['The builder, for a repair'], 'Mine (127.0.0.1:9)']]);
+    await world.manager.send(job.sessionIds[0]!, { text: 'Go on' });
+    await eventually(() => expect(reviewOf(world)?.repairing).toMatchObject({ state: 'held', detail: expect.stringContaining('Mine (127.0.0.1:9)') }));
+    expect(seen.packets).toHaveLength(0);
   });
 });
 
@@ -416,6 +470,29 @@ describe('what else has a say', () => {
     await aWhile();
     expect(seen.reviews).toHaveLength(1);
     expect(auto(world)?.waiting).toBeUndefined();
+  });
+
+  it('starts nothing for a builder the user stopped in its own session, nor for one that hands over while its job is being stopped', async () => {
+    const { world, seen, go, job } = await opted('repair', 'project', [], async (turn) => {
+      if (!turn.text.includes('Go on')) return;
+      await world.commit(turn.meta.cwd, 'add.js', `export const add = ${Math.random()};\n`);
+      await turn.call('submit_candidate', { commit: headOf(turn) });
+      await never();
+    });
+    await go();
+    await eventually(() => expect(auto(world)?.waiting).toBe(true));
+    await world.manager.interrupt(job.sessionIds[0]!);
+    await quiet(world);
+    await aWhile();
+    expect(auto(world)).toMatchObject({ mode: 'repair', note: 'The job was stopped.' });
+    expect(auto(world)).not.toHaveProperty('waiting');
+
+    await world.commit(job.worktree!.path, 'add.js', 'export const late = 1;\n');
+    const stopping = world.service.jobAction(job.id, 'stop');
+    await expect(world.service['reviews'].handOver(job.sessionIds[0]!, git(job.worktree!.path, 'rev-parse', 'HEAD'))).rejects.toThrow('the job was stopped');
+    await stopping;
+    await aWhile();
+    expect(seen.reviews).toHaveLength(0);
   });
 
   it('N14: pauses for a job whose builder starts a reviewer itself, and tells the user once', async () => {
