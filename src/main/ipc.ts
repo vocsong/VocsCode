@@ -1,11 +1,10 @@
 /** Binds the transport-agnostic handler registry (handlers.ts) to Electron's ipcMain and pushes events to the renderer window. */
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
-import { isBotsChannel } from '../shared/bots';
 import { z } from 'zod';
-import { isPrMergeChannel, PUSH_CHANNELS } from '../shared/ipc';
-import { isIntelligenceOwnerRequest } from '../shared/intelligence';
+import { PUSH_CHANNELS } from '../shared/ipc';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
 import type { KeepAwake } from './keep-awake';
+import { desktopOnly, fromDesktopMainFrame, ownerOperation } from './desktop-owner';
 import { tryVocsExplorer } from './file-manager';
 import { createHandlerRegistry, type DesktopBridge, type HandlerDeps, type HandlerRegistry } from './handlers';
 import type { AnalyticsStore } from './analytics';
@@ -27,36 +26,6 @@ import type { GitnexusIndexer } from './mcp';
 import type { AppInstructions } from './app-instructions';
 import type { ModelCatalogCache } from './model-catalog-cache';
 import type { VocsAccountBroker } from './vocs-account';
-
-/**
- * The frame half of desktop ownership: operations only the desktop window's main frame may send.
- * Returns the refusal message, or undefined when any renderer frame may call. The actor half is
- * `desktopOwnerRefusal` in handlers.ts; the two are classified separately on purpose and
- * tests/owner-gating-lockstep.test.ts keeps them in step. Shared Skills also requires the trusted
- * desktop document, not just the desktop main frame.
- */
-const SHARED_SKILLS_OWNER_REFUSAL = 'Shared skills require the local desktop owner in the trusted desktop page.';
-
-export function frameOwnerRefusal(channel: string, req: unknown): string | undefined {
-  if (isPrMergeChannel(channel)) return 'PR merging requires the local desktop owner in the trusted desktop page.';
-  if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner in the trusted desktop page.';
-  if (channel.startsWith('sharedSkills:')) return SHARED_SKILLS_OWNER_REFUSAL;
-  if (channel.startsWith('connectors:')) return 'Connector setup requires the local desktop owner.';
-  if (isIntelligenceOwnerRequest(channel, req)) return 'Intelligence settings and memory management require the local desktop owner.';
-  if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
-  if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
-  if (channel.startsWith('skillPack:')) return 'Playbook skill sync requires the local desktop owner.';
-  if (channel === 'harness:login') return 'Harness sign-in requires the local desktop owner.';
-  if (channel.startsWith('subscriptions:')) return 'Subscription usage requires the local desktop owner.';
-  if (channel === 'fs:writeText') return 'Saving workspace text requires the local desktop owner.';
-  if (channel === 'app:exportDiagnostics') return 'Exporting diagnostics requires the local desktop owner.';
-  if (channel === 'desktop:setFocus' || channel === 'desktop:setVisible') return 'Updating desktop focus requires the local desktop owner.';
-  if (channel.startsWith('closing:')) return 'Closing Vocs Code requires the local desktop owner.';
-  if (channel === 'analytics:refreshPullRequests') return 'PR analytics refresh requires the local desktop owner.';
-  if (channel === 'pi:firstPromptCommands') return 'Local Pi command discovery requires the local desktop owner.';
-  if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
-  return undefined;
-}
 
 export interface IpcDeps {
   /** Vocs account broker built by index.ts with the OS vault; the registry builds a memory-only one otherwise. */
@@ -213,20 +182,16 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     desktop: desktopBridge(deps)
   });
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
-    const ownerRefusal = frameOwnerRefusal(channel, req);
-    if (ownerRefusal) {
+    // Which window, frame and page sent this. The registry checks the caller's role on its own.
+    const owned = ownerOperation(channel, req);
+    if (owned) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
-      const trustedPageOwner = channel.startsWith('connectors:') || isBotsChannel(channel) || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
-      const requiresAttachedFrame = trustedPageOwner || channel.startsWith('subscriptions:') || channel === 'app:exportDiagnostics';
-      if (!contents || event.sender !== contents || frame !== contents.mainFrame || requiresAttachedFrame && (!frame || frame.detached)) {
-        throw new Error(ownerRefusal);
+      if (!contents || !frame || !fromDesktopMainFrame(event, contents) || owned.frame !== 'main' && frame.detached ||
+        owned.frame === 'trusted-page' && !trustedDocument(contents)) {
+        throw new Error(owned.frameRefusal ?? owned.refusal);
       }
-      if (trustedPageOwner && (!deps.localControlDocument || !frame || frame.detached || !trustedDocument(contents))) {
-        throw new Error(ownerRefusal);
-      }
-      if (channel.startsWith('control:local:') && (!deps.localControlDocument || !frame || frame.detached ||
-        frame.url.split('#', 1)[0] !== deps.localControlDocument ||
+      if (channel.startsWith('control:local:') && (!trustedDocument(contents) ||
         channel === 'control:local:enable' && contents.isLoadingMainFrame())) throw new Error('Local discovery requires the trusted desktop page.');
     }
     return registry.invoke(channel, req, 'desktop');
@@ -234,17 +199,12 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
   const keepAwake = deps.keepAwake;
   if (keepAwake) {
     const request = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]+$/), enabled: z.boolean().optional() });
-    // Deliberately not registered in the handler registry that agents can invoke.
-    ipcMain.handle(KEEP_AWAKE_CHANNEL, (event, req: unknown) => {
-      const contents = deps.getWindow()?.webContents;
-      if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) {
-        throw new Error('Keep computer awake requires the local desktop owner.');
-      }
+    ipcMain.handle(KEEP_AWAKE_CHANNEL, desktopOnly(() => deps.getWindow()?.webContents, 'Keep computer awake requires the local desktop owner.', (req) => {
       const { id, enabled } = request.parse(req);
       const session = deps.sessions.get(id);
       if (!session || session.archived) throw new Error('Keep awake requires an ordinary, unarchived session.');
       return enabled === undefined ? keepAwake.enabled(id) : keepAwake.set(id, enabled, deps.sessions.list({ refreshGit: false }));
-    });
+    }));
   }
   return registry;
 }
