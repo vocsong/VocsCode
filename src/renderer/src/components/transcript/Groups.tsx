@@ -8,6 +8,7 @@ import { Badge, Icon, Spinner } from '../ui';
 import { BotNote, BotReply } from '../bots/BotChat';
 import { JobRecapList } from '../bots/JobRecapList';
 import { JobCardById, SuggestionCard } from '../bots/BotCards';
+import { DecisionCard } from '../bots/BotDecisions';
 import { MergeRequestCard } from './MergeRequestCard';
 import { ApprovalCard } from './ApprovalCard';
 import { groupCommands, isRunningEntry, sameChunk, type ToolItem } from './grouping';
@@ -99,7 +100,8 @@ function renderItem(item: TranscriptItem, sessionId: string, canEdit: boolean, s
     case 'info':
       if (item.botJob) return <JobCardById id={item.botJob} text={item.text} />;
       if (item.botSuggestion) return <SuggestionCard id={item.botSuggestion} text={item.text} />;
-      if (item.mergeRequest) return <MergeRequestCard key={item.id} sessionId={sessionId} itemId={item.id} request={item.mergeRequest} />;
+      if (item.botDecision) return <DecisionCard id={item.botDecision} text={item.text} />;
+      if (item.mergeRequest) return <MergeRequestCard inTranscript key={item.id} sessionId={sessionId} itemId={item.id} request={item.mergeRequest} />;
       return (
         <div className={`info-line info-${item.level}`}>
           {item.pending ? <Spinner size={13} /> : <Icon name={item.level === 'error' ? 'alert' : item.level === 'warn' ? 'alert' : 'info'} size={13} />} <span className="info-text">{item.text}</span>

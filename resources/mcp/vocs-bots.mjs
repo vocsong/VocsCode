@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 
 const text = (description, maxLength) => ({ type: 'string', description, ...(maxLength ? { maxLength } : {}) });
 const job = text('Job id, such as job_ab12cd.');
-const effort = (without) => ({ type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: `Thinking effort. Leave it out: ${without}. Give one only if the user asked for that level, higher or lower, for this job or as a lasting rule. If the work seems to need more, end your turn with the reason and the question. Above your own level is refused in a turn that does not answer something the user wrote.` });
+const effort = (without) => ({ type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: `Thinking effort. Leave it out: ${without}. Give one only if the user asked for that level, higher or lower, for this job or as a lasting rule. If the work seems to need more, ask with a card that names the level. Above your own level is refused unless the user wrote to you or chose it on a card.` });
 const delivery = { type: 'string', enum: ['steer', 'queue'], description: 'When the job is mid-turn: "steer" (default) interrupts its current turn to send this now; "queue" waits until that turn ends.' };
 /** Always in the prompt: Claude Code otherwise keeps MCP tools behind a search, and a bot can't use what it doesn't see. */
 const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', additionalProperties: false, properties, required }, _meta: { 'anthropic/alwaysLoad': true } });
@@ -27,7 +27,8 @@ export const TOOLS = [
   tool('stop_job', 'Stop a job where it is: its sessions, and a merge it is waiting for. After this it only merges once the user says so. The work stays.', { job }, ['job']),
   tool('request_merge', 'The pull request is ready at its current commit. The app waits for its checks, then asks the user, or merges if they let the job through before.', {
     job,
-    summary: text('One line: what changed and how it was checked.', 1000)
+    summary: text('One line: what changed and how it was checked.', 1000),
+    ask: { type: 'boolean', description: 'true: show the user the merge card in any case, even if they let merges through. For a merge that needs their own word, such as a change of permissions or protected files.' }
   }, ['job', 'summary']),
   tool('finish_job', 'End a job. "done": the work landed or needed no change. "dropped": the user no longer wants it. The app then checks and cleans up, and never removes unmerged or uncommitted work without the user.', {
     job, outcome: { type: 'string', enum: ['done', 'dropped'] }, summary: text('One line on how it ended.', 1000),
@@ -46,12 +47,26 @@ export const TOOLS = [
     task: text('What to do each time.', 4000)
   }, ['name', 'task']),
   tool('list_routines', 'List your repeating routines, including paused ones, with exact ids, names and schedules.'),
-  tool('delete_routine', 'Delete one of your repeating routines only on the user’s explicit request. List first and ask if the match is ambiguous.', {
+  tool('delete_routine', 'Delete one of your repeating routines only on the user’s explicit request. List first, and ask with a card if the match is ambiguous.', {
     id: { type: 'string', pattern: '^r_[a-f0-9]{16}$', description: 'Exact id from list_routines, never a name.' }
   }, ['id']),
-  tool('suggest', 'Offer the user one new piece of work, with Start, Not now and Don\'t suggest this. Only something concrete you saw.', {
+  tool('suggest', 'Offer the user one new piece of work, with Start, Not now and Don\'t suggest this. Only something concrete you saw. Up to 3 can be open.', {
     project: text('Project name or path from your list.'), title: text('Short name.', 120), reason: text('What you saw and why it matters.', 1000), brief: text('The brief the job would start with.', 16000)
   }, ['project', 'title', 'reason', 'brief']),
+  tool('ask_decision', 'Ask the user to decide something, on a card that stays above their message box until it is answered. It returns at once and never blocks, so use it in updates, check-ins and routines too. The answer comes in a turn of its own. The same question again replaces the open one. Up to 5 can be open. It never approves a merge: use request_merge with ask for that.', {
+    question: text('One question.', 300),
+    why: text('Why it matters, in a sentence or two, with the facts needed to decide.', 600),
+    options: { type: 'array', minItems: 2, maxItems: 4, description: 'The answers to choose from. The user can also write their own.', items: { type: 'object', additionalProperties: false, required: ['label', 'does'], properties: {
+      label: text('Short name of the answer, for its button.', 80),
+      does: text('Everything that happens if the user chooses it. Hide nothing: the card shows it in full.', 500),
+      start_job: { type: 'object', additionalProperties: false, required: ['project', 'title'], description: 'Only if this answer means new work: the one job it lets you start.', properties: { project: text('Project name or path from your list.'), title: text('The exact title you will give start_job.', 120) } },
+      effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Only if this answer sets the thinking effort: of that new job, or else of the job this is about.' }
+    } } },
+    recommended: { type: 'integer', minimum: 1, maximum: 4, description: 'Number of the option you recommend, counting from 1.' },
+    many: { type: 'boolean', description: 'true: more than one may be chosen.' },
+    job: text('Job id this is about, if any. The question closes when that job ends.')
+  }, ['question', 'why', 'options', 'recommended']),
+  tool('withdraw_decision', 'Take back a question that no longer applies.', { decision: text('Its id, such as dec_ab12cd.') }, ['decision']),
   tool('nothing_to_report', 'End an update or check-in the user doesn\'t need to hear about. Write nothing else in that turn.')
 ];
 

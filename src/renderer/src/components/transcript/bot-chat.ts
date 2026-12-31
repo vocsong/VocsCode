@@ -224,7 +224,7 @@ function showItem(item: TranscriptItem, answersCommand: boolean): RenderChunk | 
       return { kind: 'note', id: item.id, tone: 'decided', text: `${/deny|reject/.test(kind) ? 'You declined' : 'You allowed'}: ${item.request.title}` } satisfies Note;
     }
     case 'info':
-      if (item.botJob || item.botSuggestion || item.mergeRequest || item.id.startsWith('local-') || isLateNote(item.text)) return { kind: 'single', item };
+      if (item.botJob || item.botSuggestion || item.botDecision || item.mergeRequest || item.id.startsWith('local-') || isLateNote(item.text)) return { kind: 'single', item };
       if (item.level === 'warn') return ROUTINE_WARNING.test(item.text) ? undefined : { kind: 'single', item };
       return answersCommand ? { kind: 'single', item } : undefined;
     default:

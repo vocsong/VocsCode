@@ -49,7 +49,7 @@ Pi bridge: `resources/pi/vocs-code-mcp.ts`. Codex suppression of app-owned names
 
 ### Bot tools
 
-`vocs-bots` gives a Claude or Pi bot's conversation its own tools (jobs, merging, memory, follow-ups, suggestions). Only that
+`vocs-bots` gives a Claude or Pi bot's conversation its own tools (jobs, merging, memory, follow-ups, suggestions, questions on cards). Only that
 conversation gets it, and it gets no other server. The stdio process relays to a loopback endpoint bound to the running
 conversation; the app checks each call against the bot, its projects and who started the turn. It has no switch in the MCP page.
 Job sessions keep the project's ordinary servers, without `vocs-merge`.

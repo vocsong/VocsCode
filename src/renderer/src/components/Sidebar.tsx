@@ -52,6 +52,7 @@ export function Sidebar() {
   const builders = useLiveBuilders();
   const [showArchived, setShowArchived] = useState(false);
   const botJobs = useBots((s) => s.jobs);
+  const botDecisions = useBots((s) => s.decisions);
 
   const visible = useMemo(
     () => sessions.filter((s) => inSidebarView(s, sidebarView) && (showArchived ? s.archived : !s.archived)),
@@ -104,7 +105,7 @@ export function Sidebar() {
     { label: 'Remove folder from Vocs Code', icon: 'trash', danger: true, onSelect: () => void removeFolder(root, sessions, toast) }
   ];
 
-  const botsNeedYou = useBots((s) => s.bots).reduce((n, bot) => n + (bot.archived ? 0 : summarize(bot, botJobs, sessions).needs), 0);
+  const botsNeedYou = useBots((s) => s.bots).reduce((n, bot) => n + (bot.archived ? 0 : summarize(bot, botJobs, sessions, botDecisions).needs), 0);
   const awaiting = sessions.filter((s) => s.status === 'awaiting').length;
   // Same sections the tray lists, so the badge count and the tray never disagree.
   const sections = activitySections(sessions, null, builders);

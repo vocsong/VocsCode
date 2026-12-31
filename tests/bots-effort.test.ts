@@ -126,7 +126,7 @@ describe('B-45: a level above the bot’s own', () => {
       answers.push(await call('message_job', { job, text: 'Same', effort: 'medium' }), await call('message_job', { job, text: 'Lower', effort: 'low' }));
     });
     expect(answers.map(({ ok }) => ok)).toEqual([false, false, true, true]);
-    expect(answers[0]!.text).toMatch(/high is above your own effort, medium.*does not answer the user.*end your turn with the reason/);
+    expect(answers[0]!.text).toMatch(/high is above your own effort, medium.*nothing the user said in this turn names it.*ask with ask_decision/);
     await eventually(() => expect(world.jobTurns.at(-1)).toBe('Lower'));
     expect(world.jobTurns.join('\n')).not.toContain('Raised');
     expect(world.jobOf('Fix it').sessionIds).toHaveLength(1);
@@ -167,7 +167,7 @@ it('B-46: the instructions and every tool say the same about effort', async () =
     expect(text).not.toMatch(/mechanical changes|hard or risky/);
     expect(text).toMatch(/Leave (it|effort) out/);
     expect(text).toMatch(/higher or lower, for (this|that) job or as a lasting rule/);
-    expect(text).toContain('in a turn that does not answer something the user wrote');
+    expect(text).toContain('refused unless the user wrote to you or chose it on a card');
   }
   expect(source.match(/effort: effort\('/g)).toHaveLength(3);
 });

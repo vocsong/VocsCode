@@ -381,7 +381,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
   useEffect(() => {
     if (stick && !findOpen && !jumpHere && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [items, session.ongoing, sessionProcesses, jobsHeight, pullRequest, stick, findOpen, jumpHere, measureVersion]);
+  }, [items, session.ongoing, sessionProcesses, jobsHeight, pullRequest, stick, findOpen, jumpHere, measureVersion, viewportH]);
 
   // Prepending older items must not move what the reader is looking at: restore the distance from
   // the bottom captured before the prepend. Only runs `some` when the head actually changed.
@@ -414,7 +414,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     const el = ref.current;
     if (!el) return;
     anchor.current = { firstId: items[0]?.id ?? null, fromBottom: el.scrollHeight - el.scrollTop };
-    setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    // Room taken by something below, such as a question to the user, is no scrolling away from the end.
+    if (el.clientHeight === viewportH) setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
     if (typeof requestAnimationFrame !== 'function') {
       setScrollTop(el.scrollTop);
       return;

@@ -282,6 +282,8 @@ export interface IpcContract {
   'bots:jobWork': [{ id: string }, BotJobWork];
   /** The same two for the bot itself, whose jobs are decided on one by one. */
   'bots:limit': [{ id: string; action: 'continue' | 'hold' }, { message: string }];
+  /** `chosen`: indexes of options. Absent `answer`: the user dismissed it, which answers nothing. */
+  'bots:decision': [{ id: string; answer?: { chosen: number[]; words?: string } }, void];
   'bots:suggestion': [{ id: string; answer: 'started' | 'later' | 'never' }, void];
   /** Brings a cleaned-up branch back and names it. */
   'bots:restore': [{ id: string }, { branch: string }];

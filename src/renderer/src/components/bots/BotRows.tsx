@@ -165,7 +165,7 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
 
 function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, sessions, active, inPane, holdsActive }: { item: TreeItem; group: SidebarBotGroup; sessions: SessionMeta[]; active: boolean; inPane: boolean; holdsActive: boolean }) {
   const chat = sessions.find((session) => session.id === bot.chatSessionId);
-  const { needs, working, failed, line } = summarize(bot, openJobs.map(({ job }) => job), sessions);
+  const { needs, working, failed, line } = summarize(bot, openJobs.map(({ job }) => job), sessions, useBots((s) => s.decisions));
   const foldable = openJobs.length + ended.length > 0;
   const { dragging, drag } = useSessionDrag(bot.archived ? undefined : chat?.id);
   const open = (pane?: 'right') => openBotOrSettings(bot, pane);

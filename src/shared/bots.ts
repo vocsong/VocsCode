@@ -35,7 +35,7 @@ export const WORKING_JOBS = { min: 1, default: 3, max: 20 } as const;
 export const MAX_AUTO_TURNS = 10;
 export const MAX_CHECK_FAILURES = 3;
 export const RESTORE_DAYS = 30;
-export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000 } as const;
+export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000, decisions: 5, suggestions: 3, question: 300, why: 600, option: 80, does: 500, words: 4_000 } as const;
 
 /** How large a bot's chat, or one of its jobs, may grow before older messages are summarised. `app`: whatever Settings says. */
 export const BOT_CONTEXT_LIMITS = ['100k', '150k', '200k', '250k', '300k', '500k', '50%', '75%', '90%', 'app'] as const satisfies readonly (AutoCompactionThreshold | 'app')[];
@@ -118,6 +118,10 @@ export interface BotMergeRequest {
   asOf?: string;
   /** The card that asks, once it is posted. */
   cardId?: string;
+  /** What that card says about why the user is asked. */
+  reason?: string;
+  /** The bot wants the user's own word for this one, so it is asked for even if merges are let through. */
+  ask?: boolean;
 }
 
 export interface BotRestorePoint {
@@ -268,6 +272,45 @@ export interface BotSuggestion {
   at: number;
 }
 
+/** One answer the user can give, with everything it allows. */
+export interface BotDecisionOption {
+  label: string;
+  /** What happens then, in full. */
+  does: string;
+  /** It lets the bot start this one job, once. */
+  starts?: { projectRoot: string; title: string };
+  /** The level that job may run at; without one to start, the job the question is about. */
+  effort?: EffortLevel;
+}
+
+/** A question on a card that waits, while the bot goes on. */
+export interface BotDecision {
+  id: string;
+  botId: string;
+  /** The job it is about. The question closes with it. */
+  jobId?: string;
+  question: string;
+  why: string;
+  options: BotDecisionOption[];
+  /** Index of the option the bot recommends. */
+  recommended: number;
+  /** More than one may be chosen. */
+  many?: boolean;
+  /** `replaced`: the bot asked the same again. `over`: its job ended. */
+  state: 'open' | 'answered' | 'dismissed' | 'withdrawn' | 'replaced' | 'over';
+  /** Only the user's own window writes this. */
+  answer?: { chosen: number[]; words?: string };
+  /** Chosen options whose job was started, so none is started twice. */
+  started?: number[];
+  at: number;
+}
+
+/** What a choice allows beyond what the bot may do anyway. The card and the bot read the same words. */
+export function optionEffect({ starts, effort }: BotDecisionOption, about?: string): string | undefined {
+  if (starts) return `Starts a job in ${starts.projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? starts.projectRoot}: “${starts.title}”${effort ? `, at ${effort} effort` : ''}`;
+  return effort ? `Lets ${about ? `“${about}”` : 'the job'} work at ${effort} effort` : undefined;
+}
+
 export interface JobRecap {
   sessionId: string;
   /** The real chat message that closed this interval, absent while growing. */
@@ -289,6 +332,8 @@ export interface BotsSnapshot {
   bots: Bot[];
   jobs: BotJob[];
   suggestions: BotSuggestion[];
+  /** Questions on cards, also those that are answered. */
+  decisions?: BotDecision[];
   restore: BotRestorePoint[];
   /** Set when saved bots could not be read; nothing is changed until it is fixed. */
   problem?: string;
@@ -375,7 +420,7 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
   const pr = job.pr ? `PR ${job.pr.number}` : '';
   const running = backgroundLine(background(sessions), now);
   if (isPaused(job) && status !== 'working') return line(limitText(job.limit, now, sessions.some((session) => isWorking(session, now))), running);
-  if (status === 'needs-you') return line('Ready to merge', pr, running, 'confirm or dismiss it on its card in the chat');
+  if (status === 'needs-you') return line('Ready to merge', pr, running, 'confirm or dismiss it above the message box in the chat');
   const then = merges ? 'merges when ready' : '';
   switch (status) {
     case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, undefined, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
@@ -385,7 +430,7 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
     case 'review': {
       if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
       // The bot called it ready, so only its checks are missing.
-      if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
+      if (job.mergeRequest) return line(pr, merges && !job.mergeRequest.ask ? 'merges when its checks pass' : 'asks you when its checks pass');
       return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
     }
     default: return line(job.live?.reviewing ? 'Its commit is being reviewed' : 'The bot decides what comes next', leftLine(job.live), lastActivity(job, now), then);

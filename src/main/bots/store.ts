@@ -2,13 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_HELD, BOT_JOB_STATUSES, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
+import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_HELD, BOT_JOB_STATUSES, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotDecision, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
 import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
 import { errorMessage } from '../util/async';
 import { writeJson } from '../util/fs';
 import { explainOld } from './cleanup';
+import { closeDecisions } from './decisions';
 import { holdOldState } from './last-good';
 import { collectRecaps } from './recaps';
 import { BOT_STORE_FILENAME } from './private-files';
@@ -27,6 +28,8 @@ export interface BotEvent {
   turnStatus?: 'completed' | 'interrupted' | 'failed';
   /** The user or a routine asked for it, so it is told even to a bot whose updates are off. */
   owed?: boolean;
+  /** The question the user answered with this. Such an event is the user's word, and goes out in a turn of its own. */
+  answers?: string;
   /** The message it went out with, and the last turn that had ended by then. It is gone once the message's own turn ended well. */
   given?: { item: string; after?: string };
   at: number;
@@ -37,6 +40,7 @@ export interface BotState {
   bots: Bot[];
   jobs: BotJob[];
   suggestions: BotSuggestion[];
+  decisions: BotDecision[];
   restore: BotRestorePoint[];
   events: BotEvent[];
   recaps?: JobRecap[];
@@ -89,7 +93,7 @@ const job = z.object({
     url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
     checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), openedAt: time.optional(), headAt: time.optional(), incomplete: z.boolean().optional()
   }).optional(),
-  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
+  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional(), reason: z.string().optional(), ask: z.boolean().optional() }).optional(), mayMerge: z.boolean().optional(),
   background: z.record(z.string(), z.array(z.object({ id: z.string(), label: z.string() }))).optional(), cutOff: z.record(z.string(), z.array(z.string())).optional(),
   paused: z.object({ at: time, sessions: z.array(z.string()), off: z.boolean().optional() }).optional(),
   halted: z.boolean().optional(), stopped: z.boolean().optional(), stalls: z.array(z.object({ key: z.string(), at: time })).optional(), attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup', 'closed']), text: z.string(), at: time }).optional(),
@@ -108,6 +112,12 @@ const stateSchema = z.object({
     id: z.string(), botId: z.string(), title: z.string(), reason: z.string(), projectRoot: z.string(), brief: z.string(),
     state: z.enum(['open', 'started', 'later', 'never']), at: time
   })),
+  decisions: z.array(z.object({
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), question: z.string(), why: z.string(),
+    options: z.array(z.object({ label: z.string(), does: z.string(), starts: z.object({ projectRoot: z.string(), title: z.string() }).optional(), effort: effort.optional() })),
+    recommended: time, many: z.boolean().optional(), state: z.enum(['open', 'answered', 'dismissed', 'withdrawn', 'replaced', 'over']),
+    answer: z.object({ chosen: z.array(time), words: z.string().optional() }).optional(), started: z.array(time).optional(), at: time
+  })).default([]),
   restore: z.array(z.object({
     id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), landed: z.boolean().optional(), label: z.string(), at: time, expiresAt: time
   })),
@@ -117,7 +127,7 @@ const stateSchema = z.object({
   })).optional(),
   events: z.array(z.object({
     turnStatus: z.enum(['completed', 'interrupted', 'failed']).optional(),
-    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), answers: z.string().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
   schedules: z.array(z.string()),
@@ -139,7 +149,7 @@ const previewSchema = z.object({
   }))
 });
 
-export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [], pauses: [] });
+export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], decisions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [], pauses: [] });
 
 /** `desktop-dev-k3f9ab`: readable in a folder name or a log, and never reused. */
 export function newBotId(name: string, taken: readonly Bot[]): string {
@@ -328,6 +338,7 @@ export class BotStore {
       if (this.problem) throw new Error(this.problem);
       const draft = structuredClone(this.state);
       const result = change(draft);
+      closeDecisions(draft);
       collectRecaps(this.state, draft);
       await writeJson(this.file, toFile(draft), { mode: 0o600 });
       this.saved(draft, Date.now());

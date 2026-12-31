@@ -194,6 +194,29 @@
     .job-recap .job-history { margin-left: 12px; }
   }
 
+  /* What waits for the user, right above the message box and as wide. */
+  .bot-decisions { flex: none; position: relative; z-index: 1; padding: 0 var(--conversation-gutter) 8px; background: var(--bg); }
+  .bot-decisions[data-empty] { padding: 0; }
+  .bot-decisions > section { max-width: var(--conversation-width); margin: 0 auto; }
+  .bot-decisions .ongoing-jobs > ul { max-height: min(440px, 48vh); }
+  .bot-decisions .bot-jobs-head > .icon:first-child { color: var(--amber); }
+  .bot-decisions .approval { border: 0; border-radius: 0; box-shadow: none; gap: 5px; padding: 8px 12px 10px; background: none; }
+  .bot-decisions .approval .field-label { white-space: nowrap; }
+  .bot-decision { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; overflow-wrap: anywhere; font-size: 13px; }
+  .bot-decision-job { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  .bot-decision-job > span { display: flex; flex: 1 1 200px; flex-direction: column; min-width: 0; }
+  .bot-options { display: flex; flex-direction: column; gap: 5px; }
+  .bot-option { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .bot-option:hover { background: var(--bg-hover); }
+  .bot-option:focus-visible, .bot-option:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .bot-option:disabled, .bot-option:has(:disabled) { opacity: 0.6; cursor: default; }
+  .bot-option > input { flex: none; margin: 3px 0 0; }
+  .bot-option-text { flex: 1; min-width: 0; color: var(--fg-muted); font-size: 12.5px; }
+  .bot-option-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--fg); font-size: 13px; }
+  .bot-option-effect { display: block; color: var(--fg); }
+  .bot-decision-foot { display: flex; flex-wrap: wrap; gap: 6px; }
+  .bot-decision-foot > input { flex: 1 1 180px; min-width: 0; }
+
   /* What the app told the bot: one quiet line that opens. */
   .bot-update { color: var(--fg-muted); font-size: 12px; }
   .bot-update > summary { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; list-style: none; }
