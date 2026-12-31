@@ -13,7 +13,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { isBuiltinReadOnlyMcpName } from '../../shared/builtin-tools';
 import { fastModeSupport } from '../../shared/fast-mode';
-import { ANTHROPIC_DEFAULT_BASE_URL, isClaudeGatewayProvider } from '../../shared/providers';
+import { isClaudeGatewayProvider } from '../../shared/providers';
 import { subagentSupport, type AgentTypeInfo } from '../../shared/subagents';
 import type { ObservedSubscriptionWindow } from '../../shared/subscription-usage';
 import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
@@ -26,6 +26,7 @@ import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
 import { ClaudeGatewayBridges, GATEWAY_BRIDGES, GATEWAY_ENV_NAMES, gatewayBridgeFor } from './claude-gateway-mcp';
 import { ClaudeOngoingTracker } from './claude-ongoing';
+import { reviewEnv, reviewLaunchEnv } from './claude-review';
 import {
   claudeHarnessCommands,
   claudeProjectInstructions,
@@ -188,13 +189,12 @@ export class ClaudeAdapter implements HarnessAdapter {
     // Windows cannot launch a batch shim through the SDK's shell-free spawn. If the resolver
     // found no native executable, fail before query() instead of falling into an opaque SDK error.
     if (process.platform === 'win32' && !bin) throw new Error('Claude Agent SDK needs a native Claude Code executable. Reinstall Vocs Code (or run npm install --include=dev in a dev checkout), or select a native .exe; npm .cmd/.bat shims cannot be spawned.');
+    const model = cfg.model?.model || meta.activeModel?.model;
+    if (review) return this.reviewOptions(review, { env: reviewEnv(), model, ...(bin ? { pathToClaudeCodeExecutable: bin.path } : {}) });
     const env = scrubClaudeLaunchEnv(process.env, GATEWAY_ENV_NAMES);
     // After the scrub, which would otherwise drop it with every other CLAUDE_CODE_* variable. The
     // SDK reads the cap from the child's environment and, left alone, applies its own default.
     env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = String(MAX_CONCURRENT_SUBAGENTS);
-
-    const model = cfg.model?.model || meta.activeModel?.model;
-    if (review) return this.reviewOptions(review, { env, model, ...(bin ? { pathToClaudeCodeExecutable: bin.path } : {}) });
 
     const options: Options = {
       cwd: meta.cwd,
@@ -275,7 +275,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       options.env = { ...(options.env ?? {}), ...overlay };
       auth = overlay.ANTHROPIC_BASE_URL ? 'configured-endpoint' : 'stored-key';
     }
-    if (this.ctx.review && (options.env?.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL) !== this.ctx.review.route) throw new Error('Where the code would go has changed since you agreed to this review. Start it again.');
+    if (this.ctx.review) options.env = await reviewLaunchEnv(options.env ?? {}, this.ctx.review.route, this.ctx.tempDir ?? this.ctx.sessionDir);
     options.env = withSessionEnv({ ...options.env, ...(this.ctx.review ? {} : await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId, this.ctx.tempDir);
     this.ctx.log('info', `claude runtime: ${options.pathToClaudeCodeExecutable ?? 'SDK-bundled'}; model=${options.model ?? 'default'} mode=${options.permissionMode}${options.resume ? ` resume=${options.resume}${options.forkSession ? ' (fork)' : ''}` : ''}${mcp.length ? ` mcp=${mcp.length}` : ''}${provider ? ` auth=${auth} provider=${provider.id}` : ''}`);
     for (const kind of GATEWAY_BRIDGES) {
