@@ -865,14 +865,26 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 1 }
     };
     const chart = JSON.stringify({ type: 'bar', title: 'Cold start', x: ['before', 'after'], unit: 'ms', series: [{ name: 'p50', data: [840, 310] }, { name: 'p95', data: [1400, 520] }] });
+    // No blank lines: one would end a raw HTML block in Markdown.
+    const drawing = [
+      '<div class="inline-drawing">',
+      '<svg viewBox="0 0 320 120" width="960" height="360">',
+      '<defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1baf7a"/><stop offset="1" stop-color="#1baf7a" stop-opacity="0.2"/></linearGradient></defs>',
+      '<rect x="20" y="40" width="50" height="60" rx="4" fill="#2a78d6"/><rect x="90" y="20" width="50" height="80" rx="4" fill="url(#fade)"/>',
+      '<polyline points="160,90 200,50 240,65 290,20" fill="none" stroke="#e5484d" stroke-width="3" stroke-dasharray="6 4"/>',
+      '<circle cx="290" cy="20" r="6" fill="#e5484d"/><text x="45" y="116" text-anchor="middle" font-size="12" fill="#888888">Mon</text>',
+      '</svg>',
+      '</div>'
+    ].join('\n');
     const preview = [
+      drawing.replace('width="960" height="360"', 'width="240" height="90"'),
       '<style>.tile{padding:16px;border:1px solid var(--border);border-radius:8px;color:var(--fg)} .tile b{color:var(--accent)}</style>',
       '<div class="tile"><b>Mockup</b> card<p style="height:180px">Tall enough to need a fitted frame.</p><a href="https://example.com/docs">Docs</a></div>',
       '<div style="min-height:100vh">Fills the viewport, which must not grow an expanded frame.</div>',
       '<img alt="beacon" src="https://beacon.invalid/pixel.png">',
       '<script>document.body.dataset.ran = "yes"</script>'
     ].join('\n');
-    const text = ['Startup got faster:', '```chart', chart, '```', 'And the new tile:', '```html-preview', preview, '```'].join('\n');
+    const text = ['Startup got faster:', '```chart', chart, '```', 'Drawn in the reply:', '', drawing, '', 'And the new tile:', '```html-preview', preview, '```'].join('\n');
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T, text: 'Show the results.' },
       { id: 'a1', kind: 'assistant', ts: T + 1, text },
@@ -939,12 +951,37 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect((await frameEl.boundingBox())!.height).toBeLessThanOrEqual(561);
     // The remote image lost its source before framing, and no request left for it.
     expect(await frame.locator('img[alt="beacon"]').getAttribute('src')).toBeNull();
+    // Inline SVG is laid out and painted as written, in the reply itself and in the frame.
+    const inReply = win.locator('.msg-assistant .md .inline-drawing svg');
+    for (const svg of [inReply, frame.locator('.inline-drawing svg')]) {
+      const drawn = await svg.evaluate((el) => {
+        const box = (selector: string) => (el.querySelector(selector) as SVGGraphicsElement).getBBox();
+        const bar = box('rect');
+        const line = getComputedStyle(el.querySelector('polyline')!);
+        return {
+          bar: [bar.x, bar.y, bar.width, bar.height], line: box('polyline').width, dot: box('circle').width,
+          fills: [...el.querySelectorAll('rect')].map((r) => getComputedStyle(r).fill), stroke: line.stroke, dash: line.strokeDasharray,
+          anchor: getComputedStyle(el.querySelector('text')!).textAnchor
+        };
+      });
+      expect(drawn).toEqual({
+        bar: [20, 40, 50, 60], line: 130, dot: 12,
+        fills: ['rgb(42, 120, 214)', 'url("#fade")'], stroke: 'rgb(229, 72, 77)', dash: '6px, 4px', anchor: 'middle'
+      });
+    }
+    // Wider than the column, the reply's drawing shrinks to it and keeps its shape.
+    const fitted = await inReply.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight, column: el.parentElement!.clientWidth }));
+    expect(fitted.width).toBe(fitted.column);
+    expect(fitted.width / fitted.height).toBeCloseTo(320 / 120, 1);
     // A link leaves the frame only through the system browser; the frame itself stays put.
     await frame.getByRole('link', { name: 'Docs' }).click();
     await expect.poll(opened, { timeout: 10_000 }).toEqual(['https://example.com/docs']);
     await frame.getByText('Tall enough to need a fitted frame.').waitFor({ state: 'visible' });
     expect(leaked).toEqual([]);
     await win.screenshot({ path: path.join(shots, 'transcript-11-visual-cards.png') });
+    await frame.locator('.inline-drawing').evaluate((el) => el.scrollIntoView());
+    await win.locator('.msg-assistant .md .inline-drawing').scrollIntoViewIfNeeded();
+    await win.screenshot({ path: path.join(shots, 'transcript-11-inline-svg.png') });
 
     // An expanded preview fills the dialog and settles: 100vh content does not grow it.
     await previewCard.getByRole('button', { name: 'Expand', exact: true }).click();

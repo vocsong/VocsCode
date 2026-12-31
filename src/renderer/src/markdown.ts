@@ -1,10 +1,10 @@
 /** Markdown rendering for transcript messages, sanitized before it reaches the DOM. */
-import DOMPurify from 'dompurify';
 import { Marked, Renderer, type RendererObject, type Tokens } from 'marked';
 import { isGithubRepoSlug, matchPullRequestShorthand } from '../../shared/github-pull-request';
 import { imageMimeType } from '../../shared/image-files';
 import { joinRelative, parseFileLink, parseFileRef, type FileRef } from './file-refs';
 import { installMermaidDiagrams } from './mermaid-diagrams';
+import { sanitizeRichHtml } from './sanitize-rich';
 import { installVisualBlocks } from './visual-blocks';
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -304,10 +304,10 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   // Only web links survive sanitisation; relative, file:, mailto: and custom-scheme hrefs are
   // stripped, matching the main-process app:openExternal handler which only opens http(s).
   // `data-file` is the separate, workspace-scoped channel the Files panel opens.
-  const clean = DOMPurify.sanitize(html, {
+  const clean = sanitizeRichHtml(html, {
     ADD_ATTR: ['target', 'rel', 'data-copy', 'data-file', 'data-line', 'role', 'tabindex'],
-    // Attributes the narrowed ALLOWED_URI_REGEXP would otherwise treat as URI-valued and drop:
-    // none of the three is a URI, so they need the URI check waived by name.
+    // Beside the layout and SVG attributes sanitize-rich.ts waives the URI check for: the narrowed
+    // ALLOWED_URI_REGEXP would drop these three too, and none of them is a URI.
     ADD_URI_SAFE_ATTR: ['tabindex', 'target', 'rel'],
     // Transcript link kinds are assigned by the UI after sanitization, never supplied by Markdown.
     FORBID_ATTR: ['data-link-kind'],

@@ -1,0 +1,72 @@
+/**
+ * DOMPurify for model-written rich markup: raw HTML in Markdown and ```html-preview blocks.
+ *
+ * Both callers narrow ALLOWED_URI_REGEXP to the few link targets they accept, and DOMPurify tests
+ * that pattern against every attribute it does not know to be URI-free. Without the list below it
+ * drops `viewBox`, `d`, `x`, `fill` and the rest, and an inline SVG collapses into black shapes.
+ */
+import DOMPurify, { type Config, type UponSanitizeAttributeHook } from 'dompurify';
+
+/** CSS paint and reference attributes: a color or keyword, but also `url(...)`. See `localPaint`. */
+const PAINT_ATTRS = ['fill', 'stroke', 'clip-path', 'mask', 'filter', 'marker-start', 'marker-mid', 'marker-end'];
+
+/**
+ * Attributes that never hold a URL, so the URI check is waived for them by name. Never add one that
+ * can load or navigate (href, src, action, background, …) or that drives an SVG animation (values,
+ * begin, dur, attributeName, …).
+ */
+const URI_FREE_ATTRS = [
+  // HTML layout
+  'align', 'bgcolor', 'border', 'cellpadding', 'cellspacing', 'colspan', 'dir', 'lang', 'rowspan', 'scope', 'span', 'start', 'valign',
+  // SVG geometry
+  'viewBox', 'preserveAspectRatio', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'fx', 'fy', 'd', 'points',
+  'pathLength', 'transform', 'transform-origin', 'overflow', 'version',
+  // SVG paint
+  'color', 'opacity', 'display', 'visibility', 'fill-opacity', 'fill-rule', 'clip-rule', 'paint-order', 'vector-effect', 'shape-rendering',
+  'stroke-width', 'stroke-opacity', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit',
+  // SVG gradients, patterns, clips, masks and markers
+  'offset', 'stop-color', 'stop-opacity', 'gradientUnits', 'gradientTransform', 'spreadMethod', 'patternUnits', 'patternContentUnits',
+  'patternTransform', 'clipPathUnits', 'maskUnits', 'maskContentUnits', 'mask-type', 'markerWidth', 'markerHeight', 'markerUnits', 'orient',
+  'refX', 'refY',
+  // SVG shadows and blurs
+  'filterUnits', 'primitiveUnits', 'in', 'in2', 'result', 'mode', 'operator', 'stdDeviation', 'flood-color', 'flood-opacity',
+  // SVG text
+  'dx', 'dy', 'text-anchor', 'dominant-baseline', 'alignment-baseline', 'baseline-shift', 'font-family', 'font-size', 'font-style',
+  'font-variant', 'font-weight', 'letter-spacing', 'word-spacing', 'text-decoration', 'text-rendering', 'textLength', 'lengthAdjust',
+  'startOffset', 'writing-mode'
+];
+
+/**
+ * Whether paint stays inside its own document. With local `url(#id)` references set aside, naming
+ * anything else takes another `url(`, a quoted string (`image-set("…")`) or a CSS escape (`u\72l(`).
+ */
+const localPaint = (value: string): boolean => !/url\(|["'\\]/i.test(value.replace(/url\(\s*(["']?)#[^\s"'()\\]+\1\s*\)/gi, ''));
+
+const checkAttribute: UponSanitizeAttributeHook = (node, data) => {
+  const { attrName: name, attrValue: value } = data;
+  if (PAINT_ATTRS.includes(name)) data.keepAttr = localPaint(value);
+  // An SVG <image> loads its href like <img src>, so an https link target is not one it may keep.
+  else if ((name === 'href' || name === 'xlink:href') && node.nodeName.toLowerCase() === 'image') data.keepAttr = /^data:image\//i.test(value);
+};
+
+/** Runs `sanitize` with the paint check on: a hook is global, and Mermaid and charts have their own rules. */
+function withAttributeCheck<T>(sanitize: () => T): T {
+  DOMPurify.addHook('uponSanitizeAttribute', checkAttribute);
+  try {
+    return sanitize();
+  } finally {
+    DOMPurify.removeHook('uponSanitizeAttribute', checkAttribute);
+  }
+}
+
+const withUriFree = (config: Config): Config => ({
+  ...config,
+  ADD_URI_SAFE_ATTR: [...URI_FREE_ATTRS, ...PAINT_ATTRS, ...(config.ADD_URI_SAFE_ATTR ?? [])]
+});
+
+export const sanitizeRichHtml = (source: string, config: Config): string =>
+  withAttributeCheck(() => DOMPurify.sanitize(source, { ...withUriFree(config), RETURN_DOM: false, RETURN_DOM_FRAGMENT: false }));
+
+/** The whole sanitized document, for a caller that still has to inspect it. */
+export const sanitizeRichDocument = (source: string, config: Config): HTMLElement =>
+  withAttributeCheck(() => DOMPurify.sanitize(source, { ...withUriFree(config), WHOLE_DOCUMENT: true, RETURN_DOM: true }) as HTMLElement);
