@@ -27,6 +27,7 @@ import { FreehandMcp } from './freehand-mcp';
 import { AcpOngoingTracker } from './acp-ongoing';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, antigravityPricing, connectAcp, isAntigravityAuthRequired } from './antigravity';
 import { estimateCostUsd } from '../models/static-models';
+import { AssistantRow } from './assistant-row';
 import { reportHarnessCommands } from './commands';
 import { requiresPathApproval } from './permissions';
 import { asHarness } from '../process-context';
@@ -62,7 +63,7 @@ export class AcpAdapter implements HarnessAdapter {
   private prompt: ActivePrompt | null = null;
   private pendingPermissions = 0;
   private queue: UserInput[] = [];
-  private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
+  private readonly assistant: AssistantRow;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private configOptions: ConfigOptionLike[] = [];
   private caps: Record<string, unknown> = {};
@@ -94,6 +95,7 @@ export class AcpAdapter implements HarnessAdapter {
   private readonly ongoing: AcpOngoingTracker;
 
   constructor(private readonly ctx: HarnessContext, readonly id: 'acp' | 'antigravity' | 'freehand' | 'vocs-harness' = 'acp') {
+    this.assistant = new AssistantRow(ctx);
     this.usage = new TurnUsageTracker(ctx.session().usage);
     if (id === 'vocs-harness') this.compact = () => this.compactVocsHarness();
     this.ongoing = new AcpOngoingTracker({
@@ -548,21 +550,15 @@ export class AcpAdapter implements HarnessAdapter {
       case 'agent_message_chunk': {
         const block = u.content as { type: string; text?: string };
         if (block.type === 'text' && block.text) {
-          const a = this.ensureAssistant();
-          a.text += block.text;
           if (this.prompt && block.text.trim()) this.prompt.hasReply = true;
           if (this.compaction) this.compaction.reply += block.text;
-          this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: block.text });
+          this.assistant.appendText(block.text);
         }
         return;
       }
       case 'agent_thought_chunk': {
         const block = u.content as { type: string; text?: string };
-        if (block.type === 'text' && block.text) {
-          const a = this.ensureAssistant();
-          a.thinking = (a.thinking ?? '') + block.text;
-          this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: block.text });
-        }
+        if (block.type === 'text' && block.text) this.assistant.appendThinking(block.text);
         return;
       }
       case 'user_message_chunk':
@@ -577,7 +573,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (t.status && t.status !== 'pending') this.unstartedGrants.delete(t.toolCallId);
         let item = this.toolItems.get(t.toolCallId);
         if (!item) {
-          this.closeAssistant();
+          this.assistant.settle();
           item = { id: t.toolCallId, kind: 'tool', ts: Date.now(), name: t.kind ?? 'tool', title: t.title ?? undefined, hint: acpToolHint(t.kind), status: 'running', input: t.rawInput, summary: t.title ?? undefined };
           this.toolItems.set(t.toolCallId, item);
         }
@@ -663,23 +659,8 @@ export class AcpAdapter implements HarnessAdapter {
     }
   }
 
-  private ensureAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
-    if (!this.currentAssistant) {
-      this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true };
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-    }
-    return this.currentAssistant;
-  }
-
-  private closeAssistant(): void {
-    if (!this.currentAssistant) return;
-    this.currentAssistant.streaming = false;
-    if (this.currentAssistant.text || this.currentAssistant.thinking) this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-    this.currentAssistant = null;
-  }
-
   private showPlan(toolCallId: string, text: string): void {
-    this.closeAssistant();
+    this.assistant.settle();
     this.reviewedPlans.add(toolCallId);
     this.ctx.emit({ type: 'item.upsert', item: { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text, streaming: false, phase: 'plan' } });
   }
@@ -749,7 +730,7 @@ export class AcpAdapter implements HarnessAdapter {
     this.freehandMcp?.cancel();
     clearTimeout(turn.quietTimer);
     clearTimeout(turn.cancelTimer);
-    this.closeAssistant();
+    this.assistant.settle();
     if (!count) {
       for (const item of this.toolItems.values()) {
         if (item.status === 'running') this.ctx.emit({ type: 'item.upsert', item: { ...item, status: 'error' } });
@@ -805,7 +786,7 @@ export class AcpAdapter implements HarnessAdapter {
     const turn = this.prompt;
     if (this.id !== 'antigravity' || !turn || turn.recovering || turn.cancelTimer) return;
     clearTimeout(turn.quietTimer);
-    if (!this.currentAssistant?.text.trim() || this.pendingPermissions || [...this.toolItems.values()].some((item) => item.status === 'running')) return;
+    if (!this.assistant.current?.text.trim() || this.pendingPermissions || [...this.toolItems.values()].some((item) => item.status === 'running')) return;
     turn.quietTimer = setTimeout(() => {
       void this.recoverPrompt(turn, 'failed', 'Antigravity stopped sending updates without confirming the turn ended. The reply was kept; check the workspace before retrying.');
     }, ANTIGRAVITY_PROMPT_QUIET_MS).unref();
