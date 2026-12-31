@@ -182,7 +182,8 @@ describe.runIf(sdk).each(['cli', 'sdk'] as const)('through the real Pi (%s)', (r
       const of = (id: string) => processes.filter(({ owner }) => owner.sessionId === id);
       const pi = of(reviewer!);
       expect(pi.length).toBeGreaterThan(0);
-      expect(pi.some(({ owner }) => owner.harness)).toBe(true);
+      // Each of them, also Pi itself below the script that launches it. Windows adds a console of its own.
+      expect(pi.filter(({ name, owner }) => !owner.harness && !/^conhost/i.test(name))).toEqual([]);
       expect(of(job.builderSessionId!).map(({ pid }) => pid)).toEqual([started[0]!.pid]);
       expect(tracker.leftRunning(reviewer!, 0)).toEqual([]);
       // Ending what the job started leaves its reviewer alone, with its folder.
