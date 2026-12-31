@@ -315,7 +315,9 @@ describe('what the environment and Claude Code’s own files would change', () =
       expect([...other.signedIn]).toEqual(['Bearer scripted-token']);
       const files = (await fs.readdir(TEMP(), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && entry.parentPath.includes('claude-profile-'));
       expect(files.map(({ name }) => name)).toContain('.claude.json');
-      for (const entry of files) expect(await fs.readFile(path.join(entry.parentPath, entry.name), 'utf8'), entry.name).not.toContain('scripted-');
+      // Claude Code clears some away as it ends. Only a file that is gone counts as empty.
+      const text = (file: string) => fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return ''; throw error; });
+      for (const entry of files) expect(await text(path.join(entry.parentPath, entry.name)), entry.name).not.toContain('scripted-');
       const asked = () => other.seen.filter((url) => url.includes('/v1/messages')).length;
       const from = asked();
       unfollowed.now = true;
