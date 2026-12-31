@@ -32,6 +32,8 @@ export interface BotsContract {
   'bots:autoQuote': [{ scope: 'project' | 'job'; key: string }, AutoQuote];
   /** Sets one switch. Only the user's own window can. */
   'bots:auto': [AutoChange, { message: string }];
+  /** Stops everything the app starts by itself, or allows it again. Only the user's own window can. */
+  'bots:automation': [{ stopped: boolean }, { message: string }];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
   /** What each project's own rules say about draft pull requests. Only a proposal: the setting is the user's. */

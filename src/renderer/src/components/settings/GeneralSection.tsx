@@ -6,6 +6,7 @@ import { DEFAULT_PALETTE, THEME_MODES, findPalette } from '@shared/themes';
 import type { AppSettings } from '@shared/types';
 import { UI_MODES } from '@shared/ui-modes';
 import { SETTINGS_PAGES, type SettingsSection } from '../../settings-catalog';
+import { AutomationGroup } from '../bots/Automation';
 import { SettingsGroup } from '../SettingsPrimitives';
 import { Field, Icon, Toggle } from '../ui';
 
@@ -78,5 +79,6 @@ export function GeneralSection({ settings, update, navigate }: { settings: AppSe
         <input value={settings.binaries.editor ?? ''} placeholder="code" onChange={(e) => update({ binaries: { ...settings.binaries, editor: e.target.value } })} />
       </Field>
     </SettingsGroup>
+    <AutomationGroup />
   </div>;
 }

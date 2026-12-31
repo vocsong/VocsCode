@@ -11,6 +11,8 @@ export interface BotJobLive {
   starting?: true;
   /** Its commit is under review, or a review waits to go on. */
   reviewing?: true;
+  /** Its review is not over, and waits because the user paused it. */
+  reviewPaused?: true;
   /** When something last happened in it: output, a tool call, a turn, or a command of it that did something. */
   activeAt?: number;
   /** Nothing runs and its bot is not at it, so it is the user's move. `unread`: its bot hears the last report only once the user writes. `bot`: no, its bot holds it and can still be woken to go on. */
@@ -68,6 +70,7 @@ export const leftLine = (live: BotJobLive | undefined): string =>
 /** Nothing runs and the bot does nothing about it, so this says who can. */
 export function idleLine({ live, stopped, stalls, hold }: BotJob): string {
   if (stopped) return 'Stopped. Write to the bot to carry on.';
+  if (live?.reviewPaused && live.next === 'you') return 'You paused its review. Choose “Continue review” to go on.';
   const ended = stalls?.some(({ key }) => key.startsWith('ended:')) ? ' What it had in the background is over, and it did not go on.' : hold ? ` The bot put it on hold (${hold.why}), but can’t go on by itself.` : '';
   return `${live?.left?.length ? '' : 'Nothing is running.'}${ended} ${live?.next === 'unread' ? 'The bot reads the last report when you write to it.' : 'Write to the bot to carry on.'}`.trim();
 }

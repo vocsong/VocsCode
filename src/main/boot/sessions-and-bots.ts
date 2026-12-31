@@ -82,7 +82,11 @@ export function startSessionsAndBots({
   };
   // Routines live in main and use only the owning session's normal send path.
   const routines = new RoutineScheduler(new RoutineStore(userData, log), {
-    state: (id) => sessions?.routineState(id) ?? 'missing',
+    state: (id) => {
+      const state = sessions?.routineState(id) ?? 'missing';
+      // One whose session is gone is still cleared away.
+      return bots?.isAutomationStopped && state !== 'missing' ? 'blocked' : state;
+    },
     deliver: async (id, routine, mode, delivery) => {
       if (!sessions) throw new Error('Sessions are unavailable.');
       if (await bots?.keepRoutine(id, routine)) return;

@@ -67,7 +67,7 @@ export class LocalSync {
 
   /** Tries everything that is not done yet, once. Merges close together are gathered first. */
   soon(): void {
-    if (this.closed || this.timer || this.jobs().every(isOver)) return;
+    if (this.closed || this.timer || this.ctx.automation.stopped || this.jobs().every(isOver)) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       for (const job of this.jobs()) if (!isOver(job)) void this.queue(job);
@@ -77,7 +77,7 @@ export class LocalSync {
 
   /** Call whenever a session changed. */
   look(): void {
-    for (const [key, sessions] of this.waiting) {
+    if (!this.ctx.automation.stopped) for (const [key, sessions] of this.waiting) {
       if (sessions.some((id) => { const meta = this.ctx.deps.sessions.get(id); return !!meta && !meta.archived && !this.ctx.settled(meta); })) continue;
       this.waiting.delete(key);
       const job = this.jobs().find((entry) => keyOf(entry) === key && !isOver(entry));
@@ -95,7 +95,7 @@ export class LocalSync {
   async now(id: string): Promise<string> {
     const job = this.ctx.job(id);
     if (!isSynced(job)) throw new Error('There is nothing to update for this job.');
-    await this.queue(job);
+    await this.queue(job, true);
     const { sync } = this.ctx.job(id);
     if (!sync || sync.state === 'failed') throw new Error(`Your local ${job.sync.branch} was not updated: ${sync?.reason ?? 'this was switched off'}.`);
     return sync.state === 'done' ? `Your local ${sync.branch} is up to date` : 'It is updated by itself later, as the card says';
@@ -114,6 +114,7 @@ export class LocalSync {
 
   /** The app is all but gone, so its window no longer minds. What was fetched is enough, and the next start sees that it is done. */
   async finish(): Promise<void> {
+    if (this.ctx.automation.stopped) return;
     for (const { projectRoot, sync } of new Map(this.jobs().filter((job) => job.sync.state === 'held').map((job) => [keyOf(job), job])).values()) {
       const root = await gitRoot(projectRoot);
       const result = root ? await gitForwardBranch(root, sync.branch, true) : undefined;
@@ -121,22 +122,22 @@ export class LocalSync {
     }
   }
 
-  private queue(job: Synced): Promise<void> {
+  private queue(job: Synced, byUser = false): Promise<void> {
     const key = keyOf(job);
     const before = this.queued.get(key);
     if (before) return before;
     const run = this.lanes.run(key, async () => {
       this.queued.delete(key);
-      if (!this.closed) await this.update(key, job.projectRoot, job.sync.branch);
+      if (!this.closed) await this.update(key, job.projectRoot, job.sync.branch, byUser);
     }).catch((error: unknown) => this.ctx.deps.log('warn', `bots: local ${job.sync.branch}: ${errorMessage(error)}`));
     this.queued.set(key, run);
     return run;
   }
 
-  private async update(key: string, projectRoot: string, branch: string): Promise<void> {
+  private async update(key: string, projectRoot: string, branch: string, byUser: boolean): Promise<void> {
     // One that lands while this runs may not be in what was fetched, so it gets a look of its own.
     const ids = this.jobs().filter((job) => keyOf(job) === key && !isOver(job)).map(({ id }) => id);
-    const wanted = () => !this.closed && this.jobs().some((job) => ids.includes(job.id));
+    const wanted = () => !this.closed && (byUser || !this.ctx.automation.stopped) && this.jobs().some((job) => ids.includes(job.id));
     if (!wanted()) return;
     this.waiting.delete(key);
     const outcome = await this.attempt(key, projectRoot, branch, wanted).catch((error: unknown): Outcome => {

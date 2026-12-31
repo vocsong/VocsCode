@@ -95,6 +95,8 @@ export class BotTools {
       if (!parsed.success) return { ok: false, text: `Not done: ${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`).join('; ')}` };
       const no = refusal(name, this.wakes.origin(botId));
       if (no) return { ok: false, text: no };
+      const stop = this.ctx.automation.view();
+      if (stop && !READS.includes(name) && name !== 'nothing_to_report' && this.wakes.isOutdated(botId, stop.at)) return { ok: false, text: 'Not done: the user has stopped all automation. You can read, and do what they ask in a message of their own. Only they can allow the rest again, in Settings.' };
       const changed = READS.includes(name) ? undefined : this.changed(botId);
       if (changed) return { ok: false, text: `Not done yet, because the user has just changed how you work. This is what holds now:\n\n${changed}\n\nIf this call still makes sense, make it again.` };
       const bot = this.ctx.bot(botId);

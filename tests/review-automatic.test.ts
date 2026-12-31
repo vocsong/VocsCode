@@ -87,7 +87,9 @@ describe('off until the user switches it on', () => {
     expect(seen.reviews).toHaveLength(0);
     if (!said[0]!.ok) expect(said[0]!.text).toContain('automatic reviews are off');
     else await eventually(() => expect(auto(world)?.note).toContain('not agreed'));
-    expect(await fs.readFile(companion(world), 'utf8')).toBe(saved);
+    // Only what was handed over is written beside it.
+    const { handed: _handed, ...kept } = JSON.parse(await fs.readFile(companion(world), 'utf8')) as Record<string, unknown>;
+    expect(JSON.stringify(kept)).toBe(saved);
   });
 
   it('keeps switches and reviews when an older version ran in between, and gives no bot a new field', async () => {
@@ -313,7 +315,7 @@ describe('handing over', () => {
     expect(seen.reviews).toHaveLength(2);
   });
 
-  it('E01: the same commit twice, at once, later and after a restart, is one review', async () => {
+  it('E01: the same commit twice, at once, later and after a restart, is one review, started again once', async () => {
     const { world, go, said, seen } = await opted('review', 'project', [never], async (turn) => {
       if (!turn.text.includes('Go on')) return;
       await world.commit(turn.meta.cwd, 'add.js', 'export const add = 1;\n');
@@ -324,12 +326,12 @@ describe('handing over', () => {
     await eventually(() => expect(seen.reviews).toHaveLength(1));
     expect(said.map(({ text }) => text).sort()).toEqual([expect.stringMatching(/^Commit \w{8} is handed over/), expect.stringContaining('handed over already')]);
     const { builderSessionId, worktree } = world.jobOf(TITLE);
-    const again = await world.restart();
-    const later = script(again, {});
-    expect(statuses(again)).toEqual(['interrupted']);
+    const later: Turn[] = [];
+    const again = await world.restart({ job: (turn) => { later.push(turn); turn.say(report(), OPUS); } });
     expect(await again.service['reviews'].handOver(builderSessionId!, git(again.repo, 'rev-parse', worktree!.branch))).toContain('already');
+    await eventually(() => expect(statuses(again)).toEqual(['interrupted', 'passed']));
     await aWhile();
-    expect(later.reviews).toHaveLength(0);
+    expect(later).toHaveLength(1);
   });
 
   it('takes a commit from nobody but the job’s builder, and only the one its branch is at', async () => {

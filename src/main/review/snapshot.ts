@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import { gitBin } from '../git/exec';
 import { spawnTool } from '../harness/spawn';
 import { rmrf } from '../util/fs';
@@ -171,6 +172,9 @@ async function fingerprint(root: string): Promise<Map<string, string>> {
 }
 const digest = (files: ReadonlyMap<string, string>): string => sha256([...files].map(([name, hash]) => `${hash} ${name}\n`).sort(byCodeUnit).join(''));
 
+/** Of `input/manifest.json`, what its review is held to. */
+const made = z.object({ changed: z.array(z.string()), limitations: z.array(z.string()) });
+
 export class ReviewCopies {
   private readonly folder: string;
   constructor(userData: string) { this.folder = path.join(userData, 'review-copies'); }
@@ -196,6 +200,22 @@ export class ReviewCopies {
     } catch (error) {
       await rmrf(root);
       throw error;
+    }
+  }
+
+  /** The copy a review goes on with. Undefined if it is gone, or is no longer the one that was made. */
+  async open(id: string, manifest: string | undefined): Promise<ReviewCopy | undefined> {
+    if (!/^rev_[0-9a-z]+$/.test(id) || !manifest) return undefined;
+    try {
+      const root = path.join(await fs.realpath(this.folder), id);
+      const all = [...await fingerprint(root)];
+      if (digest(new Map(all)) !== manifest) return undefined;
+      const { changed, limitations } = made.parse(JSON.parse(await fs.readFile(path.join(root, 'input', 'manifest.json'), 'utf8')));
+      const under = (folder: string) => all.flatMap(([name]) => (name.startsWith(folder) ? [name] : []));
+      return { id, root, manifest, input: new Set(under('input/')), source: new Set(under('source/').map((name) => name.slice('source/'.length))), changed, limitations };
+    } catch {
+      // As good as gone: it can't be used, and another one can be made.
+      return undefined;
     }
   }
 
