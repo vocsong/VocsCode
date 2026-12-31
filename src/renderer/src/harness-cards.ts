@@ -6,21 +6,22 @@ export const INTEGRATION_TYPES = ['SDK', 'CLI / RPC', 'ACP'] as const;
 export type HarnessIntegration = { name: string; type: (typeof INTEGRATION_TYPES)[number] };
 export type HarnessCard = HarnessIntegration & { descriptor: HarnessDescriptor; runtime?: PiRuntime };
 
-const HARNESS_INTEGRATIONS: Record<Exclude<HarnessId, 'native'>, HarnessIntegration> = {
-  pi: { name: 'Pi', type: 'CLI / RPC' },
+/** `name` only where a card calls the harness something else than its descriptor does. */
+const HARNESS_INTEGRATIONS: Record<Exclude<HarnessId, 'native'>, Pick<HarnessIntegration, 'type'> & { name?: string }> = {
+  pi: { type: 'CLI / RPC' },
   claude: { name: 'Claude Code', type: 'SDK' },
   codex: { name: 'Codex App Server', type: 'CLI / RPC' },
   'codex-exec': { name: 'Codex Exec', type: 'SDK' },
-  cursor: { name: 'Cursor', type: 'SDK' },
-  antigravity: { name: 'Google Antigravity', type: 'ACP' },
-  freehand: { name: 'FreeHand', type: 'ACP' },
-  'vocs-harness': { name: 'Vocs Harness', type: 'ACP' },
+  cursor: { type: 'SDK' },
+  antigravity: { type: 'ACP' },
+  freehand: { type: 'ACP' },
+  'vocs-harness': { type: 'ACP' },
   acp: { name: 'ACP Agent', type: 'ACP' },
 };
 
 export const HARNESS_CARDS = HARNESSES.flatMap<HarnessCard>((descriptor) => {
   if (descriptor.id === 'native') return [];
-  const card = { ...HARNESS_INTEGRATIONS[descriptor.id], descriptor };
+  const card = { name: descriptor.name, ...HARNESS_INTEGRATIONS[descriptor.id], descriptor };
   return descriptor.id === 'pi' ? [{ ...card, runtime: 'cli' }, { ...card, runtime: 'sdk', type: 'SDK' }] : [card];
 });
 export const HARNESS_GROUPS = INTEGRATION_TYPES.map((type) => ({ type, cards: HARNESS_CARDS.filter((card) => card.type === type) }));

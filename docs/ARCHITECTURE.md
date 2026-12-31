@@ -33,7 +33,7 @@ Each harness's capabilities are declared in `src/shared/harness-meta.ts`; the ad
 
 ## Adding a harness
 
-Touch all of these: add an adapter in `src/main/harness/<id>.ts`, register the case in `src/main/harness/registry.ts`, add the id to `HarnessId` in `src/shared/harness-types.ts`, add its descriptor/capabilities in `src/shared/harness-meta.ts`, and wire detection/install/doctor in `src/main/runtime.ts`.
+Add the id to `HarnessId` in `src/shared/harness-types.ts`, then follow the type errors: its descriptor in `HARNESS_BY_ID` (`src/shared/harness-meta.ts`) holds every fixed fact both processes read, its entry in `HARNESS_RUNTIME` (`src/main/harness/registry.ts`) holds the adapter from `src/main/harness/<id>.ts` and its model list, `availability` in `src/main/runtime.ts` finds its CLI and sign-in, and the renderer needs its card (`harness-cards.ts`) and logo (`HarnessLogo.tsx`). Setup steps and credentials that only one harness has stay in `src/main/harness-setup.ts` and `src/shared/setup-steps.ts`; no type error points there.
 
 ## Permission tiers
 

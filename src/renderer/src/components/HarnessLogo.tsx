@@ -1,6 +1,6 @@
 /** Official brand logos for every harness, replacing colored text bubbles across the UI. */
 import { useId } from 'react';
-import type { PiRuntime } from '@shared/types';
+import type { HarnessId, PiRuntime } from '@shared/types';
 
 /** Official Anthropic Claude sunburst path (`viewBox="0 0 24 24"`). */
 const CLAUDE_PATH =
@@ -28,7 +28,8 @@ const ACP_PATH =
 
 export function HarnessLogo({ harness, piRuntime }: { harness: string; piRuntime?: PiRuntime }) {
   const uid = useId();
-  switch (harness) {
+  const id = harness as HarnessId;
+  switch (id) {
     case 'claude':
       return (
         <svg className="harness-logo" data-logo="claude" viewBox="0 0 24 24" aria-hidden="true">
@@ -142,6 +143,8 @@ export function HarnessLogo({ harness, piRuntime }: { harness: string; piRuntime
       );
     }
     default:
+      // Only an id this build doesn't know; a harness without a logo is a type error.
+      id satisfies never;
       return (
         <svg className="harness-logo" data-logo="unknown" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4 17l6-5-6-5M12 19h8" />

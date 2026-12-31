@@ -1844,7 +1844,7 @@ export class SessionManager {
     const skipFollowup = this.controlled.has(meta.id) || !!active?.sharedSkillTurn;
     const handoff = active?.mergeHandoffText;
     if (active) active.mergeHandoffText = undefined;
-    if (handoff && !skipFollowup && turn.status === 'completed' && (meta.config.harness === 'cursor' || meta.config.harness === 'codex-exec')) {
+    if (handoff && !skipFollowup && turn.status === 'completed' && HARNESS_BY_ID[meta.config.harness].capabilities.mergeByReply) {
       const request = handoffSuggestion(handoff);
       if (request) {
         const posted = this.postMergeRequest(meta.id, request, 'handoff');

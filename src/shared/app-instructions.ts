@@ -10,6 +10,7 @@
  * `~/.codex/AGENTS.md` stay exactly as they are and keep applying through their engine; this layer
  * is added after the engine's own prompt, so it can only add to it, never override it.
  */
+import { HARNESS_BY_ID } from './harness-meta';
 import type { AppInstructionScope, HarnessId } from './types';
 
 /** Both files are capped so an instruction file cannot crowd out the rest of a system prompt. */
@@ -39,15 +40,5 @@ export const APP_INSTRUCTION_HINTS: Record<AppInstructionScope, string> = {
 
 /** Which scope's file a session's harness reads. Both Codex harnesses share one family. */
 export function appInstructionScope(harness: HarnessId): AppInstructionScope {
-  switch (harness) {
-    case 'codex':
-    case 'codex-exec':
-      return 'codex';
-    case 'freehand':
-    case 'vocs-harness':
-    case 'antigravity':
-      return 'acp';
-    default:
-      return harness;
-  }
+  return HARNESS_BY_ID[harness].instructions;
 }
