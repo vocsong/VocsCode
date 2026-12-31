@@ -94,7 +94,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const toggleWrap = () => {
     setWrapLines(!wrapLines);
     try { localStorage.setItem(wrapKey, String(!wrapLines)); }
-    catch { /* Keep wrapping usable when storage is unavailable. */ }
+    catch { toast('Could not remember Wrap lines for next time.', 'error'); }
   };
   const [scrollLine, setScrollLine] = useState<{ line: number } | null>(null);
   const [matches, setMatches] = useState<{ reference: string; paths: string[]; line?: number } | null>(null);
