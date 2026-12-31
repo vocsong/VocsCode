@@ -20,6 +20,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { isValidAgentName } from '../shared/agent-files';
 import { CLAUDE_BUILTIN_AGENT_TYPES, parseClaudeAgentFile, serializeClaudeAgentFile, withClaudeAgentModel, type ClaudeAgentDraft, type ClaudeAgentFileInfo } from '../shared/claude-agent-files';
+import { writeUserText } from './util/fs';
 
 export const CLAUDE_AGENT_DIR = path.join('.claude', 'agents');
 
@@ -128,7 +129,7 @@ export async function createClaudeAgent(
   try {
     await fs.mkdir(claudeAgentDir(projectRoot), { recursive: true });
     const fields = { name, description: draft.description.trim(), ...(draft.model?.trim() ? { model: draft.model.trim() } : {}) };
-    await fs.writeFile(file, serializeClaudeAgentFile(fields, draft.prompt), 'utf8');
+    await writeUserText(file, serializeClaudeAgentFile(fields, draft.prompt));
     return { ok: true, path: file };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -147,7 +148,7 @@ export async function setClaudeAgentModel(projectRoot: string, name: string, mod
   if (next === null) return { ok: false, error: `${name} has no frontmatter to edit.` };
   if (next === file.text) return { ok: true };
   try {
-    await fs.writeFile(file.path, next, 'utf8');
+    await writeUserText(file.path, next);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
