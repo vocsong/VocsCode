@@ -63,9 +63,10 @@ export function parseWindowsSnapshot(lines: string[]): RawProcess[] {
   for (const line of lines) {
     const cols = line.split('\t');
     if (cols.length < 6) continue;
-    const pid = int(cols[0]);
+    const [pidText = '', ppid = '', startedAt = '', cpuMs = '', memory = '', ...name] = cols;
+    const pid = int(pidText);
     if (!pid) continue;
-    out.push({ pid, ppid: int(cols[1]), startedAt: int(cols[2]), cpuMs: int(cols[3]), memory: int(cols[4]), name: cols.slice(5).join('\t') });
+    out.push({ pid, ppid: int(ppid), startedAt: int(startedAt), cpuMs: int(cpuMs), memory: int(memory), name: name.join('\t') });
   }
   return out;
 }
@@ -75,7 +76,7 @@ export function parseWindowsSnapshot(lines: string[]): RawProcess[] {
 export function parseAdoptReply(lines: string[]): Map<number, true | string> {
   const out = new Map<number, true | string>();
   for (const line of lines) {
-    const [pid, result = ''] = line.split('\t');
+    const [pid = '', result = ''] = line.split('\t');
     const n = int(pid);
     if (n) out.set(n, result === 'ok' ? true : result.replace(/^!/, '') || 'unknown');
   }
@@ -125,10 +126,11 @@ const MONTHS: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4,
 export function parsePsTime(text: string): number {
   const match = /^(?:(\d+)-)?([\d:.]+)$/.exec(text.trim());
   if (!match) return 0;
-  const parts = match[2].split(':').map(Number);
+  const [, days = '0', clock = ''] = match;
+  const parts = clock.split(':').map(Number);
   let seconds = 0;
   for (const part of parts) seconds = seconds * 60 + (Number.isFinite(part) ? part : 0);
-  return Math.round((int(match[1] ?? '0') * 86_400 + seconds) * 1000);
+  return Math.round((int(days) * 86_400 + seconds) * 1000);
 }
 
 /** Parses `ps -A -o pid=,ppid=,rss=,time=,lstart=,args=` run under LC_ALL=C. */
@@ -138,15 +140,16 @@ export function parsePsOutput(text: string): RawProcess[] {
   for (const line of text.split('\n')) {
     const m = row.exec(line);
     if (!m) continue;
-    const month = MONTHS[m[5]];
-    const startedAt = month === undefined ? 0 : new Date(int(m[10]), month, int(m[6]), int(m[7]), int(m[8]), int(m[9])).getTime();
-    const command = m[11].trim();
+    const [, pid = '', ppid = '', rss = '', cpuTime = '', monthName = '', day = '', hour = '', minute = '', second = '', year = '', args = ''] = m;
+    const month = MONTHS[monthName];
+    const startedAt = month === undefined ? 0 : new Date(int(year), month, int(day), int(hour), int(minute), int(second)).getTime();
+    const command = args.trim();
     const exe = command.split(' ')[0] ?? '';
     out.push({
-      pid: int(m[1]),
-      ppid: int(m[2]),
-      memory: int(m[3]) * 1024,
-      cpuMs: parsePsTime(m[4]),
+      pid: int(pid),
+      ppid: int(ppid),
+      memory: int(rss) * 1024,
+      cpuMs: parsePsTime(cpuTime),
       startedAt,
       name: exe.split('/').pop() || exe,
       command

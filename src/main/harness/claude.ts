@@ -40,7 +40,7 @@ import {
   subagentModelEnv
 } from './claude-provider';
 import { withSessionEnv } from '../session-env';
-import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type TaskNotificationLike, type TaskProgressLike, type TaskStartedLike, type TaskUpdatedLike } from './claude-subagents';
+import { SUBAGENT_TOOLS, ClaudeSubagentRuns } from './claude-subagents';
 import { ClaudeLimitTracker } from './claude-limit';
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
@@ -283,11 +283,12 @@ export class ClaudeAdapter implements HarnessAdapter {
     for (const kind of GATEWAY_BRIDGES) {
       const defs = gatewayDefs.filter((def) => def.id === kind.id);
       if (!defs.length) continue;
-      const bridge = defs.length === 1 ? await this.gatewayBridges.open(defs[0]!, kind, meta.cwd, this.abort.signal) : undefined;
+      const def = defs.length === 1 ? defs[0] : undefined;
+      const bridge = def && await this.gatewayBridges.open(def, kind, meta.cwd, this.abort.signal);
       this.abort.signal.throwIfAborted();
       if (bridge) {
         options.mcpServers = { ...options.mcpServers, [kind.id]: bridge };
-        if (defs[0]!.builtin === kind.id) this.builtinServers.set(kind.id, 'sdk');
+        if (def?.builtin === kind.id) this.builtinServers.set(kind.id, 'sdk');
       } else this.ctx.log('warn', `[claude] ${kind.label} gateway MCP unavailable; skipping it for this launch`);
     }
     try {
@@ -532,8 +533,16 @@ export class ClaudeAdapter implements HarnessAdapter {
         const content = (msg.message.content ?? []) as ContentBlockLike[];
         // The child's own transcript lives in its run, never in the parent's: this message is one
         // the subagent produced, so every block belongs to the delegation, not to the answer.
-        if (msg.parent_tool_use_id) this.subagents.onNestedAssistant(msg.parent_tool_use_id, msg as unknown as NestedAssistantLike);
-        else {
+        if (msg.parent_tool_use_id) {
+          // The API says null where the run record leaves a cache count out.
+          const { usage } = msg.message;
+          this.subagents.onNestedAssistant(msg.parent_tool_use_id, { message: { ...msg.message, usage: {
+            ...usage,
+            cache_read_input_tokens: usage?.cache_read_input_tokens ?? undefined,
+            cache_creation_input_tokens: usage?.cache_creation_input_tokens ?? undefined,
+            output_tokens_details: usage?.output_tokens_details ?? undefined
+          } } });
+        } else {
           this.usage.reportAssistantContext(msg.message);
           this.limits.answered(msg.error);
         }
@@ -677,7 +686,6 @@ export class ClaudeAdapter implements HarnessAdapter {
   }
 
   private handleSystem(msg: Extract<SDKMessage, { type: 'system' }>, q: Query): void {
-    const subtype = (msg as { subtype?: string }).subtype;
     if (msg.subtype === 'init') {
       this.subscription.onInit(q, msg.apiKeySource, msg.session_id);
       this.sessionId = msg.session_id;
@@ -714,37 +722,31 @@ export class ClaudeAdapter implements HarnessAdapter {
       // the context would shrink with nothing in the transcript to explain it.
       if (trigger === 'manual') this.compacted(true);
       else this.info(`Claude compacted the conversation context (${pre_tokens}${post_tokens ? ` → ${post_tokens}` : ''} tokens).`);
-    } else if (subtype === 'status') {
-      const m = msg as { compact_result?: 'success' | 'failed'; compact_error?: string };
-      if (m.compact_result) {
-        this.info(`Context compaction ${m.compact_result}.`, m.compact_result === 'failed' ? 'warn' : 'info');
-        if (m.compact_result === 'failed') this.compacted(new Error(m.compact_error || 'Claude context compaction failed.'));
+    } else if (msg.subtype === 'status') {
+      if (msg.compact_result) {
+        this.info(`Context compaction ${msg.compact_result}.`, msg.compact_result === 'failed' ? 'warn' : 'info');
+        if (msg.compact_result === 'failed') this.compacted(new Error(msg.compact_error || 'Claude context compaction failed.'));
         else this.compacted(true);
       }
-    } else if (subtype === 'permission_denied') {
-      const m = msg as { tool_name: string };
-      this.info(`Tool ${m.tool_name} was auto-denied by the harness.`, 'warn');
-    } else if (subtype === 'background_tasks_changed') {
-      const m = msg as { tasks?: { task_id: string; task_type?: string; description?: string; ambient?: boolean }[] };
-      this.ongoing.onBackgroundTasksChanged(Array.isArray(m.tasks) ? m.tasks : []);
-    } else if (subtype === 'hook_started') {
-      this.ongoing.onHookStarted(msg as unknown as { hook_id?: string; hook_name?: string; hook_event?: string });
-    } else if (subtype === 'hook_response') {
-      this.ongoing.onHookResponse(msg as unknown as { hook_id?: string });
-    } else if (subtype === 'task_started') {
-      const t = msg as unknown as TaskStartedLike & { task_type?: string };
-      this.subagents.onTaskStarted(t);
-      this.ongoing.onTaskStarted(t);
-    } else if (subtype === 'task_progress') {
-      this.subagents.onTaskProgress(msg as unknown as TaskProgressLike);
-    } else if (subtype === 'task_updated') {
-      const t = msg as unknown as TaskUpdatedLike;
-      this.subagents.onTaskUpdated(t);
-      this.ongoing.onTaskUpdated(t);
-    } else if (subtype === 'task_notification') {
-      const t = msg as unknown as TaskNotificationLike;
-      this.subagents.onTaskNotification(t);
-      this.ongoing.onTaskNotification(t);
+    } else if (msg.subtype === 'permission_denied') {
+      this.info(`Tool ${msg.tool_name} was auto-denied by the harness.`, 'warn');
+    } else if (msg.subtype === 'background_tasks_changed') {
+      this.ongoing.onBackgroundTasksChanged(Array.isArray(msg.tasks) ? msg.tasks : []);
+    } else if (msg.subtype === 'hook_started') {
+      this.ongoing.onHookStarted(msg);
+    } else if (msg.subtype === 'hook_response') {
+      this.ongoing.onHookResponse(msg);
+    } else if (msg.subtype === 'task_started') {
+      this.subagents.onTaskStarted(msg);
+      this.ongoing.onTaskStarted(msg);
+    } else if (msg.subtype === 'task_progress') {
+      this.subagents.onTaskProgress(msg);
+    } else if (msg.subtype === 'task_updated') {
+      this.subagents.onTaskUpdated(msg);
+      this.ongoing.onTaskUpdated(msg);
+    } else if (msg.subtype === 'task_notification') {
+      this.subagents.onTaskNotification(msg);
+      this.ongoing.onTaskNotification(msg);
     }
   }
 

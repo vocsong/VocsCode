@@ -9,8 +9,8 @@
     "src/main/index.ts"
   ],
   "ceilings": {
-    "asUnknownAs": 33,
-    "nonNull": 210,
+    "asUnknownAs": 16,
+    "nonNull": 188,
     "swallowedCatch": 154,
     "commentOnlyCatch": 84,
     "emptyCatch": 0,
@@ -123,7 +123,6 @@
       "asUnknownAs": 1
     },
     "src/main/harness/acp.ts": {
-      "asUnknownAs": 10,
       "swallowedCatch": 1,
       "commentOnlyCatch": 1
     },
@@ -140,8 +139,7 @@
       "commentOnlyCatch": 1
     },
     "src/main/harness/claude.ts": {
-      "asUnknownAs": 8,
-      "nonNull": 2,
+      "asUnknownAs": 1,
       "swallowedCatch": 1,
       "commentOnlyCatch": 1
     },
@@ -325,7 +323,6 @@
       "commentOnlyCatch": 1
     },
     "src/main/skill-pack.ts": {
-      "nonNull": 4,
       "swallowedCatch": 9
     },
     "src/main/skills.ts": {
@@ -399,9 +396,6 @@
     "src/renderer/src/components/OnboardingWizard.tsx": {
       "nonNull": 3,
       "swallowedCatch": 2
-    },
-    "src/renderer/src/components/OngoingActivityStrip.tsx": {
-      "nonNull": 15
     },
     "src/renderer/src/components/PiSettings.tsx": {
       "nonNull": 2
@@ -533,9 +527,6 @@
       "commentOnlyCatch": 2
     },
     "src/renderer/src/transcript-window.ts": {
-      "nonNull": 1
-    },
-    "src/shared/analytics/command.ts": {
       "nonNull": 1
     },
     "src/shared/analytics/snapshot-codec.ts": {
