@@ -2,7 +2,7 @@
  *  `/goal` to the harness's own goal instead of the app's engine (see src/shared/goal-driver.ts). */
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
 import { makeTestHarnessContext } from './support/harness-context';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
@@ -53,6 +53,9 @@ function feed(adapter: ClaudeAdapter, msg: Record<string, unknown>, q: Record<st
 
 const init = { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'claude-x' };
 
+/** A CLI that answers with these commands. The adapter asks first, so it has dealt with an answer once a test that awaits the same one goes on. */
+const cli = (commands: Record<string, unknown>[]) => ({ supportedModels: async () => [], supportedCommands: vi.fn(async () => commands) });
+
 /** The reported command lists, in order. */
 const reported = (patches: Partial<SessionMeta>[]): string[][] => patches.filter((p) => p.harnessCommands).map((p) => p.harnessCommands!);
 
@@ -60,16 +63,13 @@ describe('Claude adapter command reporting', () => {
   it('reports the CLI’s slash commands on init, aliases included', async () => {
     const { ctx, meta, patches } = stubCtx();
     const a = new ClaudeAdapter(ctx);
-    const q = {
-      supportedModels: async () => [],
-      supportedCommands: async () => [
-        { name: 'goal', description: 'Run a goal', argumentHint: '<objective>' },
-        { name: 'usage', description: 'Show usage', argumentHint: '', aliases: ['cost', 'stats'] },
-        { name: 'compact', description: 'Compact', argumentHint: '' }
-      ]
-    };
+    const q = cli([
+      { name: 'goal', description: 'Run a goal', argumentHint: '<objective>' },
+      { name: 'usage', description: 'Show usage', argumentHint: '', aliases: ['cost', 'stats'] },
+      { name: 'compact', description: 'Compact', argumentHint: '' }
+    ]);
     feed(a, init, q);
-    await new Promise((r) => setTimeout(r, 0));
+    await q.supportedCommands.mock.results.at(-1)!.value;
 
     expect(meta.harnessCommands).toEqual(['goal', 'usage', 'cost', 'stats', 'compact']);
     expect(reported(patches)).toEqual([['goal', 'usage', 'cost', 'stats', 'compact']]);
@@ -78,16 +78,13 @@ describe('Claude adapter command reporting', () => {
   it('publishes what the composer offers: descriptions, hints, built-in vs skill, the built-in row winning a shared name', async () => {
     const { ctx, meta } = stubCtx();
     const a = new ClaudeAdapter(ctx);
-    const q = {
-      supportedModels: async () => [],
-      supportedCommands: async () => [
-        { name: 'review', description: 'My own review skill', argumentHint: '' },
-        { name: 'review', description: 'Review a pull request', argumentHint: '[pr]', builtin: true },
-        { name: 'deploy', description: 'Ship it', argumentHint: '<env>' }
-      ]
-    };
+    const q = cli([
+      { name: 'review', description: 'My own review skill', argumentHint: '' },
+      { name: 'review', description: 'Review a pull request', argumentHint: '[pr]', builtin: true },
+      { name: 'deploy', description: 'Ship it', argumentHint: '<env>' }
+    ]);
     feed(a, init, q);
-    await new Promise((r) => setTimeout(r, 0));
+    await q.supportedCommands.mock.results.at(-1)!.value;
 
     expect(meta.harnessCommandList).toEqual([
       { name: 'review', description: 'Review a pull request', argumentHint: '[pr]', kind: 'command' },
@@ -98,9 +95,9 @@ describe('Claude adapter command reporting', () => {
   it('re-reports when the CLI discovers commands mid-session, replacing the list', async () => {
     const { ctx, meta, patches } = stubCtx();
     const a = new ClaudeAdapter(ctx);
-    const q = { supportedModels: async () => [], supportedCommands: async () => [{ name: 'compact', description: '', argumentHint: '' }] };
+    const q = cli([{ name: 'compact', description: '', argumentHint: '' }]);
     feed(a, init, q);
-    await new Promise((r) => setTimeout(r, 0));
+    await q.supportedCommands.mock.results.at(-1)!.value;
     expect(meta.harnessCommands).toEqual(['compact']);
 
     feed(a, { type: 'system', subtype: 'commands_changed', commands: [{ name: 'goal', description: 'Run a goal', argumentHint: '<objective>' }] }, q);
@@ -111,18 +108,19 @@ describe('Claude adapter command reporting', () => {
   it('does not re-report an unchanged list, so a resume does not push sessions for nothing', async () => {
     const { ctx, patches } = stubCtx();
     const a = new ClaudeAdapter(ctx);
-    const commands = [{ name: 'goal', description: 'Run a goal', argumentHint: '<objective>' }];
-    const q = { supportedModels: async () => [], supportedCommands: async () => commands };
+    const q = cli([{ name: 'goal', description: 'Run a goal', argumentHint: '<objective>' }]);
     feed(a, init, q);
-    await new Promise((r) => setTimeout(r, 0));
+    await q.supportedCommands.mock.results.at(-1)!.value;
     // The CLI re-inits on the next turn; the same list must not reach updateMeta again.
     feed(a, init, q);
-    await new Promise((r) => setTimeout(r, 0));
+    await q.supportedCommands.mock.results.at(-1)!.value;
+    expect(q.supportedCommands).toHaveBeenCalledTimes(2);
     expect(reported(patches)).toHaveLength(1);
   });
 
   it('keeps the session working when the CLI cannot answer for its commands', async () => {
     const { ctx, patches } = stubCtx();
+    const log = vi.spyOn(ctx, 'log');
     const a = new ClaudeAdapter(ctx);
     const q = {
       supportedModels: async () => [],
@@ -131,7 +129,7 @@ describe('Claude adapter command reporting', () => {
       }
     };
     feed(a, init, q);
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(log).toHaveBeenCalledWith('debug', 'supportedCommands failed: unsupported'));
     expect(reported(patches)).toEqual([]);
   });
 });

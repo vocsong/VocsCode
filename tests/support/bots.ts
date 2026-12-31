@@ -5,7 +5,6 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { subscribe } from 'node:diagnostics_channel';
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterAll, expect, vi } from 'vitest';
 import type { BotGitHub, BotsDeps, BotWaits } from '../../src/main/bots/context';
@@ -20,8 +19,10 @@ import type { HarnessAdapter, HarnessContext } from '../../src/main/harness/type
 import { SessionManager, type SessionManagerDeps } from '../../src/main/session-manager';
 import { defaultSettings } from '../../src/main/settings';
 import { SessionStore } from '../../src/main/store';
+import { removeTree } from '../../src/main/util/remove-tree';
 import type { BotJob, BotProfile } from '../../src/shared/bots';
 import type { AppSettings, SessionMeta, TranscriptItem } from '../../src/shared/types';
+import { makeTempDir } from './temp-dir';
 
 export const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
   cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
@@ -121,13 +122,15 @@ const worlds: World[] = [];
 const gone = new Set<string>();
 afterAll(async () => {
   if (gone.size) await new Promise((resolve) => setTimeout(resolve, 500));
-  for (const dir of gone) await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  for (const dir of gone) await removeTree(dir);
 });
 let item = 0;
+/** What `quiet` watches of each world: how often something was saved or a session changed, and the saves under way. */
+const stirs = new WeakMap<World, { moves: number; saving: number }>();
 
 export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking']; runsFrom?: BotsDeps['runsFrom'] } = {}): Promise<World> {
   const fresh = !over.dir;
-  const dir = over.dir ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-')));
+  const dir = over.dir ?? makeTempDir('vocs-bots-');
   const repo = path.join(dir, 'repo');
   if (fresh) {
     await fs.mkdir(repo);
@@ -251,7 +254,13 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   // A job in the middle of something saves on after `close`, which in the app ends with the process. Here it would go
   // over what the test, or the next world in this folder, has put there since.
   let exited = false;
-  botStore.update = async (change) => { if (exited) throw new Error('This world is closed.'); return BotStore.prototype.update.call(botStore, change) as Promise<ReturnType<typeof change>>; };
+  const stir = { moves: 0, saving: 0 };
+  botStore.update = async (change) => {
+    if (exited) throw new Error('This world is closed.');
+    stir.moves++;
+    stir.saving++;
+    try { return await (BotStore.prototype.update.call(botStore, change) as Promise<ReturnType<typeof change>>); } finally { stir.saving--; }
+  };
   const log = vi.fn<Logger>();
   const routines = new RoutineScheduler(new RoutineStore(userData, log), { state: () => 'idle', deliver: vi.fn() }, log);
   const service = late.service = new BotService({
@@ -259,7 +268,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
     routines,
     github, ...(over.runsFrom ? { runsFrom: over.runsFrom } : {}), serverPath: 'vocs-bots.mjs', notify, endStarted, openTabs: (id) => openTabs.get(id) ?? [], lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
   });
-  manager.subscribe((env) => service.onEvent(env));
+  manager.subscribe((env) => { stir.moves++; service.onEvent(env); });
   await service.start();
 
   const world: World = {
@@ -308,6 +317,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
     }
   };
   worlds.push(world);
+  stirs.set(world, stir);
   return world;
 }
 
@@ -316,7 +326,7 @@ export async function closeWorlds(): Promise<void> {
   for (const world of worlds.splice(0)) await world.close();
   for (const dir of dirs) {
     gone.add(dir);
-    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await removeTree(dir);
   }
 }
 
@@ -359,6 +369,41 @@ export async function eventually(check: () => void): Promise<void> {
       if (Date.now() - Math.max(from, moved) > 8000 || Date.now() - from > 60_000) throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+/** What the bots of this world are in the middle of, other than what the test itself holds up. */
+function underWay({ service }: World, held: readonly string[]): string[] {
+  const jobs = service['jobs'];
+  const ids = [...jobs['lanes']['tails'].keys(), ...[...jobs['holds']].map(({ job }) => job)].filter((id) => !held.includes(id));
+  // A worktree is opened for one job at a time, so that waits along with the job.
+  const folders = held.length ? [] : jobs['repos']['tails'].keys();
+  return [...ids, ...folders, ...jobs['pr']['targets']['tails'].keys(), ...service['wakes']['delivering'], ...service['lanes']['tails'].keys(), ...service['sync']['lanes']['tails'].keys()];
+}
+
+/**
+ * Resolves once the bots have looked at everything and have nothing left to do: the moment to see that something did
+ * not happen. The app is made to look at its jobs, as it does every minute, and then gets the time of its longest short
+ * wait. That is one timer among its own, which run in the order they are due, so a slow PC can't put it first. If
+ * anything was saved or changed, it starts over. `held`: jobs the test keeps from getting on, which can't be waited for.
+ */
+export async function quiet(world: World, { held = [] }: { held?: readonly string[] } = {}): Promise<void> {
+  const { service } = world;
+  const jobs = service['jobs'];
+  const { settleMs, batchMs, retryMs, pauseMs } = service['ctx'].waits;
+  const stir = stirs.get(world)!;
+  const idle = () => eventually(() => expect({ underWay: underWay(world, held), saving: stir.saving }).toEqual({ underWay: [], saving: 0 }));
+  const from = Date.now();
+  for (;;) {
+    await idle();
+    const { moves } = stir;
+    jobs.poll();
+    // A turn that may still go on is looked at again and again, and so is a bot that could not be reached: at most this far apart.
+    const longest = Math.max(settleMs * (jobs['finishedTurns'].size ? 20 : 1), batchMs, retryMs * (service['wakes']['trouble'].size ? 15 : 1), pauseMs);
+    await new Promise((resolve) => setTimeout(resolve, longest + 1));
+    await idle();
+    if (stir.moves === moves) return;
+    if (Date.now() - from > 60_000) throw new Error('The bots never came to rest.');
   }
 }
 

@@ -93,8 +93,13 @@ describe.runIf(process.platform === 'win32')('cleaning up beside programs of the
     expect(state(pids)).toEqual({ browser: true, server: true });
     await world.manager.send(chatSessionId!, { text: 'End it' });
     await vi.waitFor(() => expect(world.jobOf(TITLE)).toMatchObject({ ended: { outcome: 'finished' }, cleanup: { state: 'done' } }), soon);
-    // Only the clean-up asked for it, and once.
-    expect(world.endStarted).toHaveBeenCalledExactlyOnceWith(job.sessionIds, expect.any(Function), expect.any(Function));
+    // Only the clean-up asked for it: Stop hands over one function, not two. While Windows still holds the folder it
+    // tries again, up to three times (`tidyMs` in support/bots.ts), and asks again each time.
+    const { calls } = world.endStarted.mock;
+    const failed = `Tries that failed: ${world.log.mock.calls.map(([, text]) => text).filter((text) => text.includes(`${job.id} was not cleaned up`)).join(' | ') || 'none'}`;
+    expect(calls.length, failed).toBeGreaterThanOrEqual(1);
+    expect(calls.length, failed).toBeLessThanOrEqual(4);
+    expect(calls, failed).toEqual(calls.map(() => [job.sessionIds, expect.any(Function), expect.any(Function)]));
     expect(state(pids)).toEqual({ browser: true, server: false });
     expect(await there(folder)).toBe(false);
   }, 120_000);

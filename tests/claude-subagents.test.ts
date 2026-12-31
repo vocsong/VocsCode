@@ -4,24 +4,19 @@
  * task lifecycle, so these drive `handle()` with SDK-shaped messages and assert on what lands on
  * disk — the durable record the panel actually reads.
  */
-import os from 'node:os';
-import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { readSubagentRun, subagentDir } from '../src/main/subagents';
 import type { HarnessContext } from '../src/main/harness/types';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { SubagentRun, SubagentRunStatus } from '../src/shared/subagents';
 import { makeTestHarnessContext } from './support/harness-context';
+import { createTempDirs } from './support/temp-dir';
 
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 
-const tempDirs: string[] = [];
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
-});
-
+const tempDir = createTempDirs('vocs-claude-subagents-');
 interface Stub {
   ctx: HarnessContext;
   events: SessionEvent[];
@@ -29,8 +24,7 @@ interface Stub {
 }
 
 async function stubCtx(): Promise<Stub> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-claude-subagents-'));
-  tempDirs.push(dir);
+  const dir = tempDir();
   const events: SessionEvent[] = [];
   const meta: SessionMeta = {
     id: 's1',

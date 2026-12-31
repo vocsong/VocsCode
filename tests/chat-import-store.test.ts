@@ -1,4 +1,3 @@
-import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,16 +7,15 @@ import { SessionManager, type SessionManagerDeps } from '../src/main/session-man
 import { emptyUsage } from '../src/main/models/static-models';
 import type { ParsedChatImport } from '../src/main/chat-import';
 import type { SessionMeta } from '../src/shared/types';
+import { createTempDirs } from './support/temp-dir';
 
-const dirs: string[] = [];
-afterEach(async () => {
+const tempDir = createTempDirs('vocs-chat-import-');
+afterEach(() => {
   vi.restoreAllMocks();
-  await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
 async function setup() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-chat-import-'));
-  dirs.push(dir);
+  const dir = tempDir();
   const store = new SessionStore(dir);
   await store.load();
   const settings = new SettingsStore(dir);

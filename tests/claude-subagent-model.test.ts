@@ -12,7 +12,6 @@
  * The pair is therefore asserted together, and asserted to survive the `CLAUDE_CODE_*` scrub, which
  * would otherwise delete them on the way to the subprocess.
  */
-import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { AppSettings, ModelRef, ProviderConfig, SessionEvent, SessionMeta } from '../src/shared/types';
@@ -25,24 +24,18 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
 
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { claudeAgentDir } from '../src/main/claude-agents';
+import { createTempDirs } from './support/temp-dir';
 
 const GATEWAY: ProviderConfig = { id: 'opencode-go', kind: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/zen/go/v1', hasApiKey: false, models: [], enabled: true };
 const MODEL: ModelRef = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' };
 
 const settings = { claude: { runtime: 'auto', useProviderKey: false, settingSources: [] }, providers: [GATEWAY] } as unknown as AppSettings;
 
-const tempDirs: string[] = [];
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+const tempDir = createTempDirs('vocs-claude-subagent-model-');
+afterEach(() => {
   delete process.env.CLAUDE_CODE_SUBAGENT_MODEL;
   delete process.env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE;
 });
-
-async function tempDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-claude-subagent-model-'));
-  tempDirs.push(dir);
-  return dir;
-}
 
 /** A session whose project root is a real directory, so the adapter's definition lookup is honest. */
 function ctxFor(projectRoot: string, model: ModelRef | undefined): HarnessContext {
@@ -92,14 +85,14 @@ async function pin(root: string, name: string, model: string): Promise<void> {
 
 describe('the subagent model a Claude session runs with', () => {
   it('names the session model and forces it, so the built-ins follow it too', async () => {
-    const root = await tempDir();
+    const root = tempDir();
     const env = await envFor(root, MODEL);
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('deepseek-v4.1-flash');
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBe('1');
   });
 
   it('survives the scrub that drops every other CLAUDE_CODE_* variable', async () => {
-    const root = await tempDir();
+    const root = tempDir();
     // The app's own host variables must not leak into the child, and this is one of them.
     process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'claude-opus-5';
     process.env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE = '0';
@@ -109,7 +102,7 @@ describe('the subagent model a Claude session runs with', () => {
   });
 
   it('withholds FORCE when the project pins a model, because FORCE would ignore the pin', async () => {
-    const root = await tempDir();
+    const root = tempDir();
     await pin(root, 'Explore', 'deepseek-v4.1');
     const env = await envFor(root, MODEL);
     // The unpinned types still fall back to the session model through the plain variable…
@@ -119,13 +112,13 @@ describe('the subagent model a Claude session runs with', () => {
   });
 
   it('keeps forcing when a definition only restates `inherit`, which asks for nothing', async () => {
-    const root = await tempDir();
+    const root = tempDir();
     await pin(root, 'Plan', 'inherit');
     expect((await envFor(root, MODEL)).CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBe('1');
   });
 
   it('names nothing when the session has no model of its own', async () => {
-    const root = await tempDir();
+    const root = tempDir();
     const env = await envFor(root, undefined);
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBeUndefined();
@@ -134,7 +127,7 @@ describe('the subagent model a Claude session runs with', () => {
 
 describe('the agent types a live session reports', () => {
   it('lists what the engine names, and reports none when it cannot be asked', async () => {
-    const root = await tempDir();
+    const root = tempDir();
     queryMock.mockReset();
     queryMock.mockReturnValue({
       [Symbol.asyncIterator]: async function* () {},
