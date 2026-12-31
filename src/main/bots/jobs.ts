@@ -3,9 +3,9 @@
  * a restart. Its pull request is in job-pr.ts, and what is removed when it ends in job-cleanup.ts.
  */
 import path from 'node:path';
-import { inTurn, type BotJobLive } from '../../shared/bot-activity';
+import { holdLine, inTurn, type BotJobLive } from '../../shared/bot-activity';
 import {
-  attentionText, isOpenJob, isPaused, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobWork, userTurnsOnly
+  attentionText, isOpenJob, isPaused, isWorking, leftRunning, mergesItself, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, WORKING_JOBS, type Bot, type BotJob, type BotJobOutcome, type BotJobWork, userTurnsOnly
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
@@ -358,12 +358,16 @@ export class BotJobs {
 
   live(job: BotJob, unread = this.ctx.state.events.some((event) => event.jobId === job.id && !event.quiet)): BotJobLive {
     const activeAt = this.watch.activeAt(job);
-    const chat = this.ctx.state.bots.find((bot) => bot.id === job.botId)?.chatSessionId;
+    const bot = this.ctx.state.bots.find((entry) => entry.id === job.botId);
+    const chat = bot?.chatSessionId;
     const answering = chat ? this.ctx.deps.sessions.get(chat)?.status : undefined;
     const left = this.watch.left(job);
     const reviewing = !!this.reviews?.isActive(job.id);
-    const more = this.isWorking(job) || reviewing || this.reports(job) || answering === 'running' || answering === 'starting' || unread && !this.deaf(job.botId);
-    return { ...(this.isHeld(job.id) ? { starting: true } : {}), ...(reviewing ? { reviewing } : {}), ...(activeAt === undefined ? {} : { activeAt }), ...(more ? {} : { next: unread ? 'unread' : 'you' }), ...(this.watch.isStuck(job) ? { stuck: true } : {}), ...(left.length ? { left } : {}), ...(this.unsure.has(job.id) ? { unsure: true } : {}) };
+    const busy = this.isWorking(job) || reviewing || this.reports(job);
+    const more = busy || answering === 'running' || answering === 'starting' || unread && !this.deaf(job.botId);
+    // Also while its bot answers something else. Not once nothing can wake that bot: then it is the user's move after all.
+    const holds = !!job.hold && !busy && !unread && !!chat && !bot?.archived && !this.deaf(job.botId);
+    return { ...(this.isHeld(job.id) ? { starting: true } : {}), ...(reviewing ? { reviewing } : {}), ...(activeAt === undefined ? {} : { activeAt }), ...(holds ? { next: 'bot' as const } : more ? {} : { next: unread ? 'unread' as const : 'you' as const }), ...(this.watch.isStuck(job) ? { stuck: true } : {}), ...(left.length ? { left } : {}), ...(this.unsure.has(job.id) ? { unsure: true } : {}) };
   }
 
   /** Has the window drawn again if one of the jobs stands differently, or its last activity is a minute out. */
@@ -559,6 +563,23 @@ export class BotJobs {
     if (!held) throw new Error('It is not waiting for a usage limit any more.');
     this.launchNext();
     return 'It stays paused until you continue it';
+  }
+
+  /** Its bot leaves it at rest on purpose. It sends nothing and stops nothing, so whatever goes on in the job ends it. */
+  async putOnHold(id: string, why: string): Promise<string> {
+    await this.settleStops(id);
+    await this.ctx.editJob(id, (job) => {
+      const sessions = this.ctx.sessionsOf(job);
+      if (job.ended) throw new Error('That job has ended.');
+      if (!job.sessionIds.length) throw new Error('It has not started yet. A job that is to start after another one names it in after.');
+      if (job.attention || sessions.some(({ status }) => status === 'awaiting')) throw new Error('It needs the user, and a hold would hide that. list_jobs says what for.');
+      if (isPaused(job)) throw new Error('A usage limit keeps it waiting already.');
+      if (job.mergeRequest) throw new Error('You asked to merge it. If it should not merge yet, call stop_job first.');
+      if (this.isWorking(job) || job.outbox?.length || Object.keys(job.briefs ?? {}).length || sessions.some((meta) => isWorking(meta))) throw new Error('It is still at work. Hold it once it has reported.');
+      job.hold = { why: why.replace(/\s+/g, ' ').replace(/\.$/, ''), at: this.ctx.now() };
+    });
+    this.showLive();
+    return `Its card now says: “${holdLine(this.ctx.job(id))}”. Nothing starts it again by itself: message it once that is over.`;
   }
 
   private begin(id: string, what: string, step: () => Promise<unknown>): void {
@@ -805,6 +826,7 @@ export class BotJobs {
           delete draft.discard;
           delete draft.agreed;
           delete draft.attention;
+          delete draft.hold;
           // It is carried on from here.
           delete draft.paused?.off;
           // What it called ready is about to change.
@@ -856,8 +878,8 @@ export class BotJobs {
           this.pause(id);
           return WAITS;
         }
-        const { ended, cleanup, attention, paused, keep, discard, agreed } = job;
-        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(agreed ? { agreed } : {}), ...(attention ? { attention } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); if (now && counted) draft.autoTurns--; });
+        const { ended, cleanup, attention, hold, paused, keep, discard, agreed } = job;
+        await this.ctx.editJob(id, (draft) => { Object.assign(draft, { ...(ended ? { ended } : {}), ...(cleanup ? { cleanup } : {}), ...(keep ? { keep } : {}), ...(discard ? { discard } : {}), ...(agreed ? { agreed } : {}), ...(attention ? { attention } : {}), ...(hold ? { hold } : {}), ...(paused?.off && draft.paused ? { paused } : {}) }); if (now && counted) draft.autoTurns--; });
         throw error;
       }
     };
@@ -907,7 +929,8 @@ export class BotJobs {
   line(job: BotJob, bot: Bot): string {
     const sessions = job.sessionIds.filter((id) => this.unfiled.has(id) && (this.behind.has(job.id) || this.reporting.has(id)));
     const stopped = !job.ended && !this.isTyping(job.id) && (this.recovering && job.halted || !!sessions.length);
-    return jobLine(this.limits.shown(job), this.ctx.sessionsOf(job), bot, stopped ? `${sessions.length && sessions.length < job.sessionIds.length ? 'One of its sessions' : 'It'} was stopped. What it said until then follows later.` : undefined);
+    const shown = this.limits.shown(job);
+    return jobLine(job.hold && !job.ended ? { ...shown, live: this.live(job) } : shown, this.ctx.sessionsOf(job), bot, stopped ? `${sessions.length && sessions.length < job.sessionIds.length ? 'One of its sessions' : 'It'} was stopped. What it said until then follows later.` : undefined);
   }
 
   /** What a job has to look at before it goes on from where the app closed on it, whichever of its sessions goes first. */
@@ -949,6 +972,7 @@ export class BotJobs {
       // What was kept for a session that is gone goes with the stop, so nothing is left to ask.
       if (this.isLost(job) && job.attention?.text === lostText(job)) delete job.attention;
       delete job.outbox;
+      delete job.hold;
       // Its bot can't take away what the user said about it.
       if (byUser || !job.paused?.off) delete job.paused;
       delete job.background;
@@ -1025,15 +1049,16 @@ export class BotJobs {
     this.watch.began(sessionId);
     // Saved ahead of what follows here, so that what a stop took back does not come along.
     for (const stop of this.unsavedStops) if (stop.job === id && this.unsavedStops.delete(stop) && stop.failed) void stop.save().catch(this.warn(`${id} stop`));
-    const { paused, stalls, stopped } = this.ctx.findJob(id) ?? {};
+    const { paused, stalls, stopped, hold } = this.ctx.findJob(id) ?? {};
     // Also when a refusal or a stop is still being saved: this comes after it.
-    if (paused || this.refusing.has(sessionId) || stalls || stopped || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
+    if (paused || this.refusing.has(sessionId) || stalls || stopped || hold || this.halts.has(id) || this.watch.isTelling(id)) void this.ctx.update((draft) => {
       this.ctx.jobChange(id, (job) => {
         const refused = job.paused?.sessions.filter((other) => other !== sessionId) ?? [];
         if (job.paused && refused.length) job.paused.sessions = refused;
         else delete job.paused;
         if (fresh) goesOn(job, sessionId);
         delete job.stopped;
+        delete job.hold;
       })(draft);
       this.forgetStall(draft, id, sessionId);
     }).catch(this.warn(`${id} start`));

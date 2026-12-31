@@ -1199,6 +1199,44 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await shot('background-stopped');
   }, 240_000);
 
+  it('B-64: says that the bot holds a job and why, in every list, and waits for the user again once nobody holds it', async () => {
+    const title = 'Move the settings page';
+    const why = 'waits until the sidebar change has landed';
+    const { win, shot } = await open({
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 820 } },
+      answer: (turn) => {
+        if (!isBot(turn)) return { text: turn.prompt.includes('Move it') ? 'The page is ready to move.' : 'Moved.' };
+        if (turn.prompt.endsWith('Move the page')) return turn.step ? { text: 'It is on its way.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title, brief: 'Move it.' } }] };
+        if (turn.prompt.endsWith('Wait for the sidebar')) {
+          return turn.step === 0 ? { calls: [{ tool: 'list_jobs', args: {} }] } : turn.step === 1 ? { calls: [{ tool: 'message_job', args: { job: jobIn(turn.results.join(' ')), hold: why } }] } : { text: 'I will go on with it once the sidebar change is in.' };
+        }
+        if (turn.prompt.endsWith('It is in')) {
+          return turn.step === 0 ? { calls: [{ tool: 'list_jobs', args: {} }] } : turn.step === 1 ? { calls: [{ tool: 'message_job', args: { job: jobIn(turn.results.join(' ')), text: 'Go on now.' } }] } : { text: 'It goes on.' };
+        }
+        return { text: 'OK.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    await say(win, 'Move the page');
+    const places = [win.locator('.transcript').getByTestId('bot-job'), win.getByTestId('ongoing-job'), win.getByTestId('bot-job-row')];
+    for (const place of places) await place.getByText('Waits for you', { exact: true }).waitFor(soon);
+    await say(win, 'Wait for the sidebar');
+    for (const place of places) await place.getByText('On hold', { exact: true }).waitFor(soon);
+    await win.getByText('I will go on with it once the sidebar change is in.').waitFor(soon);
+    for (const place of places.slice(0, 2)) expect(await place.textContent()).toContain(`On hold by the bot: ${why}`);
+    expect(await places[2]!.getAttribute('title')).toContain(`On hold by the bot: ${why}`);
+    expect(await win.getByTestId('ongoing-jobs').getAttribute('data-needs')).toBeNull();
+    for (const theme of ['light', 'dark'] as const) {
+      await world!.invoke('settings:update', { theme });
+      await win.locator('.composer-box').hover();
+      await shot(`on-hold-${theme}`);
+    }
+    await say(win, 'It is in');
+    await expect.poll(async () => (await jobs())[0]?.hold, soon).toBeUndefined();
+    for (const place of places) await place.getByText('Waits for you', { exact: true }).waitFor(soon);
+  }, 180_000);
+
   it('B-52: Stop ends what a job started in the background, with its children, and leaves the same program of yours alone', async () => {
     const work = `const { spawn } = require('node:child_process'); const { writeFileSync } = require('node:fs');
       const child = spawn(process.execPath, ['-e', 'setTimeout(process.exit, 300000)'], { stdio: 'ignore' });
