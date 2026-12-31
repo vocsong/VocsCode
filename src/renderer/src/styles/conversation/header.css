@@ -1,0 +1,128 @@
+/* Header — one row: the session's identity on the left, its changes and the view actions on the
+   right. It shares the transcript's ground, so the conversation reads as one surface. */
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+/* Not overflow-clipped: the fork menu drops out of this row. The name and crumbs truncate instead. */
+.header-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 46px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.header-name {
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: -0.005em;
+  max-width: 42vw;
+}
+/* Folder and branch read as a breadcrumb trail after the title. */
+.header-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+.header-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.header-path > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.header-path:hover,
+.header-path.open {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.header-status {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The working tree at a glance: files and line totals; a click opens Changes. */
+.header-changes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 3px 10px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+}
+.header-changes:hover {
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+.header-changes .add {
+  color: var(--green);
+  font-weight: 600;
+}
+.header-changes .del {
+  color: var(--red);
+  font-weight: 600;
+}
+.header-divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+}
+/* Narrower headers (split panes, small windows) shed detail in steps; see useHeaderWidth. */
+.header:not([data-width='wide']) .header-crumbs {
+  display: none;
+}
+.header[data-width='narrow'] .header-changes .add,
+.header[data-width='narrow'] .header-changes .del {
+  display: none;
+}
+.header[data-width='tiny'] .header-changes,
+.header[data-width='tiny'] .header-divider {
+  display: none;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.header-title .btn-ghost,
+.header-title .btn-subtle {
+  color: var(--fg-muted);
+}
+.header-title .btn-ghost:hover {
+  color: var(--fg);
+}
+.header-title .btn-subtle {
+  color: var(--accent);
+}

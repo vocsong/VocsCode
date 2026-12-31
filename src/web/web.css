@@ -3,7 +3,21 @@
 @import '@renderer/styles/tokens.css' layer(analytics-base);
 @import '@renderer/styles/reset.css' layer(analytics-base);
 @import '@renderer/styles/primitives.css' layer(analytics-base);
-@import '@renderer/styles/views.css' layer(analytics-base);
+@import '@renderer/styles/views/analytics.css' layer(analytics-base);
+@import '@renderer/styles/views/charts.css' layer(analytics-base);
+@import '@renderer/styles/views/analytics-tables.css' layer(analytics-base);
+@import '@renderer/styles/views/skills.css' layer(analytics-base);
+@import '@renderer/styles/views/shortcuts.css' layer(analytics-base);
+@import '@renderer/styles/views/onboarding.css' layer(analytics-base);
+@import '@renderer/styles/views/mcp.css' layer(analytics-base);
+@import '@renderer/styles/views/knowledge.css' layer(analytics-base);
+@import '@renderer/styles/views/small-screens.css' layer(analytics-base);
+@import '@renderer/styles/views/vesta.css' layer(analytics-base);
+@import '@renderer/styles/views/pi-settings.css' layer(analytics-base);
+@import '@renderer/styles/views/reliability.css' layer(analytics-base);
+@import '@renderer/styles/views/subagents.css' layer(analytics-base);
+@import '@renderer/styles/views/processes.css' layer(analytics-base);
+@import '@renderer/styles/views/skill-pack.css' layer(analytics-base);
 
 :root[data-product='code'] {
   --font: var(--v-font-sans);
