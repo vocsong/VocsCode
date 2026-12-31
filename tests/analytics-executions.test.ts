@@ -5,8 +5,11 @@
 import os from 'node:os';
 import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExecutionContext, TurnItem } from '../src/main/analytics-executions';
+import type { DiagnosticEventInput } from '../src/main/diagnostics';
+import { ExecutionLog, type ExecutionContext, type TurnItem } from '../src/main/analytics-executions';
+import { SqliteWorkerHost } from '../src/main/sqlite/host';
 import type { ExecutionRecord } from '../src/shared/analytics/records';
 import { OUTCOME_CLASSIFIER_VERSION } from '../src/shared/analytics/taxonomy';
 import type { FileChange, SessionMeta, TranscriptItem, UsageTotals } from '../src/shared/types';
@@ -145,10 +148,10 @@ describe('ExecutionLog', () => {
     await after.flush();
   });
 
-  it('re-derives outcomes from stored facts when the classifier version moves, and rewrites the file', async () => {
+  it('re-derives outcomes from stored facts when the classifier version moves, and rewrites the file (JSONL fallback)', async () => {
     const dir = tmpDir();
     const file = path.join(dir, 'analytics-executions.jsonl');
-    const a = openLog(dir, { log, platform: 'win32', release: '10.0' });
+    const a = openLog(dir, { log, platform: 'win32', release: '10.0', disableSqlite: true });
     await a.load();
     a.recordTool('s1', tool('t1', 'rg foo src', 'Command exited with code 1'), ctx());
     await a.flush();
@@ -159,7 +162,7 @@ describe('ExecutionLog', () => {
     await fs.writeFile(file, `${JSON.stringify(stale)}\n${lines[0]}\n`, 'utf8');
     await fs.writeFile(path.join(dir, 'analytics-executions.meta.json'), JSON.stringify({ version: 2, classifierVersion: 0, backfilled: {} }), 'utf8');
 
-    const b = openLog(dir, { log, platform: 'win32', release: '10.0' });
+    const b = openLog(dir, { log, platform: 'win32', release: '10.0', disableSqlite: true });
     await b.load();
     expect(b.all()).toHaveLength(1);
     expect(b.all()[0].derived).toMatchObject({ outcome: 'informational', category: 'search_no_match', classifier: OUTCOME_CLASSIFIER_VERSION });
@@ -240,11 +243,11 @@ describe('ExecutionLog', () => {
     expect(a.recordSubagent('s1', { agentId: 'ag4', status: 'completed', toolUses: 1 }, ctx())).toMatchObject({ model: 'p/m' });
   });
 
-  it('keeps unwritten lines after a failed append and writes them on the next flush', async () => {
+  it('keeps unwritten lines after a failed append and writes them on the next flush (JSONL fallback)', async () => {
     const dir = tmpDir();
     const file = path.join(dir, 'analytics-executions.jsonl');
     const warnings: string[] = [];
-    const a = openLog(dir, { log: (level, m) => level === 'warn' && warnings.push(m), platform: 'linux', release: '6' });
+    const a = openLog(dir, { log: (level, m) => level === 'warn' && warnings.push(m), platform: 'linux', release: '6', disableSqlite: true });
     await a.load();
     // A directory in the file's place makes the append fail.
     await fs.mkdir(file);
@@ -271,16 +274,16 @@ describe('ExecutionLog', () => {
     expect(a.query({ sessionId: 's2', days: 1 }, T0 + 3 * 86_400_000)).toEqual([]);
   });
 
-  it('retries a failed replay append without duplicating a turn recorded without a user message', async () => {
+  it('retries a failed replay append without duplicating a turn recorded without a user message (JSONL fallback)', async () => {
     const dir = tmpDir();
     const now = Date.now();
     const terminal: TurnItem = { id: 'prior-turn', kind: 'turn', ts: now, status: 'completed', durationMs: 100 };
-    const before = openLog(dir, { log });
+    const before = openLog(dir, { log, disableSqlite: true });
     await before.load();
     before.recordTurn('s1', terminal, ctx({ now: now + 50 }));
     await before.flush();
 
-    const after = openLog(dir, { log });
+    const after = openLog(dir, { log, disableSqlite: true });
     await after.load();
     const replay = { harness: 'native', projectRoot: '/repo' };
     const rows = [tool('recovered', 'ls', undefined, 'done', { ts: now - 25 }), terminal];
@@ -299,7 +302,7 @@ describe('ExecutionLog', () => {
     expect(after.backfillTranscript('s1', rows, replay)).toBe(0);
     await after.markBackfilled('s1', 1);
 
-    const reloaded = openLog(dir, { log });
+    const reloaded = openLog(dir, { log, disableSqlite: true });
     await reloaded.load();
     expect(reloaded.isBackfilled('s1')).toBe(true);
     expect(reloaded.allTurns().map(({ turn, harness }) => [turn, harness])).toEqual([[1, 'pi']]);
@@ -494,5 +497,155 @@ describe('AnalyticsStore with the execution log', () => {
     // The first load read the transcript (usage backfill + execution replay); the second only for the usage seed.
     expect(reads.filter((id) => id === 's1').length).toBeGreaterThanOrEqual(1);
     expect(second.executions.isBackfilled('s1')).toBe(true);
+  });
+});
+
+describe('ExecutionLog worker-owned SQLite migration, quarantine, and fallback', () => {
+  it('migrates legacy JSONL into WAL SQLite inside a transaction, reclassifies, and preserves .migrated backup', async () => {
+    const dir = tmpDir();
+    const legacy = openLog(dir, { log, platform: 'win32', release: '10.0', disableSqlite: true });
+    await legacy.load();
+    legacy.recordUser('s1', { id: 'u1', kind: 'user', ts: T0, text: 'run rg' }, ctx());
+    legacy.recordTool('s1', tool('t1', 'rg foo src', 'Command exited with code 1'), ctx());
+    legacy.recordTurn('s1', { id: 'turn1', kind: 'turn', ts: T0 + 500, status: 'completed' }, ctx({ now: T0 + 500 }));
+    await legacy.markBackfilled('s1', 1);
+
+    // Tamper the legacy JSONL row with classifier version 0 + duplicate line + corrupt line.
+    const jsonlPath = path.join(dir, 'analytics-executions.jsonl');
+    const rawLines = (await fs.readFile(jsonlPath, 'utf8')).trim().split('\n');
+    const execLine = rawLines.map((l) => JSON.parse(l)).find((l) => l.k === 'x');
+    execLine.derived = { outcome: 'failure', category: 'unknown_failure', source: 'unknown', signature: 'stale', method: 'unknown', confidence: 'low', classifier: 0 };
+    await fs.writeFile(jsonlPath, `${rawLines.join('\n')}\n${JSON.stringify(execLine)}\n{broken json\n`, 'utf8');
+
+    const events: DiagnosticEventInput[] = [];
+    const migrated = openLog(dir, {
+      log,
+      platform: 'win32',
+      release: '10.0',
+      diagnostics: { emit: (e) => events.push(e) }
+    });
+    await migrated.load();
+    expect(migrated.storageMode).toBe('sqlite');
+    expect(migrated.isBackfilled('s1')).toBe(true);
+    expect(migrated.all()).toHaveLength(1);
+    expect(migrated.all()[0].derived).toMatchObject({
+      outcome: 'informational',
+      category: 'search_no_match',
+      classifier: OUTCOME_CLASSIFIER_VERSION
+    });
+    expect(migrated.allTurns()).toHaveLength(1);
+
+    // Original JSONL + meta renamed to `.migrated` backup; SQLite DB exists with WAL & indexes.
+    await expect(fs.access(jsonlPath)).rejects.toThrow();
+    await expect(fs.access(`${jsonlPath}.migrated`)).resolves.toBeUndefined();
+    await expect(fs.access(path.join(dir, 'analytics-executions.meta.json.migrated'))).resolves.toBeUndefined();
+    expect(events.some((e) => e.event === 'storage.analytics_migrate' && e.ok === true)).toBe(true);
+    expect(events.some((e) => e.event === 'storage.analytics_load' && e.meta?.mode === 'sqlite')).toBe(true);
+
+    await migrated.close();
+    const inspect = new DatabaseSync(path.join(dir, 'analytics-executions.db'), { readOnly: true });
+    try {
+      expect(inspect.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+      const indexes = (inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((r) => r.name);
+      expect(indexes).toEqual(expect.arrayContaining(['executions_ts', 'executions_session', 'executions_signature']));
+    } finally {
+      inspect.close();
+    }
+  });
+
+  it('quarantines a corrupt analytics-executions.db with backup and rebuilds cleanly from .migrated backup', async () => {
+    const dir = tmpDir();
+    // Seed a migrated backup and then corrupt the SQLite database file.
+    const legacy = openLog(dir, { log, platform: 'win32', release: '10.0', disableSqlite: true });
+    await legacy.load();
+    legacy.recordTool('s1', tool('t1', 'ls', undefined, 'done'), ctx());
+    await legacy.flush();
+
+    const first = openLog(dir, { log, platform: 'win32', release: '10.0' });
+    await first.load();
+    await first.close();
+
+    // Corrupt analytics-executions.db on disk.
+    await fs.writeFile(path.join(dir, 'analytics-executions.db'), 'NOT A VALID SQLITE DATABASE HEADER!!!', 'utf8');
+
+    const events: DiagnosticEventInput[] = [];
+    const recovered = openLog(dir, {
+      log,
+      platform: 'win32',
+      release: '10.0',
+      diagnostics: { emit: (e) => events.push(e) }
+    });
+    await recovered.load();
+    expect(recovered.storageMode).toBe('sqlite');
+    expect(recovered.all().map((r) => r.id)).toEqual(['s1:t1']);
+    expect(events.some((e) => e.event === 'storage.analytics_quarantine')).toBe(true);
+
+    const files = await fs.readdir(dir);
+    expect(files.some((f) => f.startsWith('analytics-executions.db.corrupt-'))).toBe(true);
+  });
+
+  it('falls back to JSONL cleanly when node:sqlite is unavailable', async () => {
+    const dir = tmpDir();
+    const unavailableHost = new SqliteWorkerHost({ simulateUnavailable: true });
+    try {
+      const a = new ExecutionLog(dir, { log, worker: unavailableHost, platform: 'win32', release: '10.0' });
+      await a.load();
+      expect(a.storageMode).toBe('jsonl');
+      a.recordTool('s1', tool('t1', 'ls', undefined, 'done'), ctx());
+      await a.flush();
+      await expect(fs.access(path.join(dir, 'analytics-executions.jsonl'))).resolves.toBeUndefined();
+
+      const b = new ExecutionLog(dir, { log, worker: unavailableHost, platform: 'win32', release: '10.0' });
+      await b.load();
+      expect(b.storageMode).toBe('jsonl');
+      expect(b.all().map((r) => r.id)).toEqual(['s1:t1']);
+    } finally {
+      await unavailableHost.close();
+    }
+  });
+
+  it('defers full RAM hydration on large SQLite stores while serving indexed async queries and on-demand hydration', async () => {
+    const dir = tmpDir();
+    const seed = openLog(dir, { log, platform: 'win32', release: '10.0' });
+    await seed.load();
+    for (let i = 0; i < 6; i++) {
+      seed.recordTool(
+        i % 2 === 0 ? 's_even' : 's_odd',
+        {
+          ...tool(`t${i}`, i === 3 ? 'missing_cmd' : 'ls', i === 3 ? '/usr/bin/bash: line 1: missing_cmd: command not found\n\nCommand exited with code 127' : undefined, i === 3 ? 'error' : 'done'),
+          ts: T0 + i * 1000
+        },
+        ctx({ now: T0 + i * 1000 })
+      );
+    }
+    await seed.close();
+
+    const events: DiagnosticEventInput[] = [];
+    const lazy = openLog(dir, {
+      log,
+      platform: 'win32',
+      release: '10.0',
+      eagerHydrateLimit: 2,
+      diagnostics: { emit: (e) => events.push(e) }
+    });
+    await lazy.load();
+    expect(lazy.storageMode).toBe('sqlite');
+    expect(lazy.hydrated).toBe(false);
+    expect(lazy.all()).toHaveLength(0);
+    expect(lazy.totalRecords).toBe(6);
+    expect(lazy.retainedFirstTs()).toBe(T0);
+
+    // Indexed SQLite query works without hydrating the full dataset into main-process RAM.
+    const bySig = await lazy.queryAsync({ signature: 'bash | command_not_found | missing_cmd' });
+    expect(bySig.map((r) => r.id)).toEqual(['s_odd:t3']);
+    const bySession = await lazy.queryAsync({ sessionId: 's_even', limit: 2 });
+    expect(bySession.map((r) => r.id)).toEqual(['s_even:t4', 's_even:t2']);
+    expect(lazy.hydrated).toBe(false);
+    expect(events.some((e) => e.event === 'storage.analytics_query' && e.meta?.mode === 'sqlite')).toBe(true);
+
+    // On-demand hydration loads all retained records for synchronous reports.
+    await lazy.ensureHydrated();
+    expect(lazy.hydrated).toBe(true);
+    expect(lazy.all()).toHaveLength(6);
   });
 });

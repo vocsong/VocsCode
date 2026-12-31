@@ -7,6 +7,8 @@ type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued'>;
 
 /** What only the running app knows of a job. */
 export interface BotJobLive {
+  /** Its commit is under review, or a review waits to go on. */
+  reviewing?: true;
   /** When something last happened in it: output, a tool call, a turn, or a command of it that did something. */
   activeAt?: number;
   /** Nothing runs and its bot is not at it, so it is the user's move. `unread`: its bot hears the last report only once the user writes. */

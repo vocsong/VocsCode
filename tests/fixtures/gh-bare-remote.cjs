@@ -30,7 +30,7 @@ const view = (pr) => {
   const head = pr.state === 'OPEN' ? remote('rev-parse', `refs/heads/${pr.headRefName}`) : pr.headRefOid;
   return {
     comments: [], reviews: [], isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', additions: 3, deletions: 1, author: { login: 'octocat' }, labels: [],
-    statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', ...(state.checking ? { status: 'IN_PROGRESS', conclusion: '' } : { status: 'COMPLETED', conclusion: 'SUCCESS' }) }], ...pr, headRefOid: head
+    statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', ...(state.checking ? { status: 'IN_PROGRESS', conclusion: '' } : { status: 'COMPLETED', conclusion: 'SUCCESS' }) }], ...pr, baseRefOid: remote('rev-parse', `refs/heads/${pr.baseRefName}`), headRefOid: head
   };
 };
 const find = (ref) => state.prs.find((pr) => pr.url === ref || String(pr.number) === ref || pr.headRefName === ref);
@@ -57,6 +57,8 @@ if (command === 'pr create') {
   print('Logged in to github.com account octocat (keyring)');
 } else if (args[0] === 'api' && args.some((arg) => /\/pulls\/\d+\/comments$/.test(arg))) {
   print(find(/\/pulls\/(\d+)\/comments$/.exec(args.find((arg) => arg.endsWith('/comments')))[1])?.lineComments ?? []);
+} else if (args[0] === 'api' && /^repos\/[^/]+\/[^/]+\/commits\//.test(args[1])) {
+  print(remote('rev-parse', `refs/heads/${decodeURIComponent(args[1].split('/commits/')[1])}`));
 } else if (args[0] === 'api' && args.at(-1) === 'user') {
   print({ login: 'octocat', id: 1 });
 } else if (args[0] === 'api' && args.includes('graphql')) {

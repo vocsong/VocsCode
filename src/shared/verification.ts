@@ -80,7 +80,7 @@ export const VERIFICATION_REASONS = {
   'helper-not-from-base': 'The checklist was made with a helper that is not the one on the target branch.',
   'plan-problem': 'The plan reports a problem: {}',
   'plan-incomplete': 'The plan leaves out a check its own rules require: {}.',
-  'check-not-run': 'This check has not run.',
+  'check-not-run': 'No run of this check is recorded.',
   'check-failed': 'This check failed.',
   'check-error': 'This check could not finish.',
   'check-blocked': 'This check was blocked.',
@@ -108,7 +108,10 @@ export const VERIFICATION_REASONS = {
   'ci-retried': 'It passed after an earlier attempt did not.',
   'review-missing': 'Nobody has reviewed this commit yet.',
   'review-refused': '{} asked for changes.',
-  'review-inconclusive': 'A review ended without a clear result.',
+  'review-inconclusive': 'A review has not given a clear result.',
+  'review-unanswered': '{} has not given a clear answer for this commit.',
+  'review-left-out': 'It was left out. {}',
+  'review-stands': '{} The project asks for a review of this commit.',
   'person-required': 'A person has to do this. An agent is not enough here.',
   'not-fresh': 'The reviewer was not a fresh, separate session.',
   'same-family': 'The reviewer uses the same model family as the builder.',
@@ -123,6 +126,7 @@ export const VERIFICATION_REASONS = {
   'decision-other-pull-request': 'It was made for another pull request.',
   'decision-other-commit': 'It was made for another commit. A new commit needs a new one.',
   'decision-ended': 'It no longer applies: {}',
+  'decision-unused': 'No item here rests on it. This person may not be able to give it, or something else is needed too.',
   'decision-other-policy': 'It was made under another policy.',
   'waiver-not-owner': 'Only the repository owner can waive a check.',
   'waiver-no-check': 'It names no check of this plan.',
@@ -155,8 +159,13 @@ export interface VerificationRequirement {
   title: string;
   source: RequirementSource;
   state: RequirementState;
+  /** Set for checks of the plan: whether tests run in it, and who may supply its result where the engine can't. */
+  hasTests?: boolean;
+  suppliedBy?: string[];
   /** What the engine itself reported for this check, unchanged. */
   engineStatus?: string;
+  /** The engine says FAIL although no test failed, because some were skipped. It stays a FAIL. */
+  onlySkips?: true;
   /** What ran, with tests run and skipped. */
   runs: CheckRun[];
   /** Ids of the decisions that count here. */
@@ -202,3 +211,78 @@ export interface VerificationView {
 
 export const openRequirements = (view: VerificationView): VerificationRequirement[] =>
   view.requirements.filter((requirement) => requirement.state === 'open');
+
+/** Who can do something about an open requirement. `outside`: nothing in the app can settle it yet. */
+export type VerificationActor = 'job' | 'owner' | 'approver' | 'person' | 'reviewer' | 'verifier' | 'github' | 'outside';
+
+/** What each of them can do, in the order it is shown. */
+export const VERIFICATION_ACTORS: Record<VerificationActor, { name: string; can: string }> = {
+  job: { name: 'the job', can: 'It can fix this or supply what is missing.' },
+  reviewer: { name: 'a separate reviewer', can: 'It has to be a fresh one that did not build this.' },
+  person: { name: 'a person', can: 'A person’s review of this commit settles it, or the owner’s.' },
+  verifier: { name: 'an independent verifier', can: 'Someone other than the builder has to repeat the proof.' },
+  owner: { name: 'the repository’s owner', can: 'Only they can approve, allow or waive it.' },
+  approver: { name: 'a second person', can: 'It can’t be the reviewer, and an agent is not enough.' },
+  github: { name: 'GitHub', can: 'It is still at work. Wait for it.' },
+  outside: { name: 'nobody in the app yet', can: 'The app can’t record or confirm this yet. Check it on the pull request.' }
+};
+
+/** null: a remark, which never keeps anything open by itself. */
+const REASON_ACTORS: Record<VerificationReasonCode, VerificationActor | null> = {
+  'record-missing': 'job', 'record-unreadable': 'job', 'record-malformed': 'job', 'record-stale': 'job', 'record-foreign': 'job', 'record-mismatch': 'job',
+  'record-incomplete': 'job', 'environment-unknown': 'job', 'pull-request-closed': 'owner', 'strict-target': 'owner', 'target-moved': 'job', 'target-unknown': 'outside',
+  'policy-unreadable': 'outside', 'policy-not-from-base': 'job', 'helper-not-from-base': 'job', 'plan-problem': 'job', 'plan-incomplete': 'job',
+  'check-not-run': 'job', 'check-failed': 'job', 'check-error': 'job', 'check-blocked': 'job', 'check-stale': 'job', 'check-waived-in-engine': 'job',
+  'no-tests-run': 'job', 'tests-unknown': 'job', 'tests-skipped': 'job', 'checklist-blocks': 'job', 'checklist-needs-evidence': 'job', 'checklist-contradiction': 'job',
+  'skips-unreviewed': 'outside', 'skip-list-incomplete': 'job', 'skip-other-platform': 'job', 'skip-new': 'job', 'skip-affected': 'job', 'skip-unexplained': 'job',
+  'advisory-not-run': null, 'wrong-producer': 'job', 'ci-missing': 'github', 'ci-pending': 'github', 'ci-not-successful': 'job', 'ci-base-unknown': 'outside',
+  'ci-other-base': 'job', 'ci-retried': null, 'review-missing': 'reviewer', 'review-refused': 'job', 'review-inconclusive': 'reviewer', 'review-unanswered': 'reviewer', 'review-left-out': 'reviewer', 'review-stands': 'person', 'person-required': 'approver',
+  'not-fresh': 'reviewer', 'same-family': null, 'family-required': 'reviewer', 'family-unknown': null, 'read-only-review': null, 'verification-missing': 'verifier',
+  'same-person': 'approver', 'approval-missing': 'owner', 'approval-refused': 'owner', 'changes-unknown': 'outside', 'decision-other-pull-request': null,
+  'decision-other-commit': null, 'decision-ended': null, 'decision-unused': null, 'decision-other-policy': null, 'waiver-not-owner': null, 'waiver-no-check': null, 'waiver-not-allowed': null,
+  'waiver-after-run': null, 'waiver-incomplete': null, 'waiver-refused': 'owner', waived: null
+};
+
+/** Who can act on it, by the first reason that keeps it open. */
+export function whoCanAct({ id, source, reasons, suppliedBy }: VerificationRequirement): VerificationActor {
+  const codes = reasons.map(({ code }) => code);
+  // The pull request itself could not be read: no record of a job helps there.
+  if (id === 'pull-request' && !codes.includes('pull-request-closed')) return 'outside';
+  if (codes.includes('waiver-refused')) return 'owner';
+  const code = codes.find((entry) => REASON_ACTORS[entry]);
+  const actor = code && REASON_ACTORS[code] || 'outside';
+  if (code === 'check-not-run' && source === 'engine' && suppliedBy) {
+    // A paid or manual run needs the owner's yes, or their waiver.
+    if (id.startsWith('live.')) return 'owner';
+    if (!suppliedBy.includes('runner')) return 'reviewer';
+  }
+  if (actor === 'owner' && (id === 'approver' || id === 'approval:approver')) return 'approver';
+  return id === 'independent-verification' ? 'verifier' : actor;
+}
+
+export interface TestTotals {
+  run: number;
+  skipped: number;
+  /** Test checks that ran without saying how many tests, and those that have no run at all. */
+  unknown: number;
+  notRun: number;
+}
+
+/** Tests of the engine's own runs for this commit. What is not known is counted apart, never as zero. */
+export function testTotals(view: VerificationView): TestTotals {
+  const totals: TestTotals = { run: 0, skipped: 0, unknown: 0, notRun: 0 };
+  for (const { hasTests, runs } of view.requirements) {
+    if (!hasTests) continue;
+    const own = runs.find(({ runner }) => runner.role === 'engine');
+    if (!own) totals.notRun++;
+    else if (own.tests.run === null || own.tests.skipped === null) totals.unknown++;
+    else {
+      totals.run += own.tests.run;
+      totals.skipped += own.tests.skipped;
+    }
+  }
+  return totals;
+}
+
+/** One job's answer. `held`: why there is nothing to show. */
+export type JobVerification = { view: VerificationView; at: number } | { held: string };

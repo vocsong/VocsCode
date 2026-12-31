@@ -471,7 +471,7 @@ describe.runIf(enabled)('electron e2e: bot analytics', () => {
       await fs.mkdir(userData, { recursive: true });
       await fs.mkdir(project, { recursive: true });
       await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
-      const { openStore } = await import('./support/analytics-stores');
+      const { openStore, removeStoreDirs } = await import('./support/analytics-stores');
       const store = openStore(userData, { log: () => undefined });
       await store.load([]);
       const samples = [
@@ -492,6 +492,7 @@ describe.runIf(enabled)('electron e2e: bot analytics', () => {
         store.recordTurn(meta, { id: 'turn', kind: 'turn', ts: at, status, usage: inputTokens ? usage : undefined, costUsd }, at);
       }
       await store.flush(true);
+      await removeStoreDirs([]);
       const packaged = process.env.HARNESS_E2E_EXE;
       desktop = await electron.launch({
         executablePath: packaged || (require('electron') as string),

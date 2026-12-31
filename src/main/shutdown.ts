@@ -19,7 +19,7 @@ export interface ShutdownTargets {
     stopAll(): Promise<void>;
     flushPendingPersists(): Promise<void>;
   } | null;
-  analytics: { flush(): Promise<void> };
+  analytics: { flush(): Promise<void>; close?(): Promise<void> | void };
   terminals?: {
     list(): unknown[];
     shutdown(deadline: number): Promise<void>;
@@ -35,6 +35,7 @@ export interface ShutdownTargets {
   registry: { shutdown(): Promise<void> };
   sharedGitnexus: { stop(): void };
   processes: { close(): Promise<void> | void };
+  worktreeLifecycle?: { close(): Promise<void> | void } | null;
   diagnostics?: { close(): Promise<void> | void } | null;
   log: Logger;
   capMs?: number;
@@ -99,9 +100,11 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
   const drainSessions = safeInvoke('session stop', () => targets.sessions?.stopAll()).then(async () => {
     await safeInvoke('session persist flush', () => targets.sessions?.flushPendingPersists());
     await safeInvoke('analytics flush', () => targets.analytics.flush());
+    await safeInvoke('analytics close', () => targets.analytics.close?.());
   });
 
   const drainSqlite = Promise.all([
+    safe('session drain', drainSessions),
     safeInvoke('search close', () => targets.search?.close()),
     safeInvoke('passive learning close', () => targets.passiveLearning?.close()).finally(() =>
       safeInvoke('memory ledger close', () => targets.memoryStore.close())
@@ -114,7 +117,6 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
   );
 
   const shutdown = Promise.all([
-    safe('session drain', drainSessions),
     safeInvoke('terminal shutdown', () => targets.terminals?.shutdown(deadline)),
     safe('sqlite drain', drainSqlite),
     safeInvoke('intelligence gateway close', () => targets.intelligenceGateway?.close()),
@@ -125,7 +127,8 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
     safeInvoke('knowledge usage flush', () => targets.knowledgeUsage.close()),
     safeInvoke('registry shutdown', () => targets.registry.shutdown()),
     safeInvoke('gitnexus shared stop', () => targets.sharedGitnexus.stop()),
-    safeInvoke('process tracker close', () => targets.processes.close())
+    safeInvoke('process tracker close', () => targets.processes.close()),
+    safeInvoke('worktree lifecycle close', () => targets.worktreeLifecycle?.close())
   ]);
 
   let capTimer: ReturnType<typeof setTimeout> | null = null;

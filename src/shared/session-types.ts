@@ -62,8 +62,8 @@ export interface SessionPullRequest {
   merge: 'ready' | 'blocked' | 'unknown';
 }
 
-/** The bot that owns a session: its conversation, or one of the sessions doing a job. */
-export type BotSessionTag = { botId: string; role: 'chat' } | { botId: string; role: 'job'; jobId: string };
+/** The bot that owns a session: its conversation, one of the sessions doing a job, or one that reviews a job and can only read its own copy. */
+export type BotSessionTag = { botId: string; role: 'chat' } | { botId: string; role: 'job'; jobId: string } | { botId: string; role: 'review'; jobId: string; attemptId: string };
 
 export interface SessionMeta {
   id: string;
@@ -249,6 +249,8 @@ export interface CreateSessionRequest {
   goal?: string;
   /** Start the session in a worktree on this existing branch (reusing one when it exists). */
   checkoutBranch?: string;
+  /** Explicit user confirmation to share a `cwd` already held by another active writer lease. */
+  overrideWriterLease?: boolean;
   /** With `config.useWorktree`: the name after the branch prefix (slugified); absent derives it from the title or prompt. */
   worktreeName?: string;
   /** With `config.useWorktree`: the local branch the new branch starts from; absent is the repository's HEAD. */

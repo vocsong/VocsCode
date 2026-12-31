@@ -77,8 +77,9 @@ describe('runGracefulShutdown', () => {
     expect(order.indexOf('sessions.stopAll')).toBeLessThan(order.indexOf('sessions.flushPendingPersists'));
     expect(order.indexOf('sessions.flushPendingPersists')).toBeLessThan(order.indexOf('analytics.flush'));
 
-    // Passive learning closes before the memory ledger closes, and search/memory close before sqliteWorker closes.
+    // Passive learning closes before the memory ledger closes, and analytics/search/memory close before sqliteWorker closes.
     expect(order.indexOf('passiveLearning.close')).toBeLessThan(order.indexOf('memoryStore.close'));
+    expect(order.indexOf('analytics.flush')).toBeLessThan(order.indexOf('sqliteWorker.close'));
     expect(order.indexOf('search.close')).toBeLessThan(order.indexOf('sqliteWorker.close'));
     expect(order.indexOf('memoryStore.close')).toBeLessThan(order.indexOf('sqliteWorker.close'));
     expect(order.indexOf('sqliteWorker.close')).toBeLessThan(order.indexOf('diagnostics.close'));

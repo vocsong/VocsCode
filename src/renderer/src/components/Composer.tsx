@@ -9,6 +9,7 @@ import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
 import { hasLiveWork } from '../../../shared/ongoing';
 import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '../../../shared/dictation';
 import { isSharedSkillCommand, parseSharedSkillCommand } from '../../../shared/shared-skills';
+import { parseWorktreeLeaseConflict } from '../../../shared/worktree-leases';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
 import { fmtSessionSpend } from '../format';
@@ -18,7 +19,7 @@ import { useSessionBuilders } from '../live-builders';
 import { NO_COMPOSER_HISTORY, useStore } from '../store';
 import * as host from '../terminal/actions';
 import { useUiMode } from '../ui-mode';
-import { Button, Dropdown, Icon, MenuItem } from './ui';
+import { askConfirm, Button, Dropdown, Icon, MenuItem } from './ui';
 import { DictationControl, type DictationHandle, type DictationPhase } from './DictationControl';
 import { SessionControls, SessionMeter } from './SessionControls';
 import { FastModeElectric } from './FastModeElectric';
@@ -314,7 +315,29 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     try {
       await invoke('sessions:send', { id: session.id, input });
     } catch (e) {
-      toast(String((e as Error).message ?? e), 'error');
+      const conflict = parseWorktreeLeaseConflict(e);
+      if (conflict) {
+        const ok = await askConfirm({
+          title: 'Another session is writing here',
+          body: (
+            <>
+              <strong>{conflict.holderTitle}</strong> is currently active in <code>{conflict.cwd}</code>. Running two writers in the same working directory can cause file and Git conflicts.
+            </>
+          ),
+          confirmLabel: 'Run anyway',
+          danger: true
+        });
+        if (ok) {
+          try {
+            await invoke('sessions:send', { id: session.id, input: { ...input, overrideWriterLease: true } });
+            return;
+          } catch (retryError) {
+            toast(invokeErrorMessage(retryError), 'error');
+          }
+        }
+      } else {
+        toast(invokeErrorMessage(e), 'error');
+      }
       // Keep a newer draft intact if the rejected send settled after the user began typing again.
       setText((current) => (current && original ? `${original}\n\n${current}` : original || current));
       setImages((current) => [...images, ...current]);

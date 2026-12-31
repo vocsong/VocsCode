@@ -7,26 +7,28 @@ import type { VerificationView } from '../../shared/verification';
 import { git as runGit, gh as runGh } from '../git/exec';
 import { diskFs as fs } from '../util/disk-fs';
 import { evaluateVerification, type RecordFile, type TrustedInputs, type VerificationInput } from './evaluate';
-import { parsePullRequest, PULL_REQUEST_FIELDS } from './github';
+import { parsePullRequest, PULL_REQUEST_FIELDS, type PullRequestFacts } from './github';
 import { sha256 } from './records';
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 
-export interface VerificationRequest extends Pick<VerificationInput, 'runs' | 'decisions' | 'skips' | 'holds' | 'requireDifferentFamily'> {
+export interface VerificationRequest extends Pick<VerificationInput, 'runs' | 'decisions' | 'reviewers' | 'skips' | 'holds' | 'requireDifferentFamily'> {
   /** A checkout that has the target branch and the change; nothing in it is changed. */
   cwd: string;
   /** `owner/name`. */
   repository: string;
   pullRequest: number;
   /** Absolute paths of the engine's plan and report, and of the recorded checklist run. */
-  files: { plan?: string; report?: string; checklist?: string };
+  files: { plan?: string | undefined; report?: string | undefined; checklist?: string | undefined };
+  /** Files and decisions that can only be picked once the pull request is known. They replace those given here. */
+  about?: (pullRequest: PullRequestFacts) => Promise<Pick<VerificationRequest, 'files' | 'decisions' | 'reviewers'>>;
   /** Hosted run address to the target commit it was merged with, where someone confirmed that. */
   testedBases?: Record<string, string>;
 }
 
 export interface VerificationReaders { git: typeof runGit; gh: typeof runGh }
 
-async function readRecord(file: string | undefined): Promise<RecordFile> {
+export async function readRecord(file: string | undefined): Promise<RecordFile> {
   if (!file) return { state: 'missing' };
   try {
     const stat = await fs.stat(file);
@@ -39,7 +41,7 @@ async function readRecord(file: string | undefined): Promise<RecordFile> {
 }
 
 export async function readVerification(request: VerificationRequest, { git, gh }: VerificationReaders = { git: runGit, gh: runGh }): Promise<VerificationView> {
-  const { cwd, repository, files } = request;
+  const { cwd, repository } = request;
   // Replacement refs could show other contents under the same commit id.
   const query = async (...args: string[]): Promise<string | undefined> => {
     const result = await git(cwd, ['--no-replace-objects', ...args]);
@@ -49,11 +51,10 @@ export async function readVerification(request: VerificationRequest, { git, gh }
     const result = await gh(undefined, args);
     return result.code === 0 && !result.truncated ? result.stdout : undefined;
   };
-  const [answer, plan, report, checklist] = await Promise.all([
-    ask('pr', 'view', String(request.pullRequest), '--repo', repository, '--json', PULL_REQUEST_FIELDS),
-    readRecord(files.plan), readRecord(files.report), readRecord(files.checklist)
-  ]);
+  const answer = await ask('pr', 'view', String(request.pullRequest), '--repo', repository, '--json', PULL_REQUEST_FIELDS);
   const pullRequest = parsePullRequest(parseJson(answer), request.testedBases);
+  const { files, decisions, reviewers } = pullRequest && request.about ? await request.about(pullRequest) : request;
+  const [plan, report, checklist] = await Promise.all([readRecord(files.plan), readRecord(files.report), readRecord(files.checklist)]);
 
   let trusted: TrustedInputs | undefined;
   let changedPaths: string[] | undefined;
@@ -77,7 +78,7 @@ export async function readVerification(request: VerificationRequest, { git, gh }
   }
   return evaluateVerification({
     repository, number: request.pullRequest, pullRequest, targetTip, trusted, changedPaths, plan, report, checklist,
-    runs: request.runs, decisions: request.decisions, skips: request.skips, holds: request.holds,
+    runs: request.runs, decisions, reviewers, skips: request.skips, holds: request.holds,
     requireDifferentFamily: request.requireDifferentFamily
   });
 }

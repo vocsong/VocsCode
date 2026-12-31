@@ -9,7 +9,7 @@ import './bot-usage.css';
 
 type Rows = NonNullable<AnalyticsSummary['botUsage']>;
 const all = { botId: '', role: '', harness: '', model: '' };
-const roleLabel = (role: string) => role === 'chat' ? 'Chat' : 'Jobs';
+const roleLabel = (role: string) => role === 'chat' ? 'Chat' : role === 'review' ? 'Reviews' : 'Jobs';
 const tokens = (n: number | null) => n === null ? 'Unavailable' : n.toLocaleString();
 const cost = (n: number | null) => n === null ? 'Unavailable' : fmtCost(n);
 
@@ -39,7 +39,7 @@ export function BotUsage({ rows, onBack }: { rows: Rows; onBack: () => void }) {
 
   function filter(key: keyof typeof all, label: string, placeholder: string, display = (s: string) => s) {
     // Keep the selected value visible even when a narrower date range has no matching rows.
-    const values = key === 'role' ? ['chat', 'job'] : [...new Set([...rows.map((r) => r[key]), filters[key]])].filter(Boolean).sort((a, b) => display(a).localeCompare(display(b)));
+    const values = key === 'role' ? ['chat', 'job', ...(filters.role === 'review' || rows.some((r) => r.role === 'review') ? ['review'] : [])] : [...new Set([...rows.map((r) => r[key]), filters[key]])].filter(Boolean).sort((a, b) => display(a).localeCompare(display(b)));
     return (
       <label className="muted small">{label}
         <select aria-label={label} value={filters[key]} onChange={(e) => setFilters({ ...filters, [key]: e.target.value })}>

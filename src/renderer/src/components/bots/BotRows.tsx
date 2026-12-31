@@ -96,7 +96,7 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
   /** The row a session belongs to: its job's, or its bot's while that is folded away. */
   const keyOf = (id: string | null) => {
     const owner = tagOf(id);
-    const jobId = owner?.role === 'job' ? owner.jobId : undefined;
+    const jobId = owner && owner.role !== 'chat' ? owner.jobId : undefined;
     return rows.some((row) => row.key === jobId) ? jobId : owner?.botId;
   };
   const tag = tagOf(activeId);

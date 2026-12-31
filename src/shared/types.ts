@@ -15,6 +15,7 @@ export type * from './usage-types';
 export type * from './ongoing';
 export type * from './transcript-types';
 export type * from './session-types';
+export type * from './worktree-leases';
 export type * from './git-types';
 export type * from './remote-types';
 export type * from './app-types';

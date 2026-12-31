@@ -244,6 +244,15 @@ describe('E18: allowed and not allowed skips', () => {
     expect(open(skips({ ...options, input: { changedPaths: [test.file] } }))).toEqual({ 'offline.changed-tests': ['skip-affected'] });
   });
 
+  it('tells a FAIL in which no test failed from every other one', () => {
+    const only = (over: Json, id = 'offline.changed-tests') => one(see({ ids: [id], checks: { [id]: { ...mixed, ...over } } }), id)?.onlySkips;
+    expect(only({})).toBe(true);
+    expect(only({}, 'offline.processes')).toBe(true);
+    for (const over of [{ exitCode: 1 }, { reason: 'EXIT' }, { signal: 'SIGTERM' }, { counts: { ...counts, pass: 3, fail: 1 } }, { counts: { ...counts, tests: 1, pass: 0 } }, { counts: { ...counts, tests: 6, cancelled: 1 } }, { counts: undefined }, { status: 'PASS' }]) {
+      expect(only(over), JSON.stringify(over)).toBeUndefined();
+    }
+  });
+
   it('never takes a failure, or a skip in another suite, for an allowed skip', () => {
     expect(open(skips({ checks: { 'offline.changed-tests': { ...mixed, exitCode: 1, counts: { ...counts, pass: 3, fail: 1 } } } }))['offline.changed-tests']).toContain('check-failed');
     const other = skips({ ids: ['offline.processes'], checks: { 'offline.processes': mixed } }, { check: 'offline.processes' });
@@ -358,6 +367,10 @@ describe('E19: an old or foreign waiver', () => {
   });
 });
 
+it('confirms no hosted check while the target branch can’t be read', () => {
+  expect(open(see({ input: { targetTip: undefined } }))).toEqual({ 'target-tip': ['target-unknown'], [`ci:${gate}`]: ['ci-base-unknown'] });
+});
+
 describe('E20: local list clear, something else open', () => {
   it.each<[string, Partial<VerificationInput>, Record<string, string[]>]>([
     ['CI is running', { pullRequest: facts({ statusCheckRollup: [hosted({ status: 'IN_PROGRESS', conclusion: '' })] }) }, { [`ci:${gate}`]: ['ci-pending'] }],
@@ -432,6 +445,45 @@ describe('R10: same family where another is required', () => {
     const plan = { reviews: [{ role: 'reviewer', agentAllowed: false }, { role: 'approver', agentAllowed: false }] };
     expect(open(see({ plan, input: { decisions: [person('one'), approve('one')] } }))).toEqual({ approver: ['same-person'] });
     expect(open(see({ plan, input: { decisions: [person('one'), approve('two')] } }))).toEqual({});
+  });
+});
+
+describe('a later answer without a clear result', () => {
+  const owner = { name: 'owner', kind: 'person', role: 'owner' } as const;
+  const answers = (subject: Partial<Decision['subject']>, over: Partial<Decision>, ...outcomes: Decision['outcome'][]) => outcomes.map((outcome, hour) => decision({
+    id: `${hour} ${outcome}`, subject: { repository, pullRequest: number, head, ...subject }, outcome, at: `2026-12-30T1${hour}:00:00Z`, independence: undefined, who: owner, reason: 'Said why', risk: 'Weighed', ...over
+  }));
+  const cases: [string, string, Scenario, (...outcomes: Decision['outcome'][]) => Decision[]][] = [
+    ['an approval', 'hold:policy', { input: { changedPaths: ['.vstack/policy.json'] } }, (...outcomes) => answers({ hold: 'hold:policy' }, { kind: 'approval' }, ...outcomes)],
+    ['a review of one check', 'review.prose', { ids: ['static.lint', 'review.prose'] }, (...outcomes) => answers({ check: 'review.prose' }, {}, ...outcomes)],
+    ['a waiver', 'live.approval', { ids: ['static.lint', 'live.approval'] }, (...outcomes) => answers({ check: 'live.approval' }, { kind: 'waiver' }, ...outcomes)]
+  ];
+
+  it.each(cases)('ends %s, until the same person says yes again', (_name, id, options, say) => {
+    const after = (...outcomes: Decision['outcome'][]) => {
+      const view = see({ ...options, input: { ...options.input, decisions: [decision(), ...say(...outcomes)] } });
+      return { open: id in open(view), counting: view.decisions.filter(({ decision: { subject }, counts }) => (subject.check ?? subject.hold) === id && counts).map((entry) => entry.decision.id) };
+    };
+    expect(after('given')).toEqual({ open: false, counting: ['0 given'] });
+    expect(after('given', 'inconclusive')).toEqual({ open: true, counting: [] });
+    expect(after('given', 'inconclusive', 'given')).toEqual({ open: false, counting: ['2 given'] });
+    expect(after('inconclusive', 'given')).toEqual({ open: false, counting: ['1 given'] });
+  });
+
+  it('includes a yes that was taken back, and a yes nobody may give or asked for is not called one that counts', () => {
+    const input = (...decisions: Decision[]) => see({ input: { changedPaths: ['.vstack/policy.json'], decisions: [decision(), ...decisions] } });
+    const [yes, again] = answers({ hold: 'hold:policy' }, { kind: 'approval' }, 'given', 'given') as [Decision, Decision];
+    const back = input(yes, { ...again, ended: { at: later, why: 'withdrawn' } });
+    expect(open(back)).toEqual({ 'hold:policy': ['approval-missing'] });
+    const [visitor] = answers({ hold: 'hold:policy' }, { kind: 'approval', who: { name: 'visitor', kind: 'person', role: 'other' } }, 'given');
+    const [unasked] = answers({ hold: 'hold:other' }, { kind: 'approval' }, 'given');
+    for (const view of [back, input(visitor!), input(unasked!)]) expect(view.decisions.filter(({ decision: { kind }, counts }) => kind === 'approval' && counts)).toEqual([]);
+  });
+
+  it('about another commit ends nothing here', () => {
+    const [yes] = answers({ hold: 'hold:policy' }, { kind: 'approval' }, 'given');
+    const elsewhere = answers({ hold: 'hold:policy', head: old }, { kind: 'approval' }, 'given', 'inconclusive')[1]!;
+    expect(open(see({ input: { changedPaths: ['.vstack/policy.json'], decisions: [decision(), yes!, elsewhere] } }))).toEqual({});
   });
 });
 

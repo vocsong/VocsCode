@@ -521,7 +521,7 @@ export class SqliteWorkerHost {
     errorCode?: SqliteErrorCode
   ): void {
     if (!this.diagnostics) return;
-    if (task.op === 'search.open' || task.op === 'memory.open') {
+    if (task.op === 'search.open' || task.op === 'memory.open' || task.op === 'analytics.open') {
       this.diagnostics.emit({
         level: ok ? 'info' : 'warn',
         subsystem: 'sqlite',
@@ -529,7 +529,7 @@ export class SqliteWorkerHost {
         durationMs: totalMs,
         ok,
         meta: {
-          store: task.op === 'search.open' ? 'search' : 'memory',
+          store: task.op === 'search.open' ? 'search' : task.op === 'memory.open' ? 'memory' : 'analytics',
           workerMs,
           queueWaitMs,
           ...(errorCode ? { code: errorCode } : {})

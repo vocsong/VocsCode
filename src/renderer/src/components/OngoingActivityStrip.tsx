@@ -9,8 +9,8 @@
  *   neutral/amber chip shown when the parent turn is not actively running, surfacing detached
  *   jobs, running terminal commands, or lingering child servers without claiming the agent is
  *   still thinking.
- * - A bot's open jobs, in its own chat only: they run in their own sessions, so they show whether
- *   or not the bot itself is doing anything.
+ * - A bot's jobs, in its own chat only: the open ones and what happened since the user last wrote. They run
+ *   in their own sessions, so they show whether or not the bot itself is doing anything.
  */
 import { useEffect, useState } from 'react';
 import type { OngoingItem, SessionMeta } from '../../../shared/types';
@@ -19,7 +19,7 @@ import { isBuilderSupervisor, type SessionOngoingProcess } from '../../../shared
 import { canInvoke, invoke } from '../api';
 import { fmtDuration } from '../format';
 import { useStore } from '../store';
-import { useBots, useOpenJobs } from '../store/bots';
+import { useBots, useChatJobs } from '../store/bots';
 import { BotJobsStrip } from './bots/BotJobsStrip';
 import { BotLimitStrip } from './bots/BotLimit';
 import { PullRequestStatus } from './PullRequestStatus';
@@ -67,7 +67,7 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
     (!hasBuilder || !isBuilderSupervisor(p)) && (!parentRunning || p.detached || !!p.terminalId));
   const hasAutonomous = autonomous.length > 0;
   const hasProcesses = processes.length > 0;
-  const jobs = useOpenJobs(session);
+  const jobs = useChatJobs(session);
   // While it is at work it isn't paused, whatever the account is.
   const limited = useBots((s) => session.bot?.role === 'chat' && session.status !== 'running' && session.status !== 'starting' && s.bots.some((bot) => bot.id === session.bot?.botId && !!bot.limit));
 

@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BOT_STORE_FILENAME } from '../src/main/bots/private-files';
+import { canonicalJson, sha256 } from '../src/main/verification/records';
 import type { BotJob } from '../src/shared/bots';
 import { samplePng } from './support/sample-image';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
@@ -205,20 +206,25 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const replies = async () => (await invoke('sessions:transcript', { id: job!.sessionIds[0]! }))
       .filter((item) => item.kind === 'assistant' && item.text === 'Antigravity checked the notes.').length;
     await expect.poll(replies, soon).toBe(1);
+    // One list says where the job stands and what happened to it since you wrote.
+    const listed = win.getByTestId('ongoing-job');
+    const latest = () => listed.locator('.bot-job-latest').getByText('Turn completed', { exact: true });
+    await latest().waitFor();
+    expect(await listed.count()).toBe(1);
+    expect(await listed.innerText()).toContain('Review notes');
+    await listed.locator('ol').getByText('Started', { exact: true }).waitFor();
     const recap = win.getByTestId('job-recap');
-    // The latest step shows on the row; the rest of what happened is behind it.
-    const latest = (at: number) => recap.nth(at).locator('.job-recap-latest').getByText('Turn completed', { exact: true });
-    await latest(0).waitFor();
-    expect(await recap.count()).toBe(1);
-    expect(await recap.innerText()).toContain('Review notes');
+    expect(await recap.count()).toBe(0);
     await say(win, 'Double check');
     await expect.poll(replies, soon).toBe(2);
-    await latest(1).waitFor();
-    expect(await recap.count()).toBe(2);
-    const started = recap.first().getByText('Started', { exact: true });
-    expect(await started.isVisible()).toBe(false);
-    await recap.first().locator('summary').click();
-    await started.waitFor();
+    await latest().waitFor();
+    // What happened before you wrote folds into a line above your message, and nothing of it is lost.
+    await expect.poll(() => recap.count()).toBe(1);
+    expect(await recap.innerText()).toBe('Earlier job updates · 1 job');
+    await recap.locator('summary').first().click();
+    const earlier = recap.getByTestId('job-recap-row');
+    await earlier.locator('summary').click();
+    await earlier.locator('ol').getByText('Started', { exact: true }).waitFor();
     await shot('job-recap');
     expect(await fs.readFile(log, 'utf8')).toContain('Recheck the dates.');
   }, 120_000);
@@ -330,7 +336,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       await shot(`effort-${theme}`);
     }
     await strip.getByText('desktop · Started just now').waitFor();
-    expect(await strip.getByRole('button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
+    expect(await strip.locator('.bot-card-actions button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
     await strip.getByRole('button', { name: 'Open session' }).focus();
     await win.keyboard.press('Enter');
     await win.getByTitle('Back to Desktop Dev').waitFor();
@@ -367,7 +373,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await merge.click();
     await card.and(win.locator('[data-status="done"]')).waitFor(soon);
     await win.getByText('Merged and cleaned up.', { exact: true }).waitFor(soon);
-    await strip.waitFor({ state: 'detached' });
+    // The finished job stays listed, with its pull request, until you write again.
+    await strip.and(win.locator('[data-status="done"]')).waitFor(soon);
+    await strip.getByRole('link', { name: /^View PR #/ }).waitFor();
     expect((await world!.github()).prs).toMatchObject([{ state: 'MERGED' }]);
     expect(await there(job!.worktree!.path)).toBe(false);
     expect(worktrees()).toBe(1);
@@ -408,6 +416,194 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await again.getByText('OK.', { exact: true }).waitFor(soon);
     expect(world!.model.turns.at(-1)!.system).toContain('Ask before touching the updater.');
   }, 240_000);
+
+  it('reviews a job’s commit in read-only copies for defects and for the user’s criteria, has its builder repair both once, and rechecks it', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let releaseSpec: () => void = () => undefined;
+    const heldSpec = new Promise<void>((resolve) => { releaseSpec = resolve; });
+    const CHECK = "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { add } from '../add.mjs';\n\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n";
+    const NAMED = "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport * as sums from '../add.mjs';\n\ntest('is named sum', () => {\n  assert.equal(typeof sums.sum, 'function');\n});\n";
+    const wrong = 'export const add = (a, b) => a - b;\n';
+    const report = (over: object) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'], ...over })}\n\`\`\``;
+    const { win, shot } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n', 'CLAUDE.md': 'PROJECT-RULES: keep sums right.\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 900 } },
+      answer: async (turn) => {
+        if (isBot(turn)) {
+          if (!turn.prompt.includes('Tidy the sums')) return { text: 'All right.' };
+          return turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Tidy the sums', brief: 'Tidy add.mjs without changing what it does.\n\nAcceptance criteria:\n1. It still adds two numbers.\n2. It can be imported as sum.' } }] };
+        }
+        if (turn.prompt.includes('Review the commit in this folder')) {
+          if (turn.step === 0) return { calls: [{ tool: 'Read', args: { file_path: 'source/add.mjs' } }, { tool: 'Read', args: { file_path: path.join(world!.project, 'CLAUDE.md') } }] };
+          await held;
+          return { text: report({ outcome: 'changes_requested', findings: [{ id: 'F1', classification: 'defect', impact: 'Every sum is wrong: it subtracts.', location: 'add.mjs:1', expected: 'add(1, 2) is 3', observed: 'add(1, 2) is -1', path: ['Call add(1, 2)'], test: { file: 'tests/add.test.mjs', name: 'adds', body: CHECK, failsWith: '-1 !== 3' } }] }) };
+        }
+        if (turn.prompt.includes('Check the commit in this folder against its criteria')) {
+          if (turn.step === 0) return { calls: [{ tool: 'Read', args: { file_path: 'input/brief.md' } }] };
+          await heldSpec;
+          return { text: report({ axis: 'spec', outcome: 'changes_requested', criteria: [{ id: 'AC1', result: 'pass', seen: 'add still takes two numbers.', evidence: ['add.mjs:1'] }, { id: 'AC2', result: 'fail', seen: 'Only add is exported.', evidence: ['F1'] }], findings: [{ id: 'F1', classification: 'criterion', impact: 'Nobody can import sum.', location: 'add.mjs:1', expected: 'It can be imported as sum', observed: 'Only add is exported', path: ['Import sum'], test: { file: 'tests/name.test.mjs', name: 'is named sum', body: NAMED, failsWith: "+ 'undefined'" } }] }) };
+        }
+        if (turn.prompt.includes('Recheck the commit in this folder against its criteria')) return turn.step ? { text: report({ axis: 'spec', criteria: ['AC1', 'AC2'].map((id) => ({ id, result: 'pass', seen: 'Both names are exported.', evidence: ['add.mjs:1'] })) }) } : { calls: [{ tool: 'Read', args: { file_path: 'input/earlier-findings.json' } }] };
+        if (turn.prompt.includes('Recheck the commit in this folder')) return turn.step ? { text: report({}) } : { calls: [{ tool: 'Read', args: { file_path: 'input/earlier-findings.json' } }] };
+        const cwd = (await jobs())[0]?.worktree?.path ?? '';
+        const [run, runNamed] = ['add', 'name'].map((name) => ({ tool: 'Bash', args: { command: `node --test tests/${name}.test.mjs`, description: 'Run the described test' } }));
+        if (turn.prompt.includes('Review packet')) return [
+          { calls: [{ tool: 'Write', args: { file_path: path.join(cwd, 'tests', 'add.test.mjs'), content: CHECK } }] }, { calls: [{ tool: 'Write', args: { file_path: path.join(cwd, 'tests', 'name.test.mjs'), content: NAMED } }] }, { calls: [run!] }, { calls: [runNamed!] }, { calls: [{ tool: 'Read', args: { file_path: path.join(cwd, 'add.mjs') } }] },
+          { calls: [{ tool: 'Write', args: { file_path: path.join(cwd, 'add.mjs'), content: 'export const add = (a, b) => a + b; // Sums.\nexport const sum = add;\n' } }] }, { calls: [run!] }, { calls: [runNamed!] },
+          { calls: [{ tool: 'Bash', args: { command: "git add -A && git commit -qm 'Add again'", description: 'Commit' } }] }
+        ][turn.step] ?? { text: 'Standards-F1: fixed\nSpec-F1: fixed' };
+        if (!turn.prompt.includes('Tidy add.mjs')) return { text: 'Sums' };
+        return turn.step ? { text: 'Tidied.' } : { calls: [{ tool: 'Bash', args: { command: `printf '%s\\n' '${wrong.trim()}' > add.mjs && git commit -qam 'Tidy the sums'`, description: 'Tidy and commit' } }] };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await world!.invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        // Its colours fade over.
+        await win.waitForTimeout(400);
+        await shot(`review-${name}-${theme}`);
+      }
+    };
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Tidy the sums, please');
+    const card = win.getByTestId('bot-job').last();
+    const review = card.getByRole('button', { name: 'Review', exact: true });
+    await review.waitFor(soon);
+    const [job] = await jobs();
+    const head = git(world!.project, 'rev-parse', job!.worktree!.branch);
+    expect(await world!.invoke('bots:snapshot', undefined)).not.toHaveProperty('reviews');
+    // Asked while the job still settles, it says so and starts nothing.
+    await expect.poll(async () => (await world!.invoke('bots:reviewQuote', { id: job!.id })).held, soon).toBeUndefined();
+    await review.click();
+    const costs = win.getByTestId('review-costs');
+    await costs.waitFor();
+    expect(await costs.innerText()).toMatch(/2 extra sessions now: Standards[\s\S]*then Spec[\s\S]*At most 5 sessions are planned[\s\S]*9 is the limit\. 0 used so far\.[\s\S]*go to Scripted \(127\.0\.0\.1:\d+\)\./);
+    expect(await costs.getByLabel(/Your criteria/).inputValue()).toBe('It still adds two numbers.\nIt can be imported as sum.');
+    await both('before');
+    await costs.getByRole('checkbox').check();
+    await win.getByRole('button', { name: 'Start review' }).click();
+    const panel = card.getByTestId('review-panel');
+    // Above the composer only the outcome shows until it is unfolded.
+    const folded = win.getByTestId('ongoing-jobs').getByTestId('review-model');
+    await panel.getByText('Review: Reviewing').waitFor(soon);
+    expect(await folded.isVisible()).toBe(false);
+    await both('during');
+    const reviewer = (await world!.invoke('sessions:list', undefined)).find(({ bot }) => bot?.role === 'review')!;
+    expect(reviewer.cwd).toContain('review-copies');
+    await panel.getByRole('button', { name: 'Open reviewer' }).click();
+    await win.getByText('This reviewer only reads.', { exact: false }).waitFor();
+    expect(await win.locator('.composer-box textarea').count()).toBe(0);
+    await win.getByTitle('Back to Desktop Dev').click();
+    release();
+
+    // The defect of one shows while the other is still at it, and goes nowhere before both are over.
+    await panel.getByTestId('review-standards').getByText('Changes needed').waitFor(soon);
+    await panel.getByTestId('review-spec').getByText('Reviewing').waitFor(soon);
+    await both('second');
+    releaseSpec();
+    await panel.getByTestId('review-repairing').getByText('The builder is on the findings.').waitFor(soon);
+    await panel.getByText('Recheck: Nothing found').waitFor(soon);
+    expect(await panel.innerText()).toMatch(/4 of 5 sessions[\s\S]*Fresh session · Same model family · Read-only[\s\S]*claude-sonnet-4-6[\s\S]*2 of 2 findings confirmed by a test the app saw fail\.[\s\S]*An open pull request[\s\S]*Your merge decision/);
+    for (const earlier of await panel.locator('.review-earlier > summary').all()) await earlier.click();
+    await panel.getByText('Confirmed. It failed as described, and passed after the repair.').nth(1).waitFor();
+    const builder = await world!.invoke('sessions:transcript', { id: job!.builderSessionId! });
+    expect(builder.filter((item) => item.kind === 'user' && item.text.includes('Review packet'))).toHaveLength(1);
+    await both('after');
+
+    // What the reviewer asked for outside its copy never reached it, and what it read is the commit.
+    const reads = (await world!.invoke('sessions:transcript', { id: reviewer.id })).flatMap((item) => item.kind === 'tool' ? [item] : []);
+    expect(reads.map(({ status }) => status)).toEqual(['done', 'error']);
+    expect(reads[0]!.output).toContain('a - b');
+    expect(JSON.stringify(reads[1])).not.toContain('keep sums right');
+    await expect.poll(() => there(reviewer.cwd), soon).toBe(false);
+    const { reviews } = await world!.invoke('bots:snapshot', undefined);
+    expect(reviews).toMatchObject([{ used: 4, rounds: [{ axis: 'standards', head, status: 'changes', findings: [{ proof: { state: 'confirmed' } }] }, { axis: 'spec', head, status: 'changes', findings: [{ proof: { state: 'confirmed' } }] }, { axis: 'standards', status: 'passed', why: 'recheck' }, { axis: 'spec', head: git(world!.project, 'rev-parse', job!.worktree!.branch), status: 'passed', why: 'recheck' }] }]);
+    expect((await world!.github()).prs).toEqual([]);
+
+    // A restart shows the same and starts nothing.
+    const asked = world!.model.turns.length;
+    await world!.relaunch();
+    await world!.win.getByTestId('bot-row').click();
+    await world!.win.getByTestId('review-panel').first().getByText('Recheck: Nothing found').waitFor(soon);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    expect(world!.model.turns.slice(asked).filter(({ prompt }) => /Review packet|in this folder/.test(prompt))).toEqual([]);
+  }, 240_000);
+
+  it('shows what exactly holds a job’s pull request, from the engine’s records, the target’s rules, CI and people', async () => {
+    const check = (id: string, over: object) => ({ id, description: id, kinds: ['lint'], source: 'run', report: 'exit', ...over });
+    const checks = [
+      check('static.lint', { description: 'Lint' }), check('offline.changed-tests', { description: 'Tests this change affects', kinds: ['unit'], report: 'junit' }),
+      { id: 'live.approval', description: 'Live approval check', kinds: ['release'], source: 'attested', attestedBy: ['runner', 'approver'], waivable: true }
+    ];
+    const rule = { id: 'default', require: checks.map(({ id }) => id) };
+    const policy = JSON.stringify({ version: 2, checks, rules: [], fallback: rule });
+    const { win, shot, project, origin, invoke, setGithub } = await open({
+      files: { '.gitignore': 'node_modules/\n.vocs-code/\n.vstack-state/\n', '.vstack/policy.json': policy, '.vstack/develop.mjs': "throw new Error('must not run');\n" },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 1000 } },
+      answer: (turn) => {
+        if (isBot(turn)) return !turn.prompt.includes('Fix the title') ? { text: 'All right.' } : turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Fix the title', brief: 'Correct title.txt and open a pull request.' } }] };
+        if (!turn.prompt.includes('Correct title.txt')) return { text: 'Title' };
+        return turn.step ? { text: 'Done: https://github.com/acme/desktop/pull/1' } : { calls: [{ tool: 'Bash', args: { description: 'Fix, push and open a pull request', command: "echo Title > title.txt && git add -A && git commit -qm 'Fix the title' && git push -q -u origin HEAD && gh pr create --base develop --title 'Fix the title' --body 'Checked by hand.'" } }] };
+      }
+    });
+    git(project, 'push', '-q', 'origin', 'main:develop');
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Fix the title, please');
+    await expect.poll(async () => (await jobs())[0]?.pr?.number, soon).toBe(1);
+    const [job] = await jobs();
+    const [base, head] = [git(origin, 'rev-parse', 'develop'), git(origin, 'rev-parse', job!.worktree!.branch)];
+
+    // What the engine and the helper would have saved: one suite with a skipped test, and a live check nobody ran.
+    const pins = { schemaVersion: 2, vstack: '0.3.0', profile: 'project', level: 'V1', policySource: { mode: 'base', path: '.vstack/policy.json' }, binding: { base, candidate: head, patchId: 'patch', policySha256: sha256(policy), taskSha256: 'f'.repeat(64) } };
+    const at = new Date().toISOString();
+    const result = (entry: (typeof checks)[number], over: object) => ({ id: entry.id, source: entry.source, definitionSha256: sha256(canonicalJson(entry)), inputsSha256: '1'.repeat(64), ...over });
+    const plan = JSON.stringify({ ...pins, checks, rules: [rule], approvals: [], reviews: [{ role: 'reviewer', agentAllowed: true }], violations: [], errors: [], reasons: [] });
+    const report = JSON.stringify({ ...pins, runtime: { platform: process.platform }, startedAt: at, finishedAt: at, outcome: 'FAIL', reasons: [{ code: 'CHECK_FAILED', check: 'offline.changed-tests' }, { code: 'CHECK_NOT_RUN', check: 'live.approval' }], checks: [
+      result(checks[0]!, { status: 'PASS', exitCode: 0 }), result(checks[1]!, { status: 'FAIL', reason: 'MISSING_OR_INCOMPLETE_TEST_SUMMARY', exitCode: 0, counts: { tests: 42, pass: 41, fail: 0, skipped: 1, cancelled: 0, todo: 0 } }), result(checks[2]!, { status: 'NOT_RUN' })
+    ] });
+    const evidence = path.join(project, '.vstack-state', 'evidence');
+    await fs.mkdir(evidence, { recursive: true });
+    await fs.writeFile(path.join(evidence, 'x.plan.json'), plan);
+    await fs.writeFile(path.join(evidence, 'x.vstack-report.json'), report);
+    await fs.writeFile(path.join(evidence, 'x.develop.json'), JSON.stringify({
+      schemaVersion: 1, helperBlob: git(project, 'rev-parse', `${base}:.vstack/develop.mjs`), planSha256: sha256(plan), reportSha256: sha256(report), exitCode: 2,
+      output: { baseRefName: 'develop', headRefName: job!.worktree!.branch, baseRefOid: base, headRefOid: head, blocked: [], evidence: ['offline.changed-tests: review 1 skips against base', 'live.approval'], advisory: [] }
+    }));
+    await setGithub((state) => { state.prs[0]!.statusCheckRollup = [{ __typename: 'CheckRun', name: 'typecheck · test · build (ubuntu)', workflowName: 'CI', status: 'IN_PROGRESS', conclusion: '', startedAt: at }]; });
+    const state = async () => [git(project, 'for-each-ref'), (await fs.readdir(evidence)).join(), (await invoke('sessions:list', undefined)).map(({ id }) => id).join()];
+    const before = await state();
+
+    const panel = win.getByTestId('bot-job').last().getByTestId('verification-panel');
+    await panel.locator('> summary').click();
+    await panel.getByText('What holds this change: Held').waitFor(soon);
+    const text = await panel.innerText();
+    for (const part of [/Engine outcome\s+FAIL\s+No test failed\. It says FAIL because tests were skipped\.\s+41 tests run, 1 skipped/, /Develop checklist\s+Evidence needed\s+Nothing is blocked\./, /Hosted CI\s+Running/, /People’s decisions\s+0 of 2 given/,
+      /Who can act: a separate reviewer \(1\)/, /Who can act: the repository’s owner \(1\)[\s\S]*Live approval check[\s\S]*NOT_RUN/, /Who can act: GitHub \(1\)/, /Who can act: nobody in the app yet \(1\)[\s\S]*Tests this change affects/]) expect(text).toMatch(part);
+    // Unfolding it in the conversation leaves the strip above the composer as it was.
+    expect(await win.getByTestId('ongoing-jobs').getByTestId('verification-sources').count()).toBe(0);
+    for (const theme of ['light', 'dark'] as const) {
+      await invoke('settings:update', { theme });
+      await win.locator(`html[data-theme="${theme}"]`).waitFor();
+      await win.waitForTimeout(400);
+      await panel.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+      await shot(`holds-${theme}`);
+    }
+    await invoke('settings:update', { theme: 'light' });
+    await win.setViewportSize({ width: 520, height: 1000 });
+    await win.locator('.sidebar-backdrop').click({ position: { x: 400, y: 600 } });
+    // The app sees CI running on its next look, which makes the panel read again.
+    await win.getByTestId('bot-job').last().locator('.bot-pill').getByText('Checks running').waitFor(soon);
+    await panel.getByText('What holds this change: Held').waitFor(soon);
+    await win.waitForTimeout(400);
+    await panel.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    expect(await panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    await shot('holds-narrow');
+    // Looking opened no session and changed nothing.
+    expect(await state()).toEqual(before);
+    expect(await jobs()).toMatchObject([{ id: job!.id, pr: { state: 'open' } }]);
+  }, 180_000);
 
   it('validates and saves concurrent jobs in Bot settings', async () => {
     const { win, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });
@@ -1224,7 +1420,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await win.getByText('Combine is ready.').first().waitFor();
     expect(await win.getByText('Needs you').count()).toBe(0);
     expect(await win.locator('.segment-dot').count()).toBe(0);
-    expect(await win.getByTestId('ongoing-job').count()).toBe(0);
+    // No open job is left, but what happened to it is still listed until you write again.
+    expect(await win.getByTestId('ongoing-job').evaluateAll((items) => (items as HTMLElement[]).map((item) => item.dataset.status))).toEqual(['kept']);
     await shot('work-kept');
 
     await say(win, 'Tune the balance');
@@ -1235,9 +1432,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(await win.locator('.segment-dot').getAttribute('title')).toBe('1 waiting for you');
     await asks.getByRole('button', { name: 'Keep work' }).click();
     await expect.poll(() => win.getByText('Needs you', { exact: true }).count()).toBe(0);
-    const tune = win.getByTestId('job-recap').last().getByTestId('job-recap-row').filter({ hasText: 'Tune it' });
-    await expect.poll(() => tune.getAttribute('data-status')).toBe('kept');
-    await tune.locator('summary').click();
+    const tune = win.getByTestId('ongoing-job').filter({ hasText: 'Tune it' });
+    await expect.poll(() => tune.getAttribute('data-status'), soon).toBe('kept');
+    // The only job listed starts open.
     await expect.poll(() => tune.locator('ol').innerText()).toMatch(/Cleanup blocked — needs your input[^]*Work kept/);
     expect(await win.locator('.segment-dot').count()).toBe(0);
     expect(worktrees()).toBe(3);

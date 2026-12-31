@@ -57,6 +57,8 @@ export interface UserInput {
   commandSuffix?: string;
   /** Internal link to the persisted user item; adapters use it to checkpoint rewindable context. */
   transcriptItemId?: string;
+  /** Explicit user confirmation to write in a `cwd` already held by another active writer lease. */
+  overrideWriterLease?: boolean;
 }
 
 export interface FileChange {
@@ -67,6 +69,16 @@ export interface FileChange {
 }
 
 export type ToolKindHint = 'read' | 'edit' | 'execute' | 'search' | 'fetch' | 'think' | 'mcp' | 'agent' | 'other';
+
+/** Metadata for a tool output externalized to `sessions/<id>/blobs/<hash>.txt`. */
+export interface ToolOutputBlobRef {
+  /** SHA-256 hex digest identifying the content-addressed blob file. */
+  hash: string;
+  /** Full UTF-8 byte length of the externalized raw output. */
+  bytes: number;
+  /** UTF-8 byte length of the inline preview stored in `output`. */
+  previewBytes: number;
+}
 
 export type TranscriptItem =
   | {
@@ -114,6 +126,8 @@ export type TranscriptItem =
       /** Pretty summary of the input (command line, path...). */
       summary?: string;
       output?: string;
+      /** Present when raw tool output (>256 KiB) was externalized to `sessions/<id>/blobs/<hash>.txt`. */
+      outputBlob?: ToolOutputBlobRef;
       status: 'running' | 'done' | 'error' | 'declined';
       exitCode?: number | null;
       durationMs?: number;

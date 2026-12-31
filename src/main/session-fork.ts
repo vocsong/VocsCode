@@ -177,7 +177,14 @@ export function exportSessionMarkdown(meta: SessionMeta | undefined, items: read
         if (it.text) lines.push(`## Assistant${it.model ? ` (${it.model})` : ''}`, '', it.text, '');
         break;
       case 'tool':
-        lines.push(`### Tool: ${it.name} — ${it.summary ?? ''}`, '', '```', (it.output ?? '').slice(0, 20_000), '```', '');
+        lines.push(
+          `### Tool: ${it.name} — ${it.summary ?? ''}`,
+          '',
+          '```',
+          it.outputBlob ? (it.output ?? '') : (it.output ?? '').slice(0, 20_000),
+          '```',
+          ''
+        );
         if (it.changes) for (const c of it.changes) if (c.diff) lines.push('```diff', c.diff, '```', '');
         break;
       case 'approval':

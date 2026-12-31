@@ -107,6 +107,13 @@ export function claudeProviderFor(settings: AppSettings, model: ModelRef | undef
   return capable.find((p) => p.id === model?.provider) ?? capable.find((p) => p.id === 'anthropic') ?? capable[0];
 }
 
+/** The address a launch sends to, from the same settings and environment as `claudeProviderEnv` and the child it is for. */
+export function claudeRoute(settings: AppSettings, model: ModelRef | undefined, env: NodeJS.ProcessEnv = process.env): { url: string; provider?: ProviderConfig } {
+  const provider = claudeProviderFor(settings, model);
+  const own = provider && anthropicBaseUrlFor(provider);
+  return own && own !== ANTHROPIC_DEFAULT_BASE_URL ? { url: own, provider } : { url: env.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL };
+}
+
 /**
  * Env overlay that points Claude Code at a provider's Anthropic-format endpoint. Every non-Anthropic
  * route is wired from that base URL automatically, with the stored key sent in the header that route

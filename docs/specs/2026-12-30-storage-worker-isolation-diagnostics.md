@@ -73,8 +73,8 @@ flowchart LR
 
 - [x] S1 Structured diagnostics stream, main-process instrumentation, and redacted export bundle.
 - [x] S2 Shared worker-thread SQLite for `search.db` and `memory.db`.
-- [ ] S3 Hybrid storage optimization (`.idx` sidecars, transcript compaction, >256 KB blobs, SQLite `analytics-executions`).
-- [ ] S4 Session/worktree isolation, writer leases, per-session temp dirs, and unified orphan lifecycle.
+- [x] S3 Hybrid storage optimization (`.idx` sidecars, transcript compaction, >256 KB blobs, SQLite `analytics-executions`).
+- [x] S4 Session/worktree isolation, writer leases, per-session temp dirs, and unified orphan lifecycle.
 
 ## Out of Scope
 

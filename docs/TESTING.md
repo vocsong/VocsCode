@@ -117,7 +117,7 @@ Coverage these areas must retain:
   jobs run at the bot's own effort, and only a turn that answers you can go above it;
   what still runs in the background is shown on the job and holds nothing up; a job that stands still wakes its bot once, and a quiet one that works never does; a usage
   limit makes everything on that account wait and go on by itself, a job you stopped never does, and one that waits for a limit is never called stuck; a finished job that
-  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point; bots loaded from the last good copy are all there, and nothing starts, is sent or merges until you say so. `tests/e2e.bots.test.ts` runs real
+  keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point; bots loaded from the last good copy are all there, and nothing starts, is sent or merges until you say so; a job's commit is reviewed in read-only copies, for defects and for your criteria, repaired once for both and rechecked; its card shows what exactly holds its pull request, reads that only when opened, and never shows unknown as passed. `tests/e2e.bots.test.ts` runs real
   Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey, a question answered with a picture and the usage limit on an installed Pi.
 - **Pictures in an answer:** a question card takes pictures only when the adapter says it can deliver them (`acceptsImages`), so one is never taken and
   then lost; a skip sends none, a failed send keeps them, and the saved answer holds file references, not image data. `tests/question-response.test.ts` and

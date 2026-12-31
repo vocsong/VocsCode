@@ -24,6 +24,20 @@ and `vstack replay`) against [`.vstack/policy.json`](../.vstack/policy.json).
 - For `PASS`, reference evidence from the actual run showing that the required tests were
   collected, executed, and passed.
 
+## What a job's card reads
+
+**What holds this change** on a bot job's card looks in `.vstack-state/evidence/` of the main checkout, where the
+playbooks' engine wrapper saves its output. It takes the newest records that name the pull request's head, whatever
+the files are called:
+
+- `*.plan.json` and `*.vstack-report.json`: the output of `vstack plan` and `vstack verify`, unchanged.
+- `*.develop.json`: a run of the target branch's `develop.mjs`, as `{ schemaVersion: 1, helperBlob, planSha256,
+  reportSha256, exitCode, output }`. `helperBlob` is the Git blob of the helper that ran, the digests are of the two
+  files it was given, and `output` is what it printed. No tool writes this file yet.
+
+Nothing else is read as evidence, and a result written only in the pull request stays open on the card. The app runs
+neither the engine nor the helper for this. The records are not signed.
+
 ## Replay and readiness
 
 `vstack replay` writes a pinned fails-before / passes-after record; `vstack gate` verifies

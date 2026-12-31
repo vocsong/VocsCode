@@ -6,7 +6,7 @@ import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';
-import { openJobPullRequest, showBotDetails, useBots } from '../store/bots';
+import { chatBotId, openJobPullRequest, showBotDetails, useBots } from '../store/bots';
 import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
 import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
@@ -222,17 +222,18 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const chunks = useMemo(() => {
     const own = recaps?.filter((entry) => entry.sessionId === session.id);
     if (!own?.length) return messages;
-    const byMessage = new Map(own.map(({ before, rows }, index) => [before, { kind: 'recap' as const, id: `recap:${session.id}:${index}`, rows, newest: index === own.length - 1 }]));
+    const byMessage = new Map(own.map(({ before, rows }, index) => [before, { kind: 'recap' as const, id: `recap:${session.id}:${index}`, rows }]));
     const result: RenderChunk[] = [];
     for (const message of messages) {
       const recap = message.kind === 'single' && message.item.kind === 'user' && byMessage.get(message.item.id);
       if (recap) result.push(recap);
       result.push(message);
     }
+    // What happened since the user last wrote is in the list of jobs below; a chat that has none keeps it here.
     const active = byMessage.get(undefined);
-    if (active) result.push(active);
+    if (active && !chatBotId(session)) result.push(active);
     return result;
-  }, [messages, recaps, session.id]);
+  }, [messages, recaps, session]);
   // What only waits for its time is not work, and a hook is over in a moment.
   const worksOn = !!session.ongoing?.some(({ kind, detail }) => kind !== 'hook' && !['wakeup', 'schedule', 'timer', 'cron'].includes(detail ?? ''));
   const pullRequest = session.archived ? undefined : session.pullRequest;

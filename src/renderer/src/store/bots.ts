@@ -1,7 +1,7 @@
 /** Bots, their jobs and suggestions, mirrored from the main process, and which bot dialog is open. */
 import { create } from 'zustand';
 import { limitShort } from '../../../shared/bot-limits';
-import { EMPTY_BOTS, isOpenJob, isOverJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot } from '../../../shared/bots';
+import { EMPTY_BOTS, isOpenJob, isOverJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot, type JobRecap } from '../../../shared/bots';
 import type { SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke, on } from '../api';
 import { toastError, useStore } from '../store';
@@ -40,7 +40,7 @@ export function connectBots(): () => void {
   let pushed = false;
   const off = on('push:botsChanged', (snapshot) => {
     pushed = true;
-    if (live) useBots.setState({ problem: undefined, ...snapshot, loaded: true });
+    if (live) useBots.setState({ problem: undefined, reviews: undefined, reviewProblem: undefined, ...snapshot, loaded: true });
   });
   void invoke('bots:snapshot', undefined).then(
     ({ notice, ...snapshot }) => {
@@ -111,18 +111,45 @@ const NO_JOBS: BotJob[] = [];
 const NO_SESSIONS: SessionMeta[] = [];
 
 /** The bot whose current conversation this is, if it is one. */
-const chatBotId = (session: SessionMeta): string | undefined => (session.bot?.role === 'chat' && !session.archived ? session.bot.botId : undefined);
+export const chatBotId = (session: SessionMeta): string | undefined => (session.bot?.role === 'chat' && !session.archived ? session.bot.botId : undefined);
 
-const jobRank = (status: BotJobStatus): number => (status === 'needs-you' ? 0 : status === 'queued' ? 2 : 1);
+const jobRank = (status: BotJobStatus | undefined): number =>
+  status === 'needs-you' ? 0 : status === 'done' || status === 'dropped' || status === 'kept' ? 3 : status === 'queued' ? 2 : 1;
 
-/** The open jobs of the bot whose chat this is: those that need the user first, those still to start last, newest first among equals. */
-export function useOpenJobs(session: SessionMeta): OpenJob[] {
+type RecapRows = JobRecap['rows'];
+const NO_ROWS: RecapRows = [];
+
+/** One job in the list of a bot's chat. */
+export interface ListedJob {
+  id: string;
+  title: string;
+  /** Absent for a job deleted since: only what was recorded of it is left. */
+  live?: OpenJob;
+  status?: BotJobStatus;
+  /** What happened to it since the user last wrote. */
+  rows: RecapRows;
+}
+
+/**
+ * The jobs of the bot whose chat this is: the open ones, and whatever else something happened to since the user
+ * last wrote. Those that need the user come first, then those under way, those still to start and those over,
+ * newest first among equals.
+ */
+export function useChatJobs(session: SessionMeta): ListedJob[] {
   const botId = chatBotId(session);
   const jobs = useBots((s) => (botId ? s.jobs : NO_JOBS));
+  const rows = useBots((s) => (botId ? s.recaps?.findLast((entry) => entry.sessionId === session.id && !entry.before)?.rows : undefined)) ?? NO_ROWS;
   const sessions = useStore((s) => (botId ? s.sessions : NO_SESSIONS));
-  return jobs.filter((job) => job.botId === botId && !isOverJob(job))
-    .map((job) => withStatus(job, sessions))
-    .sort((a, b) => jobRank(a.status) - jobRank(b.status) || b.job.createdAt - a.job.createdAt);
+  if (!botId) return [];
+  const happened = Map.groupBy(rows, (row) => row.jobId);
+  const own = jobs.filter((job) => job.botId === botId);
+  const ids = new Set([...own.filter((job) => !isOverJob(job)).map((job) => job.id), ...happened.keys()]);
+  return Array.from(ids, (id) => {
+    const job = own.find((entry) => entry.id === id);
+    const recorded = happened.get(id) ?? NO_ROWS;
+    const live = job && withStatus(job, sessions);
+    return { id, live, rows: recorded, title: job?.title ?? recorded.at(-1)?.title ?? id, status: live ? live.status : recorded.at(-1)?.state };
+  }).sort((a, b) => jobRank(a.status) - jobRank(b.status) || (b.live?.job.createdAt ?? 0) - (a.live?.job.createdAt ?? 0));
 }
 
 export interface BotSummary {

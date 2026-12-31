@@ -5,17 +5,16 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync, { promises as fs } from 'node:fs';
+import fsSync from 'node:fs';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AnalyticsStore } from '../src/main/analytics';
+import type { AnalyticsStore } from '../src/main/analytics';
 import { codeOutputReport } from '../src/shared/analytics/code-output';
 import type { ExecutionRecord, TurnRecord } from '../src/shared/analytics/records';
 import type { FileChange, SessionMeta, TranscriptItem, UsageTotals } from '../src/shared/types';
+import { openStore, removeStoreDirs } from './support/analytics-stores';
 
 const dirs: string[] = [];
-afterAll(async () => {
-  await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
-});
+afterAll(() => removeStoreDirs(dirs));
 function tmpDir(): string {
   const d = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-code-out-'));
   dirs.push(d);
@@ -58,7 +57,7 @@ function usage(inputTokens: number, outputTokens: number, cacheReadTokens: numbe
 
 /** One session whose turns are driven through the same calls the session manager makes. */
 async function seed(dir: string): Promise<AnalyticsStore> {
-  const store = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
+  const store = openStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
   const m = meta('s1', 'claude', { provider: 'anthropic', model: 'opus' });
   await store.load([m]);
   const at = (n: number) => T0 + n * 1000;
@@ -129,11 +128,11 @@ describe('code output', () => {
 
   it('reports the same rate after a reload, and leaves a harness without diffs out rather than counting it as zero', async () => {
     const dir = tmpDir();
-    await seed(dir);
+    await (await seed(dir)).close();
     const now = T0 + 60_000;
 
     const cursor = meta('s2', 'cursor', { provider: 'cursor', model: 'composer' });
-    const store = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
+    const store = openStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
     await store.load([meta('s1', 'claude', { provider: 'anthropic', model: 'opus' }), cursor]);
     // Cursor reports no inline diff: the change is known, what it added is not.
     store.recordUserMessage(cursor, { id: 'u1', kind: 'user', ts: T0 + 40_000, text: 'go' }, T0 + 40_000);
@@ -146,8 +145,8 @@ describe('code output', () => {
     expect(before.overall.tokens).toBe(300);
     expect(before.byHarness.map((r) => r.key)).toEqual(['claude']);
 
-    await store.flush();
-    const again = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
+    await store.close();
+    const again = openStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
     await again.load([meta('s1', 'claude', { provider: 'anthropic', model: 'opus' }), cursor]);
     expect(again.summary(30, now).codeOutput).toEqual(before);
   });

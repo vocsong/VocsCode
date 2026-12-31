@@ -262,20 +262,21 @@ describe.runIf(enabled)('shell layout', () => {
     await win.getByRole('heading', { name: 'Session defaults', level: 1 }).waitFor();
 
     // Every moved control still crosses the real preload/settings boundary; no renderer state injection.
+    // Saves are written to disk one at a time, so a later one waits for those before it.
     await win.getByLabel(/^Default harness/).selectOption('freehand');
-    await expect.poll(async () => (await readSettings()).defaultHarness).toBe('freehand');
+    await expect.poll(async () => (await readSettings()).defaultHarness, { timeout: 10_000 }).toBe('freehand');
     await win.getByLabel(/^Default permission mode/).selectOption('plan');
     await win.getByLabel(/^Default reasoning effort/).selectOption('high');
     await win.getByLabel(/^Automatically compact context at/).selectOption('75%');
     // Toggle's visible label is the hit target; its decorative track overlays the native input.
     await win.getByText('Auto-continue goals after each turn', { exact: true }).click();
-    await expect.poll(async () => (await readSettings()).goalDefaults.autoContinue).toBe(false);
+    await expect.poll(async () => (await readSettings()).goalDefaults.autoContinue, { timeout: 10_000 }).toBe(false);
     await win.getByLabel('Iteration guard', { exact: true }).fill('37');
-    await expect.poll(async () => (await readSettings()).goalDefaults.maxIterations).toBe(37);
+    await expect.poll(async () => (await readSettings()).goalDefaults.maxIterations, { timeout: 10_000 }).toBe(37);
     await win.getByText(/^Prefer a harness's own \/goal/).click();
     await win.getByLabel('New branch prefix', { exact: true }).fill('review');
     await win.getByRole('region', { name: 'Worktree branches', exact: true }).getByRole('button', { name: 'Add', exact: true }).click();
-    await expect.poll(async () => (await readSettings()).customBranchPrefixes).toEqual(['review', 'ops']);
+    await expect.poll(async () => (await readSettings()).customBranchPrefixes, { timeout: 10_000 }).toEqual(['review', 'ops']);
     await navigate('General');
     await navigate('Session defaults');
     await capture('sessions');
@@ -283,7 +284,7 @@ describe.runIf(enabled)('shell layout', () => {
       defaultHarness: 'freehand', defaultPermissionMode: 'plan', defaultEffort: 'high', autoCompactionThreshold: '75%',
       goalDefaults: { autoContinue: false, maxIterations: 37, preferHarness: false }, customBranchPrefixes: ['review', 'ops']
     };
-    await expect.poll(readSettings).toMatchObject(expectedDefaults);
+    await expect.poll(readSettings, { timeout: 10_000 }).toMatchObject(expectedDefaults);
 
     // Filtering is a reversible view operation; it neither tests an endpoint nor edits a provider.
     await navigate('Providers & keys');

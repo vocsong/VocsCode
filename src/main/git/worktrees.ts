@@ -7,7 +7,7 @@ import { errorMessage } from '../util/async';
 import { diskFs as fs, onDisk } from '../util/disk-fs';
 import { isWithin, pathKey } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
-import { failure, git, gitRoot, logGit } from './exec';
+import { failure, git, gitRoot, logGit, withRepoGitMutex } from './exec';
 
 /** The root itself counts: a worktree folder may be the project folder. */
 const within = (root: string, target: string): boolean => isWithin(root, target, { allowRoot: true });
@@ -101,26 +101,28 @@ export async function createWorktree(projectRoot: string, slug: string, opts: { 
   if (normalizeBranchPrefix(prefix) !== prefix) throw new Error(`Invalid branch prefix: ${prefix}`);
   const root = confineTo ? await confinedWorktreeRoot(projectRoot, confineTo) : await gitRoot(projectRoot);
   if (!root) throw new Error('Worktrees require a git repository.');
-  const base = path.join(root, '.vocs-code', 'worktrees');
-  await fs.mkdir(base, { recursive: true });
-  if (confineTo && (await confinedWorktreeRoot(root, confineTo)) !== root) throw new Error('The worktree would be created outside this project.');
-  await excludeVocsCodeDir(root);
-  // Pick a name whose directory AND branch are both free (a removed worktree leaves its branch behind).
-  const branchExists = async (b: string) => (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`])).code === 0;
-  let name = slug;
-  let i = 1;
-  while ((await onDisk(path.join(base, name))) || (await branchExists(`${prefix}/${name}`))) name = `${slug}-${++i}`;
-  const wtPath = path.join(base, name);
-  const branch = `${prefix}/${name}`;
-  const r = await git(root, ['worktree', 'add', '-b', branch, wtPath, ...(startPoint ? [startPoint] : [])], 60_000);
-  if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr || r.stdout}`);
-  if (confineTo && !within(root, await fs.realpath(wtPath))) {
-    const removed = await git(root, ['worktree', 'remove', '--force', wtPath]);
-    const deleted = await git(root, ['branch', '-D', branch]);
-    if (removed.code !== 0 || deleted.code !== 0) logGit('warn', `Could not fully remove an unconfined worktree ${wtPath} (${branch}): ${failure(removed.code !== 0 ? removed : deleted)}`);
-    throw new Error('The worktree was created outside this project and has been removed.');
-  }
-  return { path: wtPath, branch };
+  return withRepoGitMutex(root, 'worktree.add', async () => {
+    const base = path.join(root, '.vocs-code', 'worktrees');
+    await fs.mkdir(base, { recursive: true });
+    if (confineTo && (await confinedWorktreeRoot(root, confineTo)) !== root) throw new Error('The worktree would be created outside this project.');
+    await excludeVocsCodeDir(root);
+    // Pick a name whose directory AND branch are both free (a removed worktree leaves its branch behind).
+    const branchExists = async (b: string) => (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`])).code === 0;
+    let name = slug;
+    let i = 1;
+    while ((await onDisk(path.join(base, name))) || (await branchExists(`${prefix}/${name}`))) name = `${slug}-${++i}`;
+    const wtPath = path.join(base, name);
+    const branch = `${prefix}/${name}`;
+    const r = await git(root, ['worktree', 'add', '-b', branch, wtPath, ...(startPoint ? [startPoint] : [])], 60_000);
+    if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr || r.stdout}`);
+    if (confineTo && !within(root, await fs.realpath(wtPath))) {
+      const removed = await git(root, ['worktree', 'remove', '--force', wtPath]);
+      const deleted = await git(root, ['branch', '-D', branch]);
+      if (removed.code !== 0 || deleted.code !== 0) logGit('warn', `Could not fully remove an unconfined worktree ${wtPath} (${branch}): ${failure(removed.code !== 0 ? removed : deleted)}`);
+      throw new Error('The worktree was created outside this project and has been removed.');
+    }
+    return { path: wtPath, branch };
+  });
 }
 
 /** The commit this exact folder has checked out, or null when there is none (missing folder, unborn branch). */
@@ -152,16 +154,18 @@ export async function createForkWorktree(projectRoot: string, slug: string, sour
 export async function worktreeAddForBranch(projectRoot: string, branch: string): Promise<{ path: string; branch: string }> {
   const root = await gitRoot(projectRoot);
   if (!root) throw new Error('Worktrees require a git repository.');
-  const base = path.join(root, '.vocs-code', 'worktrees');
-  await fs.mkdir(base, { recursive: true });
-  await excludeVocsCodeDir(root);
-  const name = slugify(branch.replace(/\//g, '-'));
-  let wtPath = path.join(base, name);
-  let i = 1;
-  while (await onDisk(wtPath)) wtPath = path.join(base, `${name}-${++i}`);
-  const r = await git(root, ['worktree', 'add', wtPath, branch], 60_000);
-  if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr || r.stdout}`);
-  return { path: wtPath, branch };
+  return withRepoGitMutex(root, 'worktree.add', async () => {
+    const base = path.join(root, '.vocs-code', 'worktrees');
+    await fs.mkdir(base, { recursive: true });
+    await excludeVocsCodeDir(root);
+    const name = slugify(branch.replace(/\//g, '-'));
+    let wtPath = path.join(base, name);
+    let i = 1;
+    while (await onDisk(wtPath)) wtPath = path.join(base, `${name}-${++i}`);
+    const r = await git(root, ['worktree', 'add', wtPath, branch], 60_000);
+    if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr || r.stdout}`);
+    return { path: wtPath, branch };
+  });
 }
 
 /** Thrown when a non-force worktree removal hits uncommitted changes; callers offer a force retry. */
@@ -175,44 +179,53 @@ export class WorktreeDirtyError extends Error {
 export async function removeWorktree(projectRoot: string, wtPath: string, opts: { force?: boolean } = {}): Promise<void> {
   const root = await gitRoot(projectRoot);
   if (!root) return;
-  // A folder deleted outside the app has nothing to protect; prune the stale registration instead of failing.
-  if (!(await onDisk(wtPath))) {
-    await git(root, ['worktree', 'prune']);
-    return;
-  }
-  const force = opts.force ?? true;
-  // Without --force git refuses a worktree holding uncommitted changes; callers decide whether to surface that.
-  const r = await git(root, force ? ['worktree', 'remove', '--force', wtPath] : ['worktree', 'remove', wtPath], 60_000);
-  if (r.code !== 0) {
-    // A stale or foreign folder (registration pruned, .git link deleted, path drift, plain directory)
-    // cannot be removed as a worktree, and archive must not block on it: drop the registration and the
-    // folder directly. A folder that IS a worktree of this repo keeps its real error (dirty tree, ...).
-    const probe = await git(wtPath, ['rev-parse', '--git-common-dir']);
-    const eq = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-    const commonDir = probe.code === 0 ? path.resolve(probe.stdout.trim()) : '';
-    const ours = eq(commonDir, path.resolve(root)) || eq(commonDir, path.resolve(root, '.git'));
-    if (probe.code === 0 && ours) {
-      if (/contains modified or untracked files/.test(`${r.stderr}${r.stdout}`)) throw new WorktreeDirtyError(wtPath);
-      throw new Error(`git worktree remove failed: ${r.stderr || r.stdout}`);
+  let needsFallbackDelete = false;
+  await withRepoGitMutex(root, 'worktree.remove', async () => {
+    // A folder deleted outside the app has nothing to protect; prune the stale registration instead of failing.
+    if (!(await onDisk(wtPath))) {
+      await git(root, ['worktree', 'prune']);
+      return;
+    }
+    const force = opts.force ?? true;
+    // Without --force git refuses a worktree holding uncommitted changes; callers decide whether to surface that.
+    const r = await git(root, force ? ['worktree', 'remove', '--force', wtPath] : ['worktree', 'remove', wtPath], 60_000);
+    if (r.code !== 0) {
+      // A stale or foreign folder (registration pruned, .git link deleted, path drift, plain directory)
+      // cannot be removed as a worktree, and archive must not block on it: drop the registration and the
+      // folder directly. A folder that IS a worktree of this repo keeps its real error (dirty tree, ...).
+      const probe = await git(wtPath, ['rev-parse', '--git-common-dir']);
+      const eq = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+      const commonDir = probe.code === 0 ? path.resolve(probe.stdout.trim()) : '';
+      const ours = eq(commonDir, path.resolve(root)) || eq(commonDir, path.resolve(root, '.git'));
+      if (probe.code === 0 && ours) {
+        if (/contains modified or untracked files/.test(`${r.stderr}${r.stdout}`)) throw new WorktreeDirtyError(wtPath);
+        throw new Error(`git worktree remove failed: ${r.stderr || r.stdout}`);
+      }
+      await git(root, ['worktree', 'prune']);
+      needsFallbackDelete = true;
+      return;
     }
     await git(root, ['worktree', 'prune']);
+  });
+  // Keep direct filesystem cleanup outside the repo Git mutex so a stuck handle cannot stall other Git writes.
+  if (needsFallbackDelete) {
     await removeTree(wtPath).catch((error: unknown) => logGit('warn', `could not delete ${wtPath}: ${errorMessage(error)}`));
-    return;
   }
-  await git(root, ['worktree', 'prune']);
 }
 
 /** Re-creates a worktree at `wtPath` for an existing branch (used when an archived session is unarchived). */
 export async function restoreWorktree(projectRoot: string, wtPath: string, branch: string): Promise<void> {
   const root = await gitRoot(projectRoot);
   if (!root) return;
-  const branchExists = (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
-  if (!branchExists) throw new Error(`Branch ${branch} no longer exists.`);
-  if (await onDisk(wtPath)) return;
-  // The folder may have been deleted externally, leaving a registration that blocks `worktree add`.
-  await git(root, ['worktree', 'prune']);
-  const r = await git(root, ['worktree', 'add', wtPath, branch], 60_000);
-  if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr || r.stdout}`);
+  await withRepoGitMutex(root, 'worktree.restore', async () => {
+    const branchExists = (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
+    if (!branchExists) throw new Error(`Branch ${branch} no longer exists.`);
+    if (await onDisk(wtPath)) return;
+    // The folder may have been deleted externally, leaving a registration that blocks `worktree add`.
+    await git(root, ['worktree', 'prune']);
+    const r = await git(root, ['worktree', 'add', wtPath, branch], 60_000);
+    if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr || r.stdout}`);
+  });
 }
 
 export async function worktreeInfo(cwd: string): Promise<{ branch?: string; mainRoot?: string } | null> {

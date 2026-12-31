@@ -4,6 +4,8 @@ import type { ControlGrantInput, ControlOwnerState } from './control';
 import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
 import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
+import type { ReviewAction, ReviewQuote } from './review';
+import type { JobVerification } from './verification';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
@@ -84,6 +86,7 @@ import type { DictationLocalStatus, DictationResult, LocalModelId } from './dict
 import type { WorkspaceImage } from './image-files';
 import type { CloseChoice, CloseState } from './closing';
 import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } from './processes';
+import type { WorktreeLeaseInfo } from './worktree-leases';
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
 export type WorkspaceFileResolution =
@@ -263,6 +266,11 @@ export interface IpcContract {
   'bots:memory': [{ id: string; memoryId?: string; text: string }, void];
   /** `clean` retries a cleanup that was held up; `keep` leaves what an ended job still holds for good, and `remove` takes it away behind a restore point; `start` stops waiting and tries again; `continue` and `hold` are about a usage limit. */
   'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove'; agreed?: string[] }, { message: string }];
+  /** What a review of this job would cost, or why it can't be reviewed now. Starts nothing. */
+  'bots:reviewQuote': [{ id: string }, ReviewQuote];
+  'bots:review': [{ id: string } & ReviewAction, { message: string }];
+  /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
+  'bots:verification': [{ id: string }, JobVerification];
   /** What an ended job still holds right now. */
   'bots:jobWork': [{ id: string }, BotJobWork];
   /** The same two for the bot itself, whose jobs are decided on one by one. */
@@ -340,6 +348,8 @@ export interface IpcContract {
   'processes:end': [{ targets: ProcessTarget[] }, ProcessEndResult];
 
   'sessions:list': [void, SessionMeta[]];
+  /** Active canonical `cwd` writer/read leases across sessions (globally or for one checkout). */
+  'sessions:leases': [{ cwd?: string } | void, WorktreeLeaseInfo[]];
   /** Desktop-only explicit discovery; the renderer never supplies filesystem paths. */
   'sessions:importList': [{ source: ChatImportSource }, ChatImportPreview];
   'sessions:import': [{ source: ChatImportSource; ids: string[]; repairOnly?: boolean }, { imported: SessionMeta[]; skipped: number }];
@@ -349,6 +359,8 @@ export interface IpcContract {
   /** Tail-first window of a transcript for remote clients: items [start, end), newest by default.
    *  `seq` is the event floor the window reflects; absent on desktops that predate sequencing. */
   'sessions:transcriptPage': [{ id: string; start?: number; end?: number; limit?: number }, { items: TranscriptItem[]; start: number; total: number; seq?: number }];
+  /** Lazily hydrates an externalized (>256 KiB) tool-output blob on demand. */
+  'sessions:readToolOutputBlob': [{ sessionId: string; hash: string }, { content: string | null; bytes?: number }];
   /** Subagent runs recorded for a pi session, newest first. */
   'subagents:list': [{ id: string }, SubagentRunSummary[]];
   /** One run with its transcript items and per-call rows, or null when it is gone. */

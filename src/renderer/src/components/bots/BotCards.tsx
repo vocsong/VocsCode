@@ -11,6 +11,8 @@ import { modelCatalogKey } from '../../store/types';
 import { askConfirm, Button, Icon, Spinner } from '../ui';
 import { LimitButtons, type LimitAction } from './BotLimit';
 import { useMinutes } from './minutes';
+import { useReview } from './ReviewPanel';
+import { VerificationPanel } from './VerificationPanel';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {
@@ -134,6 +136,7 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
   // What the user wanted removed can still be kept while something is in the way.
   const keeps = held.includes('keep') || held.includes('clean') && (job.discard || job.ended?.outcome === 'dropped' && !job.keep);
   const pr = job.pr;
+  const review = useReview(job, status, busy, !!effort, act);
   const last = lastActivity(job);
   return (
     <>
@@ -142,6 +145,7 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
         {(status === 'working' || status === 'background' || isPaused(job) && background(own).length > 0) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
+        {review.button}
         {job.limit && !job.attention && status !== 'working' && !own.some((session) => session.status === 'awaiting') && <LimitButtons limit={job.limit} busy={busy} starts={!job.paused} run={(action) => void run(action)} />}
         {!job.ended && !job.plain && !job.mergeRequest?.cardId && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(merges ? 'ask' : 'merge')}
           title={merges ? 'Shows you a card to decide on instead' : 'Merges without asking you, once the bot calls it ready and its checks pass'}>{merges ? 'Ask me first' : 'Merge when ready'}</Button>}
@@ -152,6 +156,8 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
         {!job.ended && <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => void drop(e.currentTarget)}>Drop</Button>}
         {kept.map((point) => <RestoreButton key={point.id} point={point} named={kept.length > 1} />)}
       </div>
+      {review.panel}
+      <VerificationPanel job={job} />
     </>
   );
 }

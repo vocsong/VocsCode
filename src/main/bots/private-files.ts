@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import { disk, diskFs as fs } from '../util/disk-fs';
 
 export const BOT_STORE_FILENAME = 'bots.json';
+export const REVIEW_STORE_FILENAME = 'bot-reviews.json';
+const STORES = [BOT_STORE_FILENAME, REVIEW_STORE_FILENAME];
 const nativePath = promisify(disk.realpath.native);
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const loop = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ELOOP';
@@ -20,7 +22,7 @@ function pathKey(target: string): string {
 
 function reserved(name: string): boolean {
   // Match writeJson's adjacent atomic temporary namespace, including files from an interrupted write.
-  return /^bots\.json(?:\.(?:last-good|damaged-\d+)\.tmp)?(?:\.\d+\.\d+\.\d+\.tmp)?$/.test(name);
+  return /^(?:bots|bot-reviews)\.json(?:\.(?:last-good|damaged-\d+)\.tmp)?(?:\.\d+\.\d+\.\d+\.tmp)?$/.test(name);
 }
 
 export const PRIVATE_FILE_ERROR = 'Private file is not available.';
@@ -66,10 +68,10 @@ export class BotPrivateFiles {
     }
     const icase = process.platform === 'win32' ? ',icase' : '';
     const relatives = [...relativeRoots];
-    const pathspecs = relatives.flatMap((relative) => {
+    const pathspecs = relatives.flatMap((relative) => STORES.flatMap((file) => {
       const prefix = relative ? `${relative.split(path.sep).join('/')}/` : '';
       // Leave Git no literal prefix: even an exclusion can otherwise name an ignored parent.
-      const name = `${prefix}${BOT_STORE_FILENAME}`;
+      const name = `${prefix}${file}`;
       const first = name.charAt(0);
       // Git folds the filename under icase, but not single-character class members.
       const members = /^[a-zA-Z]$/.test(first) ? first.toUpperCase() + first.toLowerCase() : (/[!^\\]/.test(first) ? '\\' : '') + first;
@@ -77,7 +79,7 @@ export class BotPrivateFiles {
       const start = /^[\x20-\x7e]$/.test(first) ? `[${members}]` : `\\${first}`;
       const glob = start + name.slice(1).replace(/[\\*?[\]]/g, (character) => character === '\\' ? '\\\\' : `[${character}]`);
       return [`:(exclude,glob${icase})${glob}`, `:(exclude,glob${icase})${glob}.*.tmp`];
-    });
+    }));
     return { pathspecs, reserves: (target) => relatives.some((relative) => this.named(target, path.join(directory, relative))) };
   }
 
