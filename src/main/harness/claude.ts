@@ -898,7 +898,8 @@ export class ClaudeAdapter implements HarnessAdapter {
   private async syncAutoCompactionWindow(): Promise<void> {
     const limit = this.autoCompactionWindow;
     const q = this.q;
-    if (limit === undefined || !q) return;
+    // It goes in as a variable, and Claude Code then sets all of its variables again. A reviewer keeps those it was started with, and Claude Code's own limit.
+    if (limit === undefined || !q || this.ctx.review) return;
     // Claude Code reads its `autoCompactWindow` setting only when it starts, and takes a later change without a word.
     // The variable is read each time. Clearing it takes an empty value: with null the old one stays in force.
     const give = (window: number | null) => withTimeout(q.applyFlagSettings({ autoCompactEnabled: window === null ? null : true, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window === null ? '' : String(window) } }), 15_000, 'Setting the compaction limit');

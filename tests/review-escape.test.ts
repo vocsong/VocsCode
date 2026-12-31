@@ -288,6 +288,19 @@ describe('what the environment and Claude Code’s own files would change', () =
     }
   }, 120_000);
 
+  it('is sent no context limit, since that would come with variables', async () => {
+    const given = vi.fn();
+    const { seen } = await attempt(read(), async (adapter) => {
+      const q = adapter['q'];
+      if (!q) throw new Error('not started');
+      vi.spyOn(q, 'applyFlagSettings').mockImplementation(async (settings) => { given(settings); });
+      await adapter.setAutoCompactionWindow(50_000);
+      await adapter.setAutoCompactionWindow(undefined);
+    });
+    expect(given).not.toHaveBeenCalled();
+    expect(seen).toContain(INSIDE);
+  }, 90_000);
+
   it('has a folder of its own at each launch, so one that is still in use is no obstacle', async () => {
     const launch = () => reviewLaunchEnv({}, 'https://api.anthropic.com', TEMP(), { CLAUDE_CONFIG_DIR: path.join(dir, 'home/.claude') });
     const first = (await launch()).CLAUDE_CONFIG_DIR ?? '';
