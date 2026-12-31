@@ -244,8 +244,7 @@ export function tokenize(segment: string): string[] {
   const tokens: string[] = [];
   let cur = '';
   let quote: string | null = null;
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i];
+  for (const ch of segment) {
     if (quote) {
       if (ch === quote) quote = null;
       else cur += ch;
@@ -275,27 +274,29 @@ export function parseSegment(text: string): { exe: string; args: string[]; eleva
   const tokens = tokenize(text.replace(/^\s*\(+|\)+\s*$/g, '').trim());
   let i = 0;
   let elevated = false;
-  while (i < tokens.length && isEnvAssignment(tokens[i])) i++;
+  // Tokens are never empty, so '' only ever means the end was reached.
+  const at = () => tokens[i] ?? '';
+  while (isEnvAssignment(at())) i++;
   while (i < tokens.length) {
-    const exe = normalizeExecutable(tokens[i]);
+    const exe = normalizeExecutable(at());
     if (ELEVATION.has(exe)) {
       elevated = true;
       i++;
       // sudo -u user cmd
-      while (i < tokens.length && tokens[i].startsWith('-')) i += tokens[i] === '-u' || tokens[i] === '-g' ? 2 : 1;
+      while (at().startsWith('-')) i += at() === '-u' || at() === '-g' ? 2 : 1;
       continue;
     }
     if (RUNNER_PREFIXES.has(exe)) {
       i++;
       if (exe === 'timeout' || exe === 'gtimeout') {
-        while (i < tokens.length && tokens[i].startsWith('-')) i++;
+        while (at().startsWith('-')) i++;
         if (i < tokens.length) i++; // the duration
       } else if (exe === 'env') {
-        while (i < tokens.length && (tokens[i].startsWith('-') || isEnvAssignment(tokens[i]))) i++;
+        while (at().startsWith('-') || isEnvAssignment(at())) i++;
       } else if (exe === 'xargs') {
-        while (i < tokens.length && tokens[i].startsWith('-')) i += /^-(?:I|n|P|d|L|s)$/.test(tokens[i]) ? 2 : 1;
+        while (at().startsWith('-')) i += /^-(?:I|n|P|d|L|s)$/.test(at()) ? 2 : 1;
       } else {
-        while (i < tokens.length && tokens[i].startsWith('-')) i++;
+        while (at().startsWith('-')) i++;
       }
       continue;
     }
@@ -317,7 +318,8 @@ export function operationOf(exe: string, args: string[], redirection: boolean): 
   if (!exe) return 'other';
   const first = args.find((a) => !a.startsWith('-'))?.toLowerCase();
   const argText = args.join(' ').toLowerCase();
-  if (args.length === 1 && /^(?:--version|-v|-version|--v|version|-h|--help)$/i.test(args[0])) return 'environment_probe';
+  const only = args.length === 1 ? args[0] : undefined;
+  if (only && /^(?:--version|-v|-version|--v|version|-h|--help)$/i.test(only)) return 'environment_probe';
   if (SEARCH_EXES.has(exe)) return 'search';
   if (exe === 'git') {
     if (first === 'grep') return 'search';
@@ -343,9 +345,10 @@ export function operationOf(exe: string, args: string[], redirection: boolean): 
   }
   if (exe === 'npx' || exe === 'bunx' || exe === 'pnpx') {
     const target = args.filter((a) => !a.startsWith('-') || a === '-y')[0];
-    const inner = target && !target.startsWith('-') ? normalizeExecutable(target.replace(/@[^/]*$/, '')) : undefined;
+    if (!target || target.startsWith('-')) return 'execute_program';
+    const inner = normalizeExecutable(target.replace(/@[^/]*$/, ''));
     if (!inner) return 'execute_program';
-    return operationOf(inner, args.slice(args.indexOf(target!) + 1), redirection);
+    return operationOf(inner, args.slice(args.indexOf(target) + 1), redirection);
   }
   if (exe === 'cargo' || exe === 'go' || exe === 'dotnet' || exe === 'mix' || exe === 'swift' || exe === 'gradle' || exe === 'gradlew' || exe === 'mvn' || exe === 'mvnw' || exe === 'stack' || exe === 'cabal') {
     if (!first) return 'execute_program';
@@ -411,12 +414,12 @@ export function operationOf(exe: string, args: string[], redirection: boolean): 
 /** Operation of a whole line: the first non-prefix segment's, ranked so a probe never outranks real work. */
 function operationOfSegments(segments: CommandSegment[], redirection: boolean): LogicalOperation {
   const candidates = segments.filter((s) => s.exe && !PREFIX_COMMANDS.has(s.exe)).map((s) => operationOf(s.exe, s.args, redirection));
-  if (candidates.length === 0) return segments.some((s) => s.exe === 'echo' || s.exe === 'printf') && redirection ? 'write_file' : 'other';
+  const first = candidates[0];
+  if (!first) return segments.some((s) => s.exe === 'echo' || s.exe === 'printf') && redirection ? 'write_file' : 'other';
   const rank: LogicalOperation[] = ['run_tests', 'build', 'check', 'install_dependency', 'apply_patch', 'edit_file', 'write_file', 'git_operation', 'execute_program', 'network_operation', 'filesystem_operation', 'search', 'read_file', 'inspect_repository', 'mcp_call', 'delegate', 'environment_probe', 'other'];
   // Pipelines read as their first stage (`rg … | head`), chains as their most consequential stage.
-  const first = candidates[0];
   if (segments.filter((s) => s.exe && !PREFIX_COMMANDS.has(s.exe)).every((s, i) => i === 0 || s.joinedBy === '|')) return first;
-  return candidates.slice().sort((a, b) => rank.indexOf(a) - rank.indexOf(b))[0];
+  return candidates.reduce((best, op) => (rank.indexOf(op) < rank.indexOf(best) ? op : best));
 }
 
 function detectMismatch(shell: ShellDialect, inner: string, segments: CommandSegment[]): boolean {
@@ -508,13 +511,13 @@ export function exitOwner(segments: CommandSegment[]): string | undefined {
     if (i > 0 && s.joinedBy && s.joinedBy !== '|') start = i;
   });
   const real = (s: CommandSegment) => s.exe && !PREFIX_COMMANDS.has(s.exe);
-  const pipeline = segments.slice(start).filter(real);
-  for (let i = pipeline.length - 1; i >= 0; i--) if (!FILTER_EXES.has(pipeline[i].exe)) return pipeline[i].exe;
+  const decides = (s: CommandSegment) => !FILTER_EXES.has(s.exe);
+  const owner = segments.slice(start).filter(real).findLast(decides);
+  if (owner) return owner.exe;
   // `npm test > log; result=$?; tail log; exit $result`: the last pipeline is only a filter, so the
   // status belongs to the last real program anywhere on the line.
   const all = segments.filter(real);
-  for (let i = all.length - 1; i >= 0; i--) if (!FILTER_EXES.has(all[i].exe)) return all[i].exe;
-  return all.length ? all[all.length - 1].exe : undefined;
+  return (all.findLast(decides) ?? all.at(-1))?.exe;
 }
 
 /** Whether an executable belongs to the toolchain the environment must supply (so its absence is not a typo). */

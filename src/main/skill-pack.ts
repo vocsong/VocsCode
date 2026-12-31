@@ -108,6 +108,7 @@ function bundleHashes(files: ReadonlyMap<string, string>): Hashes {
 type Action = 'none' | 'install' | 'update' | 'adopt' | 'tombstone';
 interface Plan {
   name: string;
+  files: ReadonlyMap<string, string>;
   state: SkillPackSkillState;
   action: Action;
 }
@@ -115,7 +116,7 @@ interface Plan {
 async function planRoot(root: string, manifest: Manifest, bundle: SkillPackBundle, version: number): Promise<Plan[]> {
   const plans: Plan[] = [];
   // A copy moved aside mid-swap (this or another instance, or a crash not yet recovered) is not a deletion.
-  const inFlight = new Set((await fs.readdir(root).catch(() => [] as string[])).map((n) => STAGING.exec(n)).filter((m) => m?.[1] === 'old').map((m) => m![2]));
+  const inFlight = await movedAside(root);
   for (const [name, files] of bundle) {
     const recorded = manifest.skills[name];
     // A pack that retired this skill blocks older packs from bringing it back; a newer pack that
@@ -124,24 +125,24 @@ async function planRoot(root: string, manifest: Manifest, bundle: SkillPackBundl
     const want = bundleHashes(files);
     const cur = await hashDir(path.join(root, name));
     if (cur === null) {
-      if (inFlight.has(name)) plans.push({ name, state: 'missing', action: 'none' });
-      else if (entry && 'files' in entry) plans.push({ name, state: 'removed', action: 'tombstone' });
-      else if (entry && 'removed' in entry) plans.push({ name, state: 'removed', action: 'none' });
-      else plans.push({ name, state: 'missing', action: 'install' });
+      if (inFlight.has(name)) plans.push({ name, files, state: 'missing', action: 'none' });
+      else if (entry && 'files' in entry) plans.push({ name, files, state: 'removed', action: 'tombstone' });
+      else if (entry && 'removed' in entry) plans.push({ name, files, state: 'removed', action: 'none' });
+      else plans.push({ name, files, state: 'missing', action: 'install' });
     } else if (cur === FOREIGN) {
-      plans.push({ name, state: 'conflict', action: 'none' });
+      plans.push({ name, files, state: 'conflict', action: 'none' });
     } else if (entry && 'files' in entry) {
       // Already exactly this pack's copy (e.g. an update whose manifest write was interrupted): ours.
-      if (sameHashes(cur, want)) plans.push({ name, state: 'current', action: sameHashes(entry.files, want) && entry.version >= version ? 'none' : 'adopt' });
-      else if (!sameHashes(cur, entry.files)) plans.push({ name, state: 'modified', action: 'none' });
+      if (sameHashes(cur, want)) plans.push({ name, files, state: 'current', action: sameHashes(entry.files, want) && entry.version >= version ? 'none' : 'adopt' });
+      else if (!sameHashes(cur, entry.files)) plans.push({ name, files, state: 'modified', action: 'none' });
       // Per skill, so a copy restored to what Vocs Code wrote still gets the update it missed.
-      else if (version > entry.version) plans.push({ name, state: 'outdated', action: 'update' });
-      else plans.push({ name, state: 'current', action: 'none' });
+      else if (version > entry.version) plans.push({ name, files, state: 'outdated', action: 'update' });
+      else plans.push({ name, files, state: 'current', action: 'none' });
     } else if (sameHashes(cur, want)) {
       // An identical copy someone installed by hand (or an earlier manifest that was lost) becomes ours.
-      plans.push({ name, state: 'current', action: 'adopt' });
+      plans.push({ name, files, state: 'current', action: 'adopt' });
     } else {
-      plans.push({ name, state: 'conflict', action: 'none' });
+      plans.push({ name, files, state: 'conflict', action: 'none' });
     }
   }
   return plans;
@@ -150,6 +151,16 @@ async function planRoot(root: string, manifest: Manifest, bundle: SkillPackBundl
 let stageCounter = 0;
 /** Exactly the names stagingTag() produces: pid-time-counter. Anything else is not ours. */
 const STAGING = /^\.vocs-code-(stage|old)-(v[a-z]+)-\d+-(\d+)-\d+$/;
+
+/** Skills whose copy is moved aside in this folder right now. */
+async function movedAside(root: string): Promise<Set<string>> {
+  const names = new Set<string>();
+  for (const entry of await fs.readdir(root).catch(() => [] as string[])) {
+    const [, kind, name] = STAGING.exec(entry) ?? [];
+    if (kind === 'old' && name) names.add(name);
+  }
+  return names;
+}
 
 /**
  * Cleans up after an interrupted placeSkill (crash, power loss): a copy moved aside whose
@@ -176,18 +187,18 @@ async function recoverStaging(root: string, known: (name: string, hashes: Hashes
     return;
   }
   for (const e of entries) {
-    const m = e.isDirectory() ? STAGING.exec(e.name) : null;
-    if (!m) continue;
-    if (now - Number(m[3]) < STALE_STAGING_MS) continue;
+    const [, kind, name, stagedAt] = (e.isDirectory() ? STAGING.exec(e.name) : null) ?? [];
+    if (!name) continue;
+    if (now - Number(stagedAt) < STALE_STAGING_MS) continue;
     const full = path.join(root, e.name);
-    if (m[1] === 'stage') {
+    if (kind === 'stage') {
       await rmrf(full).catch(() => undefined);
       continue;
     }
-    const dest = path.join(root, m[2]);
+    const dest = path.join(root, name);
     const aside = await hashDir(full);
     if (aside === null) continue;
-    if (aside === FOREIGN || !known(m[2], aside)) await keepAside(root, full, m[2]);
+    if (aside === FOREIGN || !known(name, aside)) await keepAside(root, full, name);
     else if ((await hashDir(dest)) === null) await fs.rename(full, dest).catch(() => undefined);
     else await rmrf(full).catch(() => undefined);
   }
@@ -249,7 +260,7 @@ async function placeSkill(root: string, name: string, files: ReadonlyMap<string,
     if (aside) await fs.rename(aside, dest).catch(() => undefined);
     throw e;
   }
-  if (aside) await discardAside(root, aside, name, replacing!);
+  if (aside && replacing) await discardAside(root, aside, name, replacing);
 }
 
 /** Last check before deleting a moved-aside copy: anything that changed since is kept, not deleted. */
@@ -367,7 +378,7 @@ export class SkillPackService {
     // fails, so a copy this sync already replaced is never mistaken for a local edit.
     try {
       for (const plan of plans) {
-        const files = this.bundle.get(plan.name)!;
+        const { files } = plan;
         const prev = manifest.skills[plan.name];
         try {
           if (plan.action === 'install' || plan.action === 'update') {
@@ -428,7 +439,7 @@ export class SkillPackService {
       return (!!entry && 'files' in entry && sameHashes(hashes, entry.files)) || (!!files && sameHashes(hashes, bundleHashes(files)));
     });
     if (!Object.keys(manifest.skills).length) return;
-    const inFlight = new Set((await fs.readdir(root).catch(() => [] as string[])).map((n) => STAGING.exec(n)).filter((m) => m?.[1] === 'old').map((m) => m![2]));
+    const inFlight = await movedAside(root);
     let removed = 0;
     let failure: Error | null = null;
     try {
