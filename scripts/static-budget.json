@@ -10,7 +10,7 @@
   ],
   "ceilings": {
     "asUnknownAs": 37,
-    "nonNull": 216,
+    "nonNull": 214,
     "swallowedCatch": 157,
     "commentOnlyCatch": 87,
     "emptyCatch": 0,
@@ -411,16 +411,12 @@
     "src/renderer/src/components/ModelPicker.tsx": {
       "nonNull": 3
     },
-    "src/renderer/src/components/NewSessionDialog.tsx": {
-      "nonNull": 2,
-      "swallowedCatch": 3
-    },
     "src/renderer/src/components/OnboardingWizard.tsx": {
       "nonNull": 3,
       "swallowedCatch": 2
     },
     "src/renderer/src/components/OngoingActivityStrip.tsx": {
-      "nonNull": 17
+      "nonNull": 15
     },
     "src/renderer/src/components/PiSettings.tsx": {
       "nonNull": 2
@@ -470,6 +466,15 @@
     },
     "src/renderer/src/components/knowledge/UsageView.tsx": {
       "nonNull": 1
+    },
+    "src/renderer/src/components/new-session/useHarnessChoice.ts": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/new-session/useNewSession.ts": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/new-session/useWorkspaceBranch.ts": {
+      "swallowedCatch": 3
     },
     "src/renderer/src/components/settings/GeneralSection.tsx": {
       "nonNull": 1
