@@ -818,6 +818,7 @@ export class BotJobs {
       await this.ctx.editJob(id, (draft) => {
         draft.sessionIds.push(meta.id);
         draft.briefs = { ...draft.briefs, [meta.id]: brief };
+        draft.ownBriefs = { ...draft.ownBriefs, [meta.id]: brief };
         withdraw(draft);
         if (!byUser) draft.autoTurns++;
       });

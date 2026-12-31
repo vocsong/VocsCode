@@ -75,6 +75,8 @@ interface ContentBlockLike {
   is_error?: boolean;
 }
 
+const COMPACTION_TIMEOUT_MS = 10 * 60_000;
+
 export class ClaudeAdapter implements HarnessAdapter {
   readonly id = 'claude' as const;
   private q: Query | null = null;
@@ -105,9 +107,15 @@ export class ClaudeAdapter implements HarnessAdapter {
   private readonly usage: ClaudeUsageTracker;
   private started = false;
   private modelsEmitted = false;
-  private compactionWaiter: Deferred<void> | null = null;
+  private compactionWaiter: Deferred<boolean | void> | null = null;
+  /** The app asked for that compaction by itself, so it is no turn: nothing of it is reported as one, and it is over with its own result. */
+  private quietCompaction: { outcome?: Error | true } | null = null;
+  /** Tokens Claude Code keeps free: it compacts this far below the window it is given. Read back from it. */
+  private compactionReserve = 0;
+  private compactionLimitWarned: number | undefined;
   /** Token window the app wants the CLI to compact at; undefined until configured, null for the CLI's own default. */
   private autoCompactionWindow: number | null | undefined;
+  private windowSync: Promise<void> = Promise.resolve();
   /** Records the delegated runs Claude Code spawns, so the Subagents panel can show them. */
   private readonly subagents: ClaudeSubagentRuns;
   private readonly ongoing: ClaudeOngoingTracker;
@@ -517,6 +525,8 @@ export class ClaudeAdapter implements HarnessAdapter {
         return;
       }
       case 'assistant': {
+        // Claude Code answers a command it could not carry out in words of its own.
+        if (this.quietCompaction && msg.message.model === '<synthetic>') return;
         this.markTurnStarted();
         const content = (msg.message.content ?? []) as ContentBlockLike[];
         // The child's own transcript lives in its run, never in the parent's: this message is one
@@ -605,6 +615,17 @@ export class ClaudeAdapter implements HarnessAdapter {
           num_turns?: number;
           usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
         });
+        const quiet = this.quietCompaction;
+        if (quiet) {
+          // A command never asks for a turn of the model. Anything else is a turn that Claude Code began just before it.
+          if (msg.num_turns === 0) {
+            this.quietCompaction = null;
+            if (quiet.outcome instanceof Error) this.compactionWaiter?.reject(quiet.outcome);
+            else this.compactionWaiter?.resolve(quiet.outcome === true);
+            return;
+          }
+          this._busy = true;
+        }
         const turnMsg = msg as { is_error?: boolean; terminal_reason?: string };
         const isError = turnMsg.is_error || msg.subtype !== 'success';
         const errors = msg as { result?: string; errors?: string[]; fast_mode_state?: string; fast_mode_disabled_reason?: string };
@@ -690,14 +711,14 @@ export class ClaudeAdapter implements HarnessAdapter {
       // A manual boundary answers the request this app is waiting on and is reported by the
       // completion message. The CLI's own boundary has no app-side caller, so without a note
       // the context would shrink with nothing in the transcript to explain it.
-      if (trigger === 'manual') this.compactionWaiter?.resolve();
+      if (trigger === 'manual') this.compacted(true);
       else this.info(`Claude compacted the conversation context (${pre_tokens}${post_tokens ? ` → ${post_tokens}` : ''} tokens).`);
     } else if (subtype === 'status') {
       const m = msg as { compact_result?: 'success' | 'failed'; compact_error?: string };
       if (m.compact_result) {
         this.info(`Context compaction ${m.compact_result}.`, m.compact_result === 'failed' ? 'warn' : 'info');
-        if (m.compact_result === 'failed') this.compactionWaiter?.reject(new Error(m.compact_error || 'Claude context compaction failed.'));
-        else this.compactionWaiter?.resolve();
+        if (m.compact_result === 'failed') this.compacted(new Error(m.compact_error || 'Claude context compaction failed.'));
+        else this.compacted(true);
       }
     } else if (subtype === 'permission_denied') {
       const m = msg as { tool_name: string };
@@ -760,7 +781,7 @@ export class ClaudeAdapter implements HarnessAdapter {
    * delta silently absorbs the abandoned usage instead of starting clean.
    */
   private closeOpenTurn(): void {
-    if (!this._busy) return;
+    if (!this._busy || this.quietCompaction) return;
     const { usage, costUsd, coverage } = this.usage.settleInterrupted();
     this.ctx.emit({
       type: 'item.upsert',
@@ -803,7 +824,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       this._busy = true;
       this.usage.beginTurn();
       this.turnStartedAt = Date.now();
-      this.ctx.emit({ type: 'status', status: 'running' });
+      if (!this.quietCompaction) this.ctx.emit({ type: 'status', status: 'running' });
     }
     this.input.push(message);
   }
@@ -856,41 +877,75 @@ export class ClaudeAdapter implements HarnessAdapter {
     if (!this.ctx.review) await this.q?.setPermissionMode(toSdkMode(mode));
   }
 
-  /**
-   * Claude compacts itself once told the window: the CLI reduces context from inside the turn it
-   * is running, so nothing is interrupted and no extra turn is spent on a summary.
-   */
+  /** Claude Code compacts inside the turn it is running once it knows the size, so one long turn stays within it too. */
   async setAutoCompactionWindow(tokens: number | undefined): Promise<void> {
     this.autoCompactionWindow = tokens ?? null;
     await this.applyAutoCompactionWindow();
   }
 
-  private async applyAutoCompactionWindow(): Promise<void> {
-    const window = this.autoCompactionWindow;
+  private applyAutoCompactionWindow(): Promise<void> {
+    // One after the other, because each reads back what it did.
+    const sync = () => this.syncAutoCompactionWindow();
+    return this.windowSync = this.windowSync.then(sync, sync);
+  }
+
+  private async syncAutoCompactionWindow(): Promise<void> {
+    const limit = this.autoCompactionWindow;
     const q = this.q;
-    if (window === undefined || !q) return;
-    // null clears the flag layer, which drops the CLI back to its own default rather than to zero.
-    await q.applyFlagSettings(window === null ? { autoCompactEnabled: null, autoCompactWindow: null } : { autoCompactEnabled: true, autoCompactWindow: window });
-    // Read back what the CLI resolved: a window it silently ignores would look like a fix that works.
-    const reported = await q.getContextUsage({ detail: 'summary' }).catch((e) => {
+    if (limit === undefined || !q) return;
+    // Claude Code reads its `autoCompactWindow` setting only when it starts, and takes a later change without a word.
+    // The variable is read each time. Clearing it takes an empty value: with null the old one stays in force.
+    const give = (window: number | null) => withTimeout(q.applyFlagSettings({ autoCompactEnabled: window === null ? null : true, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window === null ? '' : String(window) } }), 15_000, 'Setting the compaction limit');
+    const read = () => withTimeout(q.getContextUsage({ detail: 'summary' }), 15_000).catch((e) => {
       this.ctx.log('debug', `context usage unavailable after setting the auto-compaction window: ${errorMessage(e)}`);
       return null;
     });
-    this.ctx.log('info', `claude auto-compaction window=${window ?? 'harness default'} (enabled=${reported?.isAutoCompactEnabled ?? '?'} threshold=${reported?.autoCompactThreshold ?? '?'} context=${reported?.totalTokens ?? '?'}/${reported?.rawMaxTokens ?? '?'})`);
-  }
-
-  async compact(): Promise<void> {
-    if (this.compactionWaiter) {
-      await withTimeout(this.compactionWaiter.promise, 120_000, 'Claude context compaction');
+    if (limit === null) {
+      await give(null);
+      this.ctx.log('info', 'claude auto-compaction limit cleared');
       return;
     }
-    const waiter = deferred<void>();
+    let window = limit + this.compactionReserve;
+    await give(window);
+    let reported = await read();
+    const reserve = reported?.autoCompactThreshold === undefined ? 0 : reported.rawMaxTokens - reported.autoCompactThreshold;
+    // It took the window as given, and compacts below it. So the window has to be that much larger.
+    if (reported?.rawMaxTokens === window && reserve !== this.compactionReserve) {
+      this.compactionReserve = reserve;
+      window = limit + reserve;
+      await give(window);
+      reported = await read();
+    }
+    const at = reported?.autoCompactThreshold;
+    const text = `(limit=${limit} window=${window} enabled=${reported?.isAutoCompactEnabled ?? '?'} context=${reported?.totalTokens ?? '?'}/${reported?.rawMaxTokens ?? '?'})`;
+    // Below the limit is fine: the model's own window is smaller.
+    if (reported && (!reported.isAutoCompactEnabled || at === undefined || at > limit)) {
+      if (this.compactionLimitWarned !== limit) this.ctx.log('warn', `claude did not take the auto-compaction limit: it compacts at ${at ?? 'no size of its own'} inside a turn ${text}`);
+      this.compactionLimitWarned = limit;
+    } else this.ctx.log('info', `claude compacts at ${at ?? '?'} inside a turn ${text}`);
+  }
+
+  private compacted(outcome: Error | true): void {
+    if (this.quietCompaction) this.quietCompaction.outcome ??= outcome;
+    else if (outcome === true) this.compactionWaiter?.resolve();
+    else this.compactionWaiter?.reject(outcome);
+  }
+
+  /** `/compact` works between turns. A long conversation takes minutes to summarise. */
+  async compact({ quiet = false }: { quiet?: boolean } = {}): Promise<boolean | void> {
+    if (this.compactionWaiter) return withTimeout(this.compactionWaiter.promise, COMPACTION_TIMEOUT_MS, 'Claude context compaction');
+    const waiter = deferred<boolean | void>();
     // Process shutdown can reject this before send() reaches its next microtask; mark it observed now.
     void waiter.promise.catch(() => undefined);
     this.compactionWaiter = waiter;
+    // Somebody's turn is under way after all, and it stays theirs.
+    if (quiet && !this._busy) this.quietCompaction = {};
     try {
       await this.send({ text: '/compact' });
-      await withTimeout(waiter.promise, 120_000, 'Claude context compaction');
+      return await withTimeout(waiter.promise, COMPACTION_TIMEOUT_MS, 'Claude context compaction').catch(async (error: unknown) => {
+        if (this.quietCompaction) await this.interrupt();
+        throw error;
+      });
     } finally {
       if (this.compactionWaiter === waiter) this.compactionWaiter = null;
     }

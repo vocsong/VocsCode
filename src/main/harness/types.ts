@@ -95,13 +95,14 @@ export interface HarnessAdapter {
   setFastMode?(enabled: boolean): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   /** False means the adapter accepted the request but had too little context to reduce. */
-  compact?(): Promise<boolean | void>;
+  compact?(options?: {
+    /** The app asked for it by itself: report no turn and no running or idle for it, because whoever waits for this session's turns would take it for one. */
+    quiet?: boolean;
+  }): Promise<boolean | void>;
   /**
-   * Engines that compact on their own: the app hands over the token window instead of asking for a
-   * compaction. Presence of this method opts the adapter out of app-requested automatic compaction,
-   * because such an engine can only be reached between turns — the one moment it has nothing to
-   * compact — while it reduces context from inside a turn by itself. `undefined` restores the
-   * engine's own default, so a threshold the user clears leaves no trace.
+   * Engines that also compact inside a turn: the app hands over the size at which they should, so
+   * that one long turn stays within it too. Between turns the app still checks for itself.
+   * `undefined` restores the engine's own default, so a threshold the user clears leaves no trace.
    */
   setAutoCompactionWindow?(tokens: number | undefined): Promise<void>;
   /** Restores context to immediately before a persisted user message. Only supported by adapters with durable checkpoints. */

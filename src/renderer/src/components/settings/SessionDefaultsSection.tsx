@@ -48,10 +48,10 @@ export function SessionDefaultsSection({ settings, update }: { settings: AppSett
           </select>
         </Field>
       </SettingsGroup>
-      <SettingsGroup id="sessions-context" title="Context management" icon="layers" description="This app-wide setting also applies to existing sessions at their next idle boundary.">
+      <SettingsGroup id="sessions-context" title="Context management" icon="layers" description="This app-wide setting also applies to existing sessions from their next turn. Bots have limits of their own in their settings.">
         <Field
           label="Automatically compact context at"
-          hint="Checked after each turn. Vocs Code can request compaction from Claude, Codex, Pi and Native; other harnesses keep their own behavior, and any harness may compact earlier. Percentage presets require a reported context window."
+          hint="Checked between turns. Vocs Code can request compaction from Claude, Codex, Pi and Native; other harnesses keep their own behavior, and any harness may compact earlier. Percentage presets require a reported context window."
         >
           <select
             value={settings.autoCompactionThreshold ?? ''}

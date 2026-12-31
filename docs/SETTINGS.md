@@ -30,7 +30,7 @@ interface mode (Standard, or the minimalist Zen layout), the live theme preview 
 catalogue; the interface and the color theme are independent, and every theme works in both. See
 [Interface modes](INTERFACE-MODES.md). Session defaults owns new-session defaults, compaction, goals, and worktree branch prefixes. Remembered per-project choices still take precedence for
 new-session harness, permission and effort defaults. Compaction is app-wide and can affect existing
-sessions at an idle boundary; the harness-native `/goal` preference updates existing sessions too.
+sessions from their next turn; bots have context limits of their own in their settings; the harness-native `/goal` preference updates existing sessions too.
 Auto-continue and iteration defaults are copied when a new goal is created.
 
 **General → Stay in the loop → Desktop notifications** controls operating-system banners.

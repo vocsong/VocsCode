@@ -79,7 +79,8 @@ export function chatInstructions(bot: Bot, projects: readonly string[], drafts: 
   ].filter(Boolean).join('\n\n');
 }
 
-export function jobInstructions(bot: Bot, job: BotJob, pullRequests?: 'draft' | 'ready'): string {
+/** `brief`: what this session was opened for. It is its first message too, which a compaction can take away. `pullRequests`: how the user wants them opened in this project. */
+export function jobInstructions(bot: Bot, job: BotJob, brief?: string, pullRequests?: 'draft' | 'ready'): string {
   return [
     `# You are working on a job for ${bot.name}, a bot in Vocs Code`,
     bot.role.trim(),
@@ -100,7 +101,8 @@ export function jobInstructions(bot: Bot, job: BotJob, pullRequests?: 'draft' | 
       ] : []),
       '- End each turn with a short report: what changed, how you checked it, the pull request link, and anything still open.'
     ].join('\n'),
-    bot.memory.length ? `What the user asked ${bot.name} to remember:\n${remembered(bot)}` : ''
+    bot.memory.length ? `What the user asked ${bot.name} to remember:\n${remembered(bot)}` : '',
+    brief ? `# The original brief of this job\n\nWhere later messages in the conversation differ from it, they win.\n\n${brief}` : ''
   ].filter(Boolean).join('\n\n');
 }
 

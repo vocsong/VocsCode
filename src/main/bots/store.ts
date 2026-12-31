@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_JOB_STATUSES, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
+import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_HELD, BOT_JOB_STATUSES, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
 import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
@@ -67,6 +67,8 @@ export const profileSchema = z.strictObject({
   jobHarness: z.enum(BOT_HARNESSES).optional(),
   model: model.optional(),
   effort: effort.optional(),
+  contextLimit: z.enum(BOT_CONTEXT_LIMITS).optional(),
+  jobContextLimit: z.enum(BOT_CONTEXT_LIMITS).optional(),
   projects: z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(100)]),
   permissionMode,
   merge: z.enum(['ask', 'auto']),
@@ -80,7 +82,7 @@ const place = z.object({ path: z.string(), branch: z.string() });
 const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
   jobHarness: profileSchema.shape.jobHarness,
-  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), builderSessionId: z.string().optional(), briefs: z.record(z.string(), z.string()).optional(),
+  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), builderSessionId: z.string().optional(), briefs: z.record(z.string(), z.string()).optional(), ownBriefs: z.record(z.string(), z.string()).optional(),
   outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
   worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place), moved: z.array(z.string()).optional(),
   pr: z.object({
@@ -99,8 +101,9 @@ const job = z.object({
   keep: z.boolean().optional(), kept: z.boolean().optional(), discard: z.boolean().optional(), agreed: z.array(z.string()).optional(),
   mergedBy: z.enum(['you', 'bot']).optional()
 });
+const savedLimit = z.enum(BOT_CONTEXT_LIMITS).optional().catch(undefined);
 const stateSchema = z.object({
-  version: z.literal(2), bots: z.array(bot), jobs: z.array(job),
+  version: z.literal(2), bots: z.array(bot), jobs: z.array(job), contextLimits: z.record(z.string(), z.object({ chat: savedLimit, job: savedLimit })).optional(),
   suggestions: z.array(z.object({
     id: z.string(), botId: z.string(), title: z.string(), reason: z.string(), projectRoot: z.string(), brief: z.string(),
     state: z.enum(['open', 'started', 'later', 'never']), at: time
@@ -167,10 +170,22 @@ function fromPreview(raw: unknown): BotState | undefined {
   return state;
 }
 
+/** Earlier versions refuse a whole file over one unknown field in a bot, and skip one beside the bots. So its context limits go there. */
+function toFile({ bots, ...state }: BotState) {
+  const contextLimits = Object.fromEntries(bots.flatMap(({ id, contextLimit: chat, jobContextLimit: job }) => chat || job ? [[id, { ...(chat ? { chat } : {}), ...(job ? { job } : {}) }]] : []));
+  return { ...state, bots: bots.map(({ contextLimit: _chat, jobContextLimit: _job, ...bot }) => bot), ...(Object.keys(contextLimits).length ? { contextLimits } : {}) };
+}
+
 /** Reads what any version so far saved. */
 function readState(raw: unknown): BotState | undefined {
   const current = stateSchema.safeParse(raw);
-  const state = current.success ? current.data : fromPreview(raw);
+  const { contextLimits = {}, ...saved } = current.success ? current.data : {};
+  const state = current.success ? saved as BotState : fromPreview(raw);
+  for (const entry of state?.bots ?? []) {
+    const { chat, job } = contextLimits[entry.id] ?? {};
+    if (chat) entry.contextLimit = chat;
+    if (job) entry.jobContextLimit = job;
+  }
   for (const entry of state?.jobs ?? []) {
     // Earlier versions forgot a stop once it was on file. Nobody is to be told that such a job stands still.
     if (entry.halted) entry.stopped ??= true;
@@ -257,7 +272,7 @@ export class BotStore {
         await handle.chmod(0o600);
         await handle.sync();
       } finally { await handle.close(); }
-      await writeJson(this.file, state, { mode: 0o600 });
+      await writeJson(this.file, toFile(state), { mode: 0o600 });
       this.saved(state, now);
       this.log('warn', `bots: ${this.file} was damaged and is kept as ${aside}. Loaded the copy from ${new Date(savedAt).toISOString()}`);
       return true;
@@ -284,7 +299,7 @@ export class BotStore {
     const { state, savedAt } = this;
     if (savedAt === undefined || state === this.copied) return;
     try {
-      await writeJson(this.copy, { ...state, savedAt }, { mode: 0o600 });
+      await writeJson(this.copy, { ...toFile(state), savedAt }, { mode: 0o600 });
       this.copied = state;
     } catch (error) {
       this.log('warn', `bots: ${this.copy} could not be written: ${errorMessage(error)}`);
@@ -314,7 +329,7 @@ export class BotStore {
       const draft = structuredClone(this.state);
       const result = change(draft);
       collectRecaps(this.state, draft);
-      await writeJson(this.file, draft, { mode: 0o600 });
+      await writeJson(this.file, toFile(draft), { mode: 0o600 });
       this.saved(draft, Date.now());
       return result;
     });

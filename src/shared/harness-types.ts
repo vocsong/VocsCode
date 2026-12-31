@@ -16,7 +16,7 @@ export interface FastModeStatus {
   detail?: string;
 }
 
-export type AutoCompactionThreshold = '50%' | '75%' | '90%' | '100k' | '250k' | '500k' | '750k' | '1m';
+export type AutoCompactionThreshold = '50%' | '75%' | '90%' | '100k' | '150k' | '200k' | '250k' | '300k' | '500k' | '750k' | '1m';
 
 export interface ModelInfo {
   /** Provider-scoped identifier used in API calls. */
