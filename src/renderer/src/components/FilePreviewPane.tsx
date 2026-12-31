@@ -4,7 +4,7 @@ import { diffLines } from 'diff';
 import { imageMimeType, type WorkspaceImage } from '@shared/image-files';
 import { FILE_PREVIEW_MAX_BYTES } from '@shared/ipc';
 import type { SessionMeta } from '@shared/types';
-import { canInvoke, invoke, invokeErrorMessage, modKey } from '../api';
+import { canInvoke, invoke, invokeErrorMessage, isMac, modKey } from '../api';
 import { showInFolder } from '../file-open';
 import { installMarkdownHandlers, renderMarkdown } from '../markdown';
 import type { FilePreviewTarget } from '../panes';
@@ -34,6 +34,13 @@ interface Draft {
 }
 
 type Drafts = Map<string, Draft>;
+const wrapKey = 'vocs-code.filePreview.wrapLines';
+
+function loadWrapLines(): boolean {
+  try { return localStorage.getItem(wrapKey) === 'true'; }
+  catch { return false; }
+}
+
 const isMarkdown = (p: string) => /\.(?:md|markdown)$/i.test(p);
 const dirname = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const editorText = (content: string) => content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -83,6 +90,12 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const toast = useStore((s) => s.toast);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [mdView, setMdView] = useState(false);
+  const [wrapLines, setWrapLines] = useState(loadWrapLines);
+  const toggleWrap = () => {
+    setWrapLines(!wrapLines);
+    try { localStorage.setItem(wrapKey, String(!wrapLines)); }
+    catch { toast('Could not remember Wrap lines for next time.', 'error'); }
+  };
   const [scrollLine, setScrollLine] = useState<{ line: number } | null>(null);
   const [matches, setMatches] = useState<{ reference: string; paths: string[]; line?: number } | null>(null);
   const [resolving, setResolving] = useState(false);
@@ -228,6 +241,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   };
 
   const isMd = isText && isMarkdown(preview.path);
+  const showingSource = isText && !mdView;
   const mdPath = preview?.path ?? '';
   const mdHtml = useMemo(() => isMd && mdView ? renderMarkdown(text, { fileLinks: true, fileBase: dirname(mdPath) }) : '', [isMd, mdView, text, mdPath]);
   useEffect(() => {
@@ -247,6 +261,15 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       className="file-pane"
       data-testid="file-pane"
       aria-label={`Preview: ${title}`}
+      onKeyDownCapture={(event) => {
+        if (!showingSource || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (!isMac && event.getModifierState('AltGraph'))) return;
+        // Option+Z can produce Ω. Consume it before CodeMirror sees a text input, including repeats.
+        if (event.code !== 'KeyZ' && event.key.toLowerCase() !== 'z') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) toggleWrap();
+      }}
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return;
         if (event.key === 'Escape') {
@@ -260,13 +283,20 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       }}
     >
       <div className="file-preview-head">
-        <Icon name="file" size={13} />
-        <span className="mono file-preview-path" title={title}>{title}</span>
-        <SessionTitle session={session} className="muted small file-preview-session" />
-        <span className="spacer" />
+        <div className="row gap6 file-preview-title">
+          <Icon name="file" size={13} />
+          <span className="mono file-preview-path" title={title}>{title}</span>
+          <SessionTitle session={session} className="muted small file-preview-session" />
+        </div>
         {editable && <Button size="sm" variant={dirty ? 'primary' : 'ghost'} disabled={!dirty || draft.saving || blocked} onClick={() => save()} title={`Save file (${modKey}+S)`}>{draft?.saving ? 'Saving…' : 'Save'}</Button>}
         {isMd && (
           <Button size="sm" variant="ghost" icon={mdView ? 'file' : 'eye'} onClick={() => setMdView((v) => !v)} title={mdView ? 'Show source' : 'Show markdown preview'} aria-label={mdView ? 'Show source' : 'Show markdown preview'} />
+        )}
+        {showingSource && (
+          <Button size="sm" variant={wrapLines ? 'subtle' : 'ghost'} aria-pressed={wrapLines}
+            title={`Wrap lines (${isMac ? '⌥' : 'Alt'}+Z)`} aria-keyshortcuts="Alt+Z" onClick={toggleWrap}>
+            Wrap lines
+          </Button>
         )}
         {preview && canInvoke('app:showInFolder') && (
           <Button size="sm" variant="ghost" icon="folder" title="Show in folder" aria-label="Show in folder"
@@ -354,6 +384,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
                 key={preview.editorRevision}
                 path={preview.path}
                 text={text}
+                wrapLines={wrapLines}
                 readOnly={!editable || !!draft?.saving || blocked}
                 scrollLine={scrollLine}
                 onLineRevealed={() => setScrollLine((current) => current === scrollLine ? null : current)}

@@ -39,17 +39,13 @@ afterEach(async ({ task }) => {
   failedPage = null;
 });
 
-/**
- * The sidebar corner: painted from --bg-sunken, --accent (the New button) and --fg (the wordmark),
- * and free of the picker itself, so its pixels identify a variant rather than which card is selected.
- */
+// Keep the wide sidebar sample for settling, scheme changes and animation, clear of the picker.
 const SIDEBAR = { x: 0, y: 0, width: 280, height: 260 };
 
 /**
  * Two frames count as the same skin below this fraction of differing pixels. Antialiasing of the
  * wordmark and the folder row's chevron drifts by +/-1 between paints (single-digit pixel counts,
- * ~0.01%), while a real theme switch repaints the whole region. Hashing the bytes instead made
- * "this theme is static" fail on four stray pixels.
+ * ~0.01%). Hashing the bytes instead made "this theme is static" fail on four stray pixels.
  */
 const SAME = 0.005;
 
@@ -194,8 +190,13 @@ describe.runIf(enabled)('color themes (e2e)', () => {
     const frames: Record<ColorScheme, Map<PaletteId, Frame>> = { light: new Map(), dark: new Map() };
     for (const [scheme, label] of [['dark', 'Dark'], ['light', 'Light']] as const) {
       await setMode(label, scheme);
+      // Similar surfaces (dark Stone and Ember) can be within pixelDelta's channel tolerance.
+      // Sample the sidebar logo, wordmark and ground together so the accent isn't diluted by
+      // empty space. Unlike the picker, this region doesn't change with card selection or scroll.
+      const painted: [PaletteId, Frame][] = [];
       for (const [i, p] of grouped.entries()) {
         frames[scheme].set(p.id, await pick(p.id, scheme));
+        painted.push([p.id, decodePng(await win.locator('.sidebar .brand').screenshot())]);
         expect(await win.locator('html').getAttribute('data-theme'), `${p.id} kept the ${scheme} mode`).toBe(scheme);
         if (captureThemes) {
           await fs.mkdir(shots, { recursive: true });
@@ -203,11 +204,10 @@ describe.runIf(enabled)('color themes (e2e)', () => {
         }
       }
       // Within one scheme, no two palettes paint the same window.
-      const painted = [...frames[scheme]];
       for (let i = 0; i < painted.length; i++) {
         for (let j = i + 1; j < painted.length; j++) {
           const d = pixelDelta(painted[i]![1], painted[j]![1]);
-          expect(d, `${scheme}: ${painted[i]![0]} and ${painted[j]![0]} paint the same window`).toBeGreaterThan(SAME);
+          expect(d, `${scheme}: ${painted[i]![0]} and ${painted[j]![0]} paint the same sidebar brand`).toBeGreaterThan(SAME);
         }
       }
     }
