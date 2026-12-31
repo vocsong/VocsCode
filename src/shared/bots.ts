@@ -157,7 +157,7 @@ export interface BotJobCleanup {
   why?: BotHeld;
   /** Nobody has to do anything about it. Without it, a blocked one needs the user. */
   calm?: boolean;
-  /** One sentence, the same for the user and the bot. It says what to do, unless it is calm. */
+  /** What the user reads, and the bot too. It says what to do, unless it is calm. While `pending`: which program has to close before the next try. */
   reason?: string;
   at: number;
 }
@@ -361,7 +361,7 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
   if (job.ended) {
     const end = job.ended.outcome === 'landed' ? 'Landed' : job.ended.outcome === 'dropped' ? 'Dropped' : 'Finished';
     if (job.cleanup?.state === 'blocked') return line(status === 'kept' && end, job.cleanup.reason ?? 'It could not be cleaned up. Choose “Clean up again”, or ask the bot.');
-    if (status === 'cleaning') return 'Cleaning up';
+    if (status === 'cleaning') return line('Cleaning up', job.cleanup?.reason);
     return `${end} · cleaned up`;
   }
   if (job.attention) return attentionText(job.attention);

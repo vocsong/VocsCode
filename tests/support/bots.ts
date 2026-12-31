@@ -55,8 +55,11 @@ export interface World {
   store: SessionStore;
   settings: AppSettings;
   notify: ReturnType<typeof vi.fn<SessionManagerDeps['notify']>>;
+  /** Called once a clean-up gets as far as ending what the job left running. */
   endProcesses: ReturnType<typeof vi.fn<(sessionIds: readonly string[]) => Promise<void>>>;
   endStarted: ReturnType<typeof vi.fn<NonNullable<BotsDeps['endStarted']>>>;
+  /** The terminal tabs in which something runs, by session. */
+  openTabs: Map<string, string[]>;
   /** What the bots wrote to the log. */
   log: ReturnType<typeof vi.fn<Logger>>;
   prs: Map<string, PrFacts>;
@@ -144,7 +147,8 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const prs = over.files ?? new Map<string, PrFacts>();
   const notify = vi.fn<SessionManagerDeps['notify']>();
   const endProcesses = vi.fn<(sessionIds: readonly string[]) => Promise<void>>(async () => undefined);
-  const endStarted = vi.fn<NonNullable<BotsDeps['endStarted']>>(async (ids, stop) => { for (const id of ids) await stop(id); return true; });
+  const openTabs: World['openTabs'] = new Map();
+  const endStarted = vi.fn<NonNullable<BotsDeps['endStarted']>>(async (ids, stop, mayEnd) => { for (const id of ids) await stop(id); if (await mayEnd?.()) await endProcesses(ids); return true; });
 
   vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
     let busy = false;
@@ -247,13 +251,13 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines,
-    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, endStarted, lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
+    github, serverPath: 'vocs-bots.mjs', notify, endStarted, openTabs: (id) => openTabs.get(id) ?? [], lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();
 
   const world: World = {
-    dir, repo, service, routines, manager, store, settings, notify, endProcesses, endStarted, log, prs, github, clock, signs, left, outlived, unseen, chatTurns: [], jobTurns: [], chatStarts: [],
+    dir, repo, service, routines, manager, store, settings, notify, endProcesses, endStarted, openTabs, log, prs, github, clock, signs, left, outlived, unseen, chatTurns: [], jobTurns: [], chatStarts: [],
     get looking() { return looks.looking; }, set looking(wait) { looks.looking = wait; },
     chat: () => undefined,
     job: ({ say }) => say('Done.'),

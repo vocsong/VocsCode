@@ -19,7 +19,7 @@
  * A PID alone is never trusted: every comparison also matches the creation time.
  */
 import type { ProcessEndResult, ProcessList, ProcessOwner, ProcessSummary, ProcessTarget, SessionOngoingProcess, TrackedProcess } from '../shared/processes';
-import { classifySessionOngoingProcesses, canSeeInto, CONSOLE_HOSTS, describeAmong, isMcpInfrastructure, processKey, sessionCommands, splitCommandLine } from '../shared/processes';
+import { classifySessionOngoingProcesses, canSeeInto, CONSOLE_HOSTS, describeAmong, describeProcess, isMcpInfrastructure, processKey, sessionCommands, splitCommandLine } from '../shared/processes';
 import { readJson, writeJson } from './util/fs';
 import { JOB_OWNER, type AdoptTarget, type ProcessSource, type RawProcess } from './process-snapshot';
 import { observeOwnedSpawns } from './process-context';
@@ -351,17 +351,19 @@ export class ProcessTracker {
    * Stops these sessions and ends what they started and left running. Never what runs in a terminal tab, what the
    * session starts if it goes on meanwhile, what can hold a window of the user's, or what is only inferred to be theirs. `leftRunning` names what stays.
    * False: what runs could not be read, so nothing more was ended, or not before its harness was gone, so some of it may be missed.
+   * `mayEnd` is asked once they are stopped. If it says no or throws, nothing is ended.
    */
-  async endStarted(sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>): Promise<boolean> {
+  async endStarted(sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>, mayEnd?: () => Promise<boolean>): Promise<boolean> {
     // Without a Job, only what was seen under the harness is known to be the session's once the harness is gone.
     const before = await this.look(LOOK_BEFORE_MS);
     const stopped = new Map<string, Stopped>();
     for (const id of sessionIds) {
-      this.unended.delete(id);
       // Someone can write to it as soon as its harness is told to go, and what starts then is not to be ended.
       stopped.set(id, { at: this.now(), nth: this.claimed });
       await stop(id);
     }
+    if (mayEnd && !await mayEnd()) return true;
+    for (const id of sessionIds) this.unended.delete(id);
     for (let round = 0; ; round++) {
       const latest = await this.look(LOOK_AFTER_MS);
       if (!latest) return false;
@@ -572,6 +574,17 @@ export class ProcessTracker {
     const named = new Set(unended.map(processKey));
     const rest = this.latest.list.sampledAt <= since ? [] : (this.bySession[sessionId] ?? []).filter((entry) => !entry.terminalId && !named.has(processKey(entry)));
     return [...roots.map((p) => describeAmong(p, unended)), ...rest.map((entry) => entry.label)];
+  }
+
+  /** The terminal tabs of a session in which something runs, by title. */
+  openTabs(sessionId: string): string[] {
+    const tabs = new Map<string, string>();
+    for (const p of [...this.latest?.tracked.values() ?? []].sort((a, b) => a.startedAt - b.startedAt)) {
+      const { terminalId, label } = p.owner;
+      if (p.owner.sessionId !== sessionId || !terminalId || CONSOLE_HOSTS.has(p.name.toLowerCase())) continue;
+      if (label || !tabs.has(terminalId)) tabs.set(terminalId, label ?? describeProcess(p));
+    }
+    return [...tabs.values()];
   }
 
   /** Puts every session process not yet in its session's Job into it, so its future children are too. */

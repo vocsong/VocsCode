@@ -1911,7 +1911,8 @@ export class BotJobs {
         message = `${summary} ${job.worktree ? 'Its sessions, worktree and local branch are cleaned up.' : 'Its session is filed away.'}${kept ? ' A restore point is kept for 30 days.' : ''}`.trim();
       }
     } catch (error) {
-      const held = explain(error, job);
+      const left = this.leftOpen(job);
+      const held = explain(error, job, left);
       this.ctx.deps.log('warn', `bots: ${id} was not cleaned up: ${errorMessage(error)}`);
       if (steps.signal.aborted) {
         this.stuck.add(id);
@@ -1923,7 +1924,15 @@ export class BotJobs {
       if (mayPass(held.why) && this.tryLater(id)) {
         this.launchNext();
         this.promised.add(id);
-        return `${summary} Its clean-up isn’t finished yet, and the app tries again by itself.`.trim();
+        // Closing it now saves the user from being asked later.
+        const reason = held.why === 'open' ? explain(error, job, left, true).reason : undefined;
+        await this.ctx.editJob(id, (draft) => {
+          if (draft.cleanup?.state !== 'pending') return;
+          if (reason) draft.cleanup.reason = reason;
+          // What an earlier try ran into is over.
+          else delete draft.cleanup.reason;
+        });
+        return `${summary} ${reason ? `It is not cleaned up yet. ${reason}` : 'Its clean-up isn’t finished yet, and the app tries again by itself.'}`.trim();
       }
       cleanup = { state: 'blocked', ...held, at: this.ctx.now() };
       message = this.heldNews(job, cleanup);
@@ -1938,6 +1947,12 @@ export class BotJobs {
     if (this.ctx.findJob(id)?.ended?.outcome === 'landed') this.onLanded(job.botId);
     this.launchNext();
     return message;
+  }
+
+  /** What its sessions left open that can hold its folder, by name. */
+  private leftOpen(job: BotJob): string[] {
+    const { leftRunning: running, openTabs } = this.ctx.deps;
+    return [...new Set(job.sessionIds.flatMap((id) => [...running?.(id, Infinity) ?? [], ...(openTabs?.(id) ?? []).map((title) => `the terminal tab “${title}” in its session`)]))];
   }
 
   /** What its bot hears: the sentence on the card, and what it can do about it itself. */
@@ -2161,25 +2176,37 @@ export class BotJobs {
       if (stays) return stays;
     }
     const sessions = this.ctx.sessionsOf(job).filter((meta) => !meta.archived);
-    for (const meta of sessions) {
+    const stop = async (sessionId: string) => {
+      if (!sessions.some((meta) => meta.id === sessionId)) return;
       steps.next('stopping its sessions');
-      await deps.sessions.stop(meta.id);
-    }
+      await deps.sessions.stop(sessionId);
+    };
     const archive = async () => {
       for (const meta of sessions) {
         steps.next('filing its sessions away');
         await deps.sessions.archiveForBot(meta.id);
       }
     };
-    const look = await this.look(job, steps);
-    if (!look) { await archive(); return undefined; }
-    const stays = await this.leaves(job, look);
-    if (stays) return stays;
-    const { root, plan, folders } = look;
-    await this.assertUnshared(job, folders);
-    await archive();
-    steps.next('ending what its sessions left running');
-    if (plan.length) await deps.endProcesses?.(job.sessionIds);
+    const found: { stays?: ReturnType<typeof unmerged>; goes?: Look } = {};
+    /** Looks at what there is once nobody works on it any more. What its sessions left running ends only if there is a folder or branch to remove. */
+    const settle = async (): Promise<boolean> => {
+      const look = await this.look(job, steps);
+      const stays = look && await this.leaves(job, look);
+      if (stays) { found.stays = stays; return false; }
+      if (look) await this.assertUnshared(job, look.folders);
+      await archive();
+      if (look) found.goes = look;
+      steps.next('ending what its sessions left running');
+      return !!look?.plan.length;
+    };
+    // The same as Stop does, so what may hold something of the user's stays open here too.
+    if (deps.endStarted) await deps.endStarted(job.sessionIds, stop, settle);
+    else {
+      for (const sessionId of job.sessionIds) await stop(sessionId);
+      await settle();
+    }
+    if (!found.goes) return found.stays;
+    const { root, plan, folders } = found.goes;
     steps.next('waiting for its turn in the project');
     // Given up or not, the next in line gets its turn.
     steps.pause();

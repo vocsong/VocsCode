@@ -616,18 +616,16 @@ async function main(): Promise<void> {
     },
     serverPath: runtime.resource('mcp', 'vocs-bots.mjs'),
     trash: (dir) => shell.trashItem(dir),
-    endProcesses: async (sessionIds) => {
-      const running = (await processesRef?.list())?.processes.filter(({ owner }) => !!owner.sessionId && sessionIds.includes(owner.sessionId)) ?? [];
-      if (running.length) await processesRef?.end(running.map(({ pid, startedAt }) => ({ pid, startedAt })));
-    },
-    endStarted: async (sessionIds, stop) => {
-      if (processesRef) return processesRef.endStarted(sessionIds, stop);
+    endStarted: async (sessionIds, stop, mayEnd) => {
+      if (processesRef) return processesRef.endStarted(sessionIds, stop, mayEnd);
       for (const id of sessionIds) await stop(id);
+      await mayEnd?.();
       return false;
     },
     // Without the tracker nobody can tell.
     lastSign: (sessionId) => processesRef?.lastSign(sessionId),
     leftRunning: (sessionId, since) => processesRef?.leftRunning(sessionId, since) ?? [],
+    openTabs: (sessionId) => processesRef?.openTabs(sessionId) ?? [],
     otherProfiles: otherProfiles(app.getPath('appData'), userData),
     leasedFolders: () => worktreeLeases.leasedFolders(),
     notify: notifySession,
