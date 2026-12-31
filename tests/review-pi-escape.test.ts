@@ -230,18 +230,20 @@ describe.each(runtimes)('through the real Pi $name', ({ runtime, packageDir }) =
     }
   }, 60_000);
 
-  it('leaves no sign-in behind when it is stopped in the middle, and says so where one stays', async () => {
+  it('leaves no sign-in behind when it is stopped in the middle, and says so where its folder stays', async () => {
     const route = (await piSendsTo(defaultSettings(), MODEL)).route;
     const said: SessionEvent[] = [];
     const adapter = reviewer({ model: MODEL, route, emit: (event) => { said.push(event); } });
     await adapter.start();
     calls = [[{ tool: 'read', args: { path: 'source/a.ts' } }]];
     void adapter.send({ text: reviewerTask(1), mode: 'now' }).catch(() => undefined);
-    const stuck = vi.spyOn(fs, 'rm').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    const stuck = vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }));
     await adapter.interrupt();
     await adapter.dispose();
     stuck.mockRestore();
-    expect(JSON.stringify(said)).toContain('A copy of your Pi sign-in, left by a review, could not be deleted');
+    expect(JSON.stringify(said)).toContain('The temporary folder of a review could not be deleted');
+    expect(JSON.stringify(said)).not.toContain('A copy of your Pi sign-in');
+    expect(await fs.readdir(own())).not.toContain('auth.json');
     const again = reviewer({ model: MODEL, route });
     await again.start();
     void again.send({ text: reviewerTask(1), mode: 'now' }).catch(() => undefined);

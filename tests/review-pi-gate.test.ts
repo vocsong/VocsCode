@@ -1,5 +1,5 @@
 /** The Pi reviewer's gate and launch on their own; `review-pi-escape.test.ts` tries the same through a real Pi. */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -361,15 +361,92 @@ describe('what a review on Pi starts with', () => {
     const left = leftReviewFolders(sessions);
     expect(left.sort()).toEqual([listed, unlisted].map((at) => path.join(at!, 'pi-profile')).sort());
     const tell = vi.fn();
-    const stuck = vi.spyOn(fs, 'rm').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    const { rm } = fs;
+    const stuck = vi.spyOn(fs, 'rm').mockImplementation(async (at, options) => { if (at === left[0]) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); await rm(at, options); });
     await clearReviewFolders(left, tell);
     stuck.mockRestore();
-    expect(tell.mock.calls).toEqual([[expect.stringMatching(/copy of your Pi sign-in.*could not be deleted.*pi-profile \(EBUSY\)/)]]);
+    expect(tell.mock.calls).toEqual([[expect.stringMatching(/^The temporary folder of a review could not be deleted.*pi-profile \(EBUSY\)/), false]]);
     await clearReviewFolders(leftReviewFolders(sessions), tell);
     expect(leftReviewFolders(sessions)).toEqual([]);
     expect(tell).toHaveBeenCalledTimes(1);
     await expect(fs.stat(other!)).resolves.toBeDefined();
-  });
+  }, 30_000);
+
+  /** A folder as a review leaves it, with made-up sign-ins in it. */
+  const leftBehind = async (name: string) => {
+    const own = path.join(dir, name, 's_1', 'tmp', 'pi-profile');
+    await fs.mkdir(own, { recursive: true });
+    for (const file of ['auth.json', 'models.json', 'models-store.json', 'auth.json.1.tmp', 'other.txt']) await fs.writeFile(path.join(own, file), 'MADE-UP');
+    return own;
+  };
+  /** Holds something from another process until it is ended. */
+  const holder = async (command: string, args: string[], cwd: string) => {
+    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'inherit'] });
+    const closed = new Promise<void>((resolve) => { child.once('close', () => { resolve(); }); });
+    await new Promise<void>((resolve, reject) => { child.stdout.once('data', () => { resolve(); }); child.once('error', reject); child.once('close', () => { reject(new Error('The holder ended early.')); }); });
+    return async () => { child.kill(); await closed; };
+  };
+
+  it.runIf(windows)('deletes the sign-in although another program holds its folder', async () => {
+    const own = await leftBehind('held folder');
+    const release = await holder(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], own);
+    const tell = vi.fn();
+    try {
+      await clearReviewFolders([own], tell);
+      expect(await fs.readdir(own)).toEqual(expect.not.arrayContaining([expect.stringMatching(/^(auth|models)/)]));
+      expect(tell.mock.calls).toEqual([[expect.stringMatching(/^The temporary folder of a review could not be deleted.*pi-profile \(E\w+\)/), false]]);
+    } finally { await release(); }
+    await clearReviewFolders([own], tell);
+    await expect(fs.stat(own)).rejects.toThrow('ENOENT');
+    expect(tell).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  it.runIf(windows)('empties a sign-in it can’t delete, and says one is left only where that fails too', async () => {
+    const [writable, closed] = [await leftBehind('held file'), await leftBehind('closed file')];
+    const open = (own: string, share: string) => `[IO.File]::Open('${path.join(own, 'auth.json')}', 'Open', 'Read', '${share}')`;
+    const release = await holder('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$a = ${open(writable, 'ReadWrite')}; $b = ${open(closed, 'Read')}; 'held'; Start-Sleep 60`], dir);
+    const [emptied, left] = [vi.fn(), vi.fn()];
+    try {
+      await Promise.all([clearReviewFolders([writable], emptied), clearReviewFolders([closed], left)]);
+      expect(await fs.readFile(path.join(writable, 'auth.json'), 'utf8')).toBe('');
+      expect(await fs.readFile(path.join(closed, 'auth.json'), 'utf8')).toBe('MADE-UP');
+    } finally { await release(); }
+    expect(emptied.mock.calls).toEqual([[expect.stringMatching(/^The temporary folder of a review/), false]]);
+    expect(left.mock.calls).toEqual([[expect.stringMatching(/^A copy of your Pi sign-in, left by a review, could not be deleted: .*pi-profile \(E\w+\)/), true]]);
+    expect(JSON.stringify([emptied.mock.calls, left.mock.calls])).not.toContain('MADE-UP');
+  }, 40_000);
+
+  it('follows no link while it deletes or empties', async () => {
+    const mine = path.join(dir, 'my own pi');
+    await fs.mkdir(path.join(mine, 'pi-profile'), { recursive: true });
+    for (const at of ['auth.json', 'pi-profile/auth.json']) await fs.writeFile(path.join(mine, at), 'MINE');
+    const link = (target: string, at: string) => fs.symlink(target, at, windows ? 'junction' : 'dir');
+    const tell = vi.fn();
+    const inside = await leftBehind('links');
+    await link(mine, path.join(inside, 'auth.json.link'));
+    await link(mine, path.join(inside, 'more'));
+    // A second name of the user's own file, and a link: neither can be deleted here, so both come to be emptied.
+    await fs.rm(path.join(inside, 'auth.json'));
+    await fs.link(path.join(mine, 'auth.json'), path.join(inside, 'auth.json'));
+    const [unlink, rm] = [vi.spyOn(fs, 'unlink').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' })), vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }))];
+    try { await clearReviewFolders([inside], tell); } finally { unlink.mockRestore(); rm.mockRestore(); }
+    expect(tell.mock.calls).toEqual([[expect.stringMatching(/^A copy of your Pi sign-in/), true]]);
+    expect(await fs.readFile(path.join(inside, 'models.json'), 'utf8')).toBe('');
+    await clearReviewFolders([inside], tell);
+    await expect(fs.stat(inside)).rejects.toThrow('ENOENT');
+    // The folder itself, and one on the way to it.
+    const sessions = path.join(dir, 'linked');
+    await fs.mkdir(path.join(sessions, 's_1', 'tmp'), { recursive: true });
+    await fs.mkdir(path.join(sessions, 's_2'));
+    await link(mine, path.join(sessions, 's_1', 'tmp', 'pi-profile'));
+    await link(mine, path.join(sessions, 's_2', 'tmp'));
+    const found = leftReviewFolders(sessions);
+    expect(found).toEqual([path.join(sessions, 's_1', 'tmp', 'pi-profile')]);
+    await clearReviewFolders(found, tell);
+    expect(leftReviewFolders(sessions)).toEqual([]);
+    expect(tell).toHaveBeenCalledTimes(1);
+    for (const at of ['auth.json', 'pi-profile/auth.json']) expect(await fs.readFile(path.join(mine, at), 'utf8')).toBe('MINE');
+  }, 30_000);
 
   it('starts no SDK review with a saved conversation, another extension, an added prompt, or without a model', () => {
     const start = (request: object) => spawnSync(process.execPath, [path.resolve('resources/pi/sdk-worker.mjs'), dir, JSON.stringify({ mode: 'session', sessionDir: dir, model: MODEL, review: { tools: gate.tools }, ...request })], { encoding: 'utf8' }).stderr;
