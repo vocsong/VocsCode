@@ -1009,7 +1009,7 @@
       "id": "typography",
       "paths": [
         "src/shared/typography.ts",
-        "src/main/index.ts",
+        "src/main/window.ts",
         "src/renderer/**/theme.ts",
         "src/renderer/**/TypographySettings.tsx",
         "src/renderer/**/styles/conversation/**",
