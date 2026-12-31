@@ -231,3 +231,11 @@ export class Lanes {
     return result;
   }
 }
+
+/** What comes of it, or nothing if that takes longer. */
+export async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })]);
+  } finally { clearTimeout(timer); }
+}

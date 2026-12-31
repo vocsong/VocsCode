@@ -1,0 +1,200 @@
+/* Composer */
+.composer {
+  position: relative;
+  padding: 8px 20px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.composer-box {
+  position: relative;
+  max-width: 920px;
+  margin: 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.composer-box textarea {
+  border: none;
+  background: none;
+  box-shadow: none;
+  padding: 10px 12px 4px;
+  resize: none;
+  font-size: calc(var(--content-size) - 0.5px);
+  max-height: 320px;
+}
+.composer-actions {
+  position: relative;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px 8px;
+  white-space: nowrap;
+}
+.composer-actions > :not(.run-controls):not(.spacer) {
+  flex-shrink: 0;
+}
+.composer-actions .dropdown {
+  position: static;
+}
+.composer-actions .dropdown-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  max-width: 100%;
+  white-space: normal;
+}
+/* Keep the footer as the popup's containing block so it can constrain either menu. */
+.composer-actions .run-controls > .dropdown {
+  anchor-scope: --run-control;
+}
+.composer-actions .run-controls > .dropdown .pill {
+  anchor-name: --run-control;
+}
+.composer-actions .run-controls .dropdown-menu {
+  --run-menu-width: 300px;
+  width: var(--run-menu-width);
+  min-width: 0;
+  left: clamp(0px, anchor(--run-control left, 0px), calc(100% - var(--run-menu-width)));
+}
+/* The model panel is wider than most composers, so it floats over the window instead of the footer:
+   above the pill, starting at its left edge and pushed back inside the window when it would spill. */
+.composer-actions .run-controls .dropdown-menu:has(.model-panel) {
+  --run-menu-width: min(720px, calc(100vw - 24px));
+  position: fixed;
+  left: clamp(12px, anchor(--run-control left, 12px), calc(100vw - var(--run-menu-width) - 12px));
+  bottom: calc(anchor(--run-control top, 80px) + 8px);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+}
+/* Near the top of the window (the upper pane of a vertical split) it opens below the pill instead. */
+.composer-actions .run-controls .dropdown-menu:has(.model-panel[data-side='below']) {
+  top: calc(anchor(--run-control bottom, 80px) + 8px);
+  bottom: auto;
+}
+.composer-actions .run-controls > .dropdown:first-child {
+  flex: 0 1 auto;
+  min-width: 38px;
+  max-width: 300px;
+}
+.composer-actions .run-controls > .dropdown:not(:first-child) {
+  flex: none;
+}
+.composer-send-group {
+  display: flex;
+  align-items: center;
+}
+.composer-send-group:has(.dropdown) > .btn {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+.composer-send-group .composer-send-options {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-left-color: color-mix(in srgb, currentColor 25%, transparent);
+  padding-inline: 5px;
+}
+@container (max-width: 520px) {
+  .composer-actions .queued-label { display: none; }
+  .composer-actions .run-controls .pill { padding-inline: 5px; }
+  .composer-actions .dictation-mode-label { display: none; }
+  .composer-actions .dictation .dictation-mic { padding: 0 5px; }
+}
+@container (max-width: 440px) {
+  /* Keep the meter visible if opening Usage was what narrowed the composer. */
+  .composer-actions > .composer-attach,
+  .composer-actions > .session-meter:not([aria-expanded='true']),
+  .composer-actions > .queued-hint { display: none; }
+  .composer-actions > .session-meter { padding-inline: 3px; }
+}
+@container (max-width: 340px) {
+  .composer-send-label { display: none; }
+  .composer-actions .dictation .dictation-mic { padding: 0 4px; }
+  .composer-actions .pill-model > .icon:last-child,
+  .composer-actions .pill-model .pill-effort,
+  .composer-actions:has(.run-keep-awake) .run-permission > .icon:last-child { display: none; }
+}
+/* Desktop session pane: the composer floats on the conversation's ground as one card — the prompt
+   above, the controls it is sent with along its foot. The transcript fades out behind it. (The web
+   shell has its own composer and keeps the rules above.) */
+.pane > .composer {
+  padding: 4px var(--conversation-gutter) 16px;
+  border-top: none;
+  background: var(--bg);
+}
+.pane > .composer::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -28px;
+  height: 28px;
+  background: linear-gradient(to bottom, transparent, var(--bg));
+  pointer-events: none;
+}
+.pane .composer-box {
+  max-width: var(--conversation-width);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.pane .composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-card);
+}
+.pane .composer-box textarea {
+  padding: 14px 16px 6px;
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 50px;
+}
+.pane .composer-actions {
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 2px;
+  padding: 4px 8px 8px 6px;
+}
+@container (max-width: 340px) {
+  /* Free room for the awake switch and the open Usage meter without shrinking their hit areas. */
+  .pane .composer-actions:has(.run-keep-awake) { gap: 1px; padding-inline: 5px; }
+}
+.composer-actions > .icon-btn {
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  padding: 6px;
+}
+.composer-actions > .icon-btn:hover {
+  background: var(--bg-hover);
+}
+.composer-actions .queued-hint {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  font-size: 11.5px;
+}
+/* Send is a round arrow; a busy turn offers Steer with Queue in its split-button menu. */
+.btn.send-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-left: 4px;
+  border-radius: 50%;
+  justify-content: center;
+}
+.btn.send-btn:disabled {
+  opacity: 0.35;
+}
+.pane .attachments,
+.pane .composer-warn,
+.pane .composer-handoff {
+  max-width: var(--conversation-width);
+}

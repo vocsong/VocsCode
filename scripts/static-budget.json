@@ -10,7 +10,7 @@
   ],
   "ceilings": {
     "asUnknownAs": 16,
-    "nonNull": 188,
+    "nonNull": 184,
     "swallowedCatch": 154,
     "commentOnlyCatch": 84,
     "emptyCatch": 0,
@@ -186,7 +186,7 @@
       "commentOnlyCatch": 1
     },
     "src/main/index.ts": {
-      "nonNull": 3,
+      "nonNull": 1,
       "swallowedCatch": 1
     },
     "src/main/intelligence/draft-evidence.ts": {
@@ -457,9 +457,6 @@
     },
     "src/renderer/src/components/settings/GeneralSection.tsx": {
       "nonNull": 1
-    },
-    "src/renderer/src/components/settings/HarnessLoginsCard.tsx": {
-      "nonNull": 2
     },
     "src/renderer/src/components/settings/ProvidersSection.tsx": {
       "commentOnlyCatch": 1

@@ -10,9 +10,11 @@ import { errorMessage } from '../util/async';
 import { onDisk } from '../util/disk-fs';
 import { samePath } from '../util/paths';
 import { newId, type BotContext } from './context';
-import { commentText, shorten, type BotJobs, type Said } from './jobs';
+import { commentText, type Said } from './job-pr';
+import type { BotJobs } from './jobs';
 import { mentionsMerge, normal, refusesMerge } from './merge-words';
 import type { BotDecisions } from './decisions';
+import { shorten } from './prompts';
 import type { BotWakes, TurnOrigin } from './wakes';
 import { checkoutState } from './worktrees';
 
