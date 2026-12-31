@@ -34,6 +34,21 @@ it('lets only a well-formed review request through', async () => {
   expect(bots.reviewAction).toHaveBeenCalledExactlyOnceWith('job_1', action);
 });
 
+it('looks into a finding only for its id and what the user was shown', async () => {
+  const bots = { start: vi.fn(async () => undefined), investigationQuote: vi.fn(async () => ({ held: 'x' })), reviewAction: vi.fn(async () => 'ok') };
+  const handlers = new Map<string, (request: unknown) => Promise<unknown>>();
+  registerBotHandlers({ deps: { bots: bots as unknown as BotService }, handle: (channel: string, run: (request: unknown) => Promise<unknown>) => { handlers.set(channel, run); } } as unknown as Context);
+  const call = (channel: string, request: unknown) => handlers.get(channel)!(request);
+  const good = { id: 'job_1', action: 'investigate', finding: 'find_1', agreement: 'b'.repeat(64) };
+  for (const request of [{ id: 'job_1' }, { id: 'job_1', finding: '../x' }, { id: 'job_1', finding: 'find_1', question: 'Fix it' }]) await expect(call('bots:investigateQuote', request)).rejects.toThrow();
+  for (const request of [{ ...good, agreement: 'yes' }, { ...good, finding: undefined }, { ...good, more: 1 }, { ...good, question: 'Fix it' }]) await expect(call('bots:review', request)).rejects.toThrow();
+  expect([bots.investigationQuote.mock.calls, bots.reviewAction.mock.calls]).toEqual([[], []]);
+  await call('bots:investigateQuote', { id: 'job_1', finding: 'find_1' });
+  await call('bots:review', good);
+  expect(bots.investigationQuote).toHaveBeenCalledExactlyOnceWith('job_1', 'find_1');
+  expect(bots.reviewAction).toHaveBeenCalledExactlyOnceWith('job_1', { action: 'investigate', finding: 'find_1', agreement: good.agreement });
+});
+
 it('lets only a well-formed request for a review of one’s own through', async () => {
   const own = { quote: vi.fn(async () => ({ held: 'x' })), request: vi.fn(async () => 'Review started'), stop: vi.fn(async () => 'Review stopped'), hide: vi.fn(async () => undefined), recheck: vi.fn(async () => undefined) };
   const bots = { start: vi.fn(async () => undefined), own };

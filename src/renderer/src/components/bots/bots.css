@@ -93,6 +93,10 @@
   [data-result='fail'] .review-class { color: var(--amber); }
   .review-class { color: var(--fg); font-weight: 600; }
   .review-proof[data-state='confirmed'] { color: var(--fg); }
+  .review-dispute { color: var(--fg); }
+  .review-dispute[data-decided='open'] { color: var(--amber); }
+  .review-diagnosis { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; padding: 6px 9px; border-left: 2px solid var(--border-strong); }
+  .review-diagnosis b { color: var(--fg); font-weight: 600; }
   .review-panel[open].verify-panel > .review-head > svg:last-child { transform: rotate(90deg); }
   .review-head b[data-ready] { color: var(--green); }
   .verify-body { display: flex; flex-direction: column; gap: 9px; margin-top: 7px; }

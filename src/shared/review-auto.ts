@@ -42,7 +42,8 @@ export interface AutoQuote {
 }
 
 /** `agreement`: needed for a project or a job that gets more than it has. */
-export interface AutoChange { scope: AutoScope; key: string; mode: AutoMode; agreement?: string; criteria?: string[] }
+/** `investigates`: they were told that this covers one investigation per job. */
+export interface AutoChange { scope: AutoScope; key: string; mode: AutoMode; agreement?: string; criteria?: string[]; investigates?: boolean }
 
 /** What holds for one job, and what decided it. */
 export interface JobAuto {

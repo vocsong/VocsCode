@@ -62,6 +62,14 @@ export class BotDecisions {
     return `${id} waits for the user as a card, and you can go on or end your turn. You get the answer in a turn of its own. Don’t repeat it in words.\n${input.options.map((option) => `“${option.label}”: ${optionEffect(option, about) ?? 'allows no new job and no higher effort'}`).join('\n')}`;
   }
 
+  /** The app's own question about a job, on the same card. False where the bot could not be woken by the answer. */
+  async askFor(botId: string, input: DecisionInput): Promise<boolean> {
+    const bot = this.ctx.bot(botId);
+    if (bot.archived || !bot.chatSessionId || userTurnsOnly(bot)) return false;
+    await this.ask(bot, input);
+    return true;
+  }
+
   async withdraw(bot: Bot, id: string): Promise<string> {
     await this.settle(id, (decision) => {
       if (decision.botId !== bot.id) throw new Error('There is no such question.');

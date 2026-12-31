@@ -1,9 +1,9 @@
 /**
- * One reviewer from its copy to its report. The reviews of jobs and those the user asks for elsewhere both go through
- * here, so each of them has the same copy, gate, prompts and checks.
+ * One reviewer from its copy to its report. The reviews of jobs, those the user asks for elsewhere and investigations all
+ * go through here, so each of them has the same copy, gate and checks.
  */
 import type { AppSettings, BotSessionTag, PiRuntime, SessionEvent, TranscriptItem } from '../../shared/types';
-import { canReview, type ReviewAttempt, type ReviewFinding, type ReviewState, type ReviewStatus, criterionId } from '../../shared/review';
+import { canReview, type ReviewAttempt, type ReviewAxis, type ReviewFinding, type ReviewState, type ReviewStatus, criterionId } from '../../shared/review';
 import { harnessShort } from '../../shared/session-title';
 import { usageLimitOf, type UsageLimit } from '../../shared/usage-limit';
 import type { BotContext } from '../bots/context';
@@ -81,15 +81,30 @@ export const assistantModel = (items: readonly TranscriptItem[]): string | undef
 };
 export const lastText = (items: readonly TranscriptItem[]): string => { const said = items.findLast((item) => item.kind === 'assistant' && item.text.trim()); return said?.kind === 'assistant' ? said.text : ''; };
 
-const GO_ON = 'A usage limit cut you off, and it is over now. Go on with your review where you stopped, and end with the whole report. This is what you were asked:';
+const GO_ON = 'A usage limit cut you off, and it is over now. Go on where you stopped, and end with the whole report. This is what you were asked:';
 
-export interface Reading {
-  attempt: Pick<ReviewAttempt, 'id' | 'axis' | 'corrected'>;
-  /** Without an earlier result to go by it is a first look, whichever round it is. */
-  round: number;
+/** What a session is asked, and how its last message is read. */
+export interface Asked<T> {
+  prompt: string;
+  task: string;
+  read(said: string, copy: ReviewCopy): Promise<{ report: T } | { problem: string }>;
+  /** What it counts as once the form was wrong a second time. */
+  unreadable(problem: string): T;
+}
+/** A review of one axis. `round`: without an earlier result to go by it is a first look, whichever round it is. `criteria`: how many Spec has to answer. */
+export const reviewOf = (axis: ReviewAxis, round: number, criteria: number): Asked<Report> => ({
+  prompt: reviewerPrompt(round, axis), task: reviewerTask(round, axis),
+  read: async (said, copy) => readReport(said, axis, new Set([...copy.source, ...copy.changed]), copy.input, Array.from({ length: criteria }, (_, at) => criterionId(at))),
+  unreadable: (problem) => ({ status: 'inconclusive', detail: `Its report could not be read, also not after one more try. ${problem}`, findings: [], inspected: [], limitations: [] })
+});
+/** What is written down about a session while it works, for a review and for an investigation alike. */
+export type SessionRecord = Pick<ReviewAttempt, 'sessionId' | 'startedAt' | 'manifest' | 'limitations' | 'settings' | 'corrected' | 'limited'> & { status: string };
+
+export interface Reading<T> {
+  attempt: Pick<ReviewAttempt, 'id' | 'corrected'>;
+  asked: Asked<T>;
   role: Reviewer;
   copy: ReviewCopy;
-  criteria: number;
   /** Said after the task, in the app's own words. */
   also?: string;
   title: string;
@@ -97,7 +112,7 @@ export interface Reading {
   tag: Extract<BotSessionTag, { role: 'review' }>;
   /** Whose message its session shows. */
   from: { name: string; title: string };
-  edit(change: (attempt: ReviewAttempt) => void): Promise<void>;
+  edit(change: (attempt: SessionRecord) => void): Promise<void>;
   /** The session a usage limit cut off. It goes on there instead of in a new one. */
   resume?: string;
   /** Asked now and then while it works. */
@@ -110,15 +125,15 @@ export class ReviewRunner {
   private warn(what: string) { return (error: unknown) => this.ctx.deps.log('warn', `reviews: ${what}: ${errorMessage(error)}`); }
 
   /** Opens the session, asks it, and reads what it reports. Its copy has to be the same afterwards, or nothing of it counts. */
-  async read(run: Run, reading: Reading): Promise<{ ending: Ending; report?: Report | undefined; said: string }> {
+  async read<T>(run: Run, reading: Reading<T>): Promise<{ ending: Ending; report?: T | undefined; said: string }> {
     const { sessions } = this.ctx.deps;
-    const { attempt: { id, axis, corrected }, round, role, copy, title, projectRoot, tag, edit, resume } = reading;
+    const { attempt: { id, corrected }, asked, role, copy, title, projectRoot, tag, edit, resume } = reading;
     let ending: Ending = { status: 'failed' };
-    let report: Report | undefined;
+    let report: T | undefined;
     let said = '';
     try {
       if (!canReview(role.harness)) throw new ReviewHeld('This harness can’t be reviewed on.');
-      run.context = { gate: REVIEWERS[role.harness].gate(copy.root), prompt: reviewerPrompt(round, axis), route: role.goesTo.route };
+      run.context = { gate: REVIEWERS[role.harness].gate(copy.root), prompt: asked.prompt, route: role.goesTo.route };
       const meta = resume ? sessions.get(resume) : await sessions.createForBot({
         title,
         config: { harness: role.harness, ...(role.model ? { model: role.model } : {}), ...(role.effort ? { effort: role.effort } : {}), ...(role.piRuntime ? { piRuntime: role.piRuntime } : {}), projectRoot, permissionMode: 'plan', useWorktree: false }
@@ -134,13 +149,13 @@ export class ReviewRunner {
           settings: { harness: role.harness, asked: askedOf(role), source: role.source }
         });
       });
-      const task = `${reviewerTask(round, axis)}${reading.also ? ` ${reading.also}` : ''}`;
+      const task = `${asked.task}${reading.also ? ` ${reading.also}` : ''}`;
       ending = await this.turn(run, reading, resume ? `${GO_ON}\n\n${task}` : task);
       for (let tries = corrected ? 1 : 0; ending.status === 'completed' && !report; tries++) {
         said = lastText(await sessions.transcript(meta.id));
-        const read = this.parse(said, reading);
+        const read = await asked.read(said, copy);
         if ('report' in read) report = read.report;
-        else if (tries) { report = { status: 'inconclusive', detail: `Its report could not be read, also not after one more try. ${read.problem}`, findings: [], inspected: [], limitations: [] }; }
+        else if (tries) report = asked.unreadable(read.problem);
         else {
           await edit((draft) => { draft.corrected = true; });
           ending = await this.turn(run, reading, correctionText(read.problem));
@@ -154,19 +169,15 @@ export class ReviewRunner {
     return { ending, report, said };
   }
 
-  private parse(said: string, { attempt: { axis }, copy, criteria }: Pick<Reading, 'attempt' | 'copy' | 'criteria'>): ReturnType<typeof readReport> {
-    return readReport(said, axis, new Set([...copy.source, ...copy.changed]), copy.input, Array.from({ length: criteria }, (_, at) => criterionId(at)));
-  }
-
   /** The report of a reviewer that was done before the app closed. Undefined if what it said last is none. */
-  async saidBefore(sessionId: string, reading: Pick<Reading, 'attempt' | 'copy' | 'criteria'>): Promise<{ report: Report; said: string } | undefined> {
+  async saidBefore<T>(sessionId: string, { asked, copy }: Pick<Reading<T>, 'asked' | 'copy'>): Promise<{ report: T; said: string } | undefined> {
     const said = lastText(await this.ctx.deps.sessions.transcript(sessionId));
-    const read = this.parse(said, reading);
+    const read = await asked.read(said, copy);
     return 'report' in read ? { report: read.report, said } : undefined;
   }
 
   /** One turn of the reviewer: over once it ended, was cut short, or has been silent for too long. */
-  private async turn(run: Run, { from, watch: look }: Reading, text: string): Promise<Ending> {
+  private async turn(run: Run, { from, watch: look }: Pick<Reading<unknown>, 'from' | 'watch'>, text: string): Promise<Ending> {
     const { sessions } = this.ctx.deps;
     const sessionId = run.sessionId ?? '';
     for (let tries = 0; sessions.routineState(sessionId, 'bot') === 'busy' && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -207,12 +218,15 @@ export class ReviewRunner {
   }
 }
 
+/** Why it gave no answer, in one sentence. */
+export const whyEnded = (ending: Ending): string | undefined => ending.status === 'stopped' || ending.status === 'stale' ? ending.detail : ending.status === 'failed' ? ending.limit ? 'A usage limit was reached. Start it again once that resets.' : redactSecrets(ending.error ?? 'The reviewer ended without a report.') : undefined;
+
 /** Writes down how it ended. Worked out as it is saved: a stop until then stands, whatever the reviewer found. */
 export function saveResult(draft: ReviewState, run: Run, { ending: came, report: found, model, builderModel, kept, at, findingId }: { ending: Ending; report: Report | undefined; model: string | undefined; builderModel: string | undefined; kept: string | undefined; at: number; findingId: () => string }): void {
   const ending = run.cut ?? came;
   const report = run.cut ? undefined : found;
   const status: ReviewStatus = report?.status ?? (ending.status === 'stopped' || ending.status === 'stale' ? ending.status : 'interrupted');
-  const detail = report ? report.detail : ending.status === 'stopped' || ending.status === 'stale' ? ending.detail : ending.status === 'failed' ? ending.limit ? 'A usage limit was reached. Start it again once that resets.' : redactSecrets(ending.error ?? 'The reviewer ended without a report.') : undefined;
+  const detail = report ? report.detail : whyEnded(ending);
   for (const entry of draft.attempts) if (entry.id === run.attemptId) {
     Object.assign(entry, { status, endedAt: at, independence: independence(builderModel, model), ...(detail ? { detail } : {}), ...(builderModel ? { builderModel } : {}), ...(kept ? { report: kept } : {}) });
     if (entry.settings && model) entry.settings.reported = { model };

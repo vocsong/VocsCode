@@ -5,7 +5,7 @@ import { BOT_LIMITS, DEFAULT_CONTEXT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BO
 import { leftLine } from '../../shared/bot-activity';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
-import type { ReviewAction, ReviewQuote } from '../../shared/review';
+import type { ReviewAction, InvestigationQuote, ReviewQuote } from '../../shared/review';
 import { OWN_REVIEWS } from '../../shared/own-review';
 import type { AutoChange, AutoQuote } from '../../shared/review-auto';
 import type { JobVerification } from '../../shared/verification';
@@ -78,7 +78,7 @@ export class BotService implements SessionBots {
     this.limits = new BotLimits(this.ctx, () => this.goOn());
     this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
-    this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news));
+    this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news), (botId, ask) => this.decisions.askFor(botId, ask));
     this.sync = this.jobs.sync = new LocalSync(this.ctx, (news, change) => this.wakes.tell(news, change));
     this.own = new OwnReviews(this.ctx, this.limits, this.reviews);
     this.decisions = new BotDecisions(this.ctx, this.jobs, this.wakes);
@@ -621,11 +621,14 @@ export class BotService implements SessionBots {
 
   reviewQuote(jobId: string): Promise<ReviewQuote> { return this.reviews.quote(jobId); }
 
+  investigationQuote(jobId: string, finding: string): Promise<InvestigationQuote> { return this.reviews.questionQuote(jobId, finding); }
+
   /** `head`: the commit the user was shown before they agreed to it. */
   async reviewAction(jobId: string, input: ReviewAction): Promise<string> {
     this.ctx.job(jobId);
     switch (input.action) {
       case 'start': return this.reviews.request(jobId, input);
+      case 'investigate': return this.reviews.requestInvestigation(jobId, input);
       case 'stop': return this.reviews.stopByUser(jobId);
       case 'pause': return this.reviews.pause(jobId);
       case 'resume': return this.reviews.goOnByUser(jobId);

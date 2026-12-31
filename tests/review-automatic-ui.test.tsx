@@ -53,7 +53,7 @@ it('shows everything the user agrees to before a project is switched on, and swi
   expect(calls('bots:auto')).toEqual([]);
   await pick('review');
   await click('Switch on');
-  expect(calls('bots:auto')).toEqual([{ scope: 'project', key: ROOT, mode: 'review', agreement: quote.agreement }]);
+  expect(calls('bots:auto')).toEqual([{ scope: 'project', key: ROOT, mode: 'review', agreement: quote.agreement, investigates: true }]);
   await pick('repair');
   expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
   await click('Switch on');
@@ -80,7 +80,7 @@ it('confirms a job’s criteria with its yes, and says on the card what holds, w
   expect(screen.getByTestId('auto-terms').textContent).toMatch(/1 used so far.*Only taken from the job’s task/);
   fireEvent.change(screen.getByLabelText(/Your criteria/), { target: { value: '- It adds\n- It is fast' } });
   await click('Switch on');
-  expect(calls('bots:auto')).toEqual([{ scope: 'job', key: job.id, mode: 'review', agreement: quote.agreement, criteria: ['It adds', 'It is fast'] }]);
+  expect(calls('bots:auto')).toEqual([{ scope: 'job', key: job.id, mode: 'review', agreement: quote.agreement, investigates: true, criteria: ['It adds', 'It is fast'] }]);
 
   const state = async (over: object) => { await act(async () => { show({ projects: [], bots: [], jobs: [{ jobId: job.id, mode: 'off', from: 'project', ...over }] }); }); rerender(<><JobCard job={job} /><ConfirmHost /></>); return screen.getByTestId('auto-review').textContent; };
   expect(await state({ mode: 'repair', waiting: true })).toContain('on, with one repairIts commit is handed over');

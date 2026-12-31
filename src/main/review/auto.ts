@@ -18,7 +18,7 @@ import type { ReviewStore } from './store';
 export type RoleJob = Pick<BotJob, 'jobHarness' | 'effort' | 'projectRoot' | 'builderSessionId'>;
 type Role = RoleSession & { held?: string; goesTo: { name: string; route: string } };
 /** What holds for a job. `shown`: what the user agreed to, if it is on. */
-export interface AutoNow extends Pick<JobAuto, 'mode' | 'from' | 'why'> { shown: readonly AutoShown[]; criteria?: { list: string[]; at: number } }
+export interface AutoNow extends Pick<JobAuto, 'mode' | 'from' | 'why'> { shown: readonly AutoShown[]; /** They agreed to one investigation per job with it. */ investigates?: boolean; criteria?: { list: string[]; at: number } }
 
 export const routeDigest = (route: string): string => createHash('sha256').update(route).digest('hex');
 const text = z.string().min(1);
@@ -28,7 +28,10 @@ const saved = z.strictObject({
   shown: z.array(z.strictObject({ harness: text, sendsTo: z.string(), route: text, model: z.strictObject({ provider: text, model: text }).optional().catch(undefined) })).optional().catch(undefined),
   criteria: z.array(z.string()).optional().catch(undefined), narrows: z.boolean().optional().catch(true), why: z.string().optional().catch(undefined), at: z.number().catch(0)
 });
+const agreed = z.object({ scope: z.enum(AUTO_SCOPES), key: text, at: z.number() });
+type Agreed = z.infer<typeof agreed>;
 const UNREADABLE = 'The switches for automatic reviews were saved in a way this version can’t read, so nothing starts by itself. They have not been changed.';
+const agreements = (saved: unknown): Agreed[] => Array.isArray(saved) ? saved.flatMap((raw: unknown) => agreed.safeParse(raw).data ?? []) : [];
 const CHANGED = 'What this would switch on has changed since you saw it. Look at it again.';
 const lower = (one: AutoMode, other: AutoMode): AutoMode => autoRank(one) < autoRank(other) ? one : other;
 
@@ -52,10 +55,17 @@ export class AutoReviews {
     return this.read;
   }
 
+  /** Bound to the moment the switch was set, so one that an older version set again since doesn't count. */
+  private agreed(own: Pick<AutoSwitch, 'scope' | 'key' | 'at'> | undefined, saved: unknown = this.store.current.autoInvestigates): boolean {
+    return !!own && agreements(saved).some(({ scope, key, at }) => scope === own.scope && at === own.at && this.same(scope, key, own.key));
+  }
+
   private same(scope: AutoScope, one: string, other: string): boolean { return scope === 'project' ? samePath(one, other) : one === other; }
 
+  private saved(scope: AutoScope, key: string): AutoSwitch | undefined { return this.switches().switches.find((entry) => entry.scope === scope && this.same(scope, entry.key, key)); }
+
   private find(scope: AutoScope, key: string): Pick<AutoSwitch, 'mode' | 'shown' | 'criteria' | 'narrows' | 'why' | 'at'> | undefined {
-    const own = this.switches().switches.find((entry) => entry.scope === scope && this.same(scope, entry.key, key));
+    const own = this.saved(scope, key);
     const less = [...this.taken.values()].find((entry) => entry.scope === scope && this.same(scope, entry.key, key));
     if (!less) return own;
     return { at: 0, narrows: true, ...own, mode: own ? lower(own.mode, less.mode) : less.mode, ...(less.why ? { why: less.why } : {}) };
@@ -69,7 +79,7 @@ export class AutoReviews {
     const own = this.find('job', job.id);
     if (own?.mode === 'off') return off('job', own.why ?? 'You switched them off for this job.');
     const criteria = own?.criteria ? { criteria: { list: own.criteria, at: own.at } } : {};
-    if (own && !own.narrows) return { mode: own.mode, from: 'job', shown: own.shown ?? [], ...criteria, ...(own.mode === 'review' ? { why: 'Repair is not switched on for this job.' } : {}) };
+    if (own && !own.narrows) return { mode: own.mode, from: 'job', shown: own.shown ?? [], ...(this.agreed(this.saved('job', job.id)) ? { investigates: true } : {}), ...criteria, ...(own.mode === 'review' ? { why: 'Repair is not switched on for this job.' } : {}) };
     const project = this.find('project', job.projectRoot);
     if (!project) return off('none', 'They are not switched on for this project.');
     if (project.mode === 'off') return off('project', 'You switched them off for this project.');
@@ -78,7 +88,7 @@ export class AutoReviews {
     if (bot?.mode === 'off') return off('bot', `You switched them off for ${name}.`);
     const mode = lower(project.mode, lower(bot?.mode ?? 'repair', own?.mode ?? 'repair'));
     const from = project.mode === 'review' ? 'project' : bot?.mode === 'review' ? 'bot' : own?.mode === 'review' ? 'job' : 'project';
-    return { mode, from, shown: project.shown ?? [], ...criteria, ...(mode === 'review' ? { why: `Repair is ${from === 'project' ? 'not switched on for this project' : `switched off for ${from === 'bot' ? name : 'this job'}`}.` } : {}) };
+    return { mode, from, shown: project.shown ?? [], ...(this.agreed(this.saved('project', job.projectRoot)) ? { investigates: true } : {}), ...criteria, ...(mode === 'review' ? { why: `Repair is ${from === 'project' ? 'not switched on for this project' : `switched off for ${from === 'bot' ? name : 'this job'}`}.` } : {}) };
   }
 
   /** Why this is not what the user agreed to. A model may change, and is shown. */
@@ -120,12 +130,12 @@ export class AutoReviews {
       ?? (!runs.length ? 'No bot works in this project yet.' : !shown.length ? runs[0]?.held : undefined);
     return { shown, quote: {
       scope, key: job ? job.id : root, ...(held ? { held } : {}), runs, agreement: routeDigest(JSON.stringify([scope, key, runs, shown])),
-      ...(job ? { used: this.store.current.attempts.filter(({ scopeId, sessionId }) => scopeId === delivery?.id && sessionId).length, criteria: known ?? suggested, ...(suggested.length ? { suggested: true } : {}) } : {})
+      ...(job ? { used: [...this.store.current.attempts, ...this.store.current.investigations ?? []].filter(({ scopeId, sessionId }) => scopeId === delivery?.id && sessionId).length, criteria: known ?? suggested, ...(suggested.length ? { suggested: true } : {}) } : {})
     } };
   }
 
   /** What it takes away counts before this returns for the first time. What it adds counts once it is saved. */
-  async change({ scope, key, mode, agreement, criteria }: AutoChange, why?: string): Promise<void> {
+  async change({ scope, key, mode, agreement, criteria, investigates }: AutoChange, why?: string): Promise<void> {
     const id = `${scope}:${scope === 'project' ? pathKey(key) : key}`;
     const turn = (this.touched.get(id) ?? 0) + 1;
     this.touched.set(id, turn);
@@ -159,6 +169,10 @@ export class AutoReviews {
         if (shown) next.shown = shown;
         if (scope === 'job' && criteria) next.criteria = criteriaOf(criteria.join('\n'));
       }
+      // Taking something away leaves the rest of what was agreed to as it was.
+      const covers = less ? this.agreed(own, draft.autoInvestigates) : investigates === true && scope !== 'bot';
+      const others = agreements(draft.autoInvestigates).filter((entry) => entry.scope !== scope || !this.same(scope, entry.key, key));
+      if (covers) draft.autoInvestigates = [...others, { scope, key, at: next.at }]; else if (draft.autoInvestigates !== undefined) draft.autoInvestigates = others;
       draft.auto = [...list.filter((entry) => entry !== own), ...(scope === 'bot' && mode === 'repair' ? [] : [next])];
     });
     if (this.taken.get(id) === taken) this.taken.delete(id);
@@ -168,7 +182,10 @@ export class AutoReviews {
   async forget(gone: (entry: Pick<AutoSwitch, 'scope' | 'key'>) => boolean): Promise<void> {
     for (const [id, entry] of this.taken) if (gone(entry)) this.taken.delete(id);
     if (!this.switches().switches.some(gone)) return;
-    await this.store.update((draft) => { draft.auto = (draft.auto as AutoSwitch[]).filter((entry) => !gone(entry)); });
+    await this.store.update((draft) => {
+      draft.auto = (draft.auto as AutoSwitch[]).filter((entry) => !gone(entry));
+      if (draft.autoInvestigates !== undefined) draft.autoInvestigates = agreements(draft.autoInvestigates).filter((entry) => !gone(entry));
+    });
   }
 
   /** Undefined as long as nothing was ever switched. */

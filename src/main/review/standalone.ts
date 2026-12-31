@@ -24,7 +24,7 @@ import { movedBefore } from './base';
 import { commitTaken, maySecret, plainFiles, sort, take, type Taken } from './files';
 import type { Report } from './report';
 import { resolveRoleSession, type RoleSession } from './roles';
-import { askedOf, assistantModel, cutRun, hear, reviewerOn, ReviewRunner, saveResult, type Ending, type Reviewer, type Run } from './run';
+import { askedOf, assistantModel, cutRun, hear, reviewerOn, reviewOf, ReviewRunner, saveResult, type Ending, type Reviewer, type Run } from './run';
 import { TARGET_MOVED, type ReviewService } from './service';
 import { describeChange, ReviewCopies, ReviewHeld, tree } from './snapshot';
 import { ReviewStore } from './store';
@@ -399,7 +399,7 @@ export class OwnReviews {
       copyId = copy.id;
       if (run.cut || this.closed) return;
       came = await this.runner.read(run, {
-        attempt, round: 1, role, copy, criteria: attempt.axis === 'spec' ? criteria : 0, ...(moved ? { also: TARGET_MOVED } : {}), title: `${own.title} · ${attempt.axis === 'spec' ? 'Spec ' : ''}review`, projectRoot: scope.projectRoot,
+        attempt, asked: reviewOf(attempt.axis, 1, attempt.axis === 'spec' ? criteria : 0), role, copy, ...(moved ? { also: TARGET_MOVED } : {}), title: `${own.title} · ${attempt.axis === 'spec' ? 'Spec ' : ''}review`, projectRoot: scope.projectRoot,
         tag: { botId: OWN_REVIEWS, role: 'review', jobId: scope.id, attemptId: attempt.id }, from: { name: 'You', title: own.title },
         edit: (change) => this.update((draft) => { for (const entry of draft.attempts) if (entry.id === attempt.id) change(entry); })
       });
