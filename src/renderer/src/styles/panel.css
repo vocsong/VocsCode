@@ -1015,6 +1015,7 @@ body.resizing {
 .file-preview-head {
   container-type: inline-size;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-height: 40px;
@@ -1022,7 +1023,20 @@ body.resizing {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
 }
+.file-preview-title {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.file-preview-head [aria-pressed="true"] {
+  border-color: currentColor;
+}
 @container (max-width: 480px) {
+  .file-preview-title {
+    flex-basis: 100%;
+  }
+  .file-preview-head .btn {
+    padding-inline: 5px;
+  }
   .file-preview-folder-label {
     display: none;
   }
