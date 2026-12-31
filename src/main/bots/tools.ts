@@ -29,7 +29,9 @@ const schemas = {
   add_session: z.strictObject({ job: jobId, brief: line(BOT_LIMITS.brief), effort }),
   list_jobs: z.strictObject({}),
   read_job: z.strictObject({ job: jobId }),
-  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief), effort, mode: delivery }),
+  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief).optional(), effort, mode: delivery, hold: line(BOT_LIMITS.hold).optional() })
+    .refine((input) => !input.text !== !input.hold, 'Give either text, or hold to leave the job as it is.')
+    .refine((input) => !input.hold || !input.effort && !input.mode, 'hold sends nothing, so it takes no effort or mode.'),
   stop_job: z.strictObject({ job: jobId }),
   request_merge: z.strictObject({ job: jobId, summary: line(1000), ask: z.boolean().optional() }),
   finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000), keep: z.boolean().optional() }).refine((input) => !input.keep || input.outcome === 'done', 'keep goes with done: a dropped job is removed.'),
@@ -163,8 +165,10 @@ export class BotTools {
       return shown.map((job) => `- ${this.jobs.line(job, bot)}`).join('\n') || 'No jobs yet.';
     },
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
-    message_job: async (bot, { job, text, effort: wanted, mode }) => {
+    message_job: async (bot, { job, text, effort: wanted, mode, hold }) => {
       const target = this.own(bot, job);
+      if (hold) return this.jobs.putOnHold(target.id, hold);
+      if (!text) throw new Error('Give the message in text.');
       if ((this.ctx.builderOf(target)?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.onTheirWord(bot, target)) throw new Error('Only the user can request an Antigravity follow-up. Ask with ask_decision, with this job and continue_job in the option.');
       return this.jobs.message(target.id, text, { ...this.level(bot, wanted, target.id), ...(mode ? { mode } : {}), byUser: this.onTheirWord(bot, target) || this.wakes.origin(bot.id) === 'schedule' });
     },

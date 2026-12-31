@@ -114,7 +114,7 @@ const NO_SESSIONS: SessionMeta[] = [];
 export const chatBotId = (session: SessionMeta): string | undefined => (session.bot?.role === 'chat' && !session.archived ? session.bot.botId : undefined);
 
 const jobRank = (status: BotJobStatus | undefined): number =>
-  status === 'needs-you' ? 0 : status === 'done' || status === 'dropped' || status === 'kept' ? 3 : status === 'queued' ? 2 : 1;
+  status === 'needs-you' ? 0 : status === 'done' || status === 'dropped' || status === 'kept' ? 3 : status === 'queued' || status === 'on-hold' ? 2 : 1;
 
 type RecapRows = JobRecap['rows'];
 const NO_ROWS: RecapRows = [];

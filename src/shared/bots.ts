@@ -2,7 +2,7 @@
  * Vocs Bots: named teammates above sessions. A bot has one conversation and owns jobs; a job owns
  * the sessions, worktree, branch and pull request behind one outcome. Shared by main and renderer.
  */
-import { background, backgroundLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
+import { background, backgroundLine, holdLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
 import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits';
 import type { JobReview } from './review';
 import type { OwnReview } from './own-review';
@@ -35,7 +35,7 @@ export const WORKING_JOBS = { min: 1, default: 3, max: 20 } as const;
 export const MAX_AUTO_TURNS = 10;
 export const MAX_CHECK_FAILURES = 3;
 export const RESTORE_DAYS = 30;
-export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000, decisions: 5, suggestions: 3, question: 300, why: 600, option: 80, does: 500, words: 4_000 } as const;
+export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000, decisions: 5, suggestions: 3, question: 300, why: 600, option: 80, does: 500, words: 4_000, hold: 200 } as const;
 
 /** How large a bot's chat, or one of its jobs, may grow before older messages are summarised. `app`: whatever Settings says. */
 export const BOT_CONTEXT_LIMITS = ['100k', '150k', '200k', '250k', '300k', '500k', '50%', '75%', '90%', 'app'] as const satisfies readonly (AutoCompactionThreshold | 'app')[];
@@ -250,6 +250,8 @@ export interface BotJob {
   limit?: BotLimit;
   /** Someone stopped it, and nobody has carried it on since. Unlike `halted` it stays once the stop is on file. */
   stopped?: boolean;
+  /** Its bot leaves it at rest on purpose, and why. Only set at rest, and gone as soon as anything goes on in it. */
+  hold?: { why: string; at: number };
   /** What the app has told its bot about it standing still since its last turn began or ended, each once. `key`: what kind, and in which session. */
   stalls?: { key: string; at: number }[];
   /** What each of its sessions has running in the background right now, saved so that a restart can tell what was cut off. */
@@ -372,7 +374,7 @@ export interface BotsSnapshot {
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export const BOT_JOB_STATUSES = ['queued', 'working', 'background', 'paused', 'deciding', 'idle', 'review', 'needs-you', 'cleaning', 'kept', 'done', 'dropped'] as const;
+export const BOT_JOB_STATUSES = ['queued', 'working', 'background', 'paused', 'deciding', 'idle', 'on-hold', 'review', 'needs-you', 'cleaning', 'kept', 'done', 'dropped'] as const;
 export type BotJobStatus = (typeof BOT_JOB_STATUSES)[number];
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
@@ -411,6 +413,7 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return job.live?.starting ? 'working' : 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   if (behind) return 'background';
+  if (job.hold && job.live?.next === 'bot') return 'on-hold';
   if (job.pr?.state === 'open') return 'review';
   return job.live?.next ? 'idle' : 'deciding';
 }
@@ -455,6 +458,7 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
     case 'working': return line('Working', pr, then, lastActivity(job, now));
     case 'background': return line(running, lastActivity(job, now), pr, job.pr?.state === 'open' && (job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), then);
     case 'idle': return line(idleLine(job), leftLine(job.live), lastActivity(job, now), then);
+    case 'on-hold': return line(holdLine(job), job.pr?.state === 'open' && line(pr, job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), leftLine(job.live), lastActivity(job, now), then);
     case 'review': {
       if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
       // The bot called it ready, so only its checks are missing.

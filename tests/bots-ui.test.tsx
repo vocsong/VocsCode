@@ -257,6 +257,20 @@ describe('a bot’s jobs in the sidebar', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('B-64: says that the bot holds a job and why, below what goes on, and never counts it as waiting for the user', () => {
+    const held = job({ id: 'job_held', title: 'Held', createdAt: 95, sessionIds: ['s_new2'], hold: { why: 'waits until the split has landed', at: 1 }, live: { next: 'bot' } });
+    const free = job({ id: 'job_free', title: 'Free', createdAt: 60, sessionIds: ['s_new2'], live: { next: 'you' } });
+    const recaps = [{ sessionId: 's_chat', rows: [{ jobId: 'job_held', title: 'Held', text: 'Put on hold', state: 'on-hold' as const }] }];
+    crew({ jobs: [held, free], recaps });
+    render(<><Sidebar /><OngoingActivityStrip session={chat} /><JobCard job={held} /></>);
+    const rows = screen.getAllByTestId('ongoing-job');
+    expect(rows.map((row) => [row.querySelector('.ongoing-desc')?.textContent, row.querySelector('.bot-pill')?.textContent])).toEqual([['Free', 'Waits for you'], ['Held', 'On hold']]);
+    expect(rows[1]!.querySelector('.bot-job-latest')?.textContent).toBe('On hold by the bot: waits until the split has landed');
+    expect(screen.getByTestId('ongoing-jobs').dataset.needs).toBeUndefined();
+    expect(screen.getByTestId('bot-job').textContent).toContain('On hold by the bot: waits until the split has landed');
+    expect(summarize(useBots.getState().bots[0]!, [held], useStore.getState().sessions).needs).toBe(0);
+  });
+
   it('opens the session its card opens and selects that row, and the bot still opens its chat', async () => {
     crew();
     render(<Sidebar />);

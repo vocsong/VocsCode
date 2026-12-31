@@ -16,13 +16,13 @@ import { VerificationPanel } from './VerificationPanel';
 import './bots.css';
 
 export const JOB_LABELS: Record<BotJobStatus, string> = {
-  queued: 'Queued', working: 'Working', background: 'In background', paused: 'Paused', deciding: 'With the bot', idle: 'Waits for you', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', kept: 'Work kept', done: 'Done', dropped: 'Dropped'
+  queued: 'Queued', working: 'Working', background: 'In background', paused: 'Paused', deciding: 'With the bot', idle: 'Waits for you', 'on-hold': 'On hold', review: 'In review', 'needs-you': 'Needs you', cleaning: 'Cleaning up', kept: 'Work kept', done: 'Done', dropped: 'Dropped'
 };
 
 /** The one short state of a job in a list, the same in the sidebar and above the composer. */
 export const jobWord = ({ job, status, sessions }: OpenJob): string => jobPhase(job, status, sessions) ?? JOB_LABELS[status];
 
-const MARKS = { 'needs-you': 'alert', queued: 'clock', paused: 'pause', review: 'pr', done: 'check', dropped: 'x', background: 'activity', deciding: 'robot', idle: 'clock', cleaning: 'activity', kept: 'archive' } as const;
+const MARKS = { 'needs-you': 'alert', queued: 'clock', paused: 'pause', review: 'pr', done: 'check', dropped: 'x', background: 'activity', deciding: 'robot', idle: 'clock', 'on-hold': 'pause', cleaning: 'activity', kept: 'archive' } as const;
 
 /** Its mark there. */
 export const JobMark = ({ status }: { status: BotJobStatus }) => (status === 'working' ? <Spinner size={12} /> : <Icon name={MARKS[status]} size={12} />);

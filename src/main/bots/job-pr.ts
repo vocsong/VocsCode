@@ -294,6 +294,8 @@ export class JobPr {
       // Something the user clicks from here on is saved after this, so it wins.
       await this.ctx.editJob(id, (draft) => {
         if (go && !card) draft.mayMerge = true;
+        // It is to go on.
+        if (ask) delete draft.hold;
         const before = draft.mergeRequest?.head === ask?.head ? draft.mergeRequest : undefined;
         if (ask) draft.mergeRequest = { ...ask, summary, at: before?.at ?? this.ctx.now(), asOf: outdated ? 'before a change' : asOf, ...(before?.reason ? { reason: before.reason } : {}), ...(before?.cardId ? { cardId: before.cardId } : {}) };
       });
