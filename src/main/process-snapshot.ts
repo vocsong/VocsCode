@@ -5,6 +5,7 @@
  * snapshot in a few tens of milliseconds. POSIX runs `ps`. Neither reader ever signals a process.
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface RawProcess {
@@ -21,6 +22,12 @@ export interface RawProcess {
   command?: string;
 }
 
+/**
+ * For when `startedAt` is not known yet (0). `latest`: it was running by then, so one created later only has its PID.
+ * `parent`: who started it, which nobody else's process with that PID can share.
+ */
+export interface AdoptTarget { pid: number; startedAt: number; latest?: number; parent?: number }
+
 export interface ProcessSource {
   /** A helper process the reader keeps running, which the tracker must not list as the app's work. */
   readonly helperPid?: number;
@@ -31,11 +38,16 @@ export interface ProcessSource {
    * Windows only: puts each process into its owner's Job Object, so whatever it starts later stays
    * attributable after its parent exits. Answers per PID: true, or why it was not adopted.
    */
-  adopt?(owner: string, targets: { pid: number; startedAt: number }[]): Promise<Map<number, true | string>>;
+  adopt?(owner: string, targets: AdoptTarget[]): Promise<Map<number, true | string>>;
   /** Windows only: the live members of each owner's Job. */
   jobs?(): Promise<Map<string, number[]>>;
+  /** Which of these can hold a window of the user's. One that can't be read is left out. */
+  windowPrograms?(processes: readonly { pid: number; command?: string }[]): Promise<Map<number, WindowKind>>;
   close(): void;
 }
+
+/** `window`: it shows one right now. `gui`: it is made to, and may have one out of sight. */
+export type WindowKind = 'window' | 'gui' | 'none';
 
 /** Owner keys travel as one protocol token. */
 export const JOB_OWNER = /^[A-Za-z0-9_.-]{1,80}$/;
@@ -80,6 +92,21 @@ export function parseJobMembers(lines: string[]): Map<string, number[]> {
   }
   return out;
 }
+
+/** Parses the host's `windows` reply: pid TAB kind. */
+export function parseWindowKinds(lines: string[]): Map<number, WindowKind> {
+  const out = new Map<number, WindowKind>();
+  for (const line of lines) {
+    const [pid = '', kind] = line.split('\t');
+    if (kind === 'window' || kind === 'gui' || kind === 'none') out.set(int(pid), kind);
+  }
+  return out;
+}
+
+/** macOS: a program for the desktop runs from its app bundle. Python's own bundle is there for every script. */
+export const isAppBundle = (command: string): boolean => /^\/(?:(?! \/| -[^ ]).)*?\.app\/Contents\/(?:MacOS|Frameworks)\//.test(command) && !/^\S*\/Python\.app\//.test(command);
+/** Linux: a program for the desktop has loaded what draws its windows. `maps`: its /proc/<pid>/maps. */
+export const loadsDesktop = (maps: string): boolean => /\/lib(?:X11|xcb|wayland-client|gtk-\d)[-.]/.test(maps);
 
 export function parseCommandLines(lines: string[]): Map<number, string> {
   const out = new Map<number, string>();
@@ -155,11 +182,11 @@ export class WindowsProcessSource implements ProcessSource {
     return this.request('snap').then(parseWindowsSnapshot);
   }
 
-  async adopt(owner: string, targets: { pid: number; startedAt: number }[]): Promise<Map<number, true | string>> {
+  async adopt(owner: string, targets: AdoptTarget[]): Promise<Map<number, true | string>> {
     if (!JOB_OWNER.test(owner)) throw new Error(`Not a job owner key: ${owner}`);
     const out = new Map<number, true | string>();
     for (let i = 0; i < targets.length; i += 64) {
-      const items = targets.slice(i, i + 64).map((t) => `${t.pid}:${Math.max(0, Math.round(t.startedAt))}`);
+      const items = targets.slice(i, i + 64).map((t) => `${t.pid}:${Math.max(0, Math.round(t.startedAt))}${t.latest ? `:${Math.ceil(t.latest)}:${t.parent ?? 0}` : ''}`);
       for (const [pid, result] of parseAdoptReply(await this.request(`adopt ${owner} ${items.join(' ')}`))) out.set(pid, result);
     }
     return out;
@@ -167,6 +194,14 @@ export class WindowsProcessSource implements ProcessSource {
 
   async jobs(): Promise<Map<string, number[]>> {
     return parseJobMembers(await this.request('jobs'));
+  }
+
+  async windowPrograms(processes: readonly { pid: number }[]): Promise<Map<number, WindowKind>> {
+    const out = new Map<number, WindowKind>();
+    for (let i = 0; i < processes.length; i += 64) {
+      for (const [pid, kind] of parseWindowKinds(await this.request(`windows ${processes.slice(i, i + 64).map((p) => p.pid).join(' ')}`))) out.set(pid, kind);
+    }
+    return out;
   }
 
   async commandLines(pids: number[]): Promise<Map<number, string>> {
@@ -292,6 +327,16 @@ export class PosixProcessSource implements ProcessSource {
 
   async commandLines(): Promise<Map<number, string>> {
     return new Map();
+  }
+
+  async windowPrograms(processes: readonly { pid: number; command?: string }[]): Promise<Map<number, WindowKind>> {
+    const out = new Map<number, WindowKind>();
+    await Promise.all(processes.map(async ({ pid, command = '' }) => {
+      // One that is gone or another user's can't be read, and is left out.
+      const gui = process.platform === 'linux' ? await readFile(`/proc/${pid}/maps`, 'utf8').then(loadsDesktop, () => undefined) : isAppBundle(command);
+      if (gui !== undefined) out.set(pid, gui ? 'gui' : 'none');
+    }));
+    return out;
   }
 
   close(): void {}

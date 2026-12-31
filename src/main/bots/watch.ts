@@ -142,9 +142,11 @@ export class JobWatch {
 
   /** What its sessions left running that no harness told of. */
   left(job: BotJob): string[] {
-    return this.ctx.sessionsOf(job).flatMap((meta) => {
-      const over = this.seen.get(meta.id)?.over;
-      return over === undefined || inTurn(meta) ? [] : this.ctx.deps.leftRunning?.(meta.id, over) ?? [];
+    return job.sessionIds.flatMap((id) => {
+      const meta = this.ctx.deps.sessions.get(id);
+      // Of a session that is gone or at work, only what is known to have outlived a stop: the rest may be part of its turn.
+      const over = meta && !inTurn(meta) ? this.seen.get(id)?.over ?? Infinity : Infinity;
+      return this.ctx.deps.leftRunning?.(id, over) ?? [];
     });
   }
 

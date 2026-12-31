@@ -242,6 +242,41 @@ describe('the Spec reviewer', () => {
     expect(seen).toMatchObject({ reviews: { length: 1 }, packets: [] });
   });
 
+  it('B-52, E11: stopping the job ends the reviewer that runs and the one that waits, each as a session of its own', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [never] });
+    await start(world, true, TITLE, TWO);
+    await eventually(() => expect(ran(world)).toEqual(['standards 1 running', 'spec 1 queued']));
+    const reviewer = seen.reviews[0]!.meta.id;
+    await world.service.jobAction(job.id, 'stop');
+    await eventually(() => expect(ran(world)).toEqual(['standards 1 stopped', 'spec 1 stopped']));
+    await eventually(() => expect(world.manager.get(reviewer)?.archived).toBe(true));
+    await aWhile();
+    expect(seen).toMatchObject({ reviews: { length: 1 }, packets: [] });
+    // Only the job's own sessions are handed over to have their processes ended.
+    expect(world.endStarted.mock.calls.map(([ids]) => ids)).toEqual([job.sessionIds]);
+    expect(job.sessionIds).not.toContain(reviewer);
+    expect(world.jobOf(TITLE)).toMatchObject({ stopped: true });
+  });
+
+  it('B-52, E11: stopping the job keeps findings from going that both reviewers have, also later', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, { reviews: [says(CHANGES), says(spec(['pass', 'fail']))] });
+    const save = holdSave(world, (state) => state.includes('"send-repair"'));
+    await start(world, true, TITLE, TWO);
+    await save.reached;
+    const stopped = world.service.jobAction(job.id, 'stop');
+    await aWhile(50);
+    save.release();
+    await stopped;
+    await aWhile();
+    expect(seen).toMatchObject({ reviews: { length: 2 }, packets: [] });
+    expect(reviewOf(world)?.repairing?.state).toBe('held');
+    expect(world.jobOf(TITLE).outbox).toBeUndefined();
+  });
+
   it('E11: a stop while the packet for both is being saved keeps it from going', async () => {
     const world = await makeWorld();
     const { job } = await built(world);

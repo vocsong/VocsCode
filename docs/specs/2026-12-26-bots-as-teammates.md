@@ -98,6 +98,37 @@ Defaults:
 | B-49 | The saved bots file, `bots.json`, is empty or no JSON | The app starts | The last good copy is loaded and you are told once how old it is and that newer changes may be missing. The damaged file stays beside it under a new name. Nothing starts, is sent, merges or is cleaned up by itself: see [When the saved bots are damaged](#when-the-saved-bots-are-damaged) |
 | B-50 | `bots.json` is from a newer version, has a shape this one doesn't know, or can't be opened because of a lock or permissions; or the copy can't be used either | The app starts | As before there was a copy: the Bots tab says so, every change is refused, and neither file is touched |
 | B-51 | A Claude job that is done and has a commit | Choose **Review** on its card | You see first what it costs and where the code goes, and give your criteria, one per line; a list in the job's task is suggested. Then one fresh session looks for defects and broken rules (Standards) and, if there are criteria, a second one checks each of them (Spec). Each reads that commit in a copy of its own, can do nothing else and never sees the other's result. With your leave, what both found goes once, in one message, to the session that built it, and the result is rechecked: 2 rounds, 5 planned sessions and 9 at most, and past that only if you allow it. Other criteria for the same commit only bring Spec back. The card shows the result, the model that was reported, its family, and what the pull request still lacks. It is advice: merging works as before. Any other harness says why it is not reviewed. See [Native background review](2026-12-30-native-review.md) |
+| B-52 | A job has something running in the background | Choose **Stop**, which is there for as long as something of it runs, or ask its bot to stop it | From the click on, neither the app nor its bot sends it anything. Its sessions stop, then what they started ends, with its children. Nothing else does: not what you run in a terminal tab, not another session's work, not the same program started by you, not a browser or an editor the job opened. What would not end, can hold a window of yours, or can't be proven to be the job's, runs on and the card names it (**Still running**). If the app can't read what runs, it ends nothing more and the card says that. A turn that ends, an interrupted session and a usage limit end nothing. See [What Stop ends](#what-stop-ends) |
+
+### What Stop ends
+
+`endStarted` in `src/main/process-tracker.ts` decides it, never by a name or a port. A process is the job's if it was seen under the job's harness, or if Windows says that it belongs to the session's Job Object, which also holds what detached itself. A PID counts only together with its creation time. What an earlier run of the app recorded for the session counts too, if that run was a version that marked what it had only inferred.
+
+**Programs with a window.** If a job opens a page or an editor and yours is not running yet, that program becomes the job's, with your tabs and files in it. So the app leaves every program that shows a window or is made for the desktop, with all it started, even after that program has closed. A console window doesn't count, and neither does a browser told to run without a window (`--headless`), unless it shows one after all. If the app can't tell, it leaves the program. It looks right before it ends anything:
+
+| System | How it tells |
+| --- | --- |
+| Windows | A visible window, or a program file marked as one for the desktop |
+| macOS | It runs from an app bundle (`.app/Contents/MacOS`) |
+| Linux | It has loaded X11, Wayland or GTK |
+
+How long it takes: the look before the agent is stopped takes about 30 ms on Windows and is given up after half a second. The rest is how long the agent takes to close, and about 0.4 seconds for what it left.
+
+Until that is over the job keeps its folder: its sessions keep their writer lease, though their harness is gone, and the next job for the same folder waits. What won't end holds nothing after that. A review of the job is stopped first, by itself: its session is not one of the job's, so neither ends the other's processes.
+
+Known limits:
+
+- The app can't tell your browser from one the job opened to test with, such as Electron in a test run. Both stay, and the card names them.
+- A program that shows its first window in the moment between that look and the end of it, and isn't marked as one for the desktop, is ended. So is one on macOS that has no app bundle.
+- A program that opened and closed again between two looks was seen by nobody. What it left behind counts as the job's.
+- Between the last look and the end of a process lie some milliseconds. A process that ends just then and whose number goes to another at once can't be told apart.
+- What closes by itself when the command that opened it ends, such as a browser driven over a pipe, still does. So does what the agent takes down with itself when it is stopped, as before.
+- Dropping or finishing a job still cleans up its folder, and that ends everything its sessions left, as before.
+- Something that detached itself is left alone and named if you had a terminal tab open in the same session, or the job had opened a program with a window, unless it was seen under the harness before: the tab is in the same Job Object, so it could be yours.
+- So is something known only by the number of a parent that is gone, since that number may have been used again.
+- On macOS and Linux there is no Job Object. What detached itself before the app ever saw it, which looks every ten seconds and right before it stops the job, is not known to be the job's: it runs on, and the card can't name it.
+- Ending is by force on Windows. On macOS and Linux a process gets 1.5 seconds to end by itself first.
+- The agent's own processes are never listed as work of a job. They are told by who started them, not by their name, so another agent that a command of the job started is listed. A second process of the same agent, right under it, is taken for its own helper and is not. Stop ends it all the same.
 
 ### When a job needs you
 
@@ -176,13 +207,13 @@ Owner of every row: the lead. Live provider behaviour is the owner's acceptance 
 
 ## Test seams
 
-- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, B-49, B-51, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, B-49, B-51, B-52, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
 - **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, damaged, newer and locked files with and without a usable copy (B-49, B-50), and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
-- **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life.
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47, B-49, B-51). L2. The same suite runs its first journey and B-37 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life. The same for what Stop may end (B-52), for Windows and POSIX, and once with real processes on the system the tests run on.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47, B-49, B-51, B-52). L2. The same suite runs its first journey, B-37 and B-52 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 

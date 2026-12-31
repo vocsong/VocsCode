@@ -17,6 +17,8 @@ export interface BotJobLive {
   stuck?: boolean;
   /** Processes its sessions left running that no harness told of, by name. Nobody hears when they end, so it is still somebody's move. */
   left?: string[];
+  /** It was stopped, but what it had running could not be read, so some of it may run on. */
+  unsure?: true;
 }
 
 /** A turn is running or about to. */
@@ -59,7 +61,7 @@ export function lastActivity({ live }: BotJob, now = Date.now()): string {
 
 /** "Still running: vite", for what its harness knows nothing of. */
 export const leftLine = (live: BotJobLive | undefined): string =>
-  live?.left?.length ? `Still running: ${live.left.slice(0, 2).map(short).join(', ')}${live.left.length > 2 ? ` and ${live.left.length - 2} more` : ''}` : '';
+  line(live?.unsure && 'What it started may still be running: the app could not check', live?.left?.length ? `Still running: ${live.left.slice(0, 2).map(short).join(', ')}${live.left.length > 2 ? ` and ${live.left.length - 2} more` : ''}` : '');
 
 /** Nothing runs and the bot does nothing about it, so this says who can. */
 export function idleLine({ live, stopped, stalls }: BotJob): string {

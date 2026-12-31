@@ -21,6 +21,7 @@ import { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo, piThinking
 import { piSdkStartupError } from '../pi/sdk-runtime';
 import { PI_SUBAGENT_MARKER, PiSubagentTracker, SUBAGENT_TOOLS } from './pi-subagents';
 import { PiUsageAndFastMode } from './pi-usage';
+import { asHarness } from '../process-context';
 import { shutdownChild, spawnTool } from './spawn';
 import { formatToolTitle } from './tool-presentation';
 import type { HarnessAdapter, HarnessContext } from './types';
@@ -147,7 +148,7 @@ export class PiAdapter implements HarnessAdapter {
     this.ctx.log('info', `spawning Pi (${launch.mode.toUpperCase()} mode) in ${meta.cwd}`);
     let child: ChildProcess;
     try {
-      child = spawnTool(launch.command, launch.args, { cwd: meta.cwd, env: launch.env });
+      child = asHarness(spawnTool(launch.command, launch.args, { cwd: meta.cwd, env: launch.env }));
     } catch (error) {
       await this.dispose();
       if (launch.mode === 'sdk') throw piSdkStartupError('');

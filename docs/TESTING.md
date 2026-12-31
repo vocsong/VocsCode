@@ -118,14 +118,15 @@ Coverage these areas must retain:
   what still runs in the background is shown on the job and holds nothing up; a job that stands still wakes its bot once, and a quiet one that works never does; a usage
   limit makes everything on that account wait and go on by itself, a job you stopped never does, and one that waits for a limit is never called stuck; a finished job that
   keeps its work asks for nothing, forgotten files do, and neither is removed without your word and a restore point; bots loaded from the last good copy are all there, and nothing starts, is sent or merges until you say so; a job's commit is reviewed in read-only copies, for defects and for your criteria, repaired once for both and rechecked; its card shows what exactly holds its pull request, reads that only when opened, and never shows unknown as passed. `tests/e2e.bots.test.ts` runs real
-  Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey, a question answered with a picture and the usage limit on an installed Pi.
-- **Pictures in an answer:** a question card takes pictures only when the adapter says it can deliver them (`acceptsImages`), so one is never taken and
-  then lost; a skip sends none, a failed send keeps them, and the saved answer holds file references, not image data. `tests/question-response.test.ts` and
-  `tests/approval-card.test.tsx` cover the rules; `tests/e2e.pi-tools.test.ts`, `tests/e2e.pi-sdk.test.ts` and `tests/e2e.bots.test.ts` prove the model gets the picture.
+  Claude Code against a scripted model; set `VOCS_CODE_E2E_BOTS_HARNESS=pi` to run its first journey, B-52 and the usage limit on an installed Pi.
 - **Closing with work running:** closing asks first while anything is at work, and never holds up Windows, an update or
   an automated run. E2E runs (`VOCS_CODE_E2E_UI`, `HARNESS_E2E`) skip the question unless `VOCS_CODE_CLOSE_WARNING=1`,
   so a suite that sets it has to answer the dialog or end the process itself: Playwright's `app.close()` waits for ever.
   `tests/e2e.closing.test.ts` closes, crashes and reopens the real app, and sends it what Windows sends at shutdown.
+- **Pictures in an answer:** a question card takes pictures only when the adapter says it can deliver them (`acceptsImages`), so one is never taken and
+  then lost; a skip sends none, a failed send keeps them, and the saved answer holds file references, not image data. `tests/question-response.test.ts` and
+  `tests/approval-card.test.tsx` cover the rules; `tests/e2e.pi-tools.test.ts`, `tests/e2e.pi-sdk.test.ts` and `tests/e2e.bots.test.ts` prove the model gets the picture.
+  The bots one also runs on an installed Pi with `VOCS_CODE_E2E_BOTS_HARNESS=pi`.
 
 Opt-in runs:
 

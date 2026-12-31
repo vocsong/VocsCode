@@ -457,6 +457,25 @@ describe('cards', () => {
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
   });
 
+  it('B-52: offers Stop while something it started still runs, and not once nothing does', () => {
+    const idle = { ...work, status: 'idle' as const };
+    const shown = (over: Partial<BotJob>, meta: Partial<SessionMeta> = {}) => {
+      world({ bots: [bot()], jobs: [job(over)] }, [chat, { ...idle, ...meta }]);
+      const { unmount } = render(<JobCard job={job(over)} />);
+      const stop = buttons().includes('Stop');
+      unmount();
+      return stop;
+    };
+    expect(shown({ live: { next: 'you', left: ['server.js'] } })).toBe(true);
+    expect(shown({ live: { next: 'you' } })).toBe(false);
+    world({ bots: [bot()], jobs: [] }, [chat, { ...work, status: 'running' }]);
+    const { unmount } = render(<JobCard job={job({ live: { left: ['server.js'] } })} />);
+    expect(screen.getByRole('article').textContent, 'also while it works').toContain('Still running: server.js');
+    unmount();
+    expect(shown({}, { status: 'awaiting', ongoing: [{ id: 't', kind: 'task', label: 'npm run dev', startedAt: 1 }] }), 'also while it asks you something').toBe(true);
+    expect(shown({ live: { left: ['server.js'] }, ended: { outcome: 'finished', summary: '', at: 1 }, cleanup: { state: 'done', at: 1 } })).toBe(false);
+  });
+
   it('B-46: names the effort of a job, and the bot’s own beside it where the two differ', () => {
     const shown = (jobOver: Partial<BotJob>, over: Partial<SessionMeta> = {}, botOver: Partial<Bot> = { effort: 'medium' }) => {
       world({ bots: [bot(botOver)], jobs: [job(jobOver)] }, [chat, { ...work, ...over }, session('s_two', { config: { ...work.config, effort: 'high' } })]);
@@ -753,6 +772,22 @@ describe('what holds a job’s change, on its card', () => {
   });
   const toggle = async () => { await act(async () => { fireEvent.click(screen.getByText(/^What holds this change/)); await new Promise((resolve) => setTimeout(resolve)); }); };
   const title = () => screen.getByText(/^What holds this change/).textContent;
+
+  it('B-52: has Stop among the buttons above it while something of the job runs, and only then', () => {
+    const shown = (left: string[]) => {
+      const now = job({ pr, live: { next: 'you', ...(left.length ? { left } : {}) } });
+      world({ bots: [bot()], jobs: [now] }, [chat, { ...work, status: 'idle' }]);
+      const { unmount } = render(<JobCard job={now} />);
+      const panel = screen.getByTestId('verification-panel');
+      const stop = screen.queryByRole('button', { name: 'Stop' });
+      expect(screen.getByRole('article').textContent?.includes('Still running: server.js'), 'and says for what').toBe(left.length > 0);
+      const place = stop && !panel.contains(stop) && !!stop.closest('.bot-card-actions') && !!(stop.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING);
+      unmount();
+      return place;
+    };
+    expect(shown(['server.js'])).toBe(true);
+    expect(shown([])).toBeNull();
+  });
 
   it('is one line that claims nothing and asks nobody until it is opened, and then reads without starting anything', async () => {
     answers['bots:verification'] = () => ({ view: view('held'), at: Date.now() });

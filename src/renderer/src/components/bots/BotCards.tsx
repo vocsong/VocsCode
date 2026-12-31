@@ -1,7 +1,7 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
-import { background, lastActivity } from '../../../../shared/bot-activity';
-import { botEffort, isPaused, jobDetail, jobPhase, jobStatus, mergesItself, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
+import { background, lastActivity, leftLine } from '../../../../shared/bot-activity';
+import { botEffort, jobDetail, jobPhase, jobStatus, mergesItself, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
 import { effortOptionsFor, HARNESS_BY_ID } from '../../../../shared/harness-meta';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
@@ -138,13 +138,14 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
   const pr = job.pr;
   const review = useReview(job, status, busy, !!effort, act);
   const last = lastActivity(job);
+  const left = leftLine(job.live);
   return (
     <>
-      <div className="bot-card-detail">{basename(job.projectRoot)}{effort && <JobEffort job={job} />} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}${last && ` · ${last}`}` : jobDetail(job, status, own, merges)}</div>
+      <div className="bot-card-detail">{basename(job.projectRoot)}{effort && <JobEffort job={job} />} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}${left && ` · ${left}`}${last && ` · ${last}`}` : jobDetail(job, status, own, merges)}</div>
       <div className="bot-card-actions">
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
-        {(status === 'working' || status === 'background' || isPaused(job) && background(own).length > 0) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
+        {(status === 'working' || status === 'background' || !job.ended && (background(own).length > 0 || !!job.live?.left?.length)) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}
         {review.button}
         {job.limit && !job.attention && status !== 'working' && !own.some((session) => session.status === 'awaiting') && <LimitButtons limit={job.limit} busy={busy} starts={!job.paused} run={(action) => void run(action)} />}
         {!job.ended && !job.plain && !job.mergeRequest?.cardId && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(merges ? 'ask' : 'merge')}

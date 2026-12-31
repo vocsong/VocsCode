@@ -12,6 +12,8 @@ export interface ProcessOwner {
   terminalId?: string;
   /** A name for a root the app started: a terminal title, "GitNexus server". */
   label?: string;
+  /** Set on a session's harness itself, and on the launcher script that starts it. Not on what it starts. */
+  harness?: true;
 }
 
 export interface TrackedProcess {
@@ -36,6 +38,10 @@ export interface TrackedProcess {
   orphaned?: boolean;
   /** Started by an earlier run of Vocs Code that has since quit or crashed. Implies `orphaned`. */
   previousRun?: boolean;
+  /** Whose it is was only inferred, so nothing ends it unless the user names it. Set on the whole subtree. */
+  unproven?: boolean;
+  /** It can hold a window of the user's, such as a browser or an editor, or was started by one that can. */
+  windowed?: boolean;
 }
 
 export interface ProcessList {
@@ -256,6 +262,13 @@ export function describeProcess(p: Pick<TrackedProcess, 'name' | 'command'>): st
   return described || stem(p.name) || p.name;
 }
 
+/** Pi hands its shell the command in a variable, so only what runs under that shell says what it is. */
+export function describeAmong(p: TrackedProcess, list: readonly TrackedProcess[]): string {
+  if (!p.command?.includes('PI_BASH_COMMAND')) return describeProcess(p);
+  const child = list.find((other) => other !== p && other.ppid === p.pid && other.startedAt >= p.startedAt && !CONSOLE_HOSTS.has(other.name.toLowerCase()));
+  return child ? describeAmong(child, list) : 'A command of Pi';
+}
+
 function describeCommand(command: string): string {
   if (command.includes('CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT')) return 'PowerShell (Claude Code tool)';
   // `cmd /s /c "<line>"` runs <line> with one pair of outer quotes removed; argv splitting would
@@ -366,12 +379,12 @@ export function sessionCommands(list: readonly TrackedProcess[]): Map<string, Tr
       seen.add(p);
       const runs = command || runsCommand(p);
       if (!runs && isMcpInfrastructure(p)) return;
-      if (runs || !isHarnessRuntime(p)) found.push(p);
+      if (runs || !isHarnessRuntime(p) && !relaunches(p, own)) found.push(p);
       for (const child of startedBy(p)) walk(child, runs);
     };
     for (const root of own) {
       if (own.some((p) => p !== root && p.pid === root.ppid && p.startedAt <= root.startedAt)) continue;
-      if (root.orphaned || isShellWithCommand(root)) walk(root, false);
+      if (!root.owner.harness && (root.orphaned || isShellWithCommand(root))) walk(root, false);
       // Its harness, whatever that is called.
       else if (!isMcpInfrastructure(root)) for (const child of startedBy(root)) walk(child, false);
     }
@@ -403,6 +416,7 @@ const MCP_INFRA_PATTERN = /(?:vocs-memory|gitnexus-scope|cua-driver|@modelcontex
 
 /** True when the process itself is a harness CLI/runtime (e.g. spawned under a Windows cmd.exe shim). */
 function isHarnessRuntime(p: TrackedProcess): boolean {
+  if (p.owner.harness) return true;
   const exe = stem(p.name).toLowerCase();
   if (HARNESS_BINARIES.has(exe)) return true;
   if (INTERPRETERS.has(exe) && p.command) {
@@ -413,7 +427,30 @@ function isHarnessRuntime(p: TrackedProcess): boolean {
   return false;
 }
 
-function isMcpInfrastructure(p: TrackedProcess): boolean {
+/** Which agent a process runs, by its program or script. */
+function agentOf(p: TrackedProcess): string | undefined {
+  const exe = stem(p.name).toLowerCase();
+  if (HARNESS_BINARIES.has(exe) || exe === 'pi') return exe;
+  const script = scriptOf(p) ?? '';
+  if (/pi-coding-agent/i.test(script)) return 'pi';
+  if (/@openai\/codex/i.test(script)) return 'codex';
+  if (/claude-agent-sdk|claude-code/i.test(script)) return 'claude';
+  // One nobody knows by name. A launcher script says nothing yet.
+  return p.owner.harness && exe !== 'cmd' && !SHELLS.has(exe) ? script || exe : undefined;
+}
+
+/** A harness that starts its own script a second time, with other settings for the interpreter. */
+function relaunches(p: TrackedProcess, own: readonly TrackedProcess[]): boolean {
+  const script = scriptOf(p);
+  return !!script && own.some((parent) => parent !== p && parent.pid === p.ppid && parent.startedAt <= p.startedAt && !!parent.owner.harness && scriptOf(parent) === script);
+}
+
+function scriptOf(p: TrackedProcess): string | undefined {
+  if (!p.command || !INTERPRETERS.has(stem(p.name).toLowerCase())) return undefined;
+  return splitCommandLine(p.command).slice(1).find((arg) => !arg.startsWith('-'))?.replace(/\\/g, '/');
+}
+
+export function isMcpInfrastructure(p: TrackedProcess): boolean {
   if (p.owner.label && /^MCP\b/i.test(p.owner.label)) return true;
   const hay = `${p.name} ${p.command ?? ''}`;
   return MCP_INFRA_PATTERN.test(hay);
@@ -504,7 +541,7 @@ export function classifySessionOngoingProcesses(list: readonly TrackedProcess[])
         pid: p.pid,
         startedAt: p.startedAt,
         name: p.name,
-        label: describeProcess(p),
+        label: describeAmong(p, procs),
         ...(p.command ? { command: p.command } : {}),
         ...(detached ? { detached: true } : {}),
         ...(p.owner.terminalId ? { terminalId: p.owner.terminalId } : {}),
@@ -513,14 +550,17 @@ export function classifySessionOngoingProcesses(list: readonly TrackedProcess[])
       });
     };
 
-    const inspectChildren = (parent: TrackedProcess) => {
+    /** `agent`: which one the session itself runs, once that is known. Another one is work it started. */
+    const inspectChildren = (parent: TrackedProcess, agent = agentOf(parent)) => {
       for (const child of kids.get(parent.pid) ?? []) {
         if (isMcpInfrastructure(child)) continue;
-        if (isIdleShellWrapper(child) || isHarnessRuntime(child)) {
+        const its = agentOf(child);
+        const another = !child.owner.harness && !!agent && !!its && its !== agent;
+        if (!another && (isIdleShellWrapper(child) || isHarnessRuntime(child) || relaunches(child, procs))) {
           // A persistent shell wrapper (e.g. Claude's shell launcher or an idle nested shell) or
           // a harness CLI running under a Windows cmd.exe shim is only interesting if it is
           // currently hosting a real child command.
-          inspectChildren(child);
+          inspectChildren(child, agent ?? its);
           continue;
         }
         record(child, !!child.orphaned);
@@ -528,7 +568,7 @@ export function classifySessionOngoingProcesses(list: readonly TrackedProcess[])
     };
 
     for (const root of roots) {
-      if (root.orphaned) {
+      if (root.orphaned && !root.owner.harness) {
         // Detached from its launcher (kept attributable by the session's Job Object).
         if (!isMcpInfrastructure(root)) record(root, true);
         continue;
@@ -539,7 +579,7 @@ export function classifySessionOngoingProcesses(list: readonly TrackedProcess[])
         continue;
       }
       if (isMcpInfrastructure(root)) continue;
-      if (isShellWithCommand(root)) {
+      if (!root.owner.harness && isShellWithCommand(root)) {
         // Direct tool shell spawned by main (e.g. Native harness runBash).
         record(root, false);
         continue;

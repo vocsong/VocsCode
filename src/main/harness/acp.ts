@@ -29,6 +29,7 @@ import { ANTIGRAVITY_SIGN_IN_MESSAGE, antigravityPricing, connectAcp, isAntigrav
 import { estimateCostUsd } from '../models/static-models';
 import { reportHarnessCommands } from './commands';
 import { requiresPathApproval } from './permissions';
+import { asHarness } from '../process-context';
 import { shutdownChild, spawnTool } from './spawn';
 import { isDangerousCommand, type HarnessAdapter, type HarnessContext } from './types';
 import { VOCS_HARNESS_AGENT, VOCS_HARNESS_MODES, isPlainVocsHarnessCommand, isVocsHarnessReadOnlyMcp, vocsHarnessMcpTool, vocsHarnessPlan } from './vocs-harness';
@@ -132,7 +133,7 @@ export class AcpAdapter implements HarnessAdapter {
     this.preset = preset;
     // Preset args are user-visible configuration, not secrets (keys travel in env).
     this.ctx.log('info', `spawning ACP agent ${preset.id}: ${command} ${args.join(' ')} in ${meta.cwd}`);
-    const child = spawnTool(command, args, { cwd: meta.cwd, env });
+    const child = asHarness(spawnTool(command, args, { cwd: meta.cwd, env }));
     this.child = child;
     if (this.id === 'antigravity' || this.id === 'freehand') child.stderr?.resume();
     else child.stderr?.on('data', (d: Buffer) => this.ctx.log('debug', `[acp:${preset.id}] ${d.toString().trimEnd()}`));
