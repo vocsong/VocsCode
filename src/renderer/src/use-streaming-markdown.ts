@@ -8,8 +8,8 @@ import { renderMarkdown } from './markdown';
 
 export const STREAM_MARKDOWN_INTERVAL_MS = 100;
 
-export function useStreamingMarkdown(text: string, streaming: boolean | undefined, githubRepo?: string): string {
-  const [html, setHtml] = useState(() => renderMarkdown(text, { fileLinks: true, cache: !streaming, githubRepo }));
+export function useStreamingMarkdown(text: string, streaming: boolean | undefined, githubRepo?: string, idScope?: string): string {
+  const [html, setHtml] = useState(() => renderMarkdown(text, { fileLinks: true, cache: !streaming, githubRepo, idScope }));
   const last = useRef<{ text: string; streaming: boolean; githubRepo: string | undefined; at: number | null }>({
     text, streaming: !!streaming, githubRepo, at: null
   });
@@ -23,14 +23,14 @@ export function useStreamingMarkdown(text: string, streaming: boolean | undefine
     const dueIn = streaming && last.current.githubRepo === githubRepo ? Math.max(0, STREAM_MARKDOWN_INTERVAL_MS - (now - last.current.at)) : 0;
     if (dueIn === 0) {
       last.current = { text, streaming: !!streaming, githubRepo, at: Date.now() };
-      setHtml(renderMarkdown(text, { fileLinks: true, cache: !streaming, githubRepo }));
+      setHtml(renderMarkdown(text, { fileLinks: true, cache: !streaming, githubRepo, idScope }));
       return;
     }
     const t = setTimeout(() => {
       last.current = { text, streaming: !!streaming, githubRepo, at: Date.now() };
-      setHtml(renderMarkdown(text, { fileLinks: true, cache: !streaming, githubRepo }));
+      setHtml(renderMarkdown(text, { fileLinks: true, cache: !streaming, githubRepo, idScope }));
     }, dueIn);
     return () => clearTimeout(t);
-  }, [text, streaming, githubRepo]);
+  }, [text, streaming, githubRepo, idScope]);
   return html;
 }

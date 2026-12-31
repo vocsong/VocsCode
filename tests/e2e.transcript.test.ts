@@ -884,10 +884,13 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       '<img alt="beacon" src="https://beacon.invalid/pixel.png">',
       '<script>document.body.dataset.ran = "yes"</script>'
     ].join('\n');
-    const text = ['Startup got faster:', '```chart', chart, '```', 'Drawn in the reply:', '', drawing, '', 'And the new tile:', '```html-preview', preview, '```'].join('\n');
+    // A 1200px picture and, in a second reply, the same drawing with its own colors under the same ids.
+    const wide = `<img class="wide-picture" alt="wide" width="1200" height="600" src="data:image/png;base64,${testPng(240, 120, [214, 126, 66]).toString('base64')}">`;
+    const text = ['Startup got faster:', '```chart', chart, '```', 'Drawn in the reply:', '', drawing, '', wide, '', 'And the new tile:', '```html-preview', preview, '```'].join('\n');
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T, text: 'Show the results.' },
       { id: 'a1', kind: 'assistant', ts: T + 1, text },
+      { id: 'a2', kind: 'assistant', ts: T + 1, text: drawing.replaceAll('#1baf7a', '#8e4ec6') },
       { id: 't1', kind: 'turn', ts: T + 2, status: 'completed', durationMs: 2000 }
     ];
     await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
@@ -952,7 +955,9 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     // The remote image lost its source before framing, and no request left for it.
     expect(await frame.locator('img[alt="beacon"]').getAttribute('src')).toBeNull();
     // Inline SVG is laid out and painted as written, in the reply itself and in the frame.
-    const inReply = win.locator('.msg-assistant .md .inline-drawing svg');
+    const replies = win.locator('.msg-assistant .md .inline-drawing svg');
+    expect(await replies.count()).toBe(2);
+    const inReply = replies.first();
     for (const svg of [inReply, frame.locator('.inline-drawing svg')]) {
       const drawn = await svg.evaluate((el) => {
         const box = (selector: string) => (el.querySelector(selector) as SVGGraphicsElement).getBBox();
@@ -960,7 +965,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
         const line = getComputedStyle(el.querySelector('polyline')!);
         return {
           bar: [bar.x, bar.y, bar.width, bar.height], line: box('polyline').width, dot: box('circle').width,
-          fills: [...el.querySelectorAll('rect')].map((r) => getComputedStyle(r).fill), stroke: line.stroke, dash: line.strokeDasharray,
+          fills: [...el.querySelectorAll('rect')].map((r) => getComputedStyle(r).fill.replace(/-r[0-9a-f]+/, '')), stroke: line.stroke, dash: line.strokeDasharray,
           anchor: getComputedStyle(el.querySelector('text')!).textAnchor
         };
       });
@@ -969,6 +974,16 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
         fills: ['rgb(42, 120, 214)', 'url("#fade")'], stroke: 'rgb(229, 72, 77)', dash: '6px, 4px', anchor: 'middle'
       });
     }
+    // Both replies name their gradient `fade`; each one's bar resolves to its own, not to the first.
+    const gradients = await replies.evaluateAll((all) => all.map((el) => {
+      const ref = /#([^")]+)/.exec(el.querySelectorAll('rect')[1]!.getAttribute('fill') ?? '')?.[1] ?? '';
+      return el.contains(document.getElementById(ref)) && document.getElementById(ref)!.querySelector('stop')!.getAttribute('stop-color');
+    }));
+    expect(gradients).toEqual(['#1baf7a', '#8e4ec6']);
+    // A wide raw <img> is held to the column with its proportions, like a wide drawing.
+    const picture = await win.locator('.msg-assistant .md .wide-picture').evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight, column: el.closest('.md')!.clientWidth }));
+    expect(picture.width).toBe(picture.column);
+    expect(picture.width / picture.height).toBeCloseTo(2, 1);
     // Wider than the column, the reply's drawing shrinks to it and keeps its shape.
     const fitted = await inReply.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight, column: el.parentElement!.clientWidth }));
     expect(fitted.width).toBe(fitted.column);
@@ -980,8 +995,10 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(leaked).toEqual([]);
     await win.screenshot({ path: path.join(shots, 'transcript-11-visual-cards.png') });
     await frame.locator('.inline-drawing').evaluate((el) => el.scrollIntoView());
-    await win.locator('.msg-assistant .md .inline-drawing').scrollIntoViewIfNeeded();
+    await inReply.scrollIntoViewIfNeeded();
     await win.screenshot({ path: path.join(shots, 'transcript-11-inline-svg.png') });
+    await replies.last().scrollIntoViewIfNeeded();
+    await win.screenshot({ path: path.join(shots, 'transcript-11-second-reply.png') });
 
     // An expanded preview fills the dialog and settles: 100vh content does not grow it.
     await previewCard.getByRole('button', { name: 'Expand', exact: true }).click();

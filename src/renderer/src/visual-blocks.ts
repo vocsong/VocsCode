@@ -16,7 +16,7 @@
 import { resizeObserver } from './resize-observer';
 import DOMPurify from 'dompurify';
 import { renderChart } from './chart-svg';
-import { sanitizeRichDocument } from './sanitize-rich';
+import { ID_LIST_ATTRS, sanitizeRichDocument } from './sanitize-rich';
 
 type Kind = 'chart' | 'preview';
 const LABEL: Record<Kind | 'diagram', string> = { diagram: 'Diagram', chart: 'Chart', preview: 'Preview' };
@@ -277,9 +277,6 @@ function cloneVisual(drawn: HTMLElement, into: HTMLElement): void {
     }
   }
 }
-
-/** Attributes whose value is a space-separated list of bare element ids. */
-const ID_LIST_ATTRS = new Set(['aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'aria-details', 'aria-errormessage', 'aria-activedescendant', 'for']);
 
 function reset(block: HTMLElement): void {
   for (const el of block.querySelectorAll('.codeblock-diagram, .codeblock-note, [data-visual-toggle]')) el.remove();

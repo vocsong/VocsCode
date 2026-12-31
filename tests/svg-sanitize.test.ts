@@ -44,7 +44,7 @@ function attributes(html: string): string[] {
 describe.each(PATHS)('inline SVG through %s', (_name, clean) => {
   it('keeps geometry, paint and text attributes', () => {
     const html = clean(CHART);
-    expect(attributes(html)).toEqual(attributes(CHART));
+    expect(attributes(html).map((a) => a.replace(/-r[0-9a-f]+(?=$|\))/, ''))).toEqual(attributes(CHART));
     // Attribute names are case-sensitive in SVG: viewbox would not scale anything.
     expect(html).toContain('viewBox="0 0 320 160"');
     expect(html).toContain('gradientUnits="userSpaceOnUse"');
@@ -59,6 +59,7 @@ describe.each(PATHS)('inline SVG through %s', (_name, clean) => {
   it('removes script links, handlers and remote images', () => {
     const html = clean(
       '<svg onclick="alert(1)" viewBox="0 0 9 9"><a href="javascript:alert(1)"><text x="1">go</text></a><a xlink:href="javascript:alert(2)"><text>x</text></a>' +
+        '<filter id="f"><feImage href="https://evil.test/c.png"/><feImage xlink:href="https://evil.test/d.png"/></filter>' +
         '<rect width="4" onmouseover="alert(1)"/><image href="https://evil.test/a.png" width="4"/><image xlink:href="https://evil.test/b.png"/><script>alert(3)</script></svg>'
     );
     expect(html).not.toMatch(/javascript:|onclick|onmouseover|evil\.test|<script/i);
@@ -74,7 +75,10 @@ describe.each(PATHS)('inline SVG through %s', (_name, clean) => {
     'url(#ok) url(https://evil.test/p.svg#a)',
     'u\\72l(https://evil.test/p.svg#a)',
     'image-set("https://evil.test/p.png" 1x)',
-    'url(https://evil.test/unclosed'
+    'url(https://evil.test/unclosed',
+    // CSS reads neither as whitespace, so the page would request `%C2%A0#a` from its own origin.
+    'url(\u00a0#a)',
+    'url(\u3000"#a")'
   ])('removes paint that reaches outside the document: %s', (value) => {
     for (const name of ['fill', 'stroke', 'clip-path', 'mask', 'filter', 'marker-start', 'marker-mid', 'marker-end']) {
       const rect = draw(clean(`<svg><rect ${name}="${value.replace(/"/g, '&quot;')}" width="5"/></svg>`))('rect');
@@ -98,5 +102,56 @@ describe('Markdown layout attributes', () => {
   it('keeps a table column alignment and an ordered list start', () => {
     expect(renderMarkdown('| n |\n| --: |\n| 1 |')).toContain('<td align="right">');
     expect(renderMarkdown('3. three\n4. four')).toContain('<ol start="3">');
+  });
+});
+
+describe('SVG ids in Markdown', () => {
+  const REFS = ['fill', 'stroke', 'clip-path', 'mask', 'filter', 'marker-start', 'marker-mid', 'marker-end'];
+  const reply = (color: string) => [
+    '<h2 id="intro" aria-describedby="note">Intro</h2>',
+    `<svg id="chart" aria-labelledby="chart-name  intro"><title id="chart-name">${color}</title><linearGradient id="grad"><stop stop-color="${color}"/></linearGradient>`,
+    `<rect ${REFS.map((name) => `${name}="url(#grad)"`).join(' ')}/><circle fill="url('#grad') #fff" style="fill:url(#grad);stroke:url(&quot;#grad&quot;)"/><path fill="url(#elsewhere)"/><text>#grad url(#grad)</text></svg>`,
+    '<p id="note" style="clip-path:url(#grad)">n</p>'
+  ].join('\n');
+  const mount = (html: string) => {
+    const el = document.createElement('div');
+    el.innerHTML = html;
+    return el;
+  };
+
+  it('keeps every reference inside its own reply', () => {
+    const a = mount(renderMarkdown(reply('red'), { cache: false }));
+    const b = mount(renderMarkdown(reply('blue'), { cache: false }));
+    const id = a.querySelector('linearGradient')!.id;
+    expect(b.querySelector('linearGradient')!.id).not.toBe(id);
+    for (const name of REFS) expect(a.querySelector('rect')!.getAttribute(name), name).toBe(`url(#${id})`);
+    expect(a.querySelector('circle')!.getAttribute('fill')).toBe(`url('#${id}') #fff`);
+    expect(a.querySelector('circle')!.getAttribute('style')).toBe(`fill:url(#${id});stroke:url("#${id}")`);
+    expect(a.querySelector('p')!.getAttribute('style')).toBe(`clip-path:url(#${id})`);
+    // A name the reply does not define cannot reach a drawing elsewhere on the page either.
+    expect(a.querySelector('path')!.getAttribute('fill')).not.toBe('url(#elsewhere)');
+    expect(a.querySelector('text')!.textContent).toBe('#grad url(#grad)');
+  });
+
+  it('renames id lists with the SVG ids they name, and leaves HTML ids alone', () => {
+    const a = mount(renderMarkdown(reply('red'), { cache: false }));
+    expect(a.querySelector('svg')!.getAttribute('aria-labelledby')).toBe(`${a.querySelector('title')!.id} intro`);
+    expect(a.querySelector('title')!.id).not.toBe('chart-name');
+    expect(a.querySelector('h2')!.id).toBe('intro');
+    expect(a.querySelector('h2')!.getAttribute('aria-describedby')).toBe('note');
+    expect(a.querySelector('p')!.id).toBe('note');
+  });
+
+  it('gives the same message the same ids while it streams, and twin messages their own', () => {
+    const text = reply('red');
+    const render = (md: string, idScope: string, cache = false) => renderMarkdown(md, { idScope, cache });
+    expect(render(text, 's:1', true)).toBe(render(text, 's:1'));
+    const grad = (html: string) => mount(html).querySelector('linearGradient')!.id;
+    expect(grad(render(`${text}\n\nMore.`, 's:1'))).toBe(grad(render(text, 's:1')));
+    expect(grad(render(text, 's:2', true))).not.toBe(grad(render(text, 's:1', true)));
+  });
+
+  it('leaves a preview’s ids as written: its frame is its own document', () => {
+    expect(sanitizePreview(reply('red')).body).toContain('fill="url(#grad)"');
   });
 });

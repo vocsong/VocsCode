@@ -39,14 +39,18 @@ const URI_FREE_ATTRS = [
 /**
  * Whether paint stays inside its own document. With local `url(#id)` references set aside, naming
  * anything else takes another `url(`, a quoted string (`image-set("…")`) or a CSS escape (`u\72l(`).
+ * Only CSS whitespace may pad the reference: after any other, `#id` is part of a relative URL.
  */
-const localPaint = (value: string): boolean => !/url\(|["'\\]/i.test(value.replace(/url\(\s*(["']?)#[^\s"'()\\]+\1\s*\)/gi, ''));
+const localPaint = (value: string): boolean => !/url\(|["'\\]/i.test(value.replace(/url\([ \t\r\n\f]*(["']?)#[^\s"'()\\]+\1[ \t\r\n\f]*\)/gi, ''));
+
+/** SVG elements that load their href as an image. */
+const SVG_IMAGES = ['image', 'feimage'];
 
 const checkAttribute: UponSanitizeAttributeHook = (node, data) => {
   const { attrName: name, attrValue: value } = data;
   if (PAINT_ATTRS.includes(name)) data.keepAttr = localPaint(value);
-  // An SVG <image> loads its href like <img src>, so an https link target is not one it may keep.
-  else if ((name === 'href' || name === 'xlink:href') && node.nodeName.toLowerCase() === 'image') data.keepAttr = /^data:image\//i.test(value);
+  // These load their href like <img src>, so an https link target is not one they may keep.
+  else if ((name === 'href' || name === 'xlink:href') && SVG_IMAGES.includes(node.nodeName.toLowerCase())) data.keepAttr = /^(?:data:image\/|#)/i.test(value);
 };
 
 /** Runs `sanitize` with the paint check on: a hook is global, and Mermaid and charts have their own rules. */
@@ -64,8 +68,47 @@ const withUriFree = (config: Config): Config => ({
   ADD_URI_SAFE_ATTR: [...URI_FREE_ATTRS, ...PAINT_ATTRS, ...(config.ADD_URI_SAFE_ATTR ?? [])]
 });
 
-export const sanitizeRichHtml = (source: string, config: Config): string =>
-  withAttributeCheck(() => DOMPurify.sanitize(source, { ...withUriFree(config), RETURN_DOM: false, RETURN_DOM_FRAGMENT: false }));
+/** Attributes whose value is a space-separated list of bare element ids. */
+export const ID_LIST_ATTRS = new Set(['aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'aria-details', 'aria-errormessage', 'aria-activedescendant', 'for']);
+
+/** A short, stable id suffix for a scope name (32-bit FNV-1a). */
+function scopeSuffix(scope: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < scope.length; i++) hash = Math.imul(hash ^ scope.charCodeAt(i), 0x01000193) >>> 0;
+  return `-r${hash.toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Replies share one page, and models reuse ids such as `grad`, so each reply's SVG ids get its own
+ * suffix. Every local `url(#id)` gets it too, defined here or not, so none reaches another reply.
+ * HTML ids stay as written, and so do the id lists that name them.
+ */
+function scopeSvgIds(root: HTMLElement, suffix: string): void {
+  const svgIds = new Set<string>();
+  for (const el of root.querySelectorAll('svg[id], svg [id]')) {
+    svgIds.add(el.id);
+    el.id += suffix;
+  }
+  for (const el of root.querySelectorAll('*')) {
+    for (const { name, value } of [...el.attributes]) {
+      if (ID_LIST_ATTRS.has(name)) {
+        const ids = value.split(/\s+/);
+        if (ids.some((id) => svgIds.has(id))) el.setAttribute(name, ids.map((id) => (svgIds.has(id) ? id + suffix : id)).join(' '));
+      } else if (name === 'style' || PAINT_ATTRS.includes(name)) {
+        const scoped = value.replace(/(url\([ \t\r\n\f]*)(?:(["'])(#[^"']+)\2|(#[^\s"'()]+))/gi, (_match, open: string, quote = '', quoted = '', bare = '') => `${open}${quote}${quoted}${bare}${suffix}${quote}`);
+        if (scoped !== value) el.setAttribute(name, scoped);
+      }
+    }
+  }
+}
+
+/** Sanitized markup for the app's own page. With `idScope`, its SVG ids are private to that scope. */
+export function sanitizeRichHtml(source: string, config: Config, idScope?: string): string {
+  if (idScope === undefined) return withAttributeCheck(() => DOMPurify.sanitize(source, { ...withUriFree(config), RETURN_DOM: false, RETURN_DOM_FRAGMENT: false }));
+  const body = withAttributeCheck(() => DOMPurify.sanitize(source, { ...withUriFree(config), RETURN_DOM: true })) as HTMLElement;
+  scopeSvgIds(body, scopeSuffix(idScope));
+  return body.innerHTML;
+}
 
 /** The whole sanitized document, for a caller that still has to inspect it. */
 export const sanitizeRichDocument = (source: string, config: Config): HTMLElement =>

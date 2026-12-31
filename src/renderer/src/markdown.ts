@@ -28,6 +28,11 @@ export interface MarkdownOptions {
    * pull-request shorthand (`PR #27`, `pull request #27`) in prose expands to a GitHub PR link.
    */
   githubRepo?: string;
+  /**
+   * Names this message, so SVG ids in it stay the same while it streams and never match another
+   * message's. Defaults to the source text, which keeps different texts apart.
+   */
+  idScope?: string;
 }
 
 /** Extra attributes on a file reference: the line number, when the mention carried one. */
@@ -278,9 +283,12 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   const fileLinks = !!opts.fileLinks;
   const base = fileLinks ? opts.fileBase : undefined;
   const repo = fileLinks && isGithubRepoSlug(opts.githubRepo) ? opts.githubRepo : undefined;
+  // Only an SVG has ids to scope; any other message renders and caches the same wherever it appears.
+  const idScope = /<svg/i.test(md) ? opts.idScope ?? md : undefined;
+  const scopeKey = idScope !== undefined && opts.idScope !== undefined ? `S${idScope.length}:${idScope}` : '';
   const key = opts.cache === false
     ? undefined
-    : `${fileLinks ? 'L' : 'P'}${base !== undefined ? `B${base.length}:${base}` : ''}${repo !== undefined ? `R${repo.length}:${repo}` : ''}:${md}`;
+    : `${fileLinks ? 'L' : 'P'}${base !== undefined ? `B${base.length}:${base}` : ''}${repo !== undefined ? `R${repo.length}:${repo}` : ''}${scopeKey}:${md}`;
   if (key !== undefined) {
     const hit = cache.get(key);
     if (hit !== undefined) {
@@ -313,7 +321,7 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
     FORBID_ATTR: ['data-link-kind'],
     FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input'],
     ALLOWED_URI_REGEXP: /^https?:\/\//i
-  });
+  }, idScope);
   if (key !== undefined) {
     const bytes = (key.length + clean.length) * 2;
     if (bytes <= CACHE_MAX_BYTES) {
