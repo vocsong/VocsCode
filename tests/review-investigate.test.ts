@@ -51,7 +51,10 @@ describe('R02: the investigator', () => {
     const world = await makeWorld();
     const { job, head } = await built(world, TITLE, { effort: 'high' });
     const files: Record<string, string> = {};
-    const seen = script(world, { repair: disputes, reviews: [says(CHANGES), async ({ meta, say }) => {
+    let during: unknown;
+    const seen = script(world, { repair: disputes, reviews: [says(CHANGES), async ({ meta, ctx, say }) => {
+      // Asked while it works: its session is put away right after the answer.
+      during = [await ctx.mcpServers(), await there(path.join(meta.cwd, 'source')), await there(path.join(meta.cwd, '.git'))];
       for (const name of ['input/question.md', 'source/add.js']) files[name] = await fs.readFile(path.join(meta.cwd, name), 'utf8');
       say(answer(), OPUS);
     }] });
@@ -64,8 +67,7 @@ describe('R02: the investigator', () => {
     expect(meta.config).toMatchObject({ harness: builder.config.harness, effort: builder.config.effort, permissionMode: 'plan' });
     expect(meta.config.model).toEqual(builder.config.model);
     expect(meta.cwd).not.toBe(builder.cwd);
-    expect(await ctx.mcpServers()).toEqual([]);
-    expect(await there(path.join(meta.cwd, '.git'))).toBe(false);
+    expect(during).toEqual([[], true, false]);
     expect(text).not.toContain(CLAIM);
     expect(ctx.review?.prompt).toContain('You answer one question about one finding');
     expect(ctx.review?.gate.tools).toEqual(['Read', 'Glob', 'Grep']);
