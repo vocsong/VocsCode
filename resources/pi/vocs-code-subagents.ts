@@ -124,7 +124,7 @@ interface ToolCallEventLike {
 interface PiLike {
   registerTool(definition: object): void;
   registerCommand?(name: string, options: { description?: string; handler: (args: string, ctx: CtxLike) => Promise<void> | void }): void;
-  on(event: string, handler: (event: Record<string, unknown>, ctx: CtxLike) => Promise<unknown> | unknown): void;
+  on(event: string, handler: (event: Record<string, unknown>, ctx: CtxLike) => unknown): void;
   sendMessage?(message: Record<string, unknown>, options?: Record<string, unknown>): void;
   events?: EventsLike;
 }

@@ -41,9 +41,9 @@ function errorText(error: unknown): string {
 }
 
 /** A capability definition as written by src/main/agents/tools.ts. */
-function parseTools(raw: unknown): PiToolDefinition[] {
+function parseTools(raw: unknown): Omit<PiToolDefinition, 'execute'>[] {
   if (!Array.isArray(raw)) return [];
-  const out: PiToolDefinition[] = [];
+  const out: Omit<PiToolDefinition, 'execute'>[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const t = entry as Record<string, unknown>;
@@ -79,7 +79,7 @@ export default async function vocsCodeVesta(pi: Pi): Promise<void> {
     const { readFileSync } = await import('node:fs');
     const toolsPath = process.env.VOCS_CODE_VESTA_TOOLS;
     if (!toolsPath) throw new Error('VOCS_CODE_VESTA_TOOLS is not set; the app must supply the capability manifest.');
-    let tools: PiToolDefinition[];
+    let tools: ReturnType<typeof parseTools>;
     try {
       tools = parseTools(JSON.parse(readFileSync(toolsPath, 'utf8')));
     } catch (error) {

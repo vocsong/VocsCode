@@ -10,7 +10,7 @@
  * Add a server here when Vocs Code ships a new one, and its read-only tools work on every harness.
  */
 export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  // Mirrors READ_ONLY_TOOLS in resources/mcp/vocs-memory.mjs (pinned by tests/permission-tools.test.ts).
+  // Mirrors READ_ONLY_TOOLS in resources/mcp/vocs-memory.mjs (pinned by tests/resource-mirrors.test.ts).
   'vocs-memory': [
     'knowledge_search', 'knowledge_read', 'knowledge_related', 'knowledge_status', 'session_history_search',
     'intelligence_search', 'intelligence_trace', 'context_compile', 'memory_recall'

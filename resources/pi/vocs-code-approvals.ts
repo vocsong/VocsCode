@@ -62,7 +62,7 @@ interface EventsLike {
 }
 
 interface PiLike {
-  on(event: string, handler: (event: ToolCallEventLike, ctx: CtxLike) => Promise<unknown> | unknown): void;
+  on(event: string, handler: (event: ToolCallEventLike, ctx: CtxLike) => unknown): void;
   getActiveTools?(): string[];
   getAllTools?(): { name: string; sourceInfo?: { source?: string } }[];
   getCommands?(): { name: string; source?: string }[];
