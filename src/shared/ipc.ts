@@ -648,6 +648,7 @@ export const PUSH_CHANNELS = {
   projectMemoryChanged: 'push:projectMemoryChanged',
   modelCatalogChanged: 'push:modelCatalogChanged',
   harnessUpdatesChanged: 'push:harnessUpdatesChanged',
+  vocsAccountChanged: 'push:vocsAccountChanged',
 } as const;
 
 /** An array starts a fresh snapshot at revision zero. Deltas replace complete rows;
@@ -687,6 +688,8 @@ export type PushPayloads = {
   'push:modelCatalogChanged': { harness: HarnessId; piRuntime?: PiRuntime; models: ModelInfo[] };
   /** Latest installed-vs-published CLI update map from background or manual checks. */
   'push:harnessUpdatesChanged': Partial<Record<HarnessId, HarnessUpdate>>;
+  /** Desktop-only: the Vocs account or a Hub connection changed. Carries nothing; `vocsAccount:get` says what. */
+  'push:vocsAccountChanged': null;
 };
 
 export type PushChannel = keyof PushPayloads;

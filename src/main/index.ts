@@ -215,9 +215,11 @@ async function main(): Promise<void> {
   const purgeGrants = () => forgetInactive(settings.get().mcpServers ?? [], secrets).catch(() => log('warn', 'Could not erase an inactive connector grant.'));
   await purgeGrants();
   settings.onChange(() => { void purgeGrants(); });
+  const currentWindow = () => windowController?.getWindow() ?? null;
   // Vocs MCP Hub connections: a refresh token in the keychain, access tokens in memory, and a
   // loopback proxy for sessions. Restoring reads the vault only; the first proxied call renews.
-  const vocsHub = createVocsHub({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), log: logTo });
+  const vocsAccountChanged = () => pushToRenderer(currentWindow(), PUSH_CHANNELS.vocsAccountChanged, null);
+  const vocsHub = createVocsHub({ changed: vocsAccountChanged, realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), log: logTo });
   void vocsHub.restore();
   const projects = projectSessions(store);
   // The app's own instruction layer (Settings → Instructions), shared by the session manager and
@@ -245,7 +247,6 @@ async function main(): Promise<void> {
   let intelligence: IntelligenceService | null = null;
   let intelligenceGateway: IntelligenceGateway | null = null;
   let passiveLearning: PassiveLearning | null = null;
-  const currentWindow = () => windowController?.getWindow() ?? null;
   store.hooks = {
     prepareAppend: (id, item) => passiveLearning?.prepare(id, item),
     onAppend: (id, item) => search.indexItem(id, item),
@@ -801,7 +802,7 @@ async function main(): Promise<void> {
   analyticsSync.start();
 
   // Built here, not in the registry, because it needs the OS vault; restored after the window opens.
-  const vocsAccount = createVocsAccount({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), hub: vocsHub });
+  const vocsAccount = createVocsAccount({ changed: vocsAccountChanged, realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), hub: vocsHub });
   // Bundled v* playbook skills → harness skill folders. Runs in the background; a status read from
   // the renderer waits for it. Isolated profiles (E2E) skip it unless VOCS_CODE_SKILL_SYNC=1.
   const skillPack = new SkillPackService({ settings, log });

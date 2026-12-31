@@ -9,7 +9,16 @@ import type { VocsAccountRealm, VocsAccountState } from '../src/shared/vocs-acco
 const YEAR = 365 * 24 * 60 * 60 * 1000;
 const ENDED = 'Your sign-in ended. Sign in again.';
 const brokers: ReturnType<typeof createVocsAccount>[] = [];
-afterEach(async () => { vi.useRealTimers(); for (const broker of brokers.splice(0)) await broker.dispose(); });
+/** What `get` returned when the page was last told of a change: whatever a test did, that is the final state. */
+const told = new Map<(typeof brokers)[number], string>();
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const broker of brokers.splice(0)) {
+    const last = JSON.stringify(broker.get());
+    if (told.has(broker)) expect(told.get(broker)).toBe(last);
+    await broker.dispose();
+  }
+});
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => resolve = r); return { promise, resolve }; }
 const token = (n: number | string) => `rt${String(n).padStart(41, '0')}`; // 43 base64url chars, like the issuer's
 const catalogBody = (realm: VocsAccountRealm, id = 'a'.repeat(64)) => {
@@ -125,8 +134,9 @@ function issuer(realm: VocsAccountRealm = 'staging', vault: Vault = memoryVault(
 }
 type Issuer = ReturnType<typeof issuer>;
 function broker(f: Issuer, extra: Partial<Parameters<typeof createVocsAccount>[0]> = {}) {
-  const b = createVocsAccount({ realm: f.T === VOCS_REALMS.production ? 'production' : 'staging', fetch: f.network as typeof fetch, openExternal: f.browser, timeoutMs: 2000, vault: f.vault as VocsAccountVault, platform: 'win32', ...extra });
+  const b = createVocsAccount({ realm: f.T === VOCS_REALMS.production ? 'production' : 'staging', fetch: f.network as typeof fetch, openExternal: f.browser, timeoutMs: 2000, vault: f.vault as VocsAccountVault, platform: 'win32', changed: () => { told.set(b, JSON.stringify(b.get())); }, ...extra });
   brokers.push(b);
+  told.set(b, JSON.stringify(b.get()));
   return b;
 }
 const stored = (f: Issuer, realm: VocsAccountRealm = 'staging') => {
