@@ -21,7 +21,6 @@ import { exceedsCompactionWaste, TranscriptStorage, type CompactTranscriptResult
 export {
   buildToolOutputPreview,
   COMPACT_WASTE_BYTES,
-  COMPACT_WASTE_RATIO,
   TOOL_OUTPUT_BLOB_THRESHOLD,
   TOOL_OUTPUT_PREVIEW_BYTES,
   type CompactTranscriptResult

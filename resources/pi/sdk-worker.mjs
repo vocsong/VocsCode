@@ -151,7 +151,7 @@ function resolveExactModel(sdk, modelRuntime, { provider, model: modelId }, thin
 
 /** The profile's settings without what names code or text to load, and in memory: a missing package isn't installed for a review, and nothing is written back. */
 function reviewSettings(sdk, globalSettings) {
-  const { packages, extensions, skills, prompts, themes, ...rest } = globalSettings.getGlobalSettings();
+  const { packages: _packages, extensions: _extensions, skills: _skills, prompts: _prompts, themes: _themes, ...rest } = globalSettings.getGlobalSettings();
   return sdk.SettingsManager.inMemory(rest, { projectTrusted: false });
 }
 
