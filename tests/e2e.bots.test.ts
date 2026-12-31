@@ -541,6 +541,53 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(world!.model.turns.slice(asked).filter(({ prompt }) => /Review packet|in this folder/.test(prompt))).toEqual([]);
   }, 240_000);
 
+  it('S7: has a disputed finding looked into once by a session that only reads, and then asks one question on a card', async () => {
+    const wrong = 'export const add = (a, b) => a - b;\n';
+    const block = (value: object) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, ...value })}\n\`\`\``;
+    const { win, shot, model } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 1100 } },
+      answer: (turn) => {
+        if (isBot(turn)) {
+          if (!turn.prompt.includes('Tidy the sums')) return { text: 'All right.' };
+          return turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Tidy the sums', brief: 'Tidy add.mjs.' } }] };
+        }
+        if (turn.prompt.includes('Review the commit in this folder')) return { text: block({ axis: 'standards', outcome: 'changes_requested', inspected: ['add.mjs'], limitations: [], findings: [{ id: 'F1', classification: 'defect', impact: 'Every sum is wrong: it subtracts.', location: 'add.mjs:1', expected: 'add(1, 2) is 3', observed: 'add(1, 2) is -1', path: ['Call add(1, 2)'], test: { file: 'tests/add.test.mjs', name: 'adds', body: "test('adds', () => assert.equal(add(1, 2), 3));\n", failsWith: '-1 !== 3' } }] }) };
+        if (turn.prompt.includes('Answer the question in input/question.md')) return turn.step === 0
+          ? { calls: [{ tool: 'Read', args: { file_path: 'input/question.md' } }, { tool: 'Read', args: { file_path: 'source/add.mjs' } }] }
+          : { text: block({ answer: 'reproduced', because: 'The function is called add, but it takes the second number away from the first. It added them before this change.', path: ['add(1, 2) is called', 'It returns 1 - 2, which is -1'], evidence: [{ place: 'source/add.mjs:1', shows: 'a - b' }, { place: 'input/base/add.mjs:1', shows: 'a + b before the change' }], notChecked: ['Whether any other part of the app relies on the new result'] }) };
+        if (turn.prompt.includes('Review packet')) return { text: 'F1: disputed, the task asked for it to subtract.' };
+        if (!turn.prompt.includes('Tidy add.mjs')) return { text: 'Sums' };
+        return turn.step ? { text: 'Tidied.' } : { calls: [{ tool: 'Bash', args: { command: `printf '%s\\n' '${wrong.trim()}' > add.mjs && git commit -qam 'Tidy the sums'`, description: 'Tidy and commit' } }] };
+      }
+    });
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Tidy the sums, please');
+    const card = win.getByTestId('bot-job').last();
+    await card.getByRole('button', { name: 'Review', exact: true }).waitFor(soon);
+    const [job] = await jobs();
+    const head = git(world!.project, 'rev-parse', job!.worktree!.branch);
+    await expect.poll(async () => (await world!.invoke('bots:reviewQuote', { id: job!.id })).held, soon).toBeUndefined();
+    await card.getByRole('button', { name: 'Review', exact: true }).click();
+    await win.getByTestId('review-costs').getByRole('checkbox').check();
+    await win.getByRole('button', { name: 'Start review' }).click();
+    const panel = card.getByTestId('review-panel');
+    await panel.getByText('Investigation: Reproduced').waitFor(soon);
+    expect(await panel.getByTestId('review-dispute').innerText()).toContain('the reviewer and the builder disagree');
+    expect(await panel.getByTestId('review-diagnosis').innerText()).toMatch(/Nothing was run for this[\s\S]*settles nothing[\s\S]*Not checked/);
+    await win.getByRole('button', { name: /Leave it as it is/ }).first().waitFor(soon);
+    const { reviews, decisions } = await world!.invoke('bots:snapshot', undefined);
+    expect(reviews).toMatchObject([{ used: 2, rounds: [{ status: 'changes', findings: [{ answer: { said: 'disputed' } }] }], investigations: [{ by: 'app', status: 'answered' }] }]);
+    expect(decisions).toHaveLength(1);
+    // It read both sides from its copy, and changed nothing.
+    const [asked] = model.turns.filter(({ prompt, step }) => prompt.includes('Answer the question in input/question.md') && step === 1);
+    expect(asked!.results.join('\n')).toMatch(/Claim of the reviewer[\s\S]*Claim of the builder[\s\S]*a - b/);
+    expect(git(world!.project, 'rev-parse', job!.worktree!.branch)).toBe(head);
+    await panel.getByTestId('review-diagnosis').getByText('Evidence', { exact: true }).click();
+    await panel.getByTestId('review-dispute').scrollIntoViewIfNeeded();
+    await shot('review-dispute');
+  }, 240_000);
+
   it('E15: reviews a session’s own change and files of a plain folder after one click each, and passes nothing on by itself', async () => {
     const held = Promise.withResolvers<void>();
     const report = (over: object) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'], ...over })}\n\`\`\``;
