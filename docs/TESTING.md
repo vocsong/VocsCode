@@ -11,11 +11,12 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 `tests/ci-workflow.test.ts`.
 
 - A `develop` PR that changes only documents runs just the PR text and documentation link checks; the
-  required check still reports pass or fail. The [scope script](../scripts/document-only-scope.mjs)
+  required checks still report pass or fail. The [scope script](../scripts/document-only-scope.mjs)
   holds the list: `README.md`, `CHANGELOG.md` and `docs/**/*.md`, except documents another check reads
   and agent instructions. Anything else in the diff runs the full PR tier. When a test or script
   starts to read a document, take that document off the list. Every job reads the scope itself, so
-  nothing waits for that answer; the required check fails if a job stopped early on any other PR.
+  nothing waits for that answer; `typecheck · test · build (ubuntu)` fails if a job stopped early on
+  any other PR.
 - A `develop` PR that changes bot code, or a file the bots E2E test depends on, runs
   `tests/e2e.bots.test.ts` on Windows before merge, in **Windows bots E2E (offline)**. The
   [scope script](../scripts/bots-e2e-scope.mjs) finds those files from the imports and runs the test

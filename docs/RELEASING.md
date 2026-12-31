@@ -6,7 +6,9 @@ How a merged change becomes an installable installer on the [Releases page](http
 
 Ordinary PRs land on `develop` squash-merged. Release sync-back is the [rebase exception](#shipping-a-release).
 
-The branch rulesets require `typecheck · test · build (ubuntu)` on `develop` and `master`, plus `e2e, no provider credit (windows)`, `Windows ownership and recovery (offline)` and `Windows packaged-app smoke (offline)` on `master`. `tests/ci-workflow.test.ts` ties these names to `ci.yml`. On a document-only `develop` PR the required check covers only the [PR text and link checks](TESTING.md#verification-tiers).
+The branch rulesets require `typecheck · test · build (ubuntu)` on `develop` and `master`, plus `Windows Builder lifecycle (offline)` and `Windows bots E2E (offline)` on `develop`, and `e2e, no provider credit (windows)`, `Windows ownership and recovery (offline)` and `Windows packaged-app smoke (offline)` on `master`. `tests/ci-workflow.test.ts` ties these names to `ci.yml`. On a document-only `develop` PR the Ubuntu check covers only the [PR text and link checks](TESTING.md#verification-tiers); the two Windows checks still report, as "not applicable".
+
+A branch doesn't have to be up to date with `develop` before merging: otherwise every merge would make all other open PRs run 15 to 20 minutes of checks again. If two merged changes clash, the full run on `develop` shows it (the `develop release-tier failing` issue), and the fix goes in as the next PR.
 
 ## Merging integration PRs
 
@@ -25,7 +27,7 @@ Use the policy on the target base branch.
 
 ### Follow required CI through to merge
 
-For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --required --watch`). Also wait for **Windows Builder lifecycle (offline)** and **Windows bots E2E (offline)**: use `gh pr checks <n> --watch`, then confirm both jobs concluded `success` before merging. Treat a failure like a required check failure even though GitHub does not enforce it. Adding both jobs to the develop ruleset's required checks is recommended and is a repository owner action.
+For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --required --watch`).
 
 A red check is a recovery step, not a reason by itself to hand the PR back:
 
