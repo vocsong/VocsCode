@@ -47,6 +47,18 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 - An assertion that runs only inside `.catch()` is invalid: unexpected success could skip it.
 - Where duplication, retries, or partial writes are risks, check exact terminal states and counts.
 
+## Unused code
+
+`npm run lint` runs [`scripts/unused-code.mjs`](../scripts/unused-code.mjs): `knip` looks for exports, types,
+files and dependencies nothing uses, and only a finding that is not in
+`scripts/unused-code.json` fails.
+
+- The list holds names, not files, so moving code doesn't change it. After removing unused code, run
+  `node scripts/unused-code.mjs --update`. To keep something unused, add its name by hand and say why in the PR.
+- A file that is loaded by path or by name goes under `entry` in `knip.jsonc`, not on the list.
+- Code that only a test uses counts as used, and so does an export its own file uses. CSS is not checked.
+- The owner declined `oxfmt` and `@vitest/coverage-v8` when approving `knip` (issue #857).
+
 ## Playbook verification tools
 
 `vstack` (`vstack plan`, `vstack verify`, `vstack gate`, `vstack replay`) evaluates

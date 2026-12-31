@@ -1,6 +1,6 @@
 # Conventions
 
-What tooling doesn't decide for you. Formatting basics live in `.editorconfig` and `.gitattributes`; lint, the escape-hatch budget and the import graph run under `npm run lint`; tracked-file, dependency and link rules are in `tests/repo-rules.test.ts`; PR titles, descriptions and commit trailers are checked by `scripts/check-pr-text.mjs` in CI.
+What tooling doesn't decide for you. Formatting basics live in `.editorconfig` and `.gitattributes`; lint, the escape-hatch budget, the import graph and the [unused code check](TESTING.md#unused-code) run under `npm run lint`; tracked-file, dependency and link rules are in `tests/repo-rules.test.ts`; PR titles, descriptions and commit trailers are checked by `scripts/check-pr-text.mjs` in CI.
 
 - **Style:** single quotes and semicolons; trailing commas are optional, so match the surrounding code instead of reformatting it.
 - **Files in the user's folders:** in the main process, use `diskFs` (`src/main/util/disk-fs.ts`) for projects and worktrees, and `removeTree` to delete a folder. Electron's own `fs` takes an `.asar` file for a folder and keeps it open once it has looked at it, and `fs.rm` with `maxRetries` tries again at every level, so one stuck file deep down takes hours.

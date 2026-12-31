@@ -1,0 +1,32 @@
+{
+  "exports": [
+    "accessOverHttp",
+    "pinReports"
+  ],
+  "types": [
+    "AccessGrant",
+    "ApprovedPoll",
+    "DeviceInfo",
+    "HarnessFactory",
+    "HistoryRecall",
+    "IntelligenceGrant",
+    "Json",
+    "Json",
+    "KnowledgeProposalRecord",
+    "LogicalOperation",
+    "MemoryKind",
+    "MirrorSessionMeta",
+    "OnImageExpand",
+    "OpenDialogOptions",
+    "PairingApproval",
+    "PairingRecord",
+    "PhysicalTool",
+    "Redemption",
+    "SaveDialogOptions",
+    "SettingsSection",
+    "SidebarNavFolder",
+    "SnapshotRange",
+    "SqliteWorkerOutboundMessage",
+    "UsageSummary"
+  ]
+}
