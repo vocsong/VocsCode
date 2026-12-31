@@ -1,4 +1,5 @@
 /** Desktop-owned Shared Skills data and the app's exact `/skill` namespace. */
+import { HARNESS_BY_ID } from './harness-meta';
 import type { HarnessId } from './harness-types';
 
 export interface SharedSkillReceipt {
@@ -33,5 +34,5 @@ export function parseSharedSkillCommand(text: string): { name: string; args: str
 }
 
 export function sharedSkillSupported(harness: HarnessId): boolean {
-  return harness === 'codex' || harness === 'codex-exec' || harness === 'claude' || harness === 'pi' || harness === 'antigravity' || harness === 'freehand' || harness === 'vocs-harness';
+  return !!HARNESS_BY_ID[harness].capabilities.sharedSkills;
 }

@@ -4,19 +4,16 @@ import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { AppSettings, HarnessAvailability, HarnessId } from '../shared/types';
-import { HARNESSES } from '../shared/harness-meta';
-import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGIN_HARNESS, VOCS_HARNESS_INSTALL_URL, type CliLoginHarnessId, type HarnessLoginResult, type HarnessSetupStatus } from '../shared/harness-setup';
+import { HARNESS_BY_ID, HARNESSES } from '../shared/harness-meta';
+import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, VOCS_HARNESS_INSTALL_URL, type CliLoginHarnessId, type HarnessLoginResult, type HarnessSetupStatus } from '../shared/harness-setup';
 import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, warmWhich, which, type RuntimeResolver } from './runtime';
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
 import { freehandLaunch } from './harness/freehand';
+import { HARNESS_RUNTIME } from './harness/registry';
 import { VOCS_HARNESS_ENV_KEYS } from './harness/vocs-harness';
 import { withProcessOwner } from './process-context';
 import { managedPiExecutable } from './pi/sdk-runtime';
 import { exists } from './util/fs';
-
-const SDKS: Partial<Record<HarnessId, string>> = {
-  claude: '@anthropic-ai/claude-agent-sdk', 'codex-exec': '@openai/codex-sdk'
-};
 
 export function assertHarnessId(id: unknown): asserts id is HarnessId {
   if (!HARNESSES.some((h) => h.id === id)) throw new Error('Unknown harness');
@@ -67,7 +64,7 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
       }]
     };
   }
-  const sdk = SDKS[harness];
+  const sdk = HARNESS_RUNTIME[harness].sdkPackage;
   let sdkAvailable = true;
   if (sdk) {
     try { createRequire(path.join(runtime.runtimePaths.appRoot, 'package.json')).resolve(sdk); }
@@ -85,7 +82,7 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
     availability.available = false;
     availability.detail = `The ${sdk} SDK shipped with Vocs Code is missing. Repair or reinstall Vocs Code; installing another CLI will not repair this SDK.`;
   }
-  const installId = INSTALL_HARNESS[harness];
+  const installId = HARNESS_BY_ID[harness].installId;
   if (installId === 'freehand') throw new Error('FreeHand uses a separate Python installer.');
   const pinned = availability.source === 'settings' || !!settings.binaries[installId === 'dsh' ? 'dsh' : installId ?? 'pi']?.trim();
   const bundleSelected = (harness === 'claude' && settings.claude.runtime === 'bundled') || (['codex', 'codex-exec'].includes(harness) && settings.codex.runtime === 'bundled');
@@ -94,7 +91,7 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
     harness, availability, providers, installId,
     canInstall: !!installId && !installReason,
     installReason,
-    loginId: LOGIN_HARNESS[harness],
+    loginId: HARNESS_BY_ID[harness].loginId,
     apiCredentialsMayOverrideLogin: ['codex', 'codex-exec'].includes(harness) && (providers.some((p) => p.id === 'openai' && (p.source === 'stored' || p.source === 'environment')) || !!process.env.CODEX_API_KEY?.trim()),
     requirements: [
       ...(sdk ? [{ id: 'sdk' as const, name: 'App SDK', available: sdkAvailable, detail: sdkAvailable ? `${sdk} is included with Vocs Code. You do not need to install the SDK yourself.` : `Missing ${sdk}; repair or reinstall Vocs Code.` }] : []),

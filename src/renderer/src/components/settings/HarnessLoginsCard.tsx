@@ -3,7 +3,7 @@
  * Explicitly refreshes model catalogs, checks CLI updates and updates runtimes in place.
  */
 import { useRef, useState } from 'react';
-import { HARNESSES } from '../../../../shared/harness-meta';
+import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
 import { harnessStatus } from '../../../../shared/harness-setup';
 import type { HarnessId, HarnessUpdate } from '../../../../shared/types';
 import { invoke } from '../../api';
@@ -53,7 +53,7 @@ export function HarnessLoginsCard() {
     try {
       const r = await invoke('harness:install', { id });
       if (!r.ok) { toast(`Update failed: ${r.log.slice(-400)}`, 'error'); return; }
-      toast(`Installer finished for ${HARNESSES.find((h) => h.id === id)?.name ?? id}; rechecking the selected runtime.`, 'success');
+      toast(`Installer finished for ${HARNESS_BY_ID[id].name}; rechecking the selected runtime.`, 'success');
       await refresh();
       await checkUpdates();
       // Refresh renderer model catalogs so already-open session pickers see newly exposed models
@@ -81,7 +81,7 @@ export function HarnessLoginsCard() {
     if (modelRefreshPending.current.has(id)) return;
     modelRefreshPending.current.add(id);
     setModelRefreshes((s) => ({ ...s, [id]: { pending: true } }));
-    const nameOf = (harness: HarnessId) => HARNESSES.find((h) => h.id === harness)!.name;
+    const nameOf = (harness: HarnessId) => HARNESS_BY_ID[harness].name;
     try {
       // Both Codex adapters use the same runtime but have separate renderer catalog caches.
       const ids: HarnessId[] = id === 'codex' ? ['codex', 'codex-exec'] : [id];
@@ -117,7 +117,7 @@ export function HarnessLoginsCard() {
       </div>
       <div className="provider-body">
         {LOGIN_HARNESSES.map((id) => {
-          const h = HARNESSES.find((x) => x.id === id)!;
+          const h = HARNESS_BY_ID[id];
           const av = availability[id];
           const upd = checkedUpdates?.[id] ?? storeUpdates[id];
           const modelRefresh = modelRefreshes[id];
@@ -164,7 +164,7 @@ export function HarnessLoginsCard() {
  * row carries its own button.
  */
 function updateSummary(updates: Partial<Record<HarnessId, HarnessUpdate>>): { text: string; error?: boolean } | null {
-  const nameOf = (id: HarnessId): string => HARNESSES.find((h) => h.id === id)?.name ?? id;
+  const nameOf = (id: HarnessId): string => HARNESS_BY_ID[id]?.name ?? id;
   const rows = Object.entries(updates) as [HarnessId, HarnessUpdate][];
   const failed = rows.filter(([, u]) => u.error);
   if (failed.length) return { text: `Could not reach npm for ${failed.map(([id]) => nameOf(id)).join(', ')}: ${failed[0][1].error}`, error: true };

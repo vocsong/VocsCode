@@ -13,19 +13,22 @@ import { OnboardingProvider } from './OnboardingProvider';
 import './onboarding.css';
 
 const STEPS = ['Choose an agent', 'Connect', 'Models', 'Optional', 'Start'] as const;
-const SIMPLE: HarnessId[] = ['claude', 'codex', 'antigravity', 'pi', 'freehand'];
+/** The agents offered first, in this order, each with its first-run description. */
 const DESCRIPTIONS: Partial<Record<HarnessId, string>> = {
   claude: 'Use your Claude subscription through Claude Code. Its runtime and SDK are included with Vocs Code.',
   codex: 'Use your ChatGPT subscription through Codex. Its runtime is included with Vocs Code.',
   antigravity: 'Use Gemini with your Google sign-in through the Antigravity CLI.',
-  freehand: 'Connect ChatGPT or an API key in FreeHand. Windows needs WSL2.',
   pi: 'A flexible agent with provider sign-ins or API keys. Install Pi and its prerequisites if missing.',
+  freehand: 'Connect ChatGPT or an API key in FreeHand. Windows needs WSL2.',
 };
+const SIMPLE = Object.keys(DESCRIPTIONS);
+/** The one provider whose API key this agent takes; unset when it takes any. */
+const ownProvider = (id?: HarnessId | null) => id === 'cursor' ? 'cursor' : id === 'claude' ? 'anthropic' : id === 'codex' || id === 'codex-exec' ? 'openai' : undefined;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?: HarnessId; onClose?: () => void } = {}) {
   const settings = useStore((s) => s.settings)!;
-  const defaultProvider = (id?: HarnessId) => id === 'cursor' ? 'cursor' : id === 'codex' || id === 'codex-exec' ? 'openai' : 'anthropic';
+  const defaultProvider = (id?: HarnessId) => ownProvider(id) ?? 'anthropic';
   const [step, setStep] = useState(initialHarness ? 1 : 0);
   const [harness, setHarness] = useState<HarnessId | null>(initialHarness ?? null);
   const [advanced, setAdvanced] = useState(!!initialHarness && !SIMPLE.includes(initialHarness));
@@ -137,7 +140,7 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
     if (step === 1) { setStep(2); if (!antigravity && !models) void loadModels(); }
     else setStep((s) => Math.min(STEPS.length - 1, s + 1));
   };
-  const apiProviders = useMemo(() => providers.filter((p) => harness === 'cursor' ? p.id === 'cursor' : harness === 'claude' ? p.id === 'anthropic' : harness === 'codex' || harness === 'codex-exec' ? p.id === 'openai' : p.kind !== 'cursor'), [providers, harness]);
+  const apiProviders = useMemo(() => providers.filter((p) => ownProvider(harness) ? p.id === ownProvider(harness) : p.kind !== 'cursor'), [providers, harness]);
   const utilityModels = useMemo(() => providers.filter((p) => p.enabled && (p.hasApiKey || access.some((a) => a.id === p.id && a.source !== 'none'))).flatMap((p) => p.models), [providers, access]);
   const blockNext = saving || (step === 0 && !harness) || (step === 1 && (setupPending || (!connectionConfigured && !acceptUnverified))) || (step === 2 && !antigravity && (loadingModels || (!catalogChecked && !acceptUnverified)));
 

@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { HARNESSES } from '../../shared/harness-meta';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../shared/housekeep';
 import { PUSH_CHANNELS } from '../../shared/ipc';
 import { transcriptPage } from '../../shared/transcript-page';
@@ -268,7 +269,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:switchHarness', async (input) => {
     const parsed = z.strictObject({
       id: sessionIdSchema,
-      harness: z.enum(['claude', 'codex', 'codex-exec', 'cursor', 'pi', 'acp', 'antigravity', 'freehand', 'vocs-harness']),
+      harness: z.enum(HARNESSES.map((h) => h.id)),
       model: z.strictObject({ provider: z.string().min(1).max(200), model: z.string().min(1).max(400) }).optional(),
       acpAgent: z.string().min(1).max(120).optional()
     }).parse(input);

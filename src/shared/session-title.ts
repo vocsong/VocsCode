@@ -1,3 +1,4 @@
+import { HARNESS_BY_ID } from './harness-meta';
 import type { HarnessId, PiRuntime } from './types';
 
 export interface SessionTitleMeta {
@@ -11,22 +12,11 @@ export interface SessionTitleMeta {
   };
 }
 
-const HARNESS_LABELS: Readonly<Record<HarnessId, string>> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  'codex-exec': 'Codex·exec',
-  cursor: 'Cursor',
-  pi: 'Pi',
-  antigravity: 'Antigravity',
-  freehand: 'FreeHand',
-  'vocs-harness': 'Vocs Harness',
-  acp: 'ACP',
-  native: 'Native'
-};
-
 /** Short display name for a harness id, with a fallback for historical records. */
 export function harnessShort(id: string): string {
-  return Object.hasOwn(HARNESS_LABELS, id) ? HARNESS_LABELS[id as HarnessId] : id;
+  if (!Object.hasOwn(HARNESS_BY_ID, id)) return id;
+  const { short, name } = HARNESS_BY_ID[id as HarnessId];
+  return short ?? name;
 }
 
 /** Short display name for a session's harness and runtime (distinguishing opt-in Pi SDK). */

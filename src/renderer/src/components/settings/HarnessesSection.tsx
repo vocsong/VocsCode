@@ -1,8 +1,8 @@
 /** Settings → Harnesses: every choice New Session offers, what each still needs, and its advanced options. */
 import { useEffect, useRef, useState } from 'react';
 import { harnessPinned, setupReadiness, type SetupAction } from '../../../../shared/setup-steps';
-import type { AcpAgentPreset, AppSettings, HarnessId } from '../../../../shared/types';
-import type { InstallableHarnessId } from '../../../../shared/harness-setup';
+import type { AcpAgentPreset, AppSettings } from '../../../../shared/types';
+import { npmInstallId } from '../../../../shared/harness-setup';
 import { invoke } from '../../api';
 import { HARNESS_GROUPS, harnessCardKey, harnessCardSetupName, type HarnessCard } from '../../harness-cards';
 import { openSettings } from '../../settings-nav';
@@ -119,10 +119,8 @@ function InstalledLine({ card }: { card: HarnessCard }) {
   return <p className="muted small mono">{av.version ? `${av.version} · ` : ''}{av.binaryPath ?? av.detail}{av.detail && av.binaryPath ? ` · ${av.detail}` : ''}</p>;
 }
 
-const UPDATE_IDS: Partial<Record<HarnessId, InstallableHarnessId>> = { pi: 'pi', claude: 'claude', codex: 'codex', 'codex-exec': 'codex', acp: 'dsh' };
-
 function UpdateButton({ card, actions }: { card: HarnessCard; actions: ReturnType<typeof useSetupAction> }) {
-  const id = card.runtime === 'sdk' ? 'pi-sdk' as const : UPDATE_IDS[card.descriptor.id];
+  const id = card.runtime === 'sdk' ? 'pi-sdk' as const : npmInstallId(card.descriptor.id);
   if (!id) return null;
   const label = id === 'pi-sdk' ? 'Reinstall Pi SDK' : id === 'dsh' ? 'Install or update DeepSeek Harness' : `Install or update ${card.descriptor.id === 'pi' ? 'Pi' : card.descriptor.id === 'claude' ? 'Claude Code' : 'Codex'}`;
   return <Button size="sm" disabled={!!actions.busy} onClick={() => void actions.run({ kind: 'install', id, label })}>{actions.busy === 'install' ? <Spinner /> : label}</Button>;

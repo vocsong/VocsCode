@@ -1,7 +1,8 @@
 /** The model picker, or the setup steps that stand in its way, with the recheck and CLI-update actions. */
 import { useState } from 'react';
 import type { AppSettings, HarnessId } from '../../../../shared/types';
-import { HARNESS_PATH_SETTING } from '../../../../shared/setup-steps';
+import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
+import { npmInstallId, type NpmHarnessId } from '../../../../shared/harness-setup';
 import { canInvoke, invoke } from '../../api';
 import { harnessCardSetupName } from '../../harness-cards';
 import { useStore } from '../../store';
@@ -10,15 +11,6 @@ import { SetupChecklist, type PathSetting } from '../setup/SetupChecklist';
 import { openHarnessRow } from '../setup/harness-row-request';
 import { Button, Spinner } from '../ui';
 import type { HarnessChoice } from './useHarnessChoice';
-
-/** Maps harnesses with npm-distributed CLIs to their `harness:install` target id. */
-const UPDATE_INSTALL_ID: Partial<Record<HarnessId, 'claude' | 'codex' | 'pi' | 'dsh'>> = {
-  claude: 'claude',
-  codex: 'codex',
-  'codex-exec': 'codex',
-  pi: 'pi',
-  acp: 'dsh'
-};
 
 export function ModelSection({ choice, close }: { choice: HarnessChoice; close: () => void }) {
   const {
@@ -39,7 +31,7 @@ export function ModelSection({ choice, close }: { choice: HarnessChoice; close: 
   // listed model keeps the picker; the notice above it carries the sign-in step.
   const needsSetup = !!setupStep && (setupStep.id === 'install' || (!modelsLoading && models.length === 0));
   const setupNotice = !!setupStep && !needsSetup && !modelsLoading;
-  const pathTool = HARNESS_PATH_SETTING[harness];
+  const pathTool = HARNESS_BY_ID[harness].binary;
   const saveSettings = async (patch: Partial<AppSettings>) => {
     useStore.setState({ settings: await invoke('settings:update', patch) });
     await refreshAvailability();
@@ -62,7 +54,7 @@ export function ModelSection({ choice, close }: { choice: HarnessChoice; close: 
     if (canInvoke('harness:checkUpdates')) {
       const checkIds: HarnessId[] = harness === 'pi'
         ? ['pi', 'codex']
-        : UPDATE_INSTALL_ID[harness]
+        : npmInstallId(harness)
           ? [harness]
           : [];
       if (checkIds.length) void checkHarnessUpdates(checkIds, { silent: true, background: true });
@@ -71,7 +63,7 @@ export function ModelSection({ choice, close }: { choice: HarnessChoice; close: 
 
   const cliUpdateNudge = (() => {
     const own = !sdk ? harnessUpdates[harness] : undefined;
-    const ownInstall = UPDATE_INSTALL_ID[harness];
+    const ownInstall = npmInstallId(harness);
     if (own?.newer && own.latest && ownInstall) {
       return {
         installId: ownInstall,
@@ -91,7 +83,7 @@ export function ModelSection({ choice, close }: { choice: HarnessChoice; close: 
     return null;
   })();
 
-  const installCliUpdate = async (installId: 'claude' | 'codex' | 'pi' | 'dsh', name: string) => {
+  const installCliUpdate = async (installId: NpmHarnessId, name: string) => {
     if (updatingCli) return;
     setUpdatingCli(true);
     try {

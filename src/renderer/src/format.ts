@@ -1,4 +1,7 @@
 /** Display formatters for relative time, cost, token counts, durations and paths. */
+import { HARNESS_BY_ID } from '../../shared/harness-meta';
+import type { HarnessId } from '../../shared/types';
+
 export function relTime(ts: number): string {
   const diff = Date.now() - ts;
   const s = Math.round(diff / 1000);
@@ -38,10 +41,9 @@ export function fmtCost(usd: number | undefined): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/** False where the recorded spend can miss turns. A harness this build doesn't know counts as complete. */
 export function hasSessionSpend(harness: string): boolean {
-  // Cursor receives no attributable billing data. FreeHand and Vocs Harness price only the models they
-  // know, so their spend is what was recorded, never proof that a turn was free.
-  return harness !== 'cursor' && harness !== 'freehand' && harness !== 'vocs-harness';
+  return !Object.hasOwn(HARNESS_BY_ID, harness) || !HARNESS_BY_ID[harness as HarnessId].capabilities.partialSpend;
 }
 
 export function fmtSessionSpend(harness: string, usd: number): string {

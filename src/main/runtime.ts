@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, HarnessUpdate } from '../shared/types';
-import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
+import { ANTIGRAVITY_MIN_VERSION, npmInstallId, type NpmHarnessId } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
 import { probeFreehand } from './harness/freehand';
 import { parseVocsHarnessModels } from './harness/vocs-harness-models';
@@ -372,21 +372,7 @@ export const HARNESS_PACKAGES = {
   codex: '@openai/codex',
   pi: '@earendil-works/pi-coding-agent',
   dsh: '@deepseek-ai/dsh'
-} as const;
-
-export type InstallableHarness = keyof typeof HARNESS_PACKAGES;
-
-/**
- * Harness ids the update check covers and the npm package each is compared against. Both Codex
- * harnesses run the same CLI, so they share one lookup; `acp` runs dsh.
- */
-export const HARNESS_UPDATE_PACKAGES: Partial<Record<HarnessId, InstallableHarness>> = {
-  claude: 'claude',
-  codex: 'codex',
-  'codex-exec': 'codex',
-  pi: 'pi',
-  acp: 'dsh'
-};
+} as const satisfies Record<NpmHarnessId, string>;
 
 export class RuntimeResolver {
   constructor(
@@ -611,10 +597,10 @@ export class RuntimeResolver {
    * Installs a harness CLI into the app runtime dir with npm. `pi-sdk` installs the Pi version this
    * build pins under a prefix of its own, so a Pi CLI the user runs keeps its version.
    */
-  async install(id: InstallableHarness | 'pi-sdk'): Promise<{ ok: boolean; log: string }> {
+  async install(id: NpmHarnessId | 'pi-sdk'): Promise<{ ok: boolean; log: string }> {
     const sdk = id === 'pi-sdk';
     if (typeof id !== 'string' || (!sdk && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
-    const pkg = sdk ? `${HARNESS_PACKAGES.pi}@${PI_SDK_COMPATIBLE_VERSION}` : `${HARNESS_PACKAGES[id as InstallableHarness]}@latest`;
+    const pkg = sdk ? `${HARNESS_PACKAGES.pi}@${PI_SDK_COMPATIBLE_VERSION}` : `${HARNESS_PACKAGES[id as NpmHarnessId]}@latest`;
     const prefix = sdk ? managedPiSdkPrefix(this.paths.appRuntimeDir) : this.paths.appRuntimeDir;
     await warmWhich('npm');
     const npm = which('npm');
@@ -636,7 +622,7 @@ export class RuntimeResolver {
   async checkUpdates(ids: HarnessId[], deps: { fetchImpl?: FetchLike } = {}): Promise<Partial<Record<HarnessId, HarnessUpdate>>> {
     const installed: Partial<Record<HarnessId, HarnessAvailability>> = {};
     // Only ids with a package behind them are probed: anything else has nothing to compare against.
-    const wanted = ids.filter((id) => HARNESS_UPDATE_PACKAGES[id] !== undefined);
+    const wanted = ids.filter((id) => npmInstallId(id) !== undefined);
     await Promise.all(wanted.map(async (id) => (installed[id] = await this.availability(id))));
     return checkHarnessUpdates(installed, deps);
   }
@@ -751,7 +737,7 @@ export async function checkHarnessUpdates(
   const out: Partial<Record<HarnessId, HarnessUpdate>> = {};
   await Promise.all(
     (Object.entries(installed) as [HarnessId, HarnessAvailability][]).map(async ([id, av]) => {
-      const pkgKey = HARNESS_UPDATE_PACKAGES[id];
+      const pkgKey = npmInstallId(id);
       const current = av?.version ? parseVersion(av.version) : null;
       if (!pkgKey || !av || !av.available || !current) return;
       const pkg = HARNESS_PACKAGES[pkgKey];
