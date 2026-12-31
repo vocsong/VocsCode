@@ -131,7 +131,7 @@ export interface CopyRequest {
   brief: string;
   /** Round 2: what was found before, and the commit it was found in. */
   earlier?: { findings: string; head: string };
-  /** The tip it is to land on, whose rules count. `moved`: the review is done again because of what changed there, in these files or, if none is named, in any. */
+  /** The tip it is to land on, whose rules count. `moved`: something changed there that matters here, in these files or, if none is named, in any. */
   target?: { sha: string; moved?: readonly string[] };
 }
 

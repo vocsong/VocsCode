@@ -13,7 +13,7 @@ vi.mock('../src/main/runtime', async (original) => {
 });
 
 import { gitRetest, gitTestedBase, gitTestedChecks } from '../src/main/git';
-import { checkBase, draftRule, runsOnEdit } from '../src/main/review/base';
+import { checkBase, draftRule, movedBefore, runsOnEdit } from '../src/main/review/base';
 import { describeChange } from '../src/main/review/snapshot';
 import { git } from './support/bots';
 
@@ -44,11 +44,11 @@ async function reviewed(change: Files = { 'src/add.ts': START['src/add.ts']!.rep
   const sha = await commit({ ...START, ...start });
   git(repo, 'checkout', '-qb', 'job');
   const head = await commit(change);
-  const candidate = { head, mergeBase: sha, target: { name: 'main', sha }, brief: 1, ...await describeChange(repo, sha, head, sha) };
+  const candidate = { head, mergeBase: sha, target: { name: 'main', sha }, shown: true, brief: 1, ...await describeChange(repo, sha, head, sha) };
   /** Others merge this. */
   const move = async (files: Files) => { git(repo, 'checkout', '-q', 'main'); return commit(files); };
   const look = (base: string, over: { head?: string; brief?: number } = {}) => checkBase(repo, candidate, { head, brief: 1, base, ...over });
-  return { repo, head, sha, commit, move, look };
+  return { repo, head, sha, candidate, commit, move, look };
 }
 const BOTH = ['standards', 'spec'];
 
@@ -87,6 +87,17 @@ it('N07: is done again on a conflict, a rewritten target, other criteria and wha
   expect((await look(git(repo, 'rev-parse', 'main'))).redo).toEqual(BOTH);
 });
 
+it('goes by what the reviewer was shown when the target had moved before the review', async () => {
+  const { repo, candidate, head, sha, move } = await reviewed();
+  await move({ 'src/log.ts': 'export const log = 2;\n' });
+  const base = await move({ 'other/far.ts': 'export const far = 2;\n' });
+  expect(await movedBefore(repo, candidate, base)).toEqual(['src/log.ts']);
+  expect(await movedBefore(repo, candidate, sha)).toEqual([]);
+  const late = { ...candidate, target: { name: 'main', sha: base } };
+  expect(await checkBase(repo, late, { head, base, brief: 1 })).toMatchObject({ redo: [] });
+  expect(await checkBase(repo, { ...late, shown: false }, { head, base, brief: 1 })).toMatchObject({ redo: BOTH, files: ['src/log.ts'] });
+});
+
 it('rule 1: counts for a head that only took the target in, not for one with anything else in it', async () => {
   const { repo, head, move, commit, look } = await reviewed();
   const base = await move({ 'other/far.ts': 'export const far = 2;\n' });
@@ -111,6 +122,8 @@ it('N11: finds the draft rule and the trigger of a project in its target branch'
   const strict = await move({ '.github/workflows/ci.yml': ci('types: [opened, synchronize, edited]'), 'AGENTS.md': 'Test it. Keep the PR a draft while required proof is missing. Then merge.\n' });
   expect(await draftRule(repo, strict)).toEqual({ file: 'AGENTS.md', says: 'Keep the PR a draft while required proof is missing.' });
   expect([await runsOnEdit(repo, strict, 'CI'), await runsOnEdit(repo, strict, 'Other')]).toEqual([true, false]);
+  expect(await runsOnEdit(repo, await move({ '.github/workflows/ci.yml': ci('types:\n      - opened\n      - edited') }), 'CI')).toBe(true);
+  expect(await runsOnEdit(repo, await move({ '.github/workflows/ci.yml': ci('types:\n      - opened\n    # edited is off') }), 'CI')).toBe(false);
 });
 
 // ---- what GitHub says ---------------------------------------------------------------------------
@@ -119,7 +132,7 @@ const url = 'https://github.com/acme/desktop/pull/7';
 const [HEAD, BASE, MERGE] = ['a', 'b', 'c'].map((letter) => letter.repeat(40)) as [string, string, string];
 let run = 100;
 /** The CLI as it answers for one run. `log` is what its checkout printed. */
-function answers(over: { event?: string; sha?: string; parents?: string[]; log?: string; body?: string; head?: string } = {}) {
+function answers(over: { others?: string[]; event?: string; sha?: string; parents?: string[]; log?: string; body?: string; head?: string } = {}) {
   github = true;
   const id = ++run;
   const link = `https://github.com/acme/desktop/actions/runs/${id}/job/2`;
@@ -129,8 +142,10 @@ function answers(over: { event?: string; sha?: string; parents?: string[]; log?:
     const said = (value: unknown) => ({ code: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' });
     if (args.includes('PATCH')) { sent.push({ args, ...(options.input ? { input: options.input } : {}) }); return said({}); }
     if (args[1] === 'checks') return said([{ name: 'test', workflow: 'CI', state: 'SUCCESS', link }]);
+    const printed = (sha: string) => `x [command]/usr/bin/git log -1 --format=%H\nx ${sha}\n`;
+    if (over.others && target.endsWith('/logs')) { const at = Number(/jobs\/(\d+)/.exec(target)![1]) - 3; return said(at < 0 ? 'Sums up.\n' : printed(over.others[at]!)); }
     if (target.endsWith('/logs')) return said(over.log ?? `2026-12-31T02:33:20.28Z [command]/usr/bin/git log -1 --format=%H\n2026-12-31T02:33:20.29Z ${MERGE}\n2026-12-31T02:33:21.00Z log -1 --format=%H\n2026-12-31T02:33:21.00Z ${'d'.repeat(40)}\n`);
-    if (target.includes('/jobs')) return said({ jobs: [{ id: 2, conclusion: 'success' }] });
+    if (target.includes('/jobs')) return said({ jobs: [2, ...(over.others ?? []).map((_, at) => at + 3)].map((id) => ({ id, conclusion: 'success' })) });
     if (target.includes('/actions/runs/')) return said({ event: over.event ?? 'pull_request', head_sha: over.sha ?? HEAD });
     if (target.includes('/git/commits/')) return target.endsWith(MERGE) ? said({ parents: (over.parents ?? [BASE, HEAD]).map((sha) => ({ sha })) }) : { code: 1, stdout: '', stderr: '' };
     return said({ state: 'open', body: over.body ?? 'What it does.', head: { sha: over.head ?? HEAD }, base: { ref: 'develop' } });
@@ -145,6 +160,9 @@ it('N08: takes a target as tested only from the parents of the commit the run ch
     const { link } = answers(over);
     expect(await gitTestedBase(link, HEAD), JSON.stringify(over)).toBeUndefined();
   }
+  // One that sums up others goes by all of them.
+  expect(await gitTestedBase(answers({ others: [MERGE, MERGE] }).link, HEAD)).toBe(BASE);
+  expect(await gitTestedBase(answers({ others: [MERGE, HEAD] }).link, HEAD)).toBeUndefined();
   expect(await gitTestedBase('https://example.com/acme/desktop/actions/runs/1', HEAD)).toBeUndefined();
 });
 
@@ -153,6 +171,9 @@ it('writes the tip into the description once, keeps the rest, and leaves a chang
   const { sent } = answers({ body: `What it does.\n\n${mark}` });
   expect(await gitRetest(url, HEAD, { name: 'develop', sha: BASE })).toMatchObject({ ok: true });
   expect(sent.map(({ input }) => JSON.parse(input!) as unknown)).toEqual([{ body: `What it does.\n\n${mark.replace(MERGE, BASE)}` }]);
+  const back = answers();
+  expect(await gitRetest(url, HEAD, { name: 'develop', sha: BASE }, () => false)).toMatchObject({ ok: false });
+  expect(back.sent).toEqual([]);
   const other = answers({ head: BASE });
   expect(await gitRetest(url, HEAD, { name: 'develop', sha: BASE })).toMatchObject({ ok: false });
   expect(other.sent).toEqual([]);

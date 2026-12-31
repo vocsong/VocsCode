@@ -17,14 +17,18 @@ const move = async (world: World, name = 'other/far.md', text = `${Math.random()
   return world.commit(world.repo, name, text);
 };
 const tip = (world: World) => git(world.repo, 'rev-parse', 'main');
-/** The bot calls the job ready, and what it is told. */
+/** The bot calls the job ready, and what it is told. News it had not read comes first, and then it asks again. */
 async function ready(world: World, chat: string): Promise<string> {
-  let answer: string | undefined;
-  world.chat = async ({ text, call }) => { if (text.includes('Ready?')) answer = (await call('request_merge', { job: world.jobOf(TITLE).id, summary: 'Fixes it' })).text; };
-  await world.manager.send(chat, { text: 'Ready?' });
-  await eventually(() => expect(answer).toBeDefined());
-  return answer!;
+  for (let tries = 0; ; tries++) {
+    let answer: string | undefined;
+    world.chat = async ({ text, call }) => { if (text.includes('Ready?')) answer = (await call('request_merge', { job: world.jobOf(TITLE).id, summary: 'Fixes it' })).text; };
+    await world.manager.send(chat, { text: 'Ready?' });
+    await eventually(() => expect(answer).toBeDefined());
+    if (tries > 2 || !answer!.includes('you haven’t read yet')) return answer!;
+  }
 }
+/** Time goes on, so the app looks at GitHub again and again. */
+const later = (world: World, check: () => void) => eventually(() => { world.clock.now += 100; check(); });
 const cardOf = async (world: World, chat: string) => (await world.items(chat)).flatMap((item) => (item.kind === 'info' && item.mergeRequest ? [item.mergeRequest] : [])).at(-1);
 /** Hosted checks that test what GitHub merges at that moment. */
 function hosted(world: World) {
@@ -55,11 +59,10 @@ it('N06, N08: a review survives an unconnected move, and the merge waits until G
   expect(reviewOf(world)?.axes[0]?.base).toMatch(/^Reviewed on main [0-9a-f]{8}\. Still valid on [0-9a-f]{8}: no shared files\.$/);
   world.clock.now += 60_000;
   await aWhile();
-  expect(world.github.retest).toHaveBeenCalledExactlyOnceWith(pr.url, pr.head, { name: 'main', sha: base });
+  expect(world.github.retest).toHaveBeenCalledExactlyOnceWith(pr.url, pr.head, { name: 'main', sha: base }, expect.any(Function));
   expect(world.github.merge).not.toHaveBeenCalled();
   checks.base = base;
-  world.clock.now += 60_000;
-  await eventually(() => expect(world.github.merge).toHaveBeenCalledOnce());
+  await later(world, () => expect(world.github.merge).toHaveBeenCalledOnce());
   expect(seen.reviews).toHaveLength(1);
 });
 
@@ -72,17 +75,15 @@ it('N08: redoes a review the move touched without a repair round, and says so at
   expect(await ready(world, chat)).toContain('the project’s rules changed. Standards is done again now');
   await eventually(() => expect(statuses(world)).toEqual(['passed', 'passed']));
   expect(reviewOf(world)?.rounds[1]).toMatchObject({ round: 1, why: 'base', target: { sha: tip(world) } });
-  expect(seen.reviews[1]!.text).toContain('input/target.patch');
+  expect(seen.reviews[1]!.text).not.toContain('input/target.patch');
   expect(world.github.merge).not.toHaveBeenCalled();
   // Quiet for a while: the merge that was asked for goes on by itself, unless something moves again before it.
   world.github.tested.mockResolvedValue([{ name: 'test', workflow: 'CI' }]);
   await move(world);
-  world.clock.now += 60_000;
-  await eventually(() => expect(world.github.retest).toHaveBeenCalled());
+  await later(world, () => expect(world.github.retest).toHaveBeenCalled());
   const asked = world.github.retest.mock.calls.length;
   await move(world);
-  world.clock.now += 60_000;
-  await eventually(() => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
+  await later(world, () => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
   expect((await cardOf(world, chat))?.reason).toContain('main moved 3 times');
   expect(world.github.retest).toHaveBeenCalledTimes(asked);
   expect(world.github.merge).not.toHaveBeenCalled();
@@ -97,8 +98,7 @@ it('redoes two by itself, then asks; an answer that never came is no pass', asyn
   await move(world, 'AGENTS.md', 'Rule one.\n');
   expect(await ready(world, chat)).toContain('done again now');
   await eventually(() => expect(statuses(world)).toEqual(['passed', 'inconclusive']));
-  world.clock.now += 60_000;
-  await eventually(() => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
+  await later(world, () => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
   expect((await cardOf(world, chat))?.reason).toContain('gave no answer');
   expect(world.github.merge).not.toHaveBeenCalled();
 });
@@ -114,6 +114,75 @@ it('touches no pull request of a job that asks before it merges, and says on the
   expect(world.github.merge).not.toHaveBeenCalled();
 });
 
+it('shows a reviewer what had changed on the target and matters to the commit', async () => {
+  const world = await makeWorld();
+  await built(world);
+  await move(world, 'add.js', 'export const add = 0;\n');
+  const seen = script(world, { reviews: [async (turn) => { expect(await fs.readFile(path.join(turn.meta.cwd, 'input/target.patch'), 'utf8')).toContain('+export const add = 0;'); turn.say(report(), OPUS); }] });
+  await start(world);
+  await eventually(() => expect(statuses(world)).toEqual(['passed']));
+  expect(seen.reviews[0]!.text).toContain('input/target.patch');
+});
+
+it('sends no merge past a review that began while GitHub was asked, and goes on after it', async () => {
+  const world = await makeWorld();
+  const { chat, seen, job } = await reviewed(world);
+  let look = () => undefined as void;
+  world.lastLook = new Promise((resolve) => { look = resolve; });
+  let finish = () => undefined as void;
+  const last = new Promise<void>((resolve) => { finish = resolve; });
+  const before = world.job;
+  world.job = async (turn) => { if (turn.meta.bot?.role !== 'review') return before(turn); seen.reviews.push(turn); await last; turn.say(report({ axis: 'spec', criteria: [{ id: 'AC1', result: 'pass', seen: 'Read.', evidence: ['add.js:1'] }] }), OPUS); };
+  const asked = ready(world, chat);
+  await eventually(() => expect(world.github.merge).toHaveBeenCalledOnce());
+  const quote = await world.service.reviewQuote(job.id);
+  await world.service.reviewAction(job.id, { action: 'start', head: quote.head!, agreement: quote.agreement, repair: false, criteria: ['It adds'] });
+  look();
+  expect(await asked).toContain('A review of it has just begun');
+  expect(world.jobOf(TITLE).pr?.state).toBe('open');
+  finish();
+  await eventually(() => expect(statuses(world)).toEqual(['passed', 'passed']));
+  await later(world, () => expect(world.jobOf(TITLE).mergedBy).toBe('bot'));
+});
+
+it('asks when a recheck gave no answer, or when saved reviews can’t be read', async () => {
+  const world = await makeWorld();
+  const { chat } = await built(world, undefined, { merge: 'auto' });
+  script(world, { reviews: [says(CHANGES), says('No report.'), says('Still none.')], repair: repairs(world) });
+  const act = world.job;
+  world.job = (turn) => (turn.text.includes('could not be read') || /form/i.test(turn.text) && turn.meta.bot?.role === 'review' && !turn.text.startsWith('Re') ? turn.say('Still none.', OPUS) : act(turn));
+  await start(world, true);
+  await eventually(() => expect(statuses(world)).toEqual(['changes', 'inconclusive']));
+  await quiet(world);
+  world.openPr(world.jobOf(TITLE));
+  await ready(world, chat);
+  await eventually(() => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
+  expect((await cardOf(world, chat))?.reason).toContain('gave no answer');
+  world.service['reviews'].store.problem = 'Saved reviews could not be read.';
+  expect(await world.service['reviews'].beforeMerge(world.jobOf(TITLE).id, { url: 'x', head: 'x', base: 'main' }, () => true)).toEqual({ ask: expect.stringContaining('can’t tell whether') as string });
+  expect(world.github.merge).not.toHaveBeenCalled();
+});
+
+it('takes back a merge that was asked for when the pull request goes to another branch', async () => {
+  const world = await makeWorld();
+  const { chat, pr } = await reviewed(world);
+  world.prs.set(pr.url, { ...pr, checks: 'running' });
+  expect(await ready(world, chat)).toContain('still running');
+  git(world.repo, 'branch', 'next');
+  world.prs.set(pr.url, { ...pr, base: 'next' });
+  await later(world, () => expect(world.jobOf(TITLE).mergeRequest).toBeUndefined());
+  await eventually(() => expect(world.chatTurns.join('\n')).toContain('goes to next now, not to main'));
+  expect(world.github.merge).not.toHaveBeenCalled();
+});
+
+it('has a review whose report is gone done again', async () => {
+  const world = await makeWorld();
+  await reviewed(world);
+  expect((await quiet(world)).held).toBe('This commit has been reviewed already.');
+  await fs.rm(path.join(world.dir, 'data', 'review-artifacts'), { recursive: true });
+  expect(await quiet(world)).toMatchObject({ standards: true });
+});
+
 it('does not carry a review over to another target, and starts none by itself after a stop', async () => {
   const world = await makeWorld();
   const { chat, seen, pr, job } = await reviewed(world);
@@ -125,8 +194,7 @@ it('does not carry a review over to another target, and starts none by itself af
   expect(await ready(world, chat)).toContain('the commit was compared with main. Standards is done again now');
   await eventually(() => expect(seen.reviews).toHaveLength(2));
   await world.service.reviewAction(job.id, { action: 'stop' });
-  world.clock.now += 60_000;
-  await eventually(() => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
+  await later(world, () => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
   expect((await cardOf(world, chat))?.reason).toContain('gave no answer');
   await aWhile();
   expect(seen.reviews).toHaveLength(2);
@@ -187,7 +255,6 @@ it('N10: a finding holds the merge of a ready pull request, which stays as it is
   await eventually(() => expect(statuses(world)).toEqual(['changes', 'passed']));
   world.prs.set(pr.url, { ...pr, head: reviewOf(world)!.rounds[1]!.head });
   await quiet(world);
-  await ready(world, chat);
   await ready(world, chat);
   await eventually(() => expect(world.github.merge).toHaveBeenCalledOnce());
 });

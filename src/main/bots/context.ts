@@ -24,8 +24,8 @@ export interface BotGitHub {
   merge(request: GitMergeRequest, wanted: () => boolean): Promise<PrResult>;
   /** What the required checks tested this commit with. Undefined if GitHub can't say. */
   tested(url: string, head: string): Promise<TestedCheck[] | undefined>;
-  /** Writes the target's tip into the description, which makes GitHub test the two together. */
-  retest(url: string, head: string, base: { name: string; sha: string }): Promise<PrResult>;
+  /** Writes the target's tip into the description, which makes GitHub test the two together. `wanted` is asked right before it is sent. */
+  retest(url: string, head: string, base: { name: string; sha: string }, wanted: () => boolean): Promise<PrResult>;
   pullRequests(root: string): Promise<GitPullRequestList>;
   issues(root: string): Promise<GitIssueList>;
 }

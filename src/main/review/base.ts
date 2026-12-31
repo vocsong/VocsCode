@@ -17,6 +17,18 @@ export type BaseResult = Pick<BaseCheck, 'files' | 'redo' | 'reason' | 'conflict
 /** Where the job and its target are now. `base`: a full commit id. */
 export interface Now { head: string; base: string; brief: number }
 
+/**
+ * What changed on the target since the job left it that matters to the change, for the reviewer to see: its copy has none
+ * of it. Undefined: that can't be told, so it gets everything.
+ */
+export async function movedBefore(root: string, { head, mergeBase }: { head: string; mergeBase: string }, target: string): Promise<string[] | undefined> {
+  if (target === mergeBase) return [];
+  const [ours, theirs] = await Promise.all([changedFiles(root, mergeBase, head), changedFiles(root, mergeBase, target)]);
+  if (theirs.length > MOST_FILES) return undefined;
+  const linked = await connected(root, { files: ours, commits: [head, mergeBase] }, { files: theirs, commits: [target, mergeBase] });
+  return [...new Set([...theirs.filter((name) => ours.includes(name)), ...linked])];
+}
+
 const BOTH: ReviewAxis[] = ['standards', 'spec'];
 const some = (names: readonly string[]): string => `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
 
@@ -46,7 +58,7 @@ async function merged(root: string, one: string, other: string): Promise<string 
 }
 
 /** Applies the six rules of the spec. */
-export async function checkBase(root: string, reviewed: Pick<ReviewCandidate, 'head' | 'mergeBase' | 'patchId' | 'brief' | 'target' | 'rulesDigest'>, now: Now): Promise<BaseResult> {
+export async function checkBase(root: string, reviewed: Pick<ReviewCandidate, 'head' | 'mergeBase' | 'patchId' | 'brief' | 'target' | 'rulesDigest' | 'shown'>, now: Now): Promise<BaseResult> {
   try {
     return await check(root, reviewed, now);
   } catch (error) {
@@ -56,7 +68,8 @@ export async function checkBase(root: string, reviewed: Pick<ReviewCandidate, 'h
 
 async function check(root: string, reviewed: Parameters<typeof checkBase>[1], { head, base, brief }: Now): Promise<BaseResult> {
   const again = (reason: string, files: string[] = [], redo = BOTH): BaseResult => ({ files, redo, reason });
-  const from = reviewed.target.sha;
+  // Of what the target had by then, the reviewer may have been shown nothing.
+  const from = reviewed.shown ? reviewed.target.sha : reviewed.mergeBase;
   const newTask: ReviewAxis[] = brief === reviewed.brief ? [] : ['spec'];
   const done = (reason: string): BaseResult => newTask.length ? again('the criteria changed', [], newTask) : { files: [], redo: [], reason };
   if (head === reviewed.head && base === from) return done('it has not moved');
@@ -181,8 +194,9 @@ export async function runsOnEdit(root: string, base: string, workflow: string): 
     const { code, stdout } = await ask(root, 'cat-file', 'blob', `${base}:${file}`);
     const named = /^name:\s*['"]?(.+?)['"]?\s*(?:#.*)?$/m.exec(stdout)?.[1] ?? file;
     if (code !== 0 || named !== workflow) continue;
-    const [trigger = ''] = /^ {2}pull_request:[^\n]*\n(?:(?: {3,}[^\n]*|\s*)\n)*/m.exec(stdout) ?? [];
-    return /^\s+types:[^\]]*\bedited\b/m.test(trigger);
+    const [trigger = ''] = /^ {2}pull_request:[^\n]*\n(?:(?: {3,}[^\n]*|\s*)\n)*/m.exec(stdout.replace(/(^|\s)#.*$/gm, '$1')) ?? [];
+    const [, inline, list = ''] = /^\s+types:[ \t]*(?:\[([^\]]*)\]|\n((?:\s+-[^\n]*\n)+))/m.exec(trigger) ?? [];
+    return (inline ?? list).split(/[\s,\-'"]+/).includes('edited');
   }
   return false;
 }

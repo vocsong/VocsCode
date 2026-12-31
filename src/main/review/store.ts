@@ -26,7 +26,7 @@ const scope = z.looseObject({
   briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), createdAt: time, updatedAt: time
 });
 const candidate = z.looseObject({
-  v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time,
+  v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), shown: z.boolean().optional(), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time,
   notRun: z.array(z.object({ axis: z.enum(REVIEW_AXES), why: z.string(), attemptId: z.string().optional() })).optional()
 });
 const attempt = z.looseObject({

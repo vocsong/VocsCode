@@ -60,6 +60,8 @@ export interface ReviewCandidate {
   head: string;
   /** Tip of the target branch at that time, and where the job left it. */
   target: { name: string; sha: string };
+  /** Its reviewers get what changed on the target up to that tip and matters here. */
+  shown?: boolean;
   mergeBase: string;
   patchId: string;
   brief: number;
@@ -327,7 +329,7 @@ export function missingForPullRequest(job: Pick<BotJob, 'pr' | 'plain'>, review:
   const { pr } = job;
   const open = pr?.state === 'open';
   return [
-    ...(overallStatus(review) === 'passed' && !review.outdated ? [] : ['A clean review of the latest commit, as advice: it holds nothing back']),
+    ...(overallStatus(review) === 'passed' && !review.outdated && !currentRounds(review).some(({ unverifiable }) => unverifiable) ? [] : ['A clean review of the latest commit, as advice: it holds nothing back']),
     ...(open ? [] : ['An open pull request']),
     ...(open && pr.head !== last.head && pr.head !== review.covers ? ['The reviewed commit in the pull request'] : []),
     ...(open && pr.checks !== 'passed' ? [pr.checks === 'failed' ? 'Passing checks (they failed)' : pr.checks === 'running' ? 'Checks, which are still running' : 'Checks'] : []),

@@ -19,7 +19,7 @@ import type { ReviewContext } from '../harness/types';
 import { redactSecrets } from '../log';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
-import { checkBase, freshTip, runsOnEdit, type BaseResult, type Now } from './base';
+import { checkBase, freshTip, movedBefore, runsOnEdit, type BaseResult, type Now } from './base';
 import { CopyGate } from './gate';
 import { answersOf, keepsChecks, packetMark, repairPacket, seenRepair } from './repair';
 import { correctionText, fileOf, readReport, type Report } from './report';
@@ -78,7 +78,7 @@ const TAKEN_BACK = 'Taken back before it was sent.';
 const UNSURE = 'Git can’t tell what is uncommitted, so nothing was sent.';
 const RESTARTED = 'Vocs Code closed during this review. Start it again if you still want it.';
 const NO_CRITERIA = 'No criteria were given to check it against.';
-const TARGET_MOVED = 'The branch this is to land on has moved since the commit was made. input/target.patch shows what changed there that matters here, and source/ does not have it yet. Judge the commit as it will be together with that.';
+const TARGET_MOVED = 'The branch this is to land on has moved since the job left it. input/target.patch shows what changed there that matters here, and source/ does not have it yet. Judge the commit as it will be together with that.';
 const DONE_BEFORE = 'This commit has been reviewed already.';
 const isConclusive = (attempt: ReviewAttempt | undefined): boolean => attempt?.status === 'passed' || attempt?.status === 'changes';
 const allUsed = (limit: number, left: number): string => (left ? `Only ${left} of the ${limit} review sessions of this job ${left === 1 ? 'is' : 'are'} left.` : `All ${limit} review sessions of this job are used.`);
@@ -203,7 +203,7 @@ export class ReviewService {
       const last = attempts.at(-1);
       const head = this.heads.get(job.id);
       const now = this.standing(scope);
-      const covers = head && now.some(({ attempt }) => attempt) && now.every(({ axis, attempt }) => !attempt || this.candidate(attempt)?.head === head || this.lastCheck(attempt, head)?.redo.includes(axis) === false) ? head : undefined;
+      const covers = head && now.some(({ attempt }) => attempt) && now.every(({ axis, attempt }) => !attempt || !this.lost.has(attempt.id) && (this.candidate(attempt)?.head === head || this.lastCheck(attempt, head)?.redo.includes(axis) === false)) ? head : undefined;
       return [{
         jobId: job.id, repair: scope.repair, used: this.used(attempts), most: this.limitOf(scope),
         axes: now.map(({ axis, attempt, why }) => { const base = attempt?.status === 'passed' ? this.baseLine(attempt, axis) : undefined; return { axis, ...(attempt ? { id: attempt.id } : {}), ...(why ? { why } : {}), ...(base ? { base } : {}) }; }),
@@ -225,7 +225,7 @@ export class ReviewService {
   /** What the last look at the target branch means for this review. */
   private baseLine(attempt: ReviewAttempt, axis: ReviewAxis): string | undefined {
     const check = this.lastCheck(attempt);
-    if (!check || check.newer) return undefined;
+    if (!check || check.newer || this.lost.has(attempt.id)) return undefined;
     const { from, to, redo, reason } = check;
     return redo.includes(axis) ? `Reviewed on ${from.name} ${short(from.sha)}. It has moved to ${short(to)}, so this has to be done again: ${reason}.`
       : `Reviewed on ${from.name} ${short(from.sha)}. Still valid on ${short(to)}: ${reason}.`;
@@ -363,7 +363,7 @@ export class ReviewService {
       if (scope && answered && target) {
         const own = this.standing(scope, head).filter(({ attempt }) => attempt);
         // Without a review of this very commit, one can still count for it: the target may be all that was taken in.
-        for (const { axis, attempt } of own.length ? own : this.standing(scope)) if (attempt && isConclusive(attempt)) {
+        for (const { axis, attempt } of own.length ? own : this.standing(scope)) if (attempt && isConclusive(attempt) && !this.lost.has(attempt.id)) {
           const criteria = this.briefOf(scope, attempt)?.criteria ?? [];
           const move = await this.weigh(attempt, { head, target: target.name, base: target.sha, brief: this.candidate(attempt)?.brief ?? 0 }, job);
           if (!move.newer) quote.round = answered.round;
@@ -450,11 +450,11 @@ export class ReviewService {
         if (!allowed) throw new ReviewHeld(allUsed(this.limitOf(scope), axes.length - over));
         scope.granted = (scope.granted ?? 0) + over;
       }
-      let candidate = draft.candidates.find((entry) => entry.scopeId === scopeId && entry.head === head && entry.target.sha === target.sha && entry.mergeBase === mergeBase && entry.brief === brief && entry.rulesDigest === rulesDigest);
+      let candidate = draft.candidates.find((entry) => entry.scopeId === scopeId && entry.head === head && entry.target.sha === target.sha && entry.shown === true && entry.mergeBase === mergeBase && entry.brief === brief && entry.rulesDigest === rulesDigest);
       if (!candidate) {
         const notRun = REVIEW_AXES.filter((axis) => !axes.includes(axis)).map((axis) => left.find((entry) => entry.axis === axis)
           ?? (axis === 'spec' && !criteria.length ? { axis, why: NO_CRITERIA } : { axis, why: DONE_BEFORE, ...stands.get(axis) }));
-        draft.candidates.push(candidate = { v: 1, id: newId('cand'), scopeId, head, target: { name: target.name, sha: target.sha }, mergeBase, patchId, brief, rulesDigest, by, at, ...(notRun.length ? { notRun } : {}) });
+        draft.candidates.push(candidate = { v: 1, id: newId('cand'), scopeId, head, target: { name: target.name, sha: target.sha }, shown: true, mergeBase, patchId, brief, rulesDigest, by, at, ...(notRun.length ? { notRun } : {}) });
       }
       for (const axis of axes) {
         const again = draft.attempts.findLast((entry) => entry.scopeId === scopeId && entry.round === round && entry.axis === axis);
@@ -557,9 +557,11 @@ export class ReviewService {
       if (role.held) throw new ReviewHeld(role.held);
       const goesTo = sendsTo(this.ctx.deps.settings(), role.model);
       if (digest(goesTo.route) !== scope.route) throw new ReviewHeld(`The code would now go to ${goesTo.name}${goesTo.name === scope.sendsTo ? ' at another address' : ''}, not to ${scope.sendsTo ?? 'whom you were shown'}. Start it again if that is all right.`);
+      const matters = await movedBefore(job.projectRoot, candidate, candidate.target.sha);
+      const there = matters ? matters.length ? matters : undefined : [];
       if (!run.cut) copy = await this.copies.make({
         id: attempt.id, repo: job.projectRoot, outside: [job.projectRoot, ...(job.worktree ? [job.worktree.path] : [])], head: candidate.head, mergeBase: candidate.mergeBase, brief: criteria.length ? withCriteria(brief?.text ?? job.brief, criteria) : brief?.text ?? job.brief,
-        ...earlier, target: { sha: candidate.target.sha, ...(attempt.why === 'base' ? { moved: this.store.current.baseChecks?.findLast((entry) => entry.scopeId === scope.id && entry.to === candidate.target.sha)?.files ?? [] } : {}) }
+        ...earlier, target: { sha: candidate.target.sha, ...(there ? { moved: there } : {}) }
       });
       if (copy && !run.cut && !this.closed) {
         if (!await this.jobs.takeAutoTurn(job.id)) throw new ReviewHeld('The job has used up its automatic turns. Write to the bot, then review it.');
@@ -574,7 +576,7 @@ export class ReviewService {
           sessionId: meta.id, status: 'running', startedAt: this.ctx.now(), manifest, limitations: [...copy?.limitations ?? []],
           settings: { harness: role.harness, asked: ReviewService.asked(role), source: role.source }
         }));
-        ending = await this.turn(run, meta.id, `${reviewerTask(round, attempt.axis)}${attempt.why === 'base' ? ` ${TARGET_MOVED}` : ''}`, bot, job);
+        ending = await this.turn(run, meta.id, `${reviewerTask(round, attempt.axis)}${there ? ` ${TARGET_MOVED}` : ''}`, bot, job);
         const known = new Set([...copy.source, ...copy.changed]);
         for (let tries = 0; ending.status === 'completed' && !report; tries++) {
           said = lastText(await sessions.transcript(meta.id));
@@ -757,12 +759,20 @@ export class ReviewService {
     return found;
   }
 
+  /** Asked in the very moment a merge goes out: a review can have begun since `beforeMerge`, or found something. */
+  blocks(jobId: string): boolean {
+    const scope = this.scopeOf(jobId);
+    return this.isActive(jobId) || !!scope && this.standing(scope).some(({ attempt }) => attempt && attempt.status !== 'passed');
+  }
+
   /**
    * Asked right before the app merges a job or asks the user about it. Looks where the target is now, has done again what
    * no longer counts, and has GitHub test the two together. That it finds nothing is no right to merge.
    * `may`: the app may merge this one by itself. Only then does it touch the pull request.
    */
   async beforeMerge(jobId: string, pr: { url: string; head: string; base: string }, may: () => boolean): Promise<MergeHold> {
+    // Nobody knows then what was found.
+    if (this.store.problem) return { ask: `The app can’t tell whether this was reviewed. ${this.store.problem}` };
     const scope = this.scopeOf(jobId);
     const job = this.ctx.findJob(jobId);
     if (!scope || !job) return {};
@@ -770,8 +780,8 @@ export class ReviewService {
     if (this.isActive(jobId)) return { wait: 'Its review is not over yet, so nothing was merged.' };
     const now = this.standing(scope);
     if (now.some(({ attempt }) => attempt?.status === 'changes')) return { ask: `Its review is not settled (${this.outcome(scope)}).` };
-    const silent = now.find(({ attempt }) => attempt?.why === 'base' && attempt.status !== 'passed');
-    if (silent?.attempt) return { ask: `${pr.base} moved, and the ${AXIS_WORDS[silent.axis]} review that was done again for that gave no answer (${STATUS_WORDS[silent.attempt.status].toLowerCase()}).` };
+    const silent = now.find(({ attempt }) => attempt && attempt.status !== 'passed');
+    if (silent?.attempt) return { ask: `The ${AXIS_WORDS[silent.axis]} review ${silent.attempt.why === 'base' ? `that was done again because ${pr.base} moved ` : ''}gave no answer (${STATUS_WORDS[silent.attempt.status].toLowerCase()}).` };
     const passed = now.flatMap(({ axis, attempt }) => (attempt?.status === 'passed' ? [{ axis, attempt }] : []));
     if (!passed.length) return {};
     await this.checkKept(passed.map(({ attempt }) => attempt));
@@ -797,8 +807,6 @@ export class ReviewService {
       const moved = `${pr.base} moved to ${short(tip)}, and the review no longer counts: ${reason}.`;
       if (conflict) return { wait: `${moved} Have the job take ${pr.base} in, settle the conflict, and push once. The review is done again after that.` };
       if (restless) return { ask: `${moved} ${restless}` };
-      // Nothing starts by itself again after the user's Stop.
-      if (now.some(({ attempt }) => attempt?.status === 'stopped')) return { ask: `${moved} You stopped a review of it, so none is started by itself.` };
       const redone = this.attemptsOf(scope.id).filter((attempt) => attempt.why === 'base' && this.candidate(attempt)?.by === 'app').length;
       if (redone + redo.length > BASE_LIMITS.redone) return { ask: `${moved} The app has already had ${redone} done again by itself. Press Review on the job’s card for another one.` };
       const free = this.limitOf(scope) - this.used(this.attemptsOf(scope.id));
@@ -831,9 +839,11 @@ export class ReviewService {
     if (!may()) return { ask: untested };
     for (const { workflow } of old) if (!await runsOnEdit(job.projectRoot, tip, workflow)) return { ask: `${untested} In this project the app can’t have that done without a push.` };
     await this.update((draft) => { for (const entry of draft.scopes) if (entry.id === scope.id) entry.refreshed = { head: pr.head, base: tip, at: this.ctx.now() }; });
-    // Everything may have changed while that was saved.
-    if (this.closed || this.isActive(job.id) || !may()) return { wait: 'Something changed meanwhile, so nothing was merged.' };
-    const { ok, output } = await this.ctx.deps.github.retest(pr.url, pr.head, { name: pr.base, sha: tip });
+    // Asked again right before it is sent: everything may have changed by then.
+    const wanted = () => !this.closed && !this.blocks(job.id) && may();
+    const { ok, output } = await this.ctx.deps.github.retest(pr.url, pr.head, { name: pr.base, sha: tip }, wanted);
+    if (!ok) await this.update((draft) => { for (const entry of draft.scopes) if (entry.id === scope.id) delete entry.refreshed; });
+    if (!ok && !wanted()) return { wait: 'Something changed meanwhile, so nothing was merged.' };
     return ok ? { wait: `${untested} GitHub tests them again now, and the app carries on when they pass.` } : { ask: `${untested} It could not be asked to: ${output ?? 'no reason was given'}` };
   }
 
