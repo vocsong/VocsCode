@@ -245,6 +245,7 @@
       "paths": [
         "src/main/session-manager.ts",
         "src/main/store.ts",
+        "src/main/transcript-storage.ts",
         "src/main/harness/**",
         "tests/session-stop.test.ts"
       ],
@@ -390,6 +391,7 @@
       "id": "session-store-persistence",
       "paths": [
         "src/main/store.ts",
+        "src/main/transcript-storage.ts",
         "tests/formal-session-store-persistence.test.ts"
       ],
       "level": "V1",
@@ -451,6 +453,7 @@
         "src/main/session-types.ts",
         "src/main/session-stream.ts",
         "src/main/store.ts",
+        "src/main/transcript-storage.ts",
         "src/main/util/fs.ts",
         "src/renderer/src/store/sessions-slice.ts",
         "tests/formal-transcript-snapshot-floor.test.ts"
@@ -1009,7 +1012,7 @@
         "src/main/index.ts",
         "src/renderer/**/theme.ts",
         "src/renderer/**/TypographySettings.tsx",
-        "src/renderer/**/styles/conversation.css",
+        "src/renderer/**/styles/conversation/**",
         "src/renderer/**/styles/layout.css",
         "src/renderer/**/styles/tokens.css",
         "tests/e2e.typography.test.ts"
@@ -1105,6 +1108,7 @@
         "src/main/chat-import-identity.ts",
         "src/main/session-manager.ts",
         "src/main/store.ts",
+        "src/main/transcript-storage.ts",
         "src/main/harness-setup.ts",
         "src/main/harness/system-prompt.ts",
         "src/renderer/**/InstructionsSection.tsx",
