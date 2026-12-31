@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionManagerDeps } from '../src/main/session-manager';
 import { SessionManager } from '../src/main/session-manager';
-import { clearWhichCache, which } from '../src/main/runtime';
+import { RuntimeResolver, clearWhichCache, warmWhich, which } from '../src/main/runtime';
 import type { AppSettings, SessionMeta, UsageTotals } from '../src/shared/types';
 import { defaultSettings } from '../src/main/settings';
 
@@ -29,11 +29,12 @@ vi.mock('../src/main/util/fs', async (importOriginal) => {
 });
 
 /** Default: real filesystem behavior; tests stub from here. */
-beforeEach(() => {
+beforeEach(async () => {
   existsMock.mockImplementation((p: string) => nodeFsPromisesAccess(p));
   // vi.restoreAllMocks() (afterEach) resets hoisted vi.fn()s too, so re-prime the statSync
   // passthrough that the node:fs mock factory installed for the which() tests.
-  const actualStat = nodeFs.statSync;
+  // nodeFs.statSync is that mock: calling it from its own implementation would never reach the disk.
+  const { statSync: actualStat } = await vi.importActual<typeof import('node:fs')>('node:fs');
   statSync.mockImplementation((...a: Parameters<typeof nodeFs.statSync>) => actualStat(...a));
 });
 
@@ -122,6 +123,80 @@ describe('which() PATH scan memoization', () => {
     expect(afterSecondKey).toBeGreaterThan(0);
     expect(which('vocs-code-no-such-tool', [tmpRoot])).toBeNull();
     expect(statSync.mock.calls.length).toBe(afterSecondKey);
+  });
+});
+
+describe('PATH scans off the main thread', () => {
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  let first = '';
+  let second = '';
+  const scanned = () => statSync.mock.calls.filter(([p]) => [first, second].includes(path.dirname(String(p)))).length;
+  const install = (dir: string, tool: string) => {
+    const file = path.join(dir, tool + ext);
+    nodeFs.writeFileSync(file, '');
+    return file;
+  };
+
+  beforeEach(() => {
+    first = path.join(tmpRoot, 'first');
+    second = path.join(tmpRoot, 'second');
+    for (const dir of [first, second]) nodeFs.mkdirSync(dir);
+    vi.stubEnv('PATH', [first, second].join(path.delimiter));
+    vi.stubEnv('PATHEXT', '.EXE;.CMD');
+    clearWhichCache();
+    statSync.mockClear();
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    clearWhichCache();
+  });
+
+  it('checks every harness on PATH without a blocking scan', async () => {
+    const settings = defaultSettings();
+    const runtime = new RuntimeResolver({ appRoot: tmpRoot, appRuntimeDir: path.join(tmpRoot, 'runtime'), resourcesDir: tmpRoot }, () => settings);
+    vi.stubEnv('HOME', tmpRoot);
+    vi.stubEnv('USERPROFILE', tmpRoot);
+    vi.stubEnv('LOCALAPPDATA', tmpRoot);
+    const found = await Promise.all((['claude', 'codex', 'codex-exec', 'pi', 'acp', 'antigravity', 'vocs-harness'] as const).map((id) => runtime.availability(id)));
+    expect(found.map((h) => h.available)).toEqual(found.map(() => false));
+    expect(scanned()).toBe(0);
+  });
+
+  it('gives the answer a blocking scan gives: folder order, then extension order, then missing', async () => {
+    install(second, 'both');
+    const preferred = install(first, 'both');
+    const only = install(second, 'only');
+    nodeFs.mkdirSync(path.join(first, 'only' + ext));
+    if (process.platform === 'win32') nodeFs.writeFileSync(path.join(first, 'both.cmd'), '');
+    const asked: Array<[string, string[]]> = [['both', []], ['both', [second]], ['only', []], ['missing', []], [only, []], [path.join(first, 'gone.exe'), []]];
+    const blocking = asked.map(([cmd, dirs]) => which(cmd, dirs));
+    clearWhichCache();
+    await Promise.all(asked.map(([cmd, dirs]) => warmWhich(cmd, dirs)));
+    statSync.mockClear();
+    expect(asked.map(([cmd, dirs]) => which(cmd, dirs))).toEqual(blocking);
+    expect(statSync).not.toHaveBeenCalled();
+    expect(blocking).toEqual([preferred, path.join(second, 'both' + ext), only, null, only, null]);
+  });
+
+  it('answers a caller that cannot wait correctly while the scan is still running', async () => {
+    const tool = install(second, 'tool');
+    const warming = warmWhich('tool');
+    expect(which('tool')).toBe(tool);
+    await warming;
+    expect(which('tool')).toBe(tool);
+  });
+
+  it('drops a scan that a refresh overtook, so an install or removal is seen', async () => {
+    const old = warmWhich('tool');
+    clearWhichCache();
+    await old;
+    const tool = install(second, 'tool');
+    await warmWhich('tool');
+    expect(which('tool')).toBe(tool);
+    nodeFs.rmSync(tool);
+    clearWhichCache();
+    await warmWhich('tool');
+    expect(which('tool')).toBeNull();
   });
 });
 

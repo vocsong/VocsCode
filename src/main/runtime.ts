@@ -41,10 +41,16 @@ export type ToolName = 'claude' | 'codex' | 'pi' | 'dsh' | 'npx' | 'gemini' | 'a
  * thread on a cold start. `clearWhichCache` drops the memo once a tool is installed mid-session.
  */
 const whichCache = new Map<string, string | null>();
+const whichPending = new Map<string, Promise<void>>();
+let whichGeneration = 0;
 
 export function clearWhichCache(): void {
+  whichGeneration++;
   whichCache.clear();
+  whichPending.clear();
 }
+
+const whichKey = (cmd: string, extraDirs: string[]): string => (extraDirs.length ? `${cmd}\u0000${extraDirs.join('\u0000')}` : cmd);
 
 /**
  * The native executable an npm cmd-shim launches (`"%dp0%\node_modules\…\claude.exe" %*`), when it
@@ -63,21 +69,37 @@ export function cmdShimExecutable(shim: string): string | null {
 }
 
 export function which(cmd: string, extraDirs: string[] = []): string | null {
-  const key = extraDirs.length ? `${cmd}\u0000${extraDirs.join('\u0000')}` : cmd;
+  const key = whichKey(cmd, extraDirs);
   if (whichCache.has(key)) return whichCache.get(key) as string | null;
   const resolved = whichScan(cmd, extraDirs);
   whichCache.set(key, resolved);
   return resolved;
 }
 
-function whichScan(cmd: string, extraDirs: string[] = []): string | null {
-  if (path.isAbsolute(cmd)) {
-    try {
-      if (statSync(cmd).isFile()) return cmd;
-    } catch {
-      return null;
-    }
+/**
+ * Runs the scan `which` would run, without blocking the window, and keeps the answer for it. A
+ * `which` call that comes first still scans for itself, so it never reads "not installed" early.
+ */
+export async function warmWhich(cmd: string, extraDirs: string[] = []): Promise<void> {
+  const key = whichKey(cmd, extraDirs);
+  if (whichCache.has(key)) return;
+  let pending = whichPending.get(key);
+  if (!pending) {
+    const generation = whichGeneration;
+    pending = whichScanAsync(cmd, extraDirs).then((resolved) => {
+      // A clear during the scan means a tool may have been installed since: that answer is too old.
+      if (generation !== whichGeneration) return;
+      whichPending.delete(key);
+      if (!whichCache.has(key)) whichCache.set(key, resolved);
+    });
+    whichPending.set(key, pending);
   }
+  await pending;
+}
+
+/** Where a command can be, in order of preference, one group per folder. */
+function whichCandidates(cmd: string, extraDirs: string[]): string[][] {
+  if (path.isAbsolute(cmd)) return [[cmd]];
   const pathEnv = process.env.PATH ?? '';
   const dirs = [...extraDirs, ...pathEnv.split(path.delimiter).filter(Boolean)];
   // On Windows an extension-less file (e.g. an npm sh shim) is not executable; only try PATHEXT variants
@@ -88,15 +110,25 @@ function whichScan(cmd: string, extraDirs: string[] = []): string | null {
       ? ['']
       : (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean).map((e) => e.toLowerCase())
     : [''];
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, cmd + ext);
-      try {
-        if (statSync(candidate).isFile()) return candidate;
-      } catch {
-        /* keep looking */
-      }
+  return dirs.map((dir) => exts.map((ext) => path.join(dir, cmd + ext)));
+}
+
+function whichScan(cmd: string, extraDirs: string[]): string | null {
+  for (const candidate of whichCandidates(cmd, extraDirs).flat()) {
+    try {
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      /* keep looking */
     }
+  }
+  return null;
+}
+
+async function whichScanAsync(cmd: string, extraDirs: string[]): Promise<string | null> {
+  for (const group of whichCandidates(cmd, extraDirs)) {
+    const files = await Promise.all(group.map((candidate) => fs.stat(candidate).then((s) => s.isFile(), () => false)));
+    const found = group.find((_, i) => files[i]);
+    if (found) return found;
   }
   return null;
 }
@@ -371,6 +403,16 @@ export class RuntimeResolver {
     return isWin ? [base] : [path.join(base, 'bin')];
   }
 
+  /** Does the PATH scans `resolve` needs for these tools off the main thread. */
+  private async warm(...tools: ToolName[]): Promise<void> {
+    const s = this.getSettings();
+    await Promise.all(tools
+      // A pinned path or the bundled runtime is chosen without looking at PATH.
+      .filter((tool) => !(s.binaries as Record<string, string | undefined>)[tool]?.trim() &&
+        !((tool === 'claude' || tool === 'codex') && s[tool].runtime === 'bundled'))
+      .map((tool) => warmWhich(tool, this.appRuntimeBin())));
+  }
+
   resolve(tool: ToolName): ResolvedBinary | null {
     const s = this.getSettings();
     const explicit = (s.binaries as Record<string, string | undefined>)[tool];
@@ -427,6 +469,7 @@ export class RuntimeResolver {
   async availability(id: HarnessId): Promise<HarnessAvailability> {
     switch (id) {
       case 'claude': {
+        await this.warm('claude');
         const bin = this.resolve('claude');
         if (!bin) return isWin
           ? { available: false, detail: 'No launchable Claude Code runtime found (Windows .cmd/.bat shims cannot be started by the Agent SDK).', installHint: 'Reinstall Vocs Code (or run npm install --include=dev in a dev checkout), or select a native Claude executable.' }
@@ -446,6 +489,7 @@ export class RuntimeResolver {
       }
       case 'codex':
       case 'codex-exec': {
+        await this.warm('codex');
         const bin = this.resolve('codex');
         if (!bin) return { available: false, detail: 'Codex CLI not found.', installHint: 'npm install -g @openai/codex' };
         const v = await probeOnce(bin.path, ['--version'], 20_000);
@@ -467,6 +511,7 @@ export class RuntimeResolver {
         };
       }
       case 'pi': {
+        await this.warm('pi');
         const bin = this.resolve('pi');
         const piSdk = piSdkStatus(this, this.getSettings().pi?.sdkPath);
         // Pi SDK sessions share the profile's sign-in, so it is checked even without a Pi CLI.
@@ -476,6 +521,7 @@ export class RuntimeResolver {
         return { available: v.code === 0, version: v.stdout.trim() || undefined, binaryPath: bin.path, source: bin.source, authenticated, piSdk };
       }
       case 'acp': {
+        await this.warm('dsh', 'npx');
         const dsh = this.resolve('dsh');
         const npx = this.resolve('npx');
         if (dsh) {
@@ -503,6 +549,7 @@ export class RuntimeResolver {
       case 'freehand':
         return probeFreehand(this);
       case 'vocs-harness': {
+        await this.warm('vh');
         const bin = this.resolve('vh');
         const installHint = 'Install Vocs Harness, then recheck setup.';
         if (!bin) return { available: false, detail: 'Vocs Harness (vh) was not found.', installHint };
@@ -522,6 +569,7 @@ export class RuntimeResolver {
         };
       }
       case 'antigravity': {
+        await this.warm('agy');
         const bin = this.resolve('agy');
         const installHint = `Install Google Antigravity CLI ${ANTIGRAVITY_MIN_VERSION} or newer.`;
         if (!bin) return { available: false, detail: 'Antigravity CLI (agy) was not found.', installHint };
@@ -568,6 +616,7 @@ export class RuntimeResolver {
     if (typeof id !== 'string' || (!sdk && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
     const pkg = sdk ? `${HARNESS_PACKAGES.pi}@${PI_SDK_COMPATIBLE_VERSION}` : `${HARNESS_PACKAGES[id as InstallableHarness]}@latest`;
     const prefix = sdk ? managedPiSdkPrefix(this.paths.appRuntimeDir) : this.paths.appRuntimeDir;
+    await warmWhich('npm');
     const npm = which('npm');
     if (!npm) return { ok: false, log: 'Node.js/npm is not available. Install Node.js from https://nodejs.org, restart Vocs Code, then retry. Bundled Claude/Codex runtimes do not require this installer.' };
     await fs.mkdir(prefix, { recursive: true });
