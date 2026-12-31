@@ -765,6 +765,32 @@ describe('file editor wrapping', () => {
     expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Show source' }), shortcut)).toBe(true);
   });
 
+  it('keeps wrapping usable after a failed preference write and remembers the next successful choice', async () => {
+    invokeMock.mockResolvedValue({ content: 'original', truncated: false });
+    render(<FilePreviewPane />);
+    openExact('notes.ts');
+    const editor = await findEditor();
+    const toggle = screen.getByRole('button', { name: 'Wrap lines', pressed: false });
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+    try {
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      expect(editor.contentDOM.classList.contains('cm-lineWrapping')).toBe(true);
+      expect(useStore.getState().toasts.at(-1)).toMatchObject({ kind: 'error', text: 'Could not remember Wrap lines for next time.' });
+    } finally {
+      write.mockRestore();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    openExact('notes.ts');
+    fireEvent.click(await screen.findByRole('button', { name: 'Wrap lines', pressed: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    openExact('notes.ts');
+    expect(await screen.findByRole('button', { name: 'Wrap lines', pressed: true })).toBeTruthy();
+    expect(writes()).toHaveLength(0);
+  });
+
   it('wraps source without editing and remembers the choice for read-only files in another session', async () => {
     const content = 'const prompt = "a long sentence";\n';
     invokeMock.mockImplementation(async (_channel, { path }) => ({ content, truncated: false, readOnly: path === 'other.ts' }));
