@@ -10,8 +10,8 @@
   ],
   "ceilings": {
     "asUnknownAs": 16,
-    "nonNull": 184,
-    "swallowedCatch": 154,
+    "nonNull": 177,
+    "swallowedCatch": 149,
     "commentOnlyCatch": 84,
     "emptyCatch": 0,
     "any": 0,
@@ -349,8 +349,7 @@
       "swallowedCatch": 7
     },
     "src/main/vocs-hub.ts": {
-      "nonNull": 7,
-      "swallowedCatch": 7,
+      "swallowedCatch": 2,
       "commentOnlyCatch": 1
     },
     "src/main/window.ts": {

@@ -96,6 +96,12 @@ interface Entry {
   /** Single flight for the refresh grant. */
   refreshing?: Promise<Renewal>;
 }
+/** Connected: its record is set before the status and never cleared, so it is always there. */
+interface ConnectedEntry extends Entry {
+  status: 'connected';
+  record: HubRecord;
+}
+const isConnected = (entry: Entry): entry is ConnectedEntry => entry.status === 'connected' && entry.record !== undefined;
 type Renewal = 'ok' | 'offline' | 'unavailable' | 'revoked' | 'ended' | 'stale';
 
 const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
@@ -113,6 +119,12 @@ async function race<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   finally { signal.removeEventListener('abort', abort); }
 }
 
+/** Stops reading a Hub answer nobody needs any more. Best effort: a stream that already failed or
+ *  closed has nothing left to stop, and the caller's own result stands either way. */
+function discard(source: { cancel(): Promise<void> } | null | undefined): void {
+  void source?.cancel().catch(() => undefined);
+}
+
 async function boundedJson(response: Response, signal: AbortSignal): Promise<unknown> {
   if (!response.body) return undefined;
   const reader = response.body.getReader();
@@ -126,7 +138,7 @@ async function boundedJson(response: Response, signal: AbortSignal): Promise<unk
       if (size > 64 * 1024) throw new Error('Body too large');
       chunks.push(value);
     }
-  } finally { void reader.cancel().catch(() => undefined); }
+  } finally { discard(reader); }
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
 }
 
@@ -211,7 +223,7 @@ export function createVocsHub(options: VocsHubOptions) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token: grant.refreshToken, client_id: grant.clientId })
       }), controller.signal);
-      void response.body?.cancel().catch(() => undefined);
+      discard(response.body);
       return response.status === 200;
     } catch { return false; }
     finally { clearTimeout(timer); }
@@ -236,7 +248,7 @@ export function createVocsHub(options: VocsHubOptions) {
     return VOCS_HUB_CONNECTION_IDS.map((id): VocsHubConnectionState => {
       const entry = entries.get(id);
       const base = { id, serverId: vocsHubServerId(id) };
-      if (entry?.status === 'connected') return { ...base, status: 'connected', scopes: [...entry.record!.scopes], saved: !entry.unsaved };
+      if (entry && isConnected(entry)) return { ...base, status: 'connected', scopes: [...entry.record.scopes], saved: !entry.unsaved };
       if (entry?.status === 'connecting') return { ...base, status: 'connecting' };
       const error = errors.get(id);
       return { ...base, status: 'disconnected', ...(error ? { error } : {}) };
@@ -361,9 +373,9 @@ export function createVocsHub(options: VocsHubOptions) {
     const work: Promise<void>[] = [];
     for (const entry of [...entries.values()]) {
       if (entry.accountId !== accountId) { work.push(disconnect(entry.id, ACCOUNT_SWITCHED)); continue; }
-      if (entry.status !== 'connected') continue;
+      if (!isConnected(entry)) continue;
       const listed = connections.find((c) => c.id === entry.id);
-      if (!listed || listed.authorization !== 'oauth_required' || listed.authorizationServer !== entry.record!.issuer || listed.resource !== entry.record!.resource) work.push(disconnect(entry.id, REMOVED));
+      if (!listed || listed.authorization !== 'oauth_required' || listed.authorizationServer !== entry.record.issuer || listed.resource !== entry.record.resource) work.push(disconnect(entry.id, REMOVED));
     }
     await Promise.all(work);
   }
@@ -383,8 +395,8 @@ export function createVocsHub(options: VocsHubOptions) {
   // ---------------------------------------------------------------------------------------------
 
   /** The refresh grant. The rotated token reaches the vault before the new access token is used. */
-  async function renewOnce(entry: Entry): Promise<Renewal> {
-    const record = entry.record!;
+  async function renewOnce(entry: ConnectedEntry): Promise<Renewal> {
+    const record = entry.record;
     if (!online()) return 'offline';
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 15_000);
     let status: number, body: unknown;
@@ -439,9 +451,9 @@ export function createVocsHub(options: VocsHubOptions) {
     if (fields?.error === 'invalid_client' || fields?.error === 'unauthorized_client') return 'ended';
     return 'unavailable';
   }
-  function settle(entry: Entry, outcome: Renewal): void {
+  function settle(entry: ConnectedEntry, outcome: Renewal): void {
     if (entry.ended || entries.get(entry.id) !== entry) return;
-    const record = entry.record!;
+    const record = entry.record;
     if (outcome === 'revoked') {
       // The user revoked it on the dashboard (or the account or a scope grant went away).
       end(entry);
@@ -458,11 +470,11 @@ export function createVocsHub(options: VocsHubOptions) {
   }
   /** A usable access token, renewing when it is missing, within a minute of expiry, or the one the
    *  Hub just refused. Concurrent callers share one refresh. */
-  async function access(entry: Entry, rejected?: string): Promise<string | undefined> {
+  async function access(entry: ConnectedEntry, rejected?: string): Promise<string | undefined> {
     const usable = (margin: number) => entry.accessToken && entry.accessToken !== rejected && entry.accessExpiresAt - Date.now() > margin ? entry.accessToken : undefined;
     const ready = usable(REFRESH_MARGIN_MS);
     if (ready) return ready;
-    if (entry.ended || entries.get(entry.id) !== entry || !entry.record) return undefined;
+    if (entry.ended || entries.get(entry.id) !== entry) return undefined;
     entry.refreshing ??= renewOnce(entry)
       .catch((): Renewal => 'unavailable')
       .then((outcome) => { settle(entry, outcome); return outcome; })
@@ -511,7 +523,7 @@ export function createVocsHub(options: VocsHubOptions) {
     if (!id || !isHubId(id)) { req.resume(); reply(res, 404, 'Not found'); return; }
     const presented = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1];
     const entry = presented ? capabilities.get(digest(presented)) : undefined;
-    if (!entry || entry.id !== id || entry.ended || entries.get(id) !== entry || entry.status !== 'connected') {
+    if (!entry || entry.id !== id || entry.ended || entries.get(id) !== entry || !isConnected(entry)) {
       req.resume();
       reply(res, 401, 'This Vocs MCP Hub connection is no longer active here. Connect it again in Settings → Vocs account, then start a new session.');
       return;
@@ -543,29 +555,29 @@ export function createVocsHub(options: VocsHubOptions) {
   }
 
   /** One POST to the exact Hub resource, redirects refused. */
-  function post(entry: Entry, token: string, body: Buffer, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
-    return race(send(entry.record!.resource, { method: 'POST', redirect: 'manual', signal, body: new Uint8Array(body), headers: { ...headers, Authorization: `Bearer ${token}` } }), signal);
+  function post(entry: ConnectedEntry, token: string, body: Buffer, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+    return race(send(entry.record.resource, { method: 'POST', redirect: 'manual', signal, body: new Uint8Array(body), headers: { ...headers, Authorization: `Bearer ${token}` } }), signal);
   }
 
-  async function forward(entry: Entry, body: Buffer, headers: Record<string, string>, res: ServerResponse, signal: AbortSignal): Promise<void> {
+  async function forward(entry: ConnectedEntry, body: Buffer, headers: Record<string, string>, res: ServerResponse, signal: AbortSignal): Promise<void> {
     const unavailable = () => reply(res, 503, entry.ended ? errors.get(entry.id) ?? ENDED : UNREACHABLE);
     let token = await access(entry);
     if (!token) { unavailable(); return; }
     let upstream = await post(entry, token, body, headers, signal);
     if (upstream.status === 401) {
       // Renew once (unless another call already did) and retry once.
-      void upstream.body?.cancel().catch(() => undefined);
+      discard(upstream.body);
       token = await access(entry, token);
       if (!token) { unavailable(); return; }
       upstream = await post(entry, token, body, headers, signal);
       if (upstream.status === 401) {
-        void upstream.body?.cancel().catch(() => undefined);
+        discard(upstream.body);
         // Never a 401 here: the harness would start an OAuth flow against this loopback proxy.
         reply(res, 502, 'mcp.vocs.io refused this connection. Disconnect and connect it again in Settings → Vocs account.');
         return;
       }
     }
-    if (upstream.status >= 300 && upstream.status < 400) { void upstream.body?.cancel().catch(() => undefined); reply(res, 502, 'mcp.vocs.io answered with a redirect, which is not followed.'); return; }
+    if (upstream.status >= 300 && upstream.status < 400) { discard(upstream.body); reply(res, 502, 'mcp.vocs.io answered with a redirect, which is not followed.'); return; }
     const out: Record<string, string> = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     const type = upstream.headers.get('content-type');
     if (type) out['Content-Type'] = type;
@@ -582,7 +594,7 @@ export function createVocsHub(options: VocsHubOptions) {
         if (!res.write(value)) await new Promise<void>((resolve) => { res.once('drain', resolve); res.once('close', resolve); });
       }
       res.end();
-    } finally { void reader.cancel().catch(() => undefined); }
+    } finally { discard(reader); }
   }
 
   /** What a new session gets while connected: the proxy URL and this instance's proxy bearer,
@@ -604,7 +616,7 @@ export function createVocsHub(options: VocsHubOptions) {
    *  lasting vault cannot come back, so it is revoked (bounded). */
   async function dispose(timeoutMs = 2000): Promise<void> {
     disposed = true;
-    const unsaved = [...entries.values()].filter((entry) => entry.status === 'connected' && entry.unsaved && entry.record).map((entry) => ({ id: entry.id, record: entry.record! }));
+    const unsaved = [...entries.values()].filter(isConnected).filter((entry) => entry.unsaved).map((entry) => ({ id: entry.id, record: entry.record }));
     for (const entry of [...entries.values()]) end(entry);
     capabilities.clear();
     const server = proxy?.server;
