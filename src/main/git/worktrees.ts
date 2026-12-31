@@ -228,14 +228,6 @@ export async function restoreWorktree(projectRoot: string, wtPath: string, branc
   });
 }
 
-export async function worktreeInfo(cwd: string): Promise<{ branch?: string; mainRoot?: string } | null> {
-  const r = await git(cwd, ['rev-parse', '--git-common-dir']);
-  if (r.code !== 0) return null;
-  const common = r.stdout.trim();
-  const branch = (await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
-  return { branch, mainRoot: path.dirname(path.resolve(cwd, common)) };
-}
-
 /**
  * Provenance for the exact checkout. Origin and root commit are hints, not permission to link
  * projects. A Git common directory is identity evidence only for a registered worktree, not for an

@@ -27,7 +27,6 @@ import {
   branchSlug,
   claimKey,
   isKnowledgeId,
-  isSameClaim,
   normalizeLabels,
   pathForProposal,
   parseKnowledgeDocument,
@@ -777,7 +776,7 @@ export async function writeFileAtomic(file: string, content: string): Promise<vo
 }
 
 /** Builds a proposal record's meta from an input, on top of the page it may edit. */
-export function proposalMeta(input: {
+function proposalMeta(input: {
   id: string;
   title: string;
   claim: string;
@@ -845,7 +844,7 @@ export function proposalMeta(input: {
 }
 
 /** A page a human reviewed or wrote: the top authority rung a wiki page can hold. */
-export function isHumanAuthored(meta: Pick<KnowledgePageMeta, 'review' | 'updatedBy'>): boolean {
+function isHumanAuthored(meta: Pick<KnowledgePageMeta, 'review' | 'updatedBy'>): boolean {
   return meta.review?.state === 'reviewed' || isHumanOrigin(meta.updatedBy);
 }
 
@@ -885,5 +884,3 @@ function dedupeAnchors(anchors: KnowledgePageMeta['anchors']): KnowledgePageMeta
   }
   return out.slice(0, 40);
 }
-
-export { isSameClaim, pathForProposal, claimKey };

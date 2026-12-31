@@ -35,7 +35,6 @@ import type {
   GitPullRequestList,
   GitSetupStatus,
   GitSummary,
-  GitWorktreeInfo,
   HarnessAvailability,
   HarnessId,
   HarnessUpdate,
@@ -98,9 +97,6 @@ export type WorkspaceFileResolution =
 /** Text previews and their desktop Save action share this UTF-8 byte limit. */
 export const FILE_PREVIEW_MAX_BYTES = 200_000;
 
-/** Readable text exports fail explicitly rather than silently truncating a saved artifact. */
-export const TEXT_EXPORT_MAX_BYTES = 1024 * 1024;
-
 /**
  * What the Claude subagent rows are built from: the types the engine names, the project's own
  * definitions, and the model this session's subagents fall back to.
@@ -134,7 +130,6 @@ export interface IpcContract {
   'app:openTerminal': [{ cwd: string }, { ok: boolean; error?: string }];
   'app:pickFolder': [{ defaultPath?: string }, { path: string | null }];
   /** Desktop user chooser only: no caller-selected path, model tool, or remote writer. */
-  'app:fileSaveAs': [{ content: string; suggestedName: string }, { path: string | null }];
   'app:notify': [{ title: string; body: string }, void];
   /** In-app auto-update (issue #198). Present only in packaged builds; other builds stay idle. */
   'update:state': [void, UpdateState];
@@ -151,7 +146,6 @@ export interface IpcContract {
 
   'window:toggleFullScreen': [void, void];
   'window:reload': [void, void];
-  'window:toggleDevTools': [void, void];
   'window:zoom': [{ direction: 'in' | 'out' | 'reset' }, { zoomFactor: number }];
   'window:edit': [{ command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'selectAll' }, void];
 
@@ -407,7 +401,6 @@ export interface IpcContract {
   /** Replaces a sent message, discards its later transcript items, and runs it again. */
   'sessions:editAndResend': [{ id: string; userItemId: string; input: UserInput }, TranscriptItem[]];
   'sessions:interrupt': [{ id: string }, void];
-  'sessions:stop': [{ id: string }, void];
   'sessions:setModel': [{ id: string; model: ModelRef }, SessionMeta];
   'sessions:setEffort': [{ id: string; effort: EffortLevel }, SessionMeta];
   'sessions:setFastMode': [{ id: string; enabled: boolean }, SessionMeta];
@@ -420,7 +413,6 @@ export interface IpcContract {
   'sessions:switchHarness': [{ id: string; harness: HarnessId; model?: ModelRef; acpAgent?: string }, SessionMeta];
   /** Clears a pending cross-harness/fork handoff so the next message starts without prior chat text. */
   'sessions:discardHandoff': [{ id: string }, SessionMeta];
-  'sessions:moveTo': [{ id: string; cwd: string }, SessionMeta];
   'sessions:goal': [
     { id: string; action: 'set' | 'pause' | 'resume' | 'clear' | 'complete' | 'update'; objective?: string; autoContinue?: boolean; maxIterations?: number },
     SessionMeta
@@ -484,8 +476,6 @@ export interface IpcContract {
   'git:mergePreview': [{ sessionId: string; url: string }, GitMergePreview | { error: string }];
   'git:mergePullRequest': [GitMergeRequest & { sessionId: string }, { ok: boolean; url?: string; output?: string }];
   'git:branches': [{ sessionId: string }, { current?: string; branches: GitBranchInfo[] }];
-  'git:worktrees': [{ sessionId: string }, { current: string; worktrees: GitWorktreeInfo[] }];
-  'git:checkout': [{ sessionId: string; branch: string }, { ok: boolean; error?: string }];
   /** Branches-panel housekeeping: per-branch age, ahead/behind, merged state and worktree binding. */
   'git:branchesOverview': [{ sessionId: string }, GitBranchOverview];
   /** Guided git setup: whether the folder is a repository and how far the GitHub connection has come. */
@@ -552,7 +542,6 @@ export interface IpcContract {
   /** Accept or reject one proposal; rejecting remembers the claim. */
   'knowledge:review': [{ sessionId: string; id: string; action: 'accept' | 'reject'; note?: string }, KnowledgeView];
   /** Accept every proposal and draft at once; deprecated and superseded pages are left alone. */
-  'knowledge:reviewAll': [{ sessionId: string }, { accepted: number; view: KnowledgeView }];
   /** Run the docs scan (bootstrap), an episode distillation, or a PR reflection with the utility model. */
   'knowledge:generate': [{ sessionId: string; mode: 'bootstrap' | 'distill' | 'reflect' }, { ok: boolean; detail?: string; error?: string }];
   /** Copy reviewed pages into the tracked docs/wiki/ path; committing them stays the user's act. */
@@ -606,7 +595,6 @@ export interface IpcContract {
   'terminal:create': [{ sessionId: string; shell?: ShellKind; cols?: number; rows?: number }, TerminalInfo];
   /** Start showing a terminal: the screen as it is now plus the seq of the last chunk it contains. */
   'terminal:attach': [{ terminalId: string; cols: number; rows: number }, { snapshot: string; seq: number; info: TerminalInfo }];
-  'terminal:detach': [{ terminalId: string }, void];
   'terminal:input': [{ terminalId: string; data: string }, void];
   'terminal:resize': [{ terminalId: string; cols: number; rows: number }, void];
   /** Renderer consumed `chars` of output; lets main resume a PTY it paused for flow control. */

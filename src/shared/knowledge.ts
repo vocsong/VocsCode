@@ -555,16 +555,6 @@ function extraOf(raw: Record<string, unknown>): Record<string, KnowledgeExtraVal
   return Object.keys(out).length ? out : undefined;
 }
 
-/**
- * Which schema a page was written with: 2 once it carries any lifecycle field, else 1. Detection
- * only — a version-1 page is read as-is and never rewritten just for being old.
- */
-export function knowledgeSchemaVersion(raw: Record<string, unknown>): 1 | 2 {
-  for (const key of ['memory_type', 'project_id', 'verified_by', 'valid_from', 'valid_until']) if (raw[key] !== undefined) return 2;
-  if (Array.isArray(raw.sources) && raw.sources.some((s) => isRecord(s) && s.revision !== undefined)) return 2;
-  return 1;
-}
-
 /** Maps a parsed document onto the typed page; null when identity/kind are unusable. */
 export function toKnowledgePage(raw: Record<string, unknown>, body: string, path: string): KnowledgePage | null {
   const id = asString(raw.id);

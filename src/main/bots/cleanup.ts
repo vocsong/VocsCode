@@ -16,11 +16,8 @@ type Say = Required<Pick<BotJobCleanup, 'why' | 'reason'>> & Pick<BotJobCleanup,
 const PASSING: readonly BotHeld[] = ['open', 'stuck', 'git', 'changed', 'other'];
 export const mayPass = (why: BotHeld | undefined): boolean => PASSING.includes(why ?? 'other');
 
-/** Work that would be lost, so it takes somebody's word to remove it. Shared by bot cleanup and the unified worktree janitor. */
+/** Work that would be lost, so it takes somebody's word to remove it. */
 export const holdsWork = (why: BotHeld | undefined): boolean => why === 'commits' || why === 'files';
-
-/** Reasons an orphan or ended worktree must stay untouched for Leftovers rather than being auto-pruned. */
-export const preservesForLeftovers = (why: BotHeld | undefined): boolean => holdsWork(why) || why === 'unfinished';
 
 /** The user takes back that what a job holds goes with it. */
 export const discards = ({ discard, keep, ended }: Pick<BotJob, 'discard' | 'keep' | 'ended'>): boolean => !!discard || ended?.outcome === 'dropped' && !keep;

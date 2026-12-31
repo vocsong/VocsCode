@@ -21,11 +21,6 @@ export function parseModelOverrideKey(key: string): ModelRef {
   return i < 0 ? { provider: '', model: key } : { provider: key.slice(0, i), model: key.slice(i + 1) };
 }
 
-export function findModelOverride(overrides: Record<string, ModelOverride> | undefined, ref: ModelRef | undefined): ModelOverride | undefined {
-  if (!overrides || !ref) return undefined;
-  return overrides[modelOverrideKey(ref.provider, ref.model)];
-}
-
 /** Returns a new list with overrides folded in. Fields left undefined on an override are ignored. */
 export function applyModelOverrides(models: ModelInfo[], overrides: Record<string, ModelOverride> | undefined): ModelInfo[] {
   if (!overrides || !Object.keys(overrides).length) return models;

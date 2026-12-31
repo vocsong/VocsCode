@@ -431,28 +431,6 @@ export class KnowledgeService {
   }
 
   /**
-   * Accepts every pending candidate at once: proposals through the normal review path
-   * (supersession and evidence handling still apply), then the pages still in the legacy queue.
-   * Everything else is left alone — accepting in bulk must not resurrect a deprecated or
-   * superseded page, and `uncertain` is a recorded judgement about a claim, not an unreviewed one.
-   */
-  async acceptAll(scope: KnowledgeScope, opts: { by?: string } = {}): Promise<{ accepted: number }> {
-    let accepted = 0;
-    for (const proposal of await this.store.proposals(scope)) {
-      if (await this.reviewProposal(scope, proposal, 'accept', { by: opts.by })) accepted++;
-    }
-    for (const page of await this.store.load(scope)) {
-      if (!isPendingStatus(page.meta.status)) continue;
-      if (await this.reviewPage(scope, page.meta.id, 'accept', { by: opts.by })) accepted++;
-    }
-    for (const draft of await this.store.drafts(scope)) {
-      if (await this.review(scope, draft.meta.id, 'accept', opts)) accepted++;
-    }
-    this.deps.log('info', `knowledge: accepted ${accepted} item(s)`);
-    return { accepted };
-  }
-
-  /**
    * Copies reviewed pages into the tracked `docs/wiki/` path; committing them stays the user's act.
    * The destination is the session's own checkout: publishing from a worktree session must drop the
    * copies next to the work that produced them, not into the main checkout's working tree.

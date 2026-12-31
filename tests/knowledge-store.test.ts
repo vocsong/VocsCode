@@ -387,22 +387,6 @@ describe('knowledge service ingestion', () => {
     expect(await store.read(scope, 'conventions/harness-lifecycle')).not.toBeNull();
   });
 
-  it('leaves an uncertain page alone when everything pending is accepted at once', async () => {
-    const projectRoot = tmpDir('vocs-kb-');
-    const scope: KnowledgeScope = { projectRoot, cwd: projectRoot };
-    const store = new KnowledgeStore();
-    const svc = new KnowledgeService({ log: () => undefined, settings: () => ({ knowledge: { prime: true, autoDistill: false } }) as AppSettings, store });
-    await store.write(scope, pageMeta({ id: 'conventions/doubtful', title: 'Doubtful', status: 'uncertain', claim: 'A doubted claim.' }), 'body');
-    await store.write(scope, pageMeta({ id: 'conventions/queued', title: 'Queued', status: 'proposed', claim: 'A queued claim.' }), 'body');
-    await store.write(scope, pageMeta({ id: 'conventions/old', title: 'Old', status: 'superseded', claim: 'An old claim.' }), 'body');
-
-    const result = await svc.acceptAll(scope, { by: 'human' });
-    expect(result.accepted).toBe(1);
-    // `uncertain` is a recorded judgement about a claim, not an undecided one.
-    expect((await store.read(scope, 'conventions/doubtful'))?.meta.status).toBe('uncertain');
-    expect((await store.read(scope, 'conventions/old'))?.meta.status).toBe('superseded');
-    expect((await store.read(scope, 'conventions/queued'))?.meta.status).toBe('current');
-  });
 
   it('supersedes the pages a claim names as soon as it is ingested', async () => {
     const projectRoot = tmpDir('vocs-kb-');

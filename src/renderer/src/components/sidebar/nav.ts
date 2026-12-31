@@ -8,7 +8,7 @@ import { basename } from '../../format';
 import { endedJobs, sessionsOf, withStatus, type OpenJob } from '../../store/bots';
 import { inSidebarView, sidebarViewOf, sortSessionRows } from '../../sessionOrder';
 
-export { inSidebarView, sidebarViewOf, sortSessionRows };
+export { inSidebarView, sidebarViewOf };
 
 /** One folder in sidebar display order, with its non-archived session ids in row order. In the Bots view, a bot. */
 export interface SidebarNavFolder {

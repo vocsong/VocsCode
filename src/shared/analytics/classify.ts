@@ -25,7 +25,7 @@ import {
   type PhysicalTool,
   type ShellDialect
 } from './taxonomy';
-import { commandPreview, errorExcerpt, extractExitCode, isContentLine, normalizeForSignature } from './text';
+import { commandPreview, errorExcerpt, extractExitCode, isContentLine } from './text';
 
 /** What the classifier is given: the terminal state of a tool call plus where it ran. */
 export interface ExecutionInput {
@@ -120,7 +120,7 @@ const PLAN_TOOLS = new Set(['todowrite', 'todoread', 'taskcreate', 'taskupdate',
 const ASK_TOOLS = new Set(['askuserquestion', 'ask_user', 'request_user_input']);
 
 /** Case-insensitive tool identity shared with the legacy rollups. */
-export function toolKeyOf(name: string): string {
+function toolKeyOf(name: string): string {
   return name.trim().toLowerCase();
 }
 
@@ -524,11 +524,3 @@ export function classifyExecution(input: ExecutionInput): { facts: ExecutionFact
   const facts = extractFacts(input);
   return { facts, derived: deriveOutcome(facts) };
 }
-
-/** A human-readable form of a signature's detail-free parts, for tables. */
-export function describeSignature(signature: string): { surface: string; category: string; subject: string; detail?: string } {
-  const [surface = '', category = '', subject = '', detail] = signature.split(' | ');
-  return { surface, category, subject, detail };
-}
-
-export { normalizeForSignature };

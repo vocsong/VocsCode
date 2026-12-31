@@ -272,7 +272,6 @@ describe('SessionManager.switchHarness', () => {
       const beforeStart = vi.fn(async () => undefined);
       await Promise.all([
         expect(manager.send(id, { text: 'retry me', mode: 'queue' })).rejects.toThrow(denied),
-        expect(manager.moveTo(id, path.resolve('another-workspace'))).rejects.toThrow(denied),
         expect(manager.setArchived(id, true)).rejects.toThrow(denied),
         expect(manager.setPermissionMode(id, 'plan')).rejects.toThrow(denied),
         expect(manager.setModel(id, { provider: 'anthropic', model: 'other' })).rejects.toThrow(denied),

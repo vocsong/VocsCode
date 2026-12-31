@@ -39,7 +39,7 @@ import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
 import type { TranscriptPage } from '../shared/transcript-page';
 import type { LimitedTurn } from '../shared/usage-limit';
-import { generateSessionTitle, titleFromPrompt } from './session-title';
+import { generateSessionTitle } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { SessionCompactionController } from './session-compaction';
 import { ControlledStartRefused, SessionControlledController } from './session-controlled';
@@ -66,7 +66,6 @@ import { canReview } from '../shared/review';
 import type { Routine } from '../shared/routines';
 import type { RoutineDelivery, RoutineSessionState } from './routines/scheduler';
 
-export { titleFromPrompt };
 export type { ControlledTurnResult, SessionActivity, SessionManagerDeps };
 
 /** An ordinary Stop gives a disposing adapter this long (above every adapter's own shutdown
@@ -1937,14 +1936,6 @@ export class SessionManager {
 
   private applyGoalDriver(meta: SessionMeta, current = () => true): Promise<boolean> {
     return this.goals.applyDriver(meta, current);
-  }
-
-  /**
-   * Relocates a session to another directory (worktree switch). A running harness is stopped;
-   * provider resume state is tied to the old directory, so it is dropped (the app transcript stays).
-   */
-  moveTo(id: string, cwd: string): Promise<SessionMeta> {
-    return this.lifecycle.moveTo(id, cwd);
   }
 
   /**

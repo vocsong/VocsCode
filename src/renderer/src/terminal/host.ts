@@ -19,7 +19,7 @@ import { invoke, isMac, on, platform } from '../api';
 import { useStore } from '../store';
 import { affectsActiveWorkspace } from '../store/helpers';
 import { activeScheme } from '../theme';
-export { createTerminal, runInTerminal } from './actions';
+export { createTerminal } from './actions';
 
 interface Instance {
   id: string;

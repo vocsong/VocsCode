@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describeError, redactSecrets, type LogLevel } from './log';
+import { redactSecrets, type LogLevel } from './log';
 import { writeJson } from './util/fs';
 
 export type DiagnosticLevel = LogLevel;
@@ -145,7 +145,7 @@ function sanitizeOptionalId(value: string | undefined): string | undefined {
   return capAndRedact(trimmed, MAX_FIELD_STRING);
 }
 
-export function sanitizeDiagnosticMeta(meta: DiagnosticMeta | undefined): DiagnosticMeta | undefined {
+function sanitizeDiagnosticMeta(meta: DiagnosticMeta | undefined): DiagnosticMeta | undefined {
   if (!meta || typeof meta !== 'object') return undefined;
   const out: DiagnosticMeta = {};
   let count = 0;
@@ -660,8 +660,4 @@ export async function exportDiagnosticsBundle(
   const payload = `${JSON.stringify(bundle, null, 2)}\n`;
   await writeJson(targetPath, bundle, { mode: 0o600, serialized: payload });
   return { path: targetPath, bytes: Buffer.byteLength(payload, 'utf8') };
-}
-
-export function describeDiagnosticsError(error: unknown): string {
-  return redactSecrets(describeError(error));
 }

@@ -12,7 +12,6 @@
 import path from 'node:path';
 import type { BotRestorePoint } from '../shared/bots';
 import type { SessionMeta } from '../shared/types';
-import { preservesForLeftovers } from './bots/cleanup';
 import {
   branchMovedAt,
   checkoutState,
@@ -37,9 +36,9 @@ import { diskFs, onDisk } from './util/disk-fs';
 import { isWithin, pathKey } from './util/paths';
 import { canonicalCwdKey } from './worktree-leases';
 
-export const DEFAULT_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
-export const DEFAULT_JANITOR_INTERVAL_MS = 6 * 60 * 60 * 1000;
-export const DEFAULT_JANITOR_STARTUP_DELAY_MS = 30_000;
+const DEFAULT_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_JANITOR_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_JANITOR_STARTUP_DELAY_MS = 30_000;
 
 const PROTECTED_BRANCHES = new Set(['develop', 'main', 'master']);
 
@@ -202,12 +201,6 @@ export interface WorktreeLifecycleDeps {
 interface CanonicalOwners {
   folders: Set<string>;
   branches: Set<string>;
-}
-
-/** Whether a managed worktree decision keeps work that belongs in Leftovers rather than auto-pruning. */
-export function isLeftoverProtectedDecision(decision: Pick<OrphanWorktreeDecision, 'reason'>): boolean {
-  const held = decision.reason === 'dirty' ? 'files' : decision.reason === 'unmerged' ? 'commits' : decision.reason === 'mid_operation' ? 'unfinished' : undefined;
-  return preservesForLeftovers(held);
 }
 
 export class WorktreeLifecycleManager {

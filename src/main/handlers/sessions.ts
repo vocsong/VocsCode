@@ -238,7 +238,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   });
   handle('sessions:editAndResend', ({ id, userItemId, input }) => sessions.editAndResend(id, userItemId, input));
   handle('sessions:interrupt', ({ id }) => sessions.interrupt(id));
-  handle('sessions:stop', ({ id }) => sessions.stop(id));
   handle('sessions:setModel', ({ id, model }) => sessions.setModel(id, model));
   handle('sessions:setEffort', ({ id, effort }) => sessions.setEffort(id, effort));
   handle('sessions:setFastMode', (input) => {
@@ -283,7 +282,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     sessionFor(id);
     return sessions.discardPendingHandoff(id);
   });
-  handle('sessions:moveTo', ({ id, cwd }) => sessions.moveTo(id, cwd));
   handle('sessions:goal', ({ id, action, objective, autoContinue, maxIterations }) => sessions.goal(id, action, { objective, autoContinue, maxIterations }));
   handle('approvals:respond', ({ sessionId, requestId, decision }) => sessions.respondApproval(sessionId, requestId, decision));
 
