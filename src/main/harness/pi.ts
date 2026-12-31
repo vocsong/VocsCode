@@ -28,7 +28,7 @@ import { shutdownChild, spawnTool } from './spawn';
 import { formatToolTitle } from './tool-presentation';
 import type { HarnessAdapter, HarnessContext } from './types';
 
-export { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo };
+export { listPiModels, PI_ENV_KEYS, piModelToInfo };
 
 export const PI_APPROVAL_MARKER = 'VCODE_APPROVAL::';
 const PI_BLOCK_MARKER = 'VCODE_TOOL_BLOCKED::';

@@ -36,8 +36,6 @@ import {
   LOCAL_LEARNING_ORIGIN,
   SqliteWorkerError,
   isSqliteWorkerError,
-  memoryMatchQuery,
-  memoryTombstoneKey,
   type MemoryFilter,
   type MemorySearchHit,
   type MemoryVisibility,
@@ -46,8 +44,6 @@ import {
 
 export {
   LOCAL_LEARNING_ORIGIN,
-  memoryMatchQuery,
-  memoryTombstoneKey,
   type MemoryFilter,
   type MemorySearchHit,
   type MemoryVisibility

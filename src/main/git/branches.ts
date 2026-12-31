@@ -1,4 +1,4 @@
-/** Branch listing, overview, checkout, fast-forward update, deletion, fetch-prune, and worktree pruning. */
+/** Branch listing, overview, fast-forward update, deletion, fetch-prune, and worktree pruning. */
 import type { GitBranchInfo, GitBranchOverview, GitBranchOverviewItem } from '../../shared/types';
 import { BASE_BRANCHES, BRANCH_NAME_RE, canonicalDir, git, gitRoot, timedOut, withRepoGitMutex } from './exec';
 import { gitPrMap } from './github';
@@ -17,12 +17,6 @@ export async function gitBranches(cwd: string): Promise<{ current?: string; bran
     if (isCurrent) current = name;
   }
   return { current, branches };
-}
-
-export async function gitCheckout(cwd: string, branch: string): Promise<{ ok: boolean; error?: string }> {
-  if (!BRANCH_NAME_RE.test(branch)) return { ok: false, error: 'Invalid branch name' };
-  const r = await git(cwd, ['checkout', branch], 60_000);
-  return { ok: r.code === 0, error: (r.stderr || r.stdout).trim() || undefined };
 }
 
 /** Picks the diff base for the Branches panel: develop, else master/main, else the only branch. */

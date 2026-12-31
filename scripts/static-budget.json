@@ -9,10 +9,10 @@
     "src/main/index.ts"
   ],
   "ceilings": {
-    "asUnknownAs": 42,
-    "nonNull": 218,
-    "swallowedCatch": 159,
-    "commentOnlyCatch": 90,
+    "asUnknownAs": 37,
+    "nonNull": 216,
+    "swallowedCatch": 157,
+    "commentOnlyCatch": 87,
     "emptyCatch": 0,
     "any": 0,
     "tsIgnore": 0,
@@ -217,10 +217,6 @@
       "swallowedCatch": 1,
       "commentOnlyCatch": 1
     },
-    "src/main/intelligence/memory-store.ts": {
-      "asUnknownAs": 5,
-      "commentOnlyCatch": 1
-    },
     "src/main/intelligence/passive-learning.ts": {
       "nonNull": 1
     },
@@ -318,10 +314,6 @@
       "asUnknownAs": 1,
       "commentOnlyCatch": 10
     },
-    "src/main/search.ts": {
-      "nonNull": 1,
-      "commentOnlyCatch": 2
-    },
     "src/main/session-fork.ts": {
       "nonNull": 1
     },
@@ -333,8 +325,8 @@
       "nonNull": 2
     },
     "src/main/session-manager.ts": {
-      "nonNull": 5,
-      "swallowedCatch": 5
+      "nonNull": 4,
+      "swallowedCatch": 3
     },
     "src/main/session-preamble.ts": {
       "commentOnlyCatch": 1

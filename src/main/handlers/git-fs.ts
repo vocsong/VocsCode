@@ -7,7 +7,6 @@ import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../shared/githu
 import {
   gitBranches,
   gitBranchesOverview,
-  gitCheckout,
   gitCommit,
   gitCreateGitHubRepo,
   gitCreatePr,
@@ -243,8 +242,6 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   });
 
   handle('git:branches', ({ sessionId }) => gitBranches(cwdOf(sessionId)));
-  handle('git:worktrees', ({ sessionId }) => gitWorktrees(cwdOf(sessionId)));
-  handle('git:checkout', ({ sessionId, branch }) => gitCheckout(cwdOf(sessionId), branch));
   handle('git:branchesOverview', ({ sessionId }) => gitBranchesOverview(cwdOf(sessionId)));
   // Guided setup for a folder that is not a repository yet (or has no GitHub remote).
   handle('git:setupStatus', ({ sessionId }) => gitSetupStatus(cwdOf(sessionId)));

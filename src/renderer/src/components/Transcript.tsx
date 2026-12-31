@@ -21,20 +21,17 @@ import {
   chunkDeltaStart,
   groupCommands,
   groupTranscript,
-  imageSrc,
-  isRunningEntry,
   isTerminalEventTarget,
-  isWorkItem,
   pinnedPromptIndex,
   PROMPT_JUMP_MARGIN
 } from './transcript/grouping';
 import { ToolGroup, TranscriptRow, WorkGroup } from './transcript/Groups';
 import { PinnedPrompt, UserMessage } from './transcript/MessageViews';
-import { Stamp, TranscriptSessionContext, type OnImageExpand } from './transcript/shared';
+import { TranscriptSessionContext, type OnImageExpand } from './transcript/shared';
 import { Button, Icon, Spinner } from './ui';
 import './transcript-links.css';
 
-export { ApprovalCard, groupCommands, groupTranscript, imageSrc, isRunningEntry, isTerminalEventTarget, isWorkItem, Stamp, ToolGroup, UserMessage, WorkGroup };
+export { ApprovalCard, groupCommands, groupTranscript, isTerminalEventTarget, ToolGroup, UserMessage, WorkGroup };
 export type { OnImageExpand };
 
 interface ImageLightboxState {

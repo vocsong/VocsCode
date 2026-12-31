@@ -36,8 +36,6 @@ import { isDangerousCommand, type HarnessAdapter, type HarnessContext } from './
 import { VOCS_HARNESS_AGENT, VOCS_HARNESS_MODES, isPlainVocsHarnessCommand, isVocsHarnessReadOnlyMcp, vocsHarnessMcpTool, vocsHarnessPlan } from './vocs-harness';
 import { decodeVocsHarnessModel } from './vocs-harness-models';
 
-export { acpHarnessCommands };
-
 // The ACP prompt result is the only proof of completion. Recover a quiet Antigravity
 // stream as failed, not completed, and allow an explicit interrupt even without prose.
 export const ANTIGRAVITY_PROMPT_QUIET_MS = 180_000;

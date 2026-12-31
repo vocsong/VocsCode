@@ -155,9 +155,8 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     deps.gitnexusIndexer?.schedule({ cwd: session.cwd, projectRoot: session.config.projectRoot, reason });
   };
 
-  /** Agent tools cannot export through the desktop chooser, and Antigravity takes direct user prompts only. */
+  /** Antigravity takes direct user prompts only, and an agent tool cannot override a writer lease. */
   function guardAgentBoundary(channel: string, input: unknown): void {
-    if (channel === 'app:fileSaveAs') throw new Error('User export cannot originate from an agent tool.');
     const req = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
     if (channel === 'sessions:send' && typeof req.id === 'string' && sessionMeta(req.id)?.config.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');

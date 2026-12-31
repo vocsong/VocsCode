@@ -44,13 +44,6 @@ export function registerKnowledgeTerminalHandlers(ctx: HandlerContext): void {
     if (withdraw && !(await k.store.read(scope, id))) await deps.intelligence?.retireWikiPromotions({ sessionId, ...scope }, id);
     return k.view(scope);
   });
-  handle('knowledge:reviewAll', async ({ sessionId }) => {
-    const k = knowledgeOf();
-    if (!k) throw new Error('Project knowledge is unavailable in this run');
-    const scope = knowledgeScopeOf(sessionId);
-    const result = await k.acceptAll(scope, { by: 'human' });
-    return { accepted: result.accepted, view: await k.view(scope) };
-  });
   handle('knowledge:generate', ({ sessionId, mode }) => {
     const k = knowledgeOf();
     if (!k) throw new Error('Project knowledge is unavailable in this run');
@@ -283,7 +276,6 @@ export function registerKnowledgeTerminalHandlers(ctx: HandlerContext): void {
     return terminals.create(sessionId, { shell, cols, rows });
   });
   handle('terminal:attach', ({ terminalId, cols, rows }) => terminals.attach(terminalId, cols, rows));
-  handle('terminal:detach', ({ terminalId }) => terminals.detach(terminalId));
   handle('terminal:input', ({ terminalId, data }) => terminals.input(terminalId, data));
   handle('terminal:resize', ({ terminalId, cols, rows }) => terminals.resize(terminalId, cols, rows));
   handle('terminal:ack', ({ terminalId, chars }) => terminals.ack(terminalId, chars));

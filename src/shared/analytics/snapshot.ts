@@ -17,7 +17,7 @@ import type { ReliabilityReport, ReliabilityRow } from './reliability';
 import { addCounters, addToolUsage, COUNTER_FIELDS, emptyCounters, emptySlice, emptyToolUsage } from '../usage-rollup';
 import { ANALYTICS_SNAPSHOT_SCHEMA, PULL_REQUEST_PART_PREFIX, type AnalyticsSnapshotManifest, type AnalyticsSnapshotMeta } from './snapshot-wire';
 
-export { ANALYTICS_SNAPSHOT_SCHEMA, SNAPSHOT_PART_ID, type AnalyticsSnapshotManifest, type AnalyticsSnapshotMeta, type SnapshotPartRef } from './snapshot-wire';
+export type { AnalyticsSnapshotManifest, AnalyticsSnapshotMeta, SnapshotPartRef } from './snapshot-wire';
 
 /** The dashboard's ranges in days (0 = all time); reports are precomputed for each. */
 export const SNAPSHOT_RANGES = [7, 30, 90, 0] as const;

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { timed, watchEventLoop } from '../src/main/diag';
-import { gitBranches, gitCheckout, gitWorktrees, removeWorktree, restoreWorktree, WorktreeDirtyError } from '../src/main/git';
+import { gitBranches, gitWorktrees, removeWorktree, restoreWorktree, WorktreeDirtyError } from '../src/main/git';
 import { createLogger } from '../src/main/log';
 import { piHasCredentials } from '../src/main/runtime';
 
@@ -23,7 +23,7 @@ describe('git branch/worktree plumbing', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  it('lists branches and checks out another branch', async () => {
+  it('lists branches and follows a checkout', async () => {
     await fs.mkdir(repo, { recursive: true });
     execFileSync('git', ['init'], { cwd: repo });
     g('commit', '--allow-empty', '-m', 'init');
@@ -32,8 +32,7 @@ describe('git branch/worktree plumbing', () => {
     expect(branches.map((b) => b.name).sort()).toEqual(expect.arrayContaining(['feature']));
     const head = branches.find((b) => b.current)!;
     expect(current).toBe(head.name);
-    expect(await gitCheckout(repo, '-evil')).toMatchObject({ ok: false });
-    expect(await gitCheckout(repo, 'feature')).toMatchObject({ ok: true });
+    g('checkout', 'feature');
     expect((await gitBranches(repo)).current).toBe('feature');
   });
 

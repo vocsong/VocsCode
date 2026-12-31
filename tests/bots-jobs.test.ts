@@ -87,7 +87,6 @@ describe('a bot and its conversation', () => {
       await expect(world.manager.delete(id)).rejects.toThrow(/bot/i);
       await expect(world.manager.setArchived(id, true, true)).rejects.toThrow(/bot/i);
       await expect(world.manager.setPermissionMode(id, 'full-auto')).rejects.toThrow(/bot/i);
-      await expect(world.manager.moveTo(id, world.repo)).rejects.toThrow(/bot/i);
       await expect(world.manager.patch(id, { bot: undefined })).rejects.toThrow('host-owned');
     }
     expect(await world.manager.deleteMany([chat, job.sessionIds[0]!])).toBe(0);

@@ -11,7 +11,7 @@ import { createNativeMcpOAuth, DEVICE_ID, DEVICE_MAX_LIFETIME_MS, DEVICE_REFRESH
 import type { VocsHubBroker } from './vocs-hub';
 import { VOCS_DEVICE_CLIENT_ID, VOCS_REALMS, VOCS_STAGING, type RealmConfig, type VocsAccountVault } from './vocs-account-config';
 
-export { VOCS_DEVICE_CLIENT_ID, VOCS_REALMS, VOCS_STAGING, type VocsAccountVault };
+export { VOCS_REALMS, VOCS_STAGING, type VocsAccountVault };
 /** Main-process choice only: the renderer can never pick an issuer. Production unless a
  *  developer launches with `VOCS_CODE_ACCOUNT_REALM=staging`. */
 export function vocsAccountRealm(env: NodeJS.ProcessEnv = process.env): VocsAccountRealm {

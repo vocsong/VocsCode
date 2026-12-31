@@ -456,7 +456,7 @@ it.each(['outside', 'prefix sibling', 'junction escape'] as const)('refuses a mo
   const f = await fixture();
   const outside = kind === 'prefix sibling' ? `${f.project}-other` : path.join(f.root, 'other');
   await fs.mkdir(outside);
-  f.meta.cwd = outside; // moveTo deliberately retains config.projectRoot when switching directories.
+  f.meta.cwd = outside; // The checkout can differ from config.projectRoot.
   if (kind === 'junction escape') {
     f.meta.cwd = path.join(f.project, 'redirected');
     await fs.symlink(outside, f.meta.cwd, process.platform === 'win32' ? 'junction' : 'dir');
@@ -552,7 +552,7 @@ it.each(['move', 'archive', 'replacement'] as const)('publishes no transcript wh
   let sessionGuards = 0;
   f.guard.mockImplementation(async (resource?: { sessionId?: string }) => {
     if (!resource?.sessionId || ++sessionGuards !== 2) return;
-    if (change === 'move') f.meta.cwd = outside; // moveTo keeps config.projectRoot.
+    if (change === 'move') f.meta.cwd = outside;
     else if (change === 'archive') f.meta.archived = true;
     else f.meta.createdAt = 2; // A different session now answers to the same ID.
   });

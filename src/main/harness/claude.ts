@@ -63,7 +63,7 @@ import { ClaudePlan } from './claude-plan';
 import { formatToolTitle, type PlanEntry } from './tool-presentation';
 import type { HarnessAdapter, HarnessContext, ReviewContext } from './types';
 
-export { claudeHarnessCommands, claudeProjectInstructions, claudeProviderEnv, claudeProviderFor, listClaudeModels, resolveClaudeProviderEnv };
+export { claudeProviderEnv, claudeProviderFor, listClaudeModels, resolveClaudeProviderEnv };
 
 interface ContentBlockLike {
   type: string;

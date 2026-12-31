@@ -33,7 +33,6 @@ import { ExecutionLog, type ExecutionContext, type ExecutionQuery } from './anal
 import {
   apportion,
   attribute,
-  estimateDaySlices,
   estimateLegacyDays,
   migrateClaudeFallbackSpend,
   migrateCodexCachedInput,
@@ -49,15 +48,11 @@ import type { SqliteWorkerHost } from './sqlite/host';
 import type { ForkInheritance } from './util/usage-repair';
 import { readJson, writeJson } from './util/fs';
 
-export { emptyFileUsage, emptyToolUsage };
-export { addTotals, dayKey, emptySpeed, summarize, type UsageSummary };
-export { EXECUTION_RETENTION } from './analytics-executions';
+export { dayKey, summarize, type UsageSummary };
 export {
   apportion,
   attribute,
-  estimateDaySlices,
   migrateClaudeFallbackSpend,
-  migrateCodexCachedInput,
   reconcileForkInheritedSpend,
   usageDelta,
   type AnalyticsFile
@@ -113,7 +108,7 @@ function loadPullRequests(value: unknown): StoredPullRequests | undefined {
 const RECENT_TOOL_LIMIT = 10_000;
 
 /** Synthetic tool name for a subagent's internal calls, which pi never puts in the parent transcript. */
-export const SUBAGENT_TOOL = 'subagent';
+const SUBAGENT_TOOL = 'subagent';
 
 const EMPTY_USAGE: UsageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 

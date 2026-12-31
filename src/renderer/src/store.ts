@@ -10,7 +10,7 @@ import { createLayoutSlice } from './store/layout-slice';
 import { sessionHasRoutines, useRoutines } from './store/routines';
 import { configureStore, createStoreRuntime } from './store/runtime';
 import { createSessionsSlice } from './store/sessions-slice';
-import { COMPOSER_HISTORY_LIMIT, DEFAULT_PANEL_TAB, NO_COMPOSER_HISTORY, type State } from './store/types';
+import { DEFAULT_PANEL_TAB, NO_COMPOSER_HISTORY, type State } from './store/types';
 
 export type {
   AnalyticsRange,
@@ -25,7 +25,7 @@ export type {
   Toast,
   View
 } from './store/types';
-export { COMPOSER_HISTORY_LIMIT, configureStore, DEFAULT_PANEL_TAB, NO_COMPOSER_HISTORY };
+export { configureStore, DEFAULT_PANEL_TAB, NO_COMPOSER_HISTORY };
 
 const runtime = createStoreRuntime();
 

@@ -139,7 +139,6 @@ function desktopBridge(deps: IpcDeps): DesktopBridge {
       win?.setFullScreen(!win.isFullScreen());
     },
     reload: () => deps.getWindow()?.webContents.reload(),
-    toggleDevTools: () => deps.getWindow()?.webContents.toggleDevTools(),
     zoom: (direction) => {
       const wc = deps.getWindow()?.webContents;
       if (!wc) return null;

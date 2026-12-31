@@ -67,7 +67,6 @@ function bridgeStub() {
     notify: async (title) => void calls.push(`notify:${title}`),
     toggleFullScreen: () => void calls.push('toggleFullScreen'),
     reload: () => void calls.push('reload'),
-    toggleDevTools: () => void calls.push('toggleDevTools'),
     zoom: () => null,
     edit: (command) => void calls.push(`edit:${command}`)
   };
