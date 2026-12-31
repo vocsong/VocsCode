@@ -577,7 +577,7 @@ export class SessionManager {
 
   /** Nobody writes to a reviewer or changes it: it would no longer be the review that was started. */
   private assertNoReview(id: string): void {
-    if (this.get(id)?.bot?.role === 'review') throw new Error('This is a review. It can be read here, and stopped on its job’s card.');
+    if (this.get(id)?.bot?.role === 'review') throw new Error('This is a review. It can be read here, and stopped where it was started.');
   }
 
   /** Stops a bot's session and files it away, or brings a conversation back. Its folder is the bot's to clean up. */

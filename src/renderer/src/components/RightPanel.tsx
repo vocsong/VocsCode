@@ -15,6 +15,7 @@ import { useMinimalUi } from '../ui-mode';
 import { BranchesTab } from './BranchesTab';
 import { DiffView } from './DiffView';
 import { GitSetup } from './GitSetup';
+import { OwnReviews } from './OwnReviews';
 import { Resizer, SplitResizer } from './Resizer';
 import { Badge, Button, Field, Icon, Spinner, Toggle } from './ui';
 
@@ -259,7 +260,7 @@ function ChangesTab({ session }: { session: SessionMeta }) {
     if (diffRead.error) toast(diffRead.error.message, 'error');
   }, [diffRead.error, toast]);
 
-  if (summary && !summary.isRepo) return <GitSetup variant="page" session={session} onChanged={() => refresh()} />;
+  if (summary && !summary.isRepo) return <><OwnReviews session={session} /><GitSetup variant="page" session={session} onChanged={() => refresh()} /></>;
   const files = summary?.files ?? [];
   return (
     <div className="changes">
@@ -274,6 +275,7 @@ function ChangesTab({ session }: { session: SessionMeta }) {
         <Button variant="ghost" size="sm" icon="refresh" onClick={() => refresh()} title="Refresh" />
         <Button variant="ghost" size="sm" icon="external" onClick={() => void invoke('app:openInEditor', { path: session.cwd, sessionId: session.id })} title="Open in editor" />
       </div>
+      {summary && <OwnReviews session={session} />}
       {summary?.error && (
         <div className="callout warn" role="status">
           {summary.error}

@@ -5,6 +5,7 @@
 import { background, backgroundLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
 import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits';
 import type { JobReview } from './review';
+import type { OwnReview } from './own-review';
 import type { AutoCompactionThreshold, EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
@@ -277,6 +278,8 @@ export interface JobRecap {
 export interface BotsSnapshot {
   /** Jobs that were reviewed. */
   reviews?: JobReview[];
+  /** Reviews the user asked for in sessions of their own. */
+  ownReviews?: OwnReview[];
   /** Why no job can be reviewed: the saved reviews can't be read. */
   reviewProblem?: string;
   recaps?: JobRecap[];

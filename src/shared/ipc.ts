@@ -5,6 +5,7 @@ import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
 import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
 import type { ReviewAction, ReviewQuote } from './review';
+import type { OwnQuote, OwnRequest, OwnRunner, OwnWhat } from './own-review';
 import type { JobVerification } from './verification';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
@@ -263,6 +264,11 @@ export interface IpcContract {
   /** What a review of this job would cost, or why it can't be reviewed now. Starts nothing. */
   'bots:reviewQuote': [{ id: string }, ReviewQuote];
   'bots:review': [{ id: string } & ReviewAction, { message: string }];
+  /** What can be reviewed in a session of the user's own, and what the chosen review would send where. Starts nothing. */
+  'bots:ownReviewQuote': [{ sessionId: string; what?: OwnWhat; on?: OwnRunner }, OwnQuote];
+  'bots:ownReview': [OwnRequest, { message: string }];
+  /** `look`: compares what was reviewed in this session with what is there now. */
+  'bots:ownReviewAction': [{ id: string; action: 'stop' | 'hide' | 'look' }, { message: string }];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
   /** What each project's own rules say about draft pull requests. Only a proposal: the setting is the user's. */

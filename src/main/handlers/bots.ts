@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { profileSchema } from '../bots/store';
 import { BOT_LIMITS } from '../../shared/bots';
 import { CRITERIA_LIMITS } from '../../shared/review';
+import { OWN_LIMITS } from '../../shared/own-review';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
 import type { BotService } from '../bots/service';
 import type { HandlerContext } from './context';
@@ -11,6 +12,8 @@ type BotChannel = Extract<IpcChannel, `bots:${string}`>;
 
 const id = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
 const one = z.strictObject({ id });
+const what = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('change') }), z.strictObject({ kind: z.literal('commit'), sha: z.string().regex(/^[0-9a-f]{40,64}$/) }), z.strictObject({ kind: z.literal('files'), files: z.array(z.string().min(1).max(4096)).max(OWN_LIMITS.files) })]);
+const runner = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('session') }), z.strictObject({ kind: z.literal('bot'), botId: id })]);
 
 export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   const on = <K extends BotChannel, S extends z.ZodType>(channel: K, schema: S, run: (bots: BotService, input: z.output<S>) => Promise<IpcResponse<K>> | IpcResponse<K>) =>
@@ -34,6 +37,13 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:reviewQuote', one, (bots, input) => bots.reviewQuote(input.id));
   on('bots:review', z.discriminatedUnion('action', [z.strictObject({ id, action: z.literal('start'), head: z.string().regex(/^[0-9a-f]{40,64}$/), agreement: z.string().regex(/^[0-9a-f]{64}$/), repair: z.boolean(), criteria: z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count).optional(), more: z.boolean().optional() }), z.strictObject({ id, action: z.enum(['stop', 'repair', 'no-repair']) })]),
     async (bots, { id: jobId, ...action }) => ({ message: await bots.reviewAction(jobId, action) }));
+  on('bots:ownReviewQuote', z.strictObject({ sessionId: id, what: what.optional(), on: runner.optional() }), (bots, input) => bots.own.quote(input.sessionId, input.what, input.on));
+  on('bots:ownReview', z.strictObject({ sessionId: id, what, on: runner, agreement: z.string().regex(/^[0-9a-f]{64}$/), task: z.string().max(20_000), criteria: z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count) }), async (bots, input) => ({ message: await bots.own.request(input) }));
+  on('bots:ownReviewAction', z.strictObject({ id, action: z.enum(['stop', 'hide', 'look']) }), async (bots, input) => {
+    if (input.action === 'stop') return { message: await bots.own.stop(input.id) };
+    await (input.action === 'hide' ? bots.own.hide(input.id) : bots.own.recheck(input.id));
+    return { message: '' };
+  });
   on('bots:verification', one, (bots, input) => bots.verification(input.id));
   on('bots:draftRules', z.undefined(), (bots) => bots.draftRules());
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));

@@ -12,6 +12,7 @@ import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '..
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { OngoingActivityStrip } from './OngoingActivityStrip';
+import { OwnReviewCard } from './OwnReviews';
 import { TranscriptFind } from './TranscriptFind';
 import { BotStatus, usePlainChat } from './bots/BotChat';
 import { ApprovalCard } from './transcript/ApprovalCard';
@@ -639,6 +640,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
               <Spinner size={12} /> {session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…'}
             </div>
           )}
+          <OwnReviewCard session={session} />
           <OngoingActivityStrip session={session} pullRequest={pullRequest} plain={plain} onJobsHeight={setJobsHeight} />
         </div>
       </TranscriptSessionContext.Provider>

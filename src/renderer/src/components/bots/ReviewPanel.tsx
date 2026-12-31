@@ -64,13 +64,14 @@ function Finding({ axis, finding: { ref, classification, fails, impact, location
   );
 }
 
-function Round({ round, earlier }: { round: JobReviewRound; earlier: boolean }) {
+/** `about`: what was reviewed, where that is no commit. */
+export function Round({ round, earlier, about }: { round: JobReviewRound; earlier: boolean; about?: string | undefined }) {
   const { settings, findings } = round;
   const live = isLiveReview(round);
   const body = (
     <>
       <div>{[
-        `Commit ${short(round.head)}`,
+        about ?? `Commit ${short(round.head)}`,
         settings && (live ? 'Fresh session' : `Fresh session · ${INDEPENDENCE_WORDS[round.independence ?? 'unknown']}`), 'Read-only'
       ].filter(Boolean).join(' · ')}</div>
       {settings && <div data-testid="review-model">{HARNESS_BY_ID[settings.harness].name} · {settings.reported?.model ?? (live ? 'model not reported yet' : 'model not reported')}{settings.asked.effort && ` · ${settings.asked.effort} effort asked`}</div>}

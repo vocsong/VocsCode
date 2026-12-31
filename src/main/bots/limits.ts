@@ -94,6 +94,7 @@ export class BotLimits {
 
   /** Nothing on that account is sent anywhere by itself right now. */
   blocksSession(meta: SessionMeta): boolean { return this.isBlocked(this.ofSession(meta)); }
+  blocksModel(harness: HarnessId, model: ModelRef | undefined): boolean { return this.isBlocked(this.runner(harness, model ?? this.ctx.deps.settings().defaultModelByHarness[harness])); }
   blocksJob(job: BotJob): boolean { return this.isBlocked(this.ofJob(job)); }
   blocksChat(bot: Bot): boolean { return this.isBlocked(this.ofChat(bot)); }
 

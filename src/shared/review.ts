@@ -4,6 +4,7 @@
  */
 import type { BotJob } from './bots';
 import type { EffortLevel, HarnessId, ModelRef } from './harness-types';
+import type { OwnFacts } from './own-review';
 
 /** What a session of a job is for. A bot's own `role` text is something else. */
 export type SessionRole = 'builder' | ReviewAxis;
@@ -11,7 +12,7 @@ export type SessionRole = 'builder' | ReviewAxis;
 export const REVIEW_AXES = ['standards', 'spec'] as const;
 export type ReviewAxis = (typeof REVIEW_AXES)[number];
 /** `harness`: a preference in the harness's own settings file. */
-export type SettingSource = 'call' | 'job' | 'bot' | 'app' | 'harness' | 'none';
+export type SettingSource = 'call' | 'session' | 'job' | 'bot' | 'app' | 'harness' | 'none';
 export type ModelFamily = 'claude' | 'gpt' | 'gemini' | 'grok' | 'deepseek' | 'qwen' | 'glm' | 'kimi' | 'mistral' | 'llama' | 'minimax' | 'unknown';
 export type ReviewIndependence = 'same' | 'different' | 'unknown';
 
@@ -51,6 +52,8 @@ export interface DeliveryScope {
   partial?: boolean;
   /** GitHub was last asked to test this commit again together with this tip of the target. Saved before it is asked, so it is asked once. */
   refreshed?: { head: string; base: string; at: number };
+  /** The user asked for it outside a bot's job. Only in the file of those reviews. */
+  own?: OwnFacts;
   createdAt: number;
   updatedAt: number;
 }
