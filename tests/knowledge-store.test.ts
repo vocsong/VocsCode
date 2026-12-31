@@ -812,12 +812,13 @@ describe('automatic wiki jobs', () => {
     const reply = JSON.stringify({ pages: [entry], proposals: [entry] });
     const network = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { content: reply }, finish_reason: 'stop' }] }));
     vi.stubGlobal('fetch', network);
-    const log = () => undefined;
+    const job = Promise.withResolvers<void>();
+    const log = (_level: string, text: string) => { if (/^knowledge: \w+ finished/.test(text)) job.resolve(); };
     const transcript = vi.fn(async () => ['user: Fix the guard']);
     const completer = createKnowledgeCompleter({ settings: () => settings, getSecret: async () => 'fixture-key', log });
     const complete = vi.spyOn(completer, 'complete');
     const svc = new KnowledgeService({ settings: () => settings, log, transcript, synth: { completer } });
-    return { scope, settings, svc, network, complete, transcript };
+    return { scope, settings, svc, network, complete, transcript, finished: job.promise };
   }
 
   async function writeDocs(scope: KnowledgeScope): Promise<void> {
@@ -825,7 +826,7 @@ describe('automatic wiki jobs', () => {
   }
 
   it('uses one page snapshot per digest and schedules only one passive seed off path', async () => {
-    const { scope, svc, network, complete } = fixture(utility);
+    const { scope, svc, network, complete, finished } = fixture(utility);
     await writeDocs(scope);
     const scan = vi.spyOn(svc.store, 'readScan');
     expect(await svc.digest(scope)).toBeNull();
@@ -839,7 +840,8 @@ describe('automatic wiki jobs', () => {
     expect(load).toHaveBeenCalledTimes(3);
     expect(scan).not.toHaveBeenCalled();
 
-    await vi.waitFor(async () => expect((await svc.status(scope)).job).toMatchObject({ mode: 'bootstrap', state: 'done', model: 'selected/utility' }));
+    await finished;
+    expect((await svc.status(scope)).job).toMatchObject({ mode: 'bootstrap', state: 'done', model: 'selected/utility' });
     expect(scan).toHaveBeenCalledTimes(1);
     expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ onlyUtilityModel: utility }));
     expect(network).toHaveBeenCalledTimes(1);
@@ -871,12 +873,13 @@ describe('automatic wiki jobs', () => {
   });
 
   it.each(['distill', 'reflect'] as const)('runs automatic %s on the explicit provider and exact model', async (mode) => {
-    const { scope, svc, network, complete } = fixture(utility);
+    const { scope, svc, network, complete, finished } = fixture(utility);
     await svc.store.write(scope, pageMeta(), 'body');
     if (mode === 'distill') await svc.recordEpisode(scope, commit);
     else await svc.reflectPr(scope, pr);
 
-    await vi.waitFor(async () => expect((await svc.status(scope)).job).toMatchObject({ mode, state: 'done', model: 'selected/utility' }));
+    await finished;
+    expect((await svc.status(scope)).job).toMatchObject({ mode, state: 'done', model: 'selected/utility' });
     expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ onlyUtilityModel: utility }));
     expect(network).toHaveBeenCalledTimes(1);
     const [url, init] = network.mock.calls[0];
@@ -886,7 +889,7 @@ describe('automatic wiki jobs', () => {
   });
 
   it('does not let a revoked seed mark unsent docs scanned for a later deliberate Generate', async () => {
-    const { scope, settings, svc, network } = fixture(utility);
+    const { scope, settings, svc, network, finished } = fixture(utility);
     await writeDocs(scope);
     const readScan = svc.store.readScan.bind(svc.store);
     vi.spyOn(svc.store, 'readScan').mockImplementationOnce(async (scope) => {
@@ -894,7 +897,8 @@ describe('automatic wiki jobs', () => {
       return readScan(scope);
     });
     await svc.digest(scope, { seedIfEmpty: true });
-    await vi.waitFor(async () => expect((await svc.status(scope)).job?.state).toBe('failed'));
+    await finished;
+    expect((await svc.status(scope)).job?.state).toBe('failed');
     expect(network).not.toHaveBeenCalled();
     expect(await svc.store.hasWiki(scope)).toBe(false);
 

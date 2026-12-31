@@ -248,6 +248,10 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const left: World['left'] = new Map();
   const unseen: World['unseen'] = new Set();
   const botStore = new BotStore(userData);
+  // A job in the middle of something saves on after `close`, which in the app ends with the process. Here it would go
+  // over what the test, or the next world in this folder, has put there since.
+  let exited = false;
+  botStore.update = async (change) => { if (exited) throw new Error('This world is closed.'); return BotStore.prototype.update.call(botStore, change) as Promise<ReturnType<typeof change>>; };
   const log = vi.fn<Logger>();
   const routines = new RoutineScheduler(new RoutineStore(userData, log), { state: () => 'idle', deliver: vi.fn() }, log);
   const service = late.service = new BotService({
@@ -299,6 +303,8 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       await service.close();
       await manager.stopAll();
       await manager.flushPendingPersists();
+      exited = true;
+      await botStore.flush();
     }
   };
   worlds.push(world);
