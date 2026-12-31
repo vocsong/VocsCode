@@ -177,6 +177,9 @@ describe('round one', () => {
     else if (what === 'job') await world.service.jobAction(job.id, 'stop');
     else await world.manager.interrupt(seen.reviews[0]!.meta.id);
     await eventually(() => expect(statuses(world)).toEqual(['stopped']));
+    // What the reviewer runs is never taken for the job's, nor the other way round.
+    expect(world.endStarted.mock.calls.map(([ids]) => ids)).toEqual(what === 'job' ? [job.sessionIds] : []);
+    expect(job.sessionIds).not.toContain(seen.reviews[0]!.meta.id);
     await aWhile();
     expect(seen).toMatchObject({ packets: [], reviews: { length: 1 } });
     await vi.waitFor(async () => { expect(await there(seen.reviews[0]!.meta.cwd)).toBe(false); }, { timeout: 5000 });

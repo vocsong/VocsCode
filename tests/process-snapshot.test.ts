@@ -12,11 +12,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   PosixProcessSource,
   WindowsProcessSource,
+  isAppBundle,
+  loadsDesktop,
   parseAdoptReply,
   parseCommandLines,
   parseJobMembers,
   parsePsOutput,
   parsePsTime,
+  parseWindowKinds,
   parseWindowsSnapshot,
   type ProcessSource
 } from '../src/main/process-snapshot';
@@ -45,6 +48,14 @@ describe('process table parsers', () => {
       ['s_abc', [10, 11, 12]],
       ['s_empty', []]
     ]);
+  });
+
+  it('tells programs for the desktop from others', () => {
+    expect([...parseWindowKinds(['10\twindow', '11\tgui', '12\tnone', '13\t?', 'junk'])]).toEqual([[10, 'window'], [11, 'gui'], [12, 'none']]);
+    const mac = ['/Applications/Visual Studio Code.app/Contents/MacOS/Electron --type=x', '/Applications/Visual Studio Code - Insiders.app/Contents/MacOS/Electron', '/opt/open --with=/Applications/A.app/Contents/MacOS/A', '/Applications/Firefox.app/Contents/MacOS/firefox', '/usr/local/bin/node /Applications/A.app/Contents/MacOS/x.js', '/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python server.py', '/Applications/Xcode.app/Contents/Developer/usr/bin/git status', 'node server.js'];
+    expect(mac.map(isAppBundle)).toEqual([true, true, false, true, false, false, false, false]);
+    expect(loadsDesktop('7f00-7f01 r-xp 00000000 08:01 1 /usr/lib/x86_64-linux-gnu/libX11.so.6.4.0\n')).toBe(true);
+    expect(loadsDesktop('7f00-7f01 r-xp 00000000 08:01 1 /usr/lib/x86_64-linux-gnu/libc.so.6\n')).toBe(false);
   });
 
   it('parses command lines by PID', () => {
@@ -135,6 +146,12 @@ describe.runIf(process.platform === 'win32')('Windows process reader', () => {
       const startedAt = (await reader.snapshot()).find((p) => p.pid === harness.pid)!.startedAt;
       // A creation time that does not match names another process: never adopted.
       expect((await reader.adopt('s_probe', [{ pid: harness.pid!, startedAt: startedAt + 1 }])).get(harness.pid!)).toBe('reused');
+      // Nor one that was created after the app had heard of its start.
+      expect((await reader.adopt('s_probe', [{ pid: harness.pid!, startedAt: 0, latest: startedAt - 1 }])).get(harness.pid!)).toBe('reused');
+      // Nor one that somebody else started.
+      expect((await reader.adopt('s_probe', [{ pid: harness.pid!, startedAt: 0, latest: startedAt + 50, parent: process.ppid }])).get(harness.pid!)).toBe('reused');
+      expect((await reader.jobs()).get('s_probe')).toBeUndefined();
+      expect((await reader.adopt('s_probe', [{ pid: harness.pid!, startedAt: 0, latest: startedAt + 50, parent: process.pid }])).get(harness.pid!)).toBe(true);
       expect((await reader.adopt('s_probe', [{ pid: harness.pid!, startedAt }])).get(harness.pid!)).toBe(true);
       expect((await reader.jobs()).get('s_probe')).toEqual([harness.pid]);
 

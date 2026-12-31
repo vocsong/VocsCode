@@ -1,9 +1,10 @@
 /**
  * Bots in the real app. Real Claude Code processes answer from a scripted model, their work goes to
  * a real worktree and a bare remote, and a stand-in for the GitHub CLI serves the pull requests.
- * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run routine deletion, the first job journey and the usage limit on an installed Pi instead.
+ * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run routine deletion, the first job journey, B-52 and the usage limit on an installed Pi instead.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
+import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
@@ -907,6 +908,55 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(await strip.textContent()).toContain('Stopped. Write to the bot to carry on.');
     await shot('background-stopped');
   }, 240_000);
+
+  it('B-52: Stop ends what a job started in the background, with its children, and leaves the same program of yours alone', async () => {
+    const work = `const { spawn } = require('node:child_process'); const { writeFileSync } = require('node:fs');
+      const child = spawn(process.execPath, ['-e', 'setTimeout(process.exit, 300000)'], { stdio: 'ignore' });
+      writeFileSync(process.argv[2], JSON.stringify([process.pid, child.pid])); setTimeout(process.exit, 300000);`;
+    const pids = (name: string) => path.join(world!.dir, `${name}.json`);
+    const { win, shot } = await open({
+      files: { 'work.cjs': work },
+      ...(pi ? { harness: 'pi' as const } : {}),
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 820 } },
+      answer: (turn) => {
+        if (!isBot(turn)) {
+          if (!turn.prompt.includes('Start the server')) return { text: 'Title' };
+          const command = `node work.cjs '${pids('job').replaceAll('\\', '/')}'`;
+          if (!turn.step) return { calls: [pi ? { tool: 'bash', args: { command: `${command} > /dev/null 2>&1 &` } } : { tool: 'Bash', args: { description: 'Start the server', command, run_in_background: true } }] };
+          return { text: 'It is up.' };
+        }
+        if (!turn.prompt.endsWith('Serve it')) return { text: 'OK.' };
+        return turn.step ? { text: 'It is starting.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Serve the pages', brief: 'Start the server.' } }] };
+      }
+    });
+    const read = async (name: string): Promise<number[]> => JSON.parse(await fs.readFile(pids(name), 'utf8').catch(() => '[]')) as number[];
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const mine = spawn(process.execPath, [path.join(world!.project, 'work.cjs'), pids('mine')], { stdio: 'ignore' });
+    try {
+      await makeBot(win, 'Ada');
+      await say(win, 'Serve it');
+      await expect.poll(async () => (await read('job')).filter(alive).length, soon).toBe(2);
+      await expect.poll(async () => (await read('mine')).filter(alive).length, soon).toBe(2);
+      const strip = win.getByTestId('ongoing-job');
+      if (pi) {
+        // Pi says nothing of it, so the app names what it sees in its look once a minute: the command, and never Pi itself.
+        await strip.getByText(/Still running: work\.cjs/).waitFor({ timeout: 80_000 });
+        const left = (await jobs())[0]?.live?.left ?? [];
+        expect(left.join('\n')).toContain('work.cjs');
+        expect(left.join('\n')).not.toMatch(/--mode rpc|^pi\b/im);
+      } else await strip.and(win.locator('[data-status="background"]')).waitFor(soon);
+      const from = performance.now();
+      await strip.getByRole('button', { name: 'Stop', exact: true }).click();
+      await expect.poll(async () => (await read('job')).filter(alive), { ...soon, interval: 25 }).toEqual([]);
+      console.log(`Stop ended it ${Math.round(performance.now() - from)} ms after the click`);
+      await strip.getByText(/Stopped\. Write to the bot to carry on\./).waitFor(soon);
+      expect(await strip.textContent()).not.toContain('till running');
+      expect((await read('mine')).map(alive), 'yours runs on').toEqual([true, true]);
+      await shot('stopped-nothing-left');
+    } finally {
+      for (const pid of [mine.pid!, ...await read('mine'), ...await read('job')]) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+    }
+  }, 180_000);
 
   it('B-37: waits out a usage limit across a restart, then the job goes on where it was and the bot hears once', async () => {
     let limited = false;

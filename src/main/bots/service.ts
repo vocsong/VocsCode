@@ -2,6 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan, userTurnsOnly } from '../../shared/bots';
+import { leftLine } from '../../shared/bot-activity';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ReviewAction, ReviewQuote } from '../../shared/review';
@@ -530,7 +531,9 @@ export class BotService implements SessionBots {
       case 'stop': {
         const late = this.jobs.isSending(jobId);
         const held = await this.jobs.stop(jobId, true);
-        return late ? 'Stopped, but GitHub already has its merge' : held ? 'Stopped. It will ask before it merges.' : 'Stopped';
+        const said = late ? 'Stopped, but GitHub already has its merge' : held ? 'Stopped. It will ask before it merges.' : 'Stopped';
+        const left = leftLine(this.jobs.live(this.ctx.job(jobId)));
+        return left ? `${said.replace(/\.$/, '')}. ${left}` : said;
       }
       case 'merge':
         await this.jobs.letThrough(jobId);

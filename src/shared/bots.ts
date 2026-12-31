@@ -340,6 +340,13 @@ export function attentionText({ kind, text }: NonNullable<BotJob['attention']>):
 
 /** One line for a job card: what is happening, or what is wanted from the user. `merges`: see mergesItself. */
 export function jobDetail(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[] = [], merges = false, now = Date.now()): string {
+  const detail = detailOf(job, status, sessions, merges, now);
+  // Whatever else there is to say: the card offers Stop for it, and names what outlived one.
+  const left = job.ended ? '' : leftLine(job.live);
+  return detail.includes(left) ? detail : line(detail, left);
+}
+
+function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionState[], merges: boolean, now: number): string {
   if (job.ended) {
     const end = job.ended.outcome === 'landed' ? 'Landed' : job.ended.outcome === 'dropped' ? 'Dropped' : 'Finished';
     if (job.cleanup?.state === 'blocked') return line(status === 'kept' && end, job.cleanup.reason ?? 'It could not be cleaned up. Choose “Clean up again”, or ask the bot.');

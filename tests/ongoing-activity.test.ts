@@ -125,6 +125,53 @@ describe('classifySessionOngoingProcesses', () => {
     ]);
   });
 
+  it.each([
+    ['Pi', 'pi.cmd', '--mode rpc', 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'],
+    ['Codex', 'codex.cmd', 'app-server', 'node_modules/@openai/codex/bin/codex.js'],
+    ['an ACP agent nobody knows', 'newagent.cmd', '--acp', 'node_modules/newagent/main.js']
+  ])('never takes %s itself for work of its session, and still shows a command under it', (_name, shim, args, script) => {
+    const harness = { sessionId: 's1', harness: true } as const;
+    const list = (command: string): TrackedProcess[] => [
+      proc(100, 1, 'cmd.exe', harness, { command: `cmd.exe /d /s /c "C:\\npm\\${shim} ${args}"` }),
+      proc(101, 100, 'node.exe', harness, { command: `node C:/npm/${script} ${args}` }),
+      // Some start themselves again with other settings for Node.
+      proc(102, 101, 'node.exe', { sessionId: 's1' }, { command: `node --max-old-space-size=8192 C:/npm/${script} ${args}` }),
+      proc(103, 102, 'node.exe', { sessionId: 's1' }, { command })
+    ];
+    expect(classifySessionOngoingProcesses(list('node server.js')).s1?.map((p) => p.label)).toEqual(['server.js']);
+    expect(classifySessionOngoingProcesses(list('node server.js').slice(0, 3))).toEqual({});
+    // Its launcher is gone, and it is not.
+    expect(classifySessionOngoingProcesses([{ ...list('')[1]!, orphaned: true }])).toEqual({});
+  });
+
+  it('shows another agent right under the one the session runs, but not its own second process', () => {
+    const list = (child: string, command: string) => [
+      proc(100, 1, 'node.exe', { sessionId: 's1', harness: true }, { command: 'node node_modules/@earendil-works/pi-coding-agent/dist/cli.js --mode rpc' }),
+      proc(101, 100, child, { sessionId: 's1' }, { command })
+    ];
+    expect(classifySessionOngoingProcesses(list('codex.exe', 'codex.exe exec review')).s1).toHaveLength(1);
+    const standalone = [proc(100, 1, 'pi.exe', { sessionId: 's1', harness: true }, { command: 'pi.exe --mode rpc' }), list('codex.exe', 'codex.exe exec review')[1]!];
+    expect(classifySessionOngoingProcesses(standalone).s1).toHaveLength(1);
+    expect(classifySessionOngoingProcesses(list('node.exe', 'node other/pi-coding-agent/dist/cli.js --mode json'))).toEqual({});
+  });
+
+  it('names a command of Pi by what runs in its shell', () => {
+    const shell = proc(100, 9, 'bash.exe', { sessionId: 's1' }, { orphaned: true, command: 'bash.exe -c ": \\"${PI_BASH_COMMAND?pi: the command was not passed}\\"; eval -- \\"unset PI_BASH_COMMAND; $PI_BASH_COMMAND\\""' });
+    const server = proc(101, 100, 'node.exe', { sessionId: 's1' }, { orphaned: true, command: 'node server.js' });
+    expect(classifySessionOngoingProcesses([shell, server]).s1?.map((p) => p.label)).toEqual(['server.js']);
+    expect(classifySessionOngoingProcesses([shell]).s1?.map((p) => p.label)).toEqual(['A command of Pi']);
+  });
+
+  it('shows another agent that a command of the session started', () => {
+    const list = [
+      proc(100, 1, 'cmd.exe', { sessionId: 's1', harness: true }, { command: 'cmd.exe /c "pi.cmd --mode rpc"' }),
+      proc(101, 100, 'node.exe', { sessionId: 's1', harness: true }, { command: 'node pi-coding-agent/cli.js --mode rpc' }),
+      proc(102, 101, 'bash.exe', { sessionId: 's1' }, { command: 'bash -c "pi -p review"' }),
+      proc(200, 999, 'cmd.exe', { sessionId: 's1' }, { command: 'cmd.exe /c "pi.cmd --mode rpc"', orphaned: true })
+    ];
+    expect(classifySessionOngoingProcesses(list).s1?.map((p) => p.pid)).toEqual([102, 200]);
+  });
+
   it('surfaces detached Job processes, running terminal commands, and active child commands once per subtree root', () => {
     const list: TrackedProcess[] = [
       // Harness root + active bash command with grandchild worker

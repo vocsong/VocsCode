@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { jobDetail, jobStatus } from '../src/shared/bots';
+import { jobDetail, jobStatus, type BotJob } from '../src/shared/bots';
 import type { OngoingItem } from '../src/shared/ongoing';
 import type { BotWaits } from '../src/main/bots/context';
 import { BotStore } from '../src/main/bots/store';
@@ -349,5 +349,165 @@ describe('B-30: a bot whose updates are off', () => {
     const again = await crash(world);
     await vi.waitFor(() => expect(again.jobTurns.at(-1)).toMatch(/npm run test:all[^]*One more thing$/), soon);
     await vi.waitFor(() => expect(statusOf(again).status).toBe('idle'), soon);
+  });
+});
+
+describe('B-52: Stop ends what the job started', () => {
+  it('hands over the sessions of that job only, and says what stays on its card', async () => {
+    const { world, job, session } = await leftBehind();
+    world.endStarted.mockImplementationOnce(async (ids, stop) => {
+      for (const id of ids) await stop(id);
+      world.left.set(session, ['stubborn.js']);
+      return true;
+    });
+    expect(await world.service.jobAction(job.id, 'stop')).toBe('Stopped. Still running: stubborn.js');
+    expect(world.endStarted.mock.calls.map(([ids]) => ids)).toEqual([job.sessionIds]);
+    expect(statusOf(world).detail).toMatch(/^Stopped\. Write to the bot to carry on\. · Still running: stubborn\.js/);
+    const open = { ...world.jobOf(TITLE), pr: { url: 'https://github.com/o/r/pull/1', number: 1, state: 'open', checks: 'passed', merge: 'ready' } } satisfies BotJob;
+    expect(jobDetail(open, 'review'), 'whatever else there is to say').toContain('Still running: stubborn.js');
+  });
+
+  it.each(['ends', 'fails'])('keeps its folder to itself until that is over, when that %s', async (how) => {
+    const world = await makeWorld();
+    const plain = path.join(world.dir, 'notes');
+    await fs.mkdir(plain);
+    world.settings.folders.push(plain);
+    const bot = await world.service.create(world.profile());
+    world.chat = async ({ text, call }) => { if (text.includes('Both')) for (const title of ['First', 'Second']) await call('start_job', { project: 'notes', title, brief: title }); };
+    world.job = ({ text, say }) => text === 'First' ? new Promise<void>(() => undefined) : say('Done.');
+    await world.manager.send(bot.chatSessionId!, { text: 'Both' });
+    await vi.waitFor(() => { expect(world.jobTurns).toEqual(['First']); expect(world.jobOf('Second')).toBeDefined(); expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'); }, soon);
+    const job = world.jobOf('First');
+    const holders = () => world.manager.leases.snapshot().map(({ sessionId }) => sessionId).filter((id) => id !== bot.chatSessionId);
+    expect(holders()).toEqual(job.sessionIds);
+    let over = () => undefined as void;
+    const ending = new Promise<void>((resolve) => { over = resolve; });
+    let agentGone = false;
+    world.endStarted.mockImplementationOnce(async (ids, stop) => {
+      for (const id of ids) await stop(id);
+      agentGone = true;
+      await ending;
+      if (how === 'fails') throw new Error('No answer.');
+      return true;
+    });
+    const stopped = world.service.jobAction(job.id, 'stop').catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(agentGone).toBe(true), soon);
+    await quiet();
+    expect(holders(), 'its commands may still write there').toEqual(job.sessionIds);
+    expect(world.jobTurns, 'so the next one waits').toEqual(['First']);
+    over();
+    expect(await stopped).toBe(how === 'fails' ? 'No answer.' : 'Stopped');
+    // Until it is over: what still starts when a test ends would turn up in the next one.
+    await vi.waitFor(() => expect(world.jobTurns).toEqual(['First', 'Second']), soon);
+    await vi.waitFor(() => expect(holders()).toEqual([]), soon);
+  });
+
+  it('sends nothing to the job from the click on, and lets it go on after that', async () => {
+    const { world, chat, job } = await leftBehind();
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Tell it')) for (const [tool, more] of [['message_job', { text: 'Go on' }], ['add_session', { brief: 'Look at it' }]] as const) answers.push((await call(tool, { job: job.id, ...more })).text); };
+    const tell = async () => {
+      answers.length = 0;
+      await world.manager.send(chat, { text: 'Tell it' });
+      await vi.waitFor(() => { expect(answers).toHaveLength(2); expect(world.manager.get(chat)?.status).toBe('idle'); }, soon);
+    };
+    let look = () => undefined as void;
+    const looking = new Promise<void>((resolve) => { look = resolve; });
+    let over = () => undefined as void;
+    const ending = new Promise<void>((resolve) => { over = resolve; });
+    world.endStarted.mockImplementationOnce(async (ids, stop) => { await looking; for (const id of ids) await stop(id); await ending; return true; });
+    const stopped = world.service.jobAction(job.id, 'stop');
+    await tell();
+    expect(answers.join()).toMatch(/being stopped right now[^]*being stopped right now/);
+    look();
+    await tell();
+    expect(answers.join()).toMatch(/being stopped right now[^]*being stopped right now/);
+    over();
+    await stopped;
+    await quiet();
+    expect(world.jobTurns, 'not later either').toHaveLength(1);
+    expect(world.jobOf(TITLE)).toMatchObject({ stopped: true, sessionIds: job.sessionIds });
+    expect(world.jobOf(TITLE).attention).toBeUndefined();
+    await tell();
+    await vi.waitFor(() => expect(world.jobTurns.length).toBeGreaterThan(1), soon);
+  });
+
+  it.each(['before it is handed over', 'while it is handed over'])('calls off a message that was on its way when you clicked, %s', async (when) => {
+    const { world, chat, job } = await leftBehind();
+    let reached = () => undefined as void;
+    const there = new Promise<void>((resolve) => { reached = resolve; });
+    let go = () => undefined as void;
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    if (when.startsWith('before')) vi.spyOn(world.manager, 'setEffort').mockImplementation(async () => { reached(); await held; return undefined as never; });
+    else {
+      const deliver = world.manager.deliverBot.bind(world.manager);
+      vi.spyOn(world.manager, 'deliverBot').mockImplementation(async (...args) => { if (args[0] === job.sessionIds[0]) { reached(); await held; } return deliver(...args); });
+    }
+    let answer = '';
+    world.chat = async ({ text, call }) => { if (text.endsWith('Tell it')) answer = (await call('message_job', { job: job.id, text: 'Go on', effort: 'low' })).text; };
+    await world.manager.send(chat, { text: 'Tell it' });
+    await there;
+    await world.service.jobAction(job.id, 'stop');
+    go();
+    await vi.waitFor(() => expect(answer).toContain('nothing was sent'), soon);
+    await quiet();
+    expect(world.jobTurns).toHaveLength(1);
+    expect(world.jobOf(TITLE)).toMatchObject({ stopped: true });
+  });
+
+  it('names what outlived the stop, also while the same session works again, and when it is gone', async () => {
+    const { world, job, session } = await leftBehind();
+    world.left.set(session, ['part of its turn']);
+    world.outlived.set(session, ['editor']);
+    await world.service.jobAction(job.id, 'stop');
+    let done = () => undefined as void;
+    world.job = () => new Promise<void>((resolve) => { done = resolve; });
+    await world.manager.send(session, { text: 'Go on' });
+    await vi.waitFor(() => expect(world.jobTurns).toHaveLength(2), soon);
+    expect(world.manager.get(session)?.status).toBe('running');
+    expect(world.service.snapshot().jobs[0]?.live?.left).toEqual(['editor']);
+    done();
+    await vi.waitFor(() => expect(world.manager.get(session)?.status).toBe('idle'), soon);
+    const get = world.manager.get.bind(world.manager);
+    vi.spyOn(world.manager, 'get').mockImplementation((id) => id === session ? undefined : get(id));
+    expect(world.service.snapshot().jobs[0]?.live?.left).toEqual(['editor']);
+  });
+
+  it('leaves the lease with a session that is at work again by then', async () => {
+    const { world, job, session } = await leftBehind();
+    world.endStarted.mockImplementationOnce(async (ids, stop) => {
+      for (const id of ids) await stop(id);
+      world.job = () => new Promise<void>(() => undefined);
+      await world.manager.send(session, { text: 'Go on' });
+      return true;
+    });
+    await world.service.jobAction(job.id, 'stop');
+    await vi.waitFor(() => expect(world.manager.get(session)?.status).toBe('running'), soon);
+    expect(world.manager.leases.hasLease(session)).toBe(true);
+    await world.manager.stop(session);
+    expect(world.manager.leases.hasLease(session)).toBe(false);
+  });
+
+  it('says so when it could not look, until the job works again', async () => {
+    const { world, job, session } = await leftBehind();
+    world.endStarted.mockImplementationOnce(async (ids, stop) => { for (const id of ids) await stop(id); return false; });
+    expect(await world.service.jobAction(job.id, 'stop')).toContain('may still be running');
+    expect(statusOf(world).detail).toContain('may still be running: the app could not check');
+    await world.manager.send(session, { text: 'Go on' });
+    await vi.waitFor(() => { expect(world.jobTurns).toHaveLength(2); expect(world.manager.get(session)?.status).toBe('idle'); }, soon);
+    expect(statusOf(world).detail).not.toContain('could not check');
+  });
+
+  it('ends nothing when a turn is over, its session is interrupted or a usage limit pauses it', async () => {
+    const { world, session } = await leftBehind();
+    await world.manager.interrupt(session);
+    await quiet();
+    expect(world.endStarted).not.toHaveBeenCalled();
+    const limited = await makeWorld();
+    limited.job = () => { throw new Error("You've hit your 5-hour limit · resets 11:50pm (Asia/Singapore)"); };
+    await withJob(limited, TITLE);
+    await vi.waitFor(() => expect(limited.jobOf(TITLE).paused).toBeDefined(), soon);
+    expect(limited.endStarted).not.toHaveBeenCalled();
+    expect(limited.endProcesses).not.toHaveBeenCalled();
   });
 });

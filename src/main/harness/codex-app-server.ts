@@ -24,6 +24,7 @@ import { JsonRpcStdioClient } from './jsonrpc';
 import { gateAction, OPTIONS_ALLOW_DENY, requiresPathApproval } from './permissions';
 import { questionAnswerWithNote } from './question-answers';
 import { withSessionEnv } from '../session-env';
+import { asHarness } from '../process-context';
 import { spawnTool } from './spawn';
 import type { HarnessAdapter, HarnessContext } from './types';
 
@@ -152,7 +153,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     }
     this.ctx.log('info', `spawning codex app-server: ${bin.path} (${bin.source} runtime) in ${meta.cwd}`);
     // Enable the protocol feature, not paid service: each thread/turn explicitly chooses its tier.
-    const child = spawnTool(bin.path, ['app-server', '-c', 'features.fast_mode=true'], { cwd: meta.cwd, env: withSessionEnv(env, this.ctx.sessionId, this.ctx.tempDir) });
+    const child = asHarness(spawnTool(bin.path, ['app-server', '-c', 'features.fast_mode=true'], { cwd: meta.cwd, env: withSessionEnv(env, this.ctx.sessionId, this.ctx.tempDir) }));
     this.rpc = new JsonRpcStdioClient(child);
     try {
       this.rpc.onStderr = (l) => {

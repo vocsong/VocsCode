@@ -8,7 +8,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, expect, vi } from 'vitest';
-import type { BotGitHub, BotWaits } from '../../src/main/bots/context';
+import type { BotGitHub, BotsDeps, BotWaits } from '../../src/main/bots/context';
 import { BotService } from '../../src/main/bots/service';
 import { RoutineScheduler } from '../../src/main/routines/scheduler';
 import { RoutineStore } from '../../src/main/routines/store';
@@ -56,6 +56,7 @@ export interface World {
   settings: AppSettings;
   notify: ReturnType<typeof vi.fn<SessionManagerDeps['notify']>>;
   endProcesses: ReturnType<typeof vi.fn<(sessionIds: readonly string[]) => Promise<void>>>;
+  endStarted: ReturnType<typeof vi.fn<NonNullable<BotsDeps['endStarted']>>>;
   /** What the bots wrote to the log. */
   log: ReturnType<typeof vi.fn<Logger>>;
   prs: Map<string, PrFacts>;
@@ -95,6 +96,8 @@ export interface World {
   signs: Map<string, number | undefined>;
   /** What a session left running that its harness says nothing of. */
   left: Map<string, string[]>;
+  /** What ran on after a session was stopped. */
+  outlived: Map<string, string[]>;
   /** Sessions whose commands the process list doesn't show. */
   unseen: Set<string>;
   /** What is saved right now, including what the window is never shown. Reading the file instead would hold up its next save on Windows. */
@@ -141,6 +144,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const prs = over.files ?? new Map<string, PrFacts>();
   const notify = vi.fn<SessionManagerDeps['notify']>();
   const endProcesses = vi.fn<(sessionIds: readonly string[]) => Promise<void>>(async () => undefined);
+  const endStarted = vi.fn<NonNullable<BotsDeps['endStarted']>>(async (ids, stop) => { for (const id of ids) await stop(id); return true; });
 
   vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
     let busy = false;
@@ -233,6 +237,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
     }),
     pullRequests: vi.fn(async () => ({ prs: [], fetchedAt: 0 })), issues: vi.fn(async () => ({ issues: [], fetchedAt: 0 }))
   };
+  const outlived: World['outlived'] = new Map();
   const signs: World['signs'] = new Map();
   const left: World['left'] = new Map();
   const unseen: World['unseen'] = new Set();
@@ -242,13 +247,13 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines,
-    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id) => left.get(id) ?? [], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
+    github, serverPath: 'vocs-bots.mjs', notify, endProcesses, endStarted, lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();
 
   const world: World = {
-    dir, repo, service, routines, manager, store, settings, notify, endProcesses, log, prs, github, clock, signs, left, unseen, chatTurns: [], jobTurns: [], chatStarts: [],
+    dir, repo, service, routines, manager, store, settings, notify, endProcesses, endStarted, log, prs, github, clock, signs, left, outlived, unseen, chatTurns: [], jobTurns: [], chatStarts: [],
     get looking() { return looks.looking; }, set looking(wait) { looks.looking = wait; },
     chat: () => undefined,
     job: ({ say }) => say('Done.'),

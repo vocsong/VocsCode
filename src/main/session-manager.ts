@@ -151,6 +151,8 @@ export class SessionManager {
   /** Ordinary runtimes still disposing after Stop released their session. Controlled turns only:
    * they never block the session itself. */
   private retiring = new Map<string, Set<ActiveSession>>();
+  /** How many callers keep each session's lease. See `keepLease`. */
+  private readonly keptLeases = new Map<string, number>();
   private listeners = new Set<(env: SessionEventEnvelope) => void>();
   /** Prevents overlapping background transcript compaction for the same session. */
   private compactingTranscripts = new Set<string>();
@@ -288,6 +290,30 @@ export class SessionManager {
     if (!result.ok) throw new WorktreeLeaseConflictError(result.conflict);
   }
 
+  /**
+   * Keeps a session's lease while what it started is being ended, though its harness is gone. Call the result once
+   * that is over: the lease goes then, unless the session is at work again. Archiving, moving or deleting it doesn't wait.
+   */
+  keepLease(id: string): () => void {
+    this.keptLeases.set(id, (this.keptLeases.get(id) ?? 0) + 1);
+    let kept = true;
+    return () => {
+      if (!kept) return;
+      kept = false;
+      const others = (this.keptLeases.get(id) ?? 1) - 1;
+      if (others) { this.keptLeases.set(id, others); return; }
+      this.keptLeases.delete(id);
+      this.releaseLeaseIfIdle(id, 'dispose');
+      // A command that ran on can have held files in there open.
+      if (!this.active.has(id) && !this.retiring.get(id)?.size) void this.cleanSessionTemp(id, true);
+    };
+  }
+
+  /** For a session that stands still, but whose commands may not. */
+  private dropLease(id: string, reason: string): void {
+    if (!this.keptLeases.has(id)) this.leases.release(id, reason);
+  }
+
   private releaseLeaseIfIdle(id: string, reason: string, allowPending = false): void {
     const meta = this.get(id);
     const active = this.active.get(id);
@@ -302,7 +328,7 @@ export class SessionManager {
       return;
     }
     if ((this.held.get(id)?.length ?? 0) > 0) return;
-    this.leases.release(id, reason);
+    this.dropLease(id, reason);
   }
 
   private async cleanSessionTemp(id: string, onlyIfInactive = false): Promise<void> {
@@ -2446,7 +2472,7 @@ export class SessionManager {
     if (metaClearing && this.active.get(id) === active) metaClearing.ongoing = this.builderItems.get(id);
     if (this.active.get(id) === active) {
       this.active.delete(id);
-      this.leases.release(id, 'dispose');
+      this.dropLease(id, 'dispose');
       // This runtime's adapter queue will not survive disposal.
       this.reportRoutineIdle(id);
     }
@@ -2949,7 +2975,7 @@ export class SessionManager {
             this.schedulePersist(meta);
           }
           if (event.status === 'stopped' || event.status === 'error') {
-            this.leases.release(sessionId, event.status);
+            this.dropLease(sessionId, event.status);
           }
           if (event.status === 'stopped' && !gitParked && meta.worktreeBranch) this.gitState.schedule(sessionId);
           // Status events are the live source of truth for the sidebar. Terminal statuses also

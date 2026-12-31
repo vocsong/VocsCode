@@ -46,6 +46,14 @@ export function ownedAdapter<T extends object>(adapter: T, owner: ProcessOwner):
   });
 }
 
+const harnesses = new WeakSet<ChildProcess>();
+
+/** Marks a process an adapter has just started as its harness, so that it is never taken for a command of the session. */
+export function asHarness<T extends ChildProcess>(child: T): T {
+  harnesses.add(child);
+  return child;
+}
+
 /**
  * Reports the PID of every ChildProcess started inside an owner context. The channel publishes as
  * the ChildProcess is constructed, before it has a PID, so the report waits for its `spawn` event;
@@ -56,10 +64,11 @@ export function observeOwnedSpawns(report: (pid: number, owner: ProcessOwner) =>
     const owner = owners.getStore();
     const child = (message as { process?: ChildProcess } | null)?.process;
     if (!owner || !child || typeof child.once !== 'function') return;
-    if (child.pid) report(child.pid, owner);
-    else child.once('spawn', () => {
-      if (child.pid) report(child.pid, owner);
-    });
+    const tell = () => {
+      if (child.pid) report(child.pid, harnesses.has(child) ? { ...owner, harness: true } : owner);
+    };
+    if (child.pid) tell();
+    else child.once('spawn', tell);
   };
   subscribe('child_process', listener);
   return () => {

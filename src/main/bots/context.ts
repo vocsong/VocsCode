@@ -14,7 +14,7 @@ import type { SessionManager } from '../session-manager';
 import type { BotEvent, BotState, BotStore } from './store';
 
 export type BotSessions = Pick<SessionManager,
-  'get' | 'list' | 'transcript' | 'createForBot' | 'deliverBot' | 'archiveForBot' | 'deleteForBot' | 'reconfigureForBot' | 'postCard' | 'resolveMergeCard' | 'interrupt' | 'stop' | 'setEffort' | 'routineState' | 'isPassing' | 'note'>;
+  'get' | 'list' | 'transcript' | 'createForBot' | 'deliverBot' | 'archiveForBot' | 'deleteForBot' | 'reconfigureForBot' | 'postCard' | 'resolveMergeCard' | 'interrupt' | 'stop' | 'keepLease' | 'setEffort' | 'routineState' | 'isPassing' | 'note'>;
 
 export interface BotGitHub {
   facts(target: { url: string } | { root: string; branch: string }): Promise<PrFacts | null | undefined>;
@@ -62,9 +62,14 @@ export interface BotsDeps {
   trash?: (dir: string) => Promise<void>;
   /** Ends what these sessions started and left running, such as a dev server. */
   endProcesses?: (sessionIds: readonly string[]) => Promise<void>;
+  /**
+   * Stops these sessions one by one, then ends what they started and left running. Only what is proven to be theirs;
+   * `leftRunning` names the rest. False: what runs could not be read.
+   */
+  endStarted?: (sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>) => Promise<boolean>;
   /** When a session's own commands last did something, 0 if never. `clear`: they can be seen, so otherwise they are quiet. Undefined if nothing can be told right now. */
   lastSign?: (sessionId: string) => { at: number; clear: boolean } | undefined;
-  /** What a session left running, as of a look after `since`, whether or not its harness knows. */
+  /** What a session left running, as of a look after `since`, whether or not its harness knows. What outlived a stop is named in any case, and alone with `Infinity`. */
   leftRunning?: (sessionId: string, since: number) => string[];
   /** Profiles of other copies of the app: their sessions use worktrees of the same repositories. */
   otherProfiles?: readonly string[];
