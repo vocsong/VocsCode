@@ -43,7 +43,11 @@ it('shows everything the user agrees to before a project is switched on, and swi
   const pick = (value: string) => act(async () => { fireEvent.change(screen.getByLabelText('Automatic reviews in app'), { target: { value } }); });
   await pick('review');
   const text = screen.getByTestId('auto-terms').textContent!;
-  for (const part of ['Up to 5 extra sessions per job, 9 at most', 'Desktop Dev, Site Keeper: Claude Agent SDK', 'claude-opus-5-6', 'high effort', 'Anthropic through the proxy proxy.example:8080', 'Helper: not reviewed. Waiting for a supported', 'How much isn’t known beforehand', 'wait until you agree again', 'no permission to merge', 'you are asked before a merge', 'independent verification stay open', 'criteria you confirmed']) expect(text).toContain(part);
+  for (const part of ['Up to 5 extra sessions per job, 9 at most', 'Desktop Dev, Site Keeper: Claude Agent SDK', 'claude-opus-5-6', 'high effort', 'Code and task go to Anthropic through the proxy proxy.example:8080', 'Helper: not reviewed. Waiting for a supported', 'How much isn’t known beforehand', 'wait until you agree again', 'no permission to merge', 'you are asked before a merge', 'independent verification stay open', 'criteria you confirmed']) expect(text).toContain(part);
+  // The rest is one click away, and none of what matters most is in there.
+  const more = screen.getByText('More details').closest('details')!;
+  expect(more.open).toBe(false);
+  for (const part of ['extra sessions', 'proxy.example', 'claude-opus', 'API bill', 'never merges']) expect(more.textContent).not.toContain(part);
   expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false);
   await click('Cancel');
   expect(calls('bots:auto')).toEqual([]);

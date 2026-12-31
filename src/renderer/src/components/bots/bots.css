@@ -119,9 +119,8 @@
   .auto-review b { color: var(--fg); font-weight: 600; }
   .review-held { color: var(--fg-muted); font-size: 12.5px; }
   .review-costs { font-size: 13px; line-height: 1.5; }
-  .review-costs > :is(p, ul, .field) { margin: 0 0 8px; }
+  .review-costs > :is(p, ul, details, .field) { margin: 0 0 8px; }
   .review-costs textarea { resize: vertical; }
-  .review-costs > ul { padding-left: 18px; }
   .own-reviews { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px 12px; }
   .own-review { align-self: stretch; margin-top: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
   .own-review-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -133,6 +132,8 @@
   .own-review-dialog .mono { overflow-wrap: anywhere; }
   .own-review-files { display: flex; flex-direction: column; gap: 4px; max-height: 190px; padding: 6px 8px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .own-review-dialog details > ul { max-height: 160px; overflow: auto; }
+  .review-costs ul { margin-top: 0; padding-left: 18px; }
+  .review-costs summary { cursor: pointer; color: var(--fg-muted); }
   .review-repair { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
   .review-repair input { flex: none; width: auto; margin-top: 3px; }
   .bot-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 5px; background: var(--bg-hover); color: var(--fg-muted); font-size: 11px; font-weight: 600; }

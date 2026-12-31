@@ -618,7 +618,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await pick.selectOption('repair');
     const terms = win.getByTestId('auto-terms');
     await terms.waitFor();
-    expect(await terms.innerText()).toMatch(/Up to 5 extra sessions per job, 9 at most[\s\S]*Desktop Dev: [\s\S]*go to Scripted \(127\.0\.0\.1:\d+\)/);
+    expect(await terms.innerText()).toMatch(/Up to 5 extra sessions per job, 9 at most[\s\S]*Code and task go to Scripted \(127\.0\.0\.1:\d+\)\. Desktop Dev: [\s\S]*API bill[\s\S]*never merges/);
+    expect(await terms.getByRole('checkbox').isChecked(), 'repair was picked').toBe(true);
     await both('project-dialog');
     await win.getByRole('button', { name: 'Switch on' }).click();
     await expect.poll(() => pick.inputValue(), soon).toBe('repair');
@@ -645,7 +646,16 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await card.getByRole('button', { name: 'Review automatically' }).click();
     await terms.waitFor();
     expect(await terms.getByLabel(/Your criteria/).inputValue()).toBe('It still adds two numbers.');
+    expect(await terms.getByRole('checkbox').isChecked()).toBe(false);
     await both('job-dialog');
+    // Unfolded, with a notice on screen, in a small window: the buttons can still be reached.
+    await terms.getByText('More details').click();
+    for (const size of [{ width: 1280, height: 900 }, { width: 620, height: 520 }]) {
+      await win.setViewportSize(size);
+      expect(await win.locator('.toast').count()).toBeGreaterThan(0);
+      for (const name of ['Cancel', 'Switch on']) await win.getByRole('dialog').getByRole('button', { name, exact: true }).click({ trial: true, timeout: 5000 });
+      await shot(`auto-job-dialog-open-${size.width}`);
+    }
     await win.getByRole('button', { name: 'Cancel' }).click();
     expect((await invoke('bots:snapshot', undefined)).autoReviews?.jobs).toMatchObject([{ mode: 'off', from: 'job' }]);
   }, 240_000);
