@@ -268,19 +268,26 @@ describe('N13: at a usage limit', () => {
     const { botId, chat, job: { id } } = await built(world);
     const others = ['Second', 'Third', 'Fourth'];
     const react = world.chat;
+    // Its bot is at work since before the limit: an answer of the model after that would say the limit is over.
+    const limit = Promise.withResolvers<void>();
+    let asked = false;
     world.chat = async (turn) => {
       if (!turn.text.includes('Three more')) { await react(turn); return; }
+      asked = true;
+      await limit.promise;
       for (const title of others) await turn.call('start_job', { project: 'repo', title, brief: `Brief for ${title}` });
     };
+    await world.manager.send(chat, { text: 'Three more' });
+    await eventually(() => expect(asked).toBe(true));
     script(world, { reviews: [(turn) => limited(turn, world)] });
     await start(world);
     await eventually(() => expect(reviewOf(world)?.rounds).toMatchObject([{ status: 'queued', limit: { resetsAt: expect.any(Number) as number } }]));
     const { sessionId } = reviewOf(world)!.rounds[0]!;
     // It gave its place away.
     expect(world.service['reviews'].holds(id)).toBe(false);
-    vi.spyOn(world.service['limits'], 'blocksChat').mockReturnValue(false);
-    await world.manager.send(chat, { text: 'Three more' });
+    limit.resolve();
     await eventually(() => expect(world.service.snapshot().jobs).toHaveLength(4));
+    await eventually(() => expect(world.manager.get(chat)?.status).toBe('idle'));
 
     // Whatever the user writes clears it, and going on adds nothing.
     const { autoTurns } = world.jobOf(TITLE);
