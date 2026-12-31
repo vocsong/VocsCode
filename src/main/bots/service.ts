@@ -193,7 +193,11 @@ export class BotService implements SessionBots {
       return this.chatText(bot);
     }
     const job = this.ctx.findJob(meta.bot.jobId);
-    return job && jobInstructions(bot, job);
+    if (!job) return;
+    // Antigravity gets these in front of each message from its bot, and the first of those is the brief.
+    const isFirst = meta.config.harness === 'antigravity' && job.briefs?.[meta.id] !== undefined;
+    const brief = job.ownBriefs?.[meta.id] ?? (meta.id === job.builderSessionId ? job.brief : undefined);
+    return jobInstructions(bot, job, isFirst ? undefined : brief);
   }
 
   /** Reviewers keep the app's own setting. */

@@ -30,7 +30,7 @@ beforeEach(async () => {
   log = vi.fn();
   adapter = new ClaudeAdapter(makeTestHarnessContext({
     session: () => meta, settings: () => settings, runtime: new RuntimeResolver({ appRoot: process.cwd(), appRuntimeDir: dir, resourcesDir: dir }, () => settings),
-    emit: (event) => { events.push(event); }, log, updateRef: (patch) => { Object.assign(meta.harnessRef, patch); }, updateMeta: (patch) => { Object.assign(meta, patch); }
+    appInstructions: async () => 'THE-BRIEF', emit: (event) => { events.push(event); }, log, updateRef: (patch) => { Object.assign(meta.harnessRef, patch); }, updateMeta: (patch) => { Object.assign(meta, patch); }
   }));
   await adapter.start();
 }, 30_000);
@@ -79,4 +79,6 @@ it('compacts between turns without a turn of its own, and says when there was no
   expect(told.findLast((event) => event.type === 'usage')).toMatchObject({ totals: { contextTokens: expect.any(Number) } });
   expect(adapter.busy).toBe(false);
   await turn(30_000);
+  // The conversation has only its summary now. What the app gave apart from it is still there.
+  expect(model.turns.findLast(({ tools }) => tools.length)?.system).toContain('THE-BRIEF');
 }, 60_000);

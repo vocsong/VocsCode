@@ -111,7 +111,7 @@ A bot has two limits, in **New bot** and in its settings: one for its chat (250k
 - A limit at or above the model's own window counts as 80% of that window.
 - Claude Code also gets the limit, for a single turn that grows past it. It reads its `autoCompactWindow` setting only at its start, so the app sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` through its live settings, larger by what Claude Code keeps free. If it reports another size, the log has one warning. Pi and Antigravity are not told: one long turn there can pass the limit.
 - The limits are saved beside the bots in `bots.json`, not in them: earlier versions refuse a file with an unknown field in a bot. They read this one, use no limits, and drop them at their next save.
-- What is kept: the bot's role and memory and a job's rules are given to the harness apart from the conversation, and the state of open jobs comes with each message you write. A job's brief is only its first message, so after a compaction it survives as far as the summary has it.
+- What is kept: the bot's role and memory, a job's rules and its original brief are given to the harness apart from the conversation, and the state of open jobs comes with each message you write. A session added to a job has the brief it was opened with. Antigravity has no such place, so there they stand in front of each message from the bot. What can get lost is detail from the messages since, as far as the summary leaves it out.
 
 ### What Stop ends
 

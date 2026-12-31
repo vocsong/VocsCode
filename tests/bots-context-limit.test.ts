@@ -110,6 +110,32 @@ describe('between turns', () => {
     expect(asked.filter((what) => what.startsWith('job'))).toEqual(['job: Brief for Fix the flicker', 'job: compact', 'job: carry on']);
   });
 
+  it('leaves a job its brief, and an added session the one it was opened with', async () => {
+    const told = new Map<string, () => Promise<string | undefined>>();
+    const { world, asked } = await watched();
+    world.job = ({ ctx, meta, say }) => { told.set(meta.id, async () => ctx.appInstructions?.()); measure(ctx, 400_000); say('Done.'); };
+    world.chat = async ({ text, call }) => { if (text.endsWith('Get a second look')) await call('add_session', { job: world.jobOf('Fix the flicker').id, brief: 'Only look at the colours' }); };
+    const { chat } = await withJob(world);
+    await world.manager.send(chat, { text: 'Get a second look' });
+    await eventually(() => expect(asked.filter((what) => what === 'job: compact')).toHaveLength(2));
+    const [first, second] = world.jobOf('Fix the flicker').sessionIds;
+    await eventually(() => expect(world.jobOf('Fix the flicker').briefs, 'both have been delivered').toEqual({}));
+    expect(await told.get(first!)!()).toMatch(/# The original brief of this job\n\n.*they win\.\n\nBrief for Fix the flicker$/);
+    expect(await told.get(second!)!()).toMatch(/they win\.\n\nOnly look at the colours$/);
+    // The message that starts it is the brief alone, as before.
+    expect(world.jobTurns).toEqual(['Brief for Fix the flicker', 'Only look at the colours']);
+  });
+
+  it('gives an Antigravity job its brief once in the first message, and again with each follow-up', async () => {
+    const { world } = await watched();
+    world.chat = async ({ text, call }) => { if (text.endsWith('Go on')) await call('message_job', { job: world.jobOf('Delegate').id, text: 'carry on' }); };
+    const { chat } = await withJob(world, 'Delegate', { jobHarness: 'antigravity' });
+    await world.manager.send(chat, { text: 'Go on' });
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+    expect(world.jobTurns.map((text) => text.split('Brief for Delegate').length - 1)).toEqual([1, 1]);
+    expect(world.jobTurns[1]).toMatch(/Brief for Delegate\n\ncarry on$/);
+  });
+
   it('says once that it is still over, and tries again only once it has grown', async () => {
     const { world, asked } = await watched(() => undefined);
     const { chat, write } = await chatting(world, [260_000, 270_000, 280_000, 319_000, 320_000]);

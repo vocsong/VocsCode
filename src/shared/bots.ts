@@ -198,6 +198,8 @@ export interface BotJob {
   builderSessionId?: string;
   /** What each of its sessions is to start on, until that has reached it. */
   briefs?: Record<string, string>;
+  /** What a session added later was opened for. Unlike `briefs` it stays, because a compaction can take the message away. */
+  ownBriefs?: Record<string, string>;
   /** The project is a plain folder: its jobs work in it directly, one at a time. */
   plain?: boolean;
   /** Absent until it starts, and for a plain folder. */
