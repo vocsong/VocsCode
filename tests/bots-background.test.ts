@@ -7,7 +7,7 @@ import type { OngoingItem } from '../src/shared/ongoing';
 import type { BotWaits } from '../src/main/bots/context';
 import { BotStore } from '../src/main/bots/store';
 import { SessionManager } from '../src/main/session-manager';
-import { closeWorlds, makeWorld, withJob, type Turn, type World } from './support/bots';
+import { closeWorlds, holdSaves, makeWorld, withJob, type Turn, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 
@@ -93,6 +93,34 @@ describe('B-30: work in the background when Vocs Code closed', () => {
     await quiet();
     expect(again.chatTurns).toHaveLength(1);
     expect(again.chatTurns[0]).toMatch(/finished a turn\.[^]*Check the tests, Review the diff[^]*may not have finished[^]*Two helpers are on it\./);
+  });
+
+  it('gives a job its brief once when the app crashes before it is saved that it went out', async () => {
+    const world = await makeWorld();
+    const save = holdSaves(world, (draft, before) => Object.keys(before.jobs[0]?.briefs ?? {}).length > 0 && !Object.keys(draft.jobs[0]?.briefs ?? {}).length);
+    const { job } = await withJob(world);
+    await save.reached;
+    await vi.waitFor(async () => expect((await world.items(job.sessionIds[0]!)).some((item) => item.kind === 'turn')).toBe(true), soon);
+    expect(world.jobOf(TITLE).briefs, 'not on file yet').not.toEqual({});
+    const again = await crash(world);
+    await vi.waitFor(() => expect(again.chatTurns.join('\n')).toMatch(/finished a turn\.[^]*Done\./), soon);
+    await quiet();
+    expect(again.jobTurns).toEqual([]);
+    expect(again.chatTurns).toHaveLength(1);
+    expect(again.jobOf(TITLE).briefs).toEqual({});
+  });
+
+  it('still gives a job its brief when the app crashes before it went out', async () => {
+    const world = await makeWorld();
+    world.jobRefuses = () => new Promise(() => undefined);
+    const bot = await world.service.create(world.profile());
+    world.chat = async ({ text, call }) => { if (text === 'Do it') await call('start_job', { project: 'repo', title: TITLE, brief: 'The brief' }); };
+    await world.manager.send(bot.chatSessionId!, { text: 'Do it' });
+    await vi.waitFor(() => expect(Object.values(world.jobOf(TITLE).briefs ?? {})).toEqual(['The brief']), soon);
+    const again = await crash(world);
+    await vi.waitFor(() => expect(again.jobTurns).toEqual(['The brief']), soon);
+    await quiet();
+    expect(again.jobTurns).toHaveLength(1);
   });
 
   it.each(ways)('says it with a turn that was cut off, too, and has the job look first, when the app %s', async (way) => {

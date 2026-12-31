@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 import { LIMIT_GAP, LIMIT_MARGIN, LIMIT_RETRIES } from '../src/shared/bot-limits';
 import { isPaused, jobDetail, jobStatus, type BotJob } from '../src/shared/bots';
-import { closeWorlds, eventually, makeWorld, withJob, type World } from './support/bots';
+import { closeWorlds, eventually, holdSaves, makeWorld, withJob, type World } from './support/bots';
 
 afterEach(async () => {
   await closeWorlds();
@@ -508,6 +508,9 @@ describe('the user during a pause', () => {
     await eventually(() => expect(world.state().events.some(({ owed }) => owed)).toBe(true));
     past(world, HOUR);
     world = await world.restart();
+    await later(world, () => expect(world.jobTurns).toHaveLength(1));
+    // The clock stands still until its report is on file: here a second passes in 15 ms, and saving takes longer than that.
+    await eventually(() => expect(world.state().events.some(({ text }) => text.includes('Done.'))).toBe(true));
     await later(world, () => expect(world.chatTurns).toHaveLength(1));
     expect(world.jobTurns).toHaveLength(1);
     for (const part of ['How is it going?', 'Done.']) expect(world.chatTurns[0]!.split(part)).toHaveLength(2);
@@ -646,6 +649,50 @@ describe('what never goes on by itself', () => {
     await paused(world, 'Fix it');
     await world.manager.stop(shown(world, 'Fix it').sessionIds[0]!);
     past(world, HOUR);
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+  });
+
+  it('a job whose session was stopped by hand, also before that is saved, until the user writes', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    await eventually(() => expect(Object.keys(shown(world, 'Fix it').seenTurns)).toHaveLength(1));
+    const [session = ''] = shown(world, 'Fix it').sessionIds;
+    const save = holdSaves(world, (draft) => !!draft.jobs[0]?.stopped);
+    await world.manager.stop(session);
+    await save.reached;
+    past(world, HOUR);
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+    save.release();
+    await eventually(() => expect(world.state().jobs[0]).toMatchObject({ stopped: true }));
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+    world.job = ({ say }) => say('Done.');
+    await world.manager.send(session, { text: 'Go on.' });
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+  });
+
+  it.each(['its session', 'the job'])('a job where saving that you stopped %s failed, and you are told', async (what) => {
+    const world = await makeWorld({ waits: { retryMs: 1500 } });
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    const { id, sessionIds: [session = ''] } = shown(world, 'Fix it');
+    const { store } = world.service['deps'];
+    vi.spyOn(store, 'update').mockRejectedValueOnce(new Error('EBUSY'));
+    if (what === 'the job') await expect(world.service.jobAction(id, 'stop')).rejects.toThrow(/stopped, but that could not be saved: EBUSY/);
+    else {
+      await world.manager.stop(session);
+      await vi.waitFor(async () => expect(JSON.stringify(await world.items(session))).toContain('could not be saved: EBUSY'));
+    }
+    past(world, HOUR);
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+    // It is tried again by itself.
+    await eventually(() => { expect(world.state().jobs[0]).toMatchObject({ stopped: true }); expect(world.state().jobs[0]?.paused).toBeUndefined(); });
     await takeTurns(world);
     expect(world.jobTurns).toHaveLength(1);
   });

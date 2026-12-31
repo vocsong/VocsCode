@@ -316,6 +316,26 @@ describe('round one', () => {
     expect(reviewOf(world)).toBeUndefined();
   });
 
+  it('E11: is not offered while Stop still ends the job’s commands, and is after that', async () => {
+    const world = await makeWorld();
+    const { job } = await built(world);
+    const seen = script(world, {});
+    const shown = await quiet(world);
+    const reached = Promise.withResolvers<void>();
+    const over = Promise.withResolvers<void>();
+    world.endStarted.mockImplementationOnce(async (ids, stop) => { for (const id of ids) await stop(id); reached.resolve(); await over.promise; return true; });
+    const stopped = world.service.jobAction(job.id, 'stop');
+    await reached.promise;
+    await aWhile();
+    expect((await world.service.reviewQuote(job.id)).held).toContain('The job is still working');
+    await expect(world.service.reviewAction(job.id, { action: 'start', head: shown.head!, agreement: shown.agreement, repair: false })).rejects.toThrow('The job is still working');
+    over.resolve();
+    await stopped;
+    await aWhile();
+    expect(seen.reviews).toEqual([]);
+    expect((await world.service.reviewQuote(job.id)).held).toBeUndefined();
+  });
+
   it('E11: a stop while that is being written to disk counts too', async () => {
     const world = await makeWorld();
     const { job } = await built(world);
