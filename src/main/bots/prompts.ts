@@ -5,6 +5,12 @@ import { jobDetail, jobStatus, mergesItself, syncText, userTurnsOnly, type Bot, 
 import type { SessionMeta } from '../../shared/types';
 import type { BotEvent } from './store';
 
+/** Long output keeps its opening and its end, where agents put the point and the result. */
+export function shorten(text: string, limit: number): string {
+  const trimmed = text.trim();
+  return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit / 2)}\n[…]\n${trimmed.slice(-limit / 2)}`;
+}
+
 const remembered = (bot: Bot): string => bot.memory.map((entry) => `- [${entry.id}] ${entry.text}`).join('\n');
 
 const prHandoff = '- When a PR is in scope, unless the user explicitly asks otherwise, jobs create non-draft PRs, mark only their own in-scope drafts ready for review and verify OPEN and isDraft=false on the host before reporting back. Report blockers instead of claiming readiness. Review readiness never authorizes merging or overrides approvals, CI or policy holds.';

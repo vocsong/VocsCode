@@ -1,6 +1,6 @@
 /**
  * What is said of an ended job that could not be cleaned up: whether the user has to do anything, and what. One
- * sentence for the card and for the bot, so both say the same. The rules that keep work safe are in jobs.ts.
+ * sentence for the card and for the bot, so both say the same. The rules that keep work safe are in job-cleanup.ts.
  */
 import type { BotHeld, BotJob, BotJobCleanup } from '../../shared/bots';
 import { errorMessage } from '../util/async';
