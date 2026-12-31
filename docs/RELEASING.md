@@ -27,7 +27,7 @@ Use the policy on the target base branch.
 
 ### Follow required CI through to merge
 
-For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --required --watch`).
+For ordinary integration PRs, keep ownership while required checks are pending (`gh pr checks <n> --watch`). Don't add `--required` to the watch: `typecheck · test · build (ubuntu)` appears only after its parts finish, so that watch can end before it. Confirm all three required checks are listed as passed.
 
 A red check is a recovery step, not a reason by itself to hand the PR back:
 
