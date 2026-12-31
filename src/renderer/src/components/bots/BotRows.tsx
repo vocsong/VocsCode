@@ -10,6 +10,7 @@ import { showContextMenu } from '../ContextMenu';
 import { groupSidebarBots, type SidebarBotGroup } from '../sidebar/nav';
 import { carrySession, clickedPane, openToSide } from '../sidebar/paneRow';
 import { Button, Icon } from '../ui';
+import { AutomationNotice } from './Automation';
 import { BotAvatar } from './BotAvatar';
 import { JOB_LABELS, JobMark, jobWord } from './BotCards';
 import { useMinutes } from './minutes';
@@ -125,7 +126,8 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
       </>}
     </div>;
   }
-  return (
+  return <>
+    {!archived && <AutomationNotice />}
     <div
       ref={tree} className="bot-tree" role="tree" aria-label={archived ? 'Archived bots and their jobs' : 'Bots and their jobs'} data-testid="bot-tree" onKeyDown={onTreeKey}
       onPointerMove={() => {
@@ -160,7 +162,7 @@ export function BotRows({ sessions: all, archived }: { sessions: SessionMeta[]; 
         );
       })}
     </div>
-  );
+  </>;
 }
 
 function BotRow({ item, group: { bot, open: openJobs, ended, expanded }, sessions, active, inPane, holdsActive }: { item: TreeItem; group: SidebarBotGroup; sessions: SessionMeta[]; active: boolean; inPane: boolean; holdsActive: boolean }) {

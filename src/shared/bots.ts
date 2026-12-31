@@ -349,7 +349,12 @@ export interface JobRecap {
   rows: { jobId: string; title: string; text: string; url?: string; source?: string; state?: BotJobStatus }[];
 }
 
+/** The user stopped everything the app starts by itself. `problem`: why it is stopped although nobody can tell whether they did. */
+export interface AutomationStop { at: number; problem?: string }
+
 export interface BotsSnapshot {
+  /** Absent while automation goes on. */
+  automation?: AutomationStop;
   /** Jobs that were reviewed. */
   reviews?: JobReview[];
   /** Reviews the user asked for in sessions of their own. */

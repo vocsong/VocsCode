@@ -318,7 +318,7 @@ export class JobPr {
     if (!job.mergeRequest || again && !stands) return 'changed';
     if (this.host.hasWork(job)) return 'busy';
     // A card can always be shown: then the user decides.
-    if (!mergesItself(job, this.ctx.bot(job.botId))) return 'ask';
+    if (this.ctx.automation.stopped || !mergesItself(job, this.ctx.bot(job.botId))) return 'ask';
     return stands ? 'merge' : 'changed';
   }
 
@@ -378,7 +378,7 @@ export class JobPr {
     const bot = this.ctx.bot(job.botId);
     const chat = bot.chatSessionId;
     if (!chat) throw new Error('The bot’s conversation is gone.');
-    const reason = held?.ask && (!failure || failure === held.ask) ? held.ask : failure ? `It could not be merged for you: ${failure}` : job.ownWord && (job.mayMerge ?? bot.merge === 'auto') ? `${bot.name} wants your own word for this one, although it may merge.` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
+    const reason = held?.ask && (!failure || failure === held.ask) ? held.ask : failure ? `It could not be merged for you: ${failure}` : this.ctx.automation.stopped ? 'You stopped all automation, so nothing is merged by itself.' : job.ownWord && (job.mayMerge ?? bot.merge === 'auto') ? `${bot.name} wants your own word for this one, although it may merge.` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
     const card: MergeCard = { url: pr.url, head: request.head, base: request.base, summary: request.summary, reason, sessionId: chat, source: 'tool' };
     const cardId = this.ctx.deps.sessions.postCard(chat, { text: `Merge requested: ${pr.url} — ${request.summary}`, mergeRequest: card });
     await this.ctx.editJob(id, (draft) => { if (draft.mergeRequest) Object.assign(draft.mergeRequest, { cardId, reason }); });

@@ -106,6 +106,7 @@ export class BotService implements SessionBots {
       await this.tellUnread();
       await this.reviews.start();
       await this.jobs.recover();
+      this.reviews.resume();
       await this.sync.start();
       await this.prune();
       this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
@@ -119,6 +120,31 @@ export class BotService implements SessionBots {
   private goOn(): void {
     for (const bot of this.ctx.state.bots) this.jobs.launchReady(bot.id);
     this.wakes.retryAll();
+    this.reviews.soon();
+  }
+
+  /** The user stopped everything the app starts by itself. Read before the saved bots are, so it holds from the first moment. */
+  get isAutomationStopped(): boolean { return this.ctx.automation.stopped; }
+
+  /** Only the user's window comes here. Counts at once, also if it can't be saved. */
+  async stopAutomation(): Promise<string> {
+    const saving = this.ctx.automation.stopAll();
+    this.jobs.automationStopped();
+    this.deps.changed();
+    const [saved, ...ended] = await Promise.allSettled([saving, this.reviews.stopAll(), this.own.stopAll()]);
+    this.deps.changed();
+    if (saved.status === 'rejected') throw new Error(`Everything is stopped, but that could not be saved: ${errorMessage(saved.reason)} The app tries again by itself. If Vocs Code closes before that, it goes on after the next start.`);
+    for (const one of ended) if (one.status === 'rejected') throw new Error(`Everything is stopped, but that could not be saved for a review: ${errorMessage(one.reason)}`);
+    return 'All automation is stopped';
+  }
+
+  /** Only the user's window comes here. What waited goes on. Reviews that were ended stay ended. */
+  async allowAutomation(): Promise<string> {
+    await this.ctx.automation.allow();
+    this.deps.changed();
+    this.goOn();
+    this.sync.soon();
+    return 'Automation goes on';
   }
 
   /**
@@ -147,9 +173,8 @@ export class BotService implements SessionBots {
     this.wakes.close();
     this.jobs.close();
     this.sync.close();
-    this.reviews.close();
     this.own.close();
-    return Promise.all([this.deps.store.close(), this.reviews.store.flush(), this.own.store.flush()]).then(() => undefined);
+    return Promise.all([this.deps.store.close(), this.reviews.close(), this.own.store.flush(), this.ctx.automation.close().catch(this.warn('automation'))]).then(() => undefined);
   }
 
   /** The very last thing before the app is gone: what had to wait for that because it runs from that folder. */
@@ -182,7 +207,8 @@ export class BotService implements SessionBots {
 
   snapshot(): BotsSnapshot {
     const own = this.own.views();
-    const ownReviews = own.length ? { ownReviews: structuredClone(own) } : {};
+    const automation = this.ctx.automation.view();
+    const ownReviews = { ...(own.length ? { ownReviews: structuredClone(own) } : {}), ...(automation ? { automation: { ...automation } } : {}) };
     if (this.deps.store.problem) return { ...EMPTY_BOTS, ...ownReviews, problem: this.deps.store.problem };
     const { bots, jobs, suggestions, decisions, restore, recaps } = this.ctx.state;
     const reviews = this.reviews.views();
@@ -601,6 +627,8 @@ export class BotService implements SessionBots {
     switch (input.action) {
       case 'start': return this.reviews.request(jobId, input);
       case 'stop': return this.reviews.stopByUser(jobId);
+      case 'pause': return this.reviews.pause(jobId);
+      case 'resume': return this.reviews.goOnByUser(jobId);
       case 'repair': return this.reviews.repairByUser(jobId, true);
       case 'no-repair': return this.reviews.repairByUser(jobId, false);
     }
@@ -634,7 +662,7 @@ export class BotService implements SessionBots {
       }
       case 'merge':
         await this.jobs.letThrough(jobId);
-        return 'It merges once it’s ready and its checks pass';
+        return this.isAutomationStopped ? 'You stopped all automation, so it asks you once it’s ready' : 'It merges once it’s ready and its checks pass';
       case 'ask': {
         const late = this.jobs.isSending(jobId);
         await this.jobs.askFirst([this.ctx.job(jobId)], true);

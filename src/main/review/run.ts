@@ -81,8 +81,10 @@ export const assistantModel = (items: readonly TranscriptItem[]): string | undef
 };
 export const lastText = (items: readonly TranscriptItem[]): string => { const said = items.findLast((item) => item.kind === 'assistant' && item.text.trim()); return said?.kind === 'assistant' ? said.text : ''; };
 
+const GO_ON = 'A usage limit cut you off, and it is over now. Go on with your review where you stopped, and end with the whole report. This is what you were asked:';
+
 export interface Reading {
-  attempt: Pick<ReviewAttempt, 'id' | 'axis'>;
+  attempt: Pick<ReviewAttempt, 'id' | 'axis' | 'corrected'>;
   /** Without an earlier result to go by it is a first look, whichever round it is. */
   round: number;
   role: Reviewer;
@@ -96,6 +98,8 @@ export interface Reading {
   /** Whose message its session shows. */
   from: { name: string; title: string };
   edit(change: (attempt: ReviewAttempt) => void): Promise<void>;
+  /** The session a usage limit cut off. It goes on there instead of in a new one. */
+  resume?: string;
   /** Asked now and then while it works. */
   watch?(): void;
 }
@@ -108,27 +112,33 @@ export class ReviewRunner {
   /** Opens the session, asks it, and reads what it reports. Its copy has to be the same afterwards, or nothing of it counts. */
   async read(run: Run, reading: Reading): Promise<{ ending: Ending; report?: Report | undefined; said: string }> {
     const { sessions } = this.ctx.deps;
-    const { attempt: { id, axis }, round, role, copy, title, projectRoot, tag, edit } = reading;
+    const { attempt: { id, axis, corrected }, round, role, copy, title, projectRoot, tag, edit, resume } = reading;
     let ending: Ending = { status: 'failed' };
     let report: Report | undefined;
     let said = '';
     try {
       if (!canReview(role.harness)) throw new ReviewHeld('This harness can’t be reviewed on.');
       run.context = { gate: REVIEWERS[role.harness].gate(copy.root), prompt: reviewerPrompt(round, axis), route: role.goesTo.route };
-      const meta = await sessions.createForBot({
+      const meta = resume ? sessions.get(resume) : await sessions.createForBot({
         title,
         config: { harness: role.harness, ...(role.model ? { model: role.model } : {}), ...(role.effort ? { effort: role.effort } : {}), ...(role.piRuntime ? { piRuntime: role.piRuntime } : {}), projectRoot, permissionMode: 'plan', useWorktree: false }
       }, { ...tag, attemptId: id }, copy.root);
+      if (!meta) throw new ReviewHeld('The session it was to go on in is gone.');
       run.sessionId = meta.id;
-      await edit((draft) => Object.assign(draft, {
-        sessionId: meta.id, status: 'running', startedAt: this.ctx.now(), manifest: copy.manifest, limitations: [...copy.limitations],
-        settings: { harness: role.harness, asked: askedOf(role), source: role.source }
-      }));
-      ending = await this.turn(run, reading, `${reviewerTask(round, axis)}${reading.also ? ` ${reading.also}` : ''}`);
-      const known = new Set([...copy.source, ...copy.changed]);
-      for (let tries = 0; ending.status === 'completed' && !report; tries++) {
+      await edit((draft) => {
+        delete draft.limited;
+        // One that was stopped meanwhile stays so.
+        if (!run.cut) draft.status = 'running';
+        if (!resume) Object.assign(draft, {
+          sessionId: meta.id, startedAt: this.ctx.now(), manifest: copy.manifest, limitations: [...copy.limitations],
+          settings: { harness: role.harness, asked: askedOf(role), source: role.source }
+        });
+      });
+      const task = `${reviewerTask(round, axis)}${reading.also ? ` ${reading.also}` : ''}`;
+      ending = await this.turn(run, reading, resume ? `${GO_ON}\n\n${task}` : task);
+      for (let tries = corrected ? 1 : 0; ending.status === 'completed' && !report; tries++) {
         said = lastText(await sessions.transcript(meta.id));
-        const read = readReport(said, axis, known, copy.input, Array.from({ length: reading.criteria }, (_, at) => criterionId(at)));
+        const read = this.parse(said, reading);
         if ('report' in read) report = read.report;
         else if (tries) { report = { status: 'inconclusive', detail: `Its report could not be read, also not after one more try. ${read.problem}`, findings: [], inspected: [], limitations: [] }; }
         else {
@@ -142,6 +152,17 @@ export class ReviewRunner {
       ending = { status: 'failed', error: errorMessage(error) };
     }
     return { ending, report, said };
+  }
+
+  private parse(said: string, { attempt: { axis }, copy, criteria }: Pick<Reading, 'attempt' | 'copy' | 'criteria'>): ReturnType<typeof readReport> {
+    return readReport(said, axis, new Set([...copy.source, ...copy.changed]), copy.input, Array.from({ length: criteria }, (_, at) => criterionId(at)));
+  }
+
+  /** The report of a reviewer that was done before the app closed. Undefined if what it said last is none. */
+  async saidBefore(sessionId: string, reading: Pick<Reading, 'attempt' | 'copy' | 'criteria'>): Promise<{ report: Report; said: string } | undefined> {
+    const said = lastText(await this.ctx.deps.sessions.transcript(sessionId));
+    const read = this.parse(said, reading);
+    return 'report' in read ? { report: read.report, said } : undefined;
   }
 
   /** One turn of the reviewer: over once it ended, was cut short, or has been silent for too long. */

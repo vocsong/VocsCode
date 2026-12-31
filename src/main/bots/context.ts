@@ -11,6 +11,7 @@ import type { PrResult } from '../git/exec';
 import type { Logger } from '../log';
 import type { RoutineScheduler } from '../routines/scheduler';
 import type { SessionManager } from '../session-manager';
+import { Automation } from './automation';
 import type { BotEvent, BotState, BotStore } from './store';
 
 export type BotSessions = Pick<SessionManager,
@@ -113,11 +114,13 @@ async function sessionsOfProfile(profile: string): Promise<z.output<typeof saved
 /** Typed access to one saved state, shared by every bot module. */
 export class BotContext {
   readonly waits: BotWaits;
+  readonly automation: Automation;
   /** What each session had going on in the background when it last changed, and when some of that was last over. */
   private readonly background = new Map<string, { ids: readonly string[]; over?: number | undefined }>();
 
   constructor(readonly deps: BotsDeps) {
     this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000, pauseMs: 5000, readMs: 1000, stuckMs: 180_000, answerMs: 20_000, tidyMs: [10_000, 60_000, 300_000], limitMs: 10_000 };
+    this.automation = new Automation(deps.userData, deps.log, () => this.now(), this.waits.retryMs);
   }
 
   now(): number { return this.deps.now?.() ?? Date.now(); }

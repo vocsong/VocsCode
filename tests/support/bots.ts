@@ -113,7 +113,8 @@ export interface World {
   /** Commits a file in a job's worktree. */
   commit(cwd: string, name: string, text: string): Promise<string>;
   openPr(job: BotJob, over?: Partial<PrFacts>): PrFacts;
-  restart(over?: Pick<World, 'looking'> & Pick<BotsDeps, 'runsFrom'>): Promise<World>;
+  /** `chat` and `job`: what the next run of the app finds, already while it starts. */
+  restart(over?: Pick<World, 'looking'> & Partial<Pick<World, 'chat' | 'job'>> & Pick<BotsDeps, 'runsFrom'>): Promise<World>;
   close(): Promise<void>;
 }
 
@@ -128,7 +129,7 @@ let item = 0;
 /** What `quiet` watches of each world: how often something was saved or a session changed, and the saves under way. */
 const stirs = new WeakMap<World, { moves: number; saving: number }>();
 
-export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking']; runsFrom?: BotsDeps['runsFrom'] } = {}): Promise<World> {
+export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking']; chat?: World['chat']; job?: World['job']; runsFrom?: BotsDeps['runsFrom'] } = {}): Promise<World> {
   const fresh = !over.dir;
   const dir = over.dir ?? makeTempDir('vocs-bots-');
   const repo = path.join(dir, 'repo');
@@ -269,13 +270,12 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
     github, ...(over.runsFrom ? { runsFrom: over.runsFrom } : {}), serverPath: 'vocs-bots.mjs', notify, endStarted, openTabs: (id) => openTabs.get(id) ?? [], lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
   });
   manager.subscribe((env) => { stir.moves++; service.onEvent(env); });
-  await service.start();
 
   const world: World = {
     dir, repo, service, routines, manager, store, settings, notify, endProcesses, endStarted, openTabs, log, prs, github, clock, signs, left, outlived, unseen, chatTurns: [], jobTurns: [], chatStarts: [],
     get looking() { return looks.looking; }, set looking(wait) { looks.looking = wait; },
-    chat: () => undefined,
-    job: ({ say }) => say('Done.'),
+    chat: over.chat ?? (() => undefined),
+    job: over.job ?? (({ say }) => say('Done.')),
     state: () => botStore.current,
     profile: (extra = {}) => ({
       name: 'Desktop Dev', role: 'Looks after the desktop app.', color: 'blue', harness: 'claude', projects: 'all', permissionMode: 'full-auto',
@@ -318,6 +318,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   };
   worlds.push(world);
   stirs.set(world, stir);
+  await service.start();
   return world;
 }
 
