@@ -5,6 +5,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { byCodeUnit } from '../../shared/compare';
 import { botProjects, type Bot } from '../../shared/bots';
 import { OWN_LIMITS, OWN_REVIEWS, type LeftOut, type OwnFacts, type OwnQuote, type OwnRequest, type OwnReview, type OwnRunner, type OwnWhat } from '../../shared/own-review';
 import { criteriaOf, criterionId, isLiveReview, REVIEW_AXES, type DeliveryScope, type ReviewAttempt, type ReviewState } from '../../shared/review';
@@ -251,7 +252,7 @@ export class OwnReviews {
     if (!state.changed) throw new ReviewHeld('Git can’t tell whether everything is committed.');
     const head = at.stdout.trim();
     if (log.code === 0) quote.commits = log.stdout.split('\0').flatMap((line) => { const [, sha, time, title] = /^(\w+) (\d+) ?([\s\S]*)$/.exec(line.trim()) ?? []; return sha ? [{ sha, title: title ?? '', at: Number(time) * 1000 }] : []; });
-    const open = await sort(root, state.changed.sort());
+    const open = await sort(root, state.changed.sort(byCodeUnit));
     quote.files = open.files.slice(0, OWN_LIMITS.files);
     if (open.files.length > OWN_LIMITS.files) quote.moreFiles = open.files.length - OWN_LIMITS.files;
     const ignored = state.ignored.map((name) => ({ path: name, why: 'is ignored' }));

@@ -328,6 +328,6 @@ export function codeOutputReport(all: ExecutionRecord[], allTurns: TurnRecord[],
 }
 
 /** A report over nothing, for stubs and loading states. */
-export function emptyCodeOutputReport(now = Date.now(), rangeDays = 30): CodeOutputReport {
+export function emptyCodeOutputReport(now: number, rangeDays = 30): CodeOutputReport {
   return codeOutputReport([], [], { now, rangeDays, retention: { maxRecords: 0, maxDays: 0 } });
 }

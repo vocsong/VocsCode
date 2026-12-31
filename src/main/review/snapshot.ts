@@ -9,6 +9,7 @@ import path from 'node:path';
 import { gitBin } from '../git/exec';
 import { spawnTool } from '../harness/spawn';
 import { rmrf } from '../util/fs';
+import { byCodeUnit } from '../../shared/compare';
 
 /** The review can't be done, for a reason the user should read. */
 export class ReviewHeld extends Error {}
@@ -168,7 +169,7 @@ async function fingerprint(root: string): Promise<Map<string, string>> {
   for (let at = 0; at < names.length; at += 32) await Promise.all(names.slice(at, at + 32).map(async (name) => { files.set(name, sha256(await fs.readFile(path.join(root, name)))); }));
   return files;
 }
-const digest = (files: ReadonlyMap<string, string>): string => sha256([...files].map(([name, hash]) => `${hash} ${name}\n`).sort().join(''));
+const digest = (files: ReadonlyMap<string, string>): string => sha256([...files].map(([name, hash]) => `${hash} ${name}\n`).sort(byCodeUnit).join(''));
 
 export class ReviewCopies {
   private readonly folder: string;

@@ -34,7 +34,7 @@ const quoted = (some: readonly CloseWork[], work = some): string => {
   return sentence([...named.map(({ title }) => `“${title}”`), ...(more ? [named.length ? `${more} more` : `${more} ${more === 1 ? 'other' : 'others'}`] : [])]);
 };
 
-export const mayNeverEnd = (item: OngoingItem, now = Date.now()): boolean =>
+export const mayNeverEnd = (item: OngoingItem, now: number): boolean =>
   isServer(item, now) || item.detail === 'terminal' && now - item.startedAt > LEFT_RUNNING_MS || item.detail === 'schedule' || item.detail === 'cron' || item.kind === 'builder' && item.detail === 'stalled';
 
 /** "2 jobs and 1 session" */

@@ -384,7 +384,7 @@ export const LEFT_RUNNING_MS = 2 * 60_000;
 export const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'task' && item.detail === 'local_bash' && now - item.startedAt > LEFT_RUNNING_MS;
 
 /** What a session left running that nobody has to wait for. */
-export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
+export const leftRunning = (session: SessionState, now: number): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
 
 /** A turn is running or about to, or work in the background will bring one on. */
 export const isWorking = (session: SessionState, now = Date.now()): boolean =>
@@ -454,7 +454,7 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
   if (status === 'needs-you') return line('Ready to merge', pr, running, 'confirm or dismiss it above the message box in the chat');
   const then = merges ? 'merges when ready' : '';
   switch (status) {
-    case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, undefined, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
+    case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, now, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
     case 'working': return line('Working', pr, then, lastActivity(job, now));
     case 'background': return line(running, lastActivity(job, now), pr, job.pr?.state === 'open' && (job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), then);
     case 'idle': return line(idleLine(job), leftLine(job.live), lastActivity(job, now), then);

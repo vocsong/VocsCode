@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
+import { byCodeUnit } from '../../shared/compare';
 import { OWN_LIMITS, type FileDigest, type LeftOut } from '../../shared/own-review';
 import { git } from '../git/exec';
 import { rmrf } from '../util/fs';
@@ -44,7 +45,7 @@ export async function plainFiles(root: string, scratch: string): Promise<{ files
     if ((await git(path.dirname(scratch), ['init', '--quiet', '--bare', '--template=', scratch])).code !== 0) throw new ReviewHeld('Git could not be started, so the app can’t tell which files to leave out.');
     const list = async (...args: string[]) => (await read(root, [`--git-dir=${scratch}`, `--work-tree=${root}`, 'ls-files', '--others', '-z', '--exclude=node_modules/', '--exclude=.vocs-code/', '--exclude-standard', ...args])).toString('utf8').split('\0').filter(Boolean);
     const [found, ignored] = await Promise.all([list(), list('--ignored', '--directory')]);
-    const checked = await sort(root, found.sort());
+    const checked = await sort(root, found.sort(byCodeUnit));
     return { files: checked.files.slice(0, OWN_LIMITS.files), more: Math.max(0, checked.files.length - OWN_LIMITS.files), leftOut: [...checked.leftOut, ...ignored.map((name) => ({ path: name, why: 'is ignored' }))] };
   } finally {
     await rmrf(scratch);
@@ -61,7 +62,7 @@ export async function sort(root: string, names: readonly string[]): Promise<{ fi
 /** Reads each once, so what is hashed is what is reviewed. */
 export async function take(root: string, names: readonly string[]): Promise<Taken> {
   if (names.length > OWN_LIMITS.files) throw new ReviewHeld(`At most ${OWN_LIMITS.files} files fit into one review. Choose fewer.`);
-  const { files, leftOut } = await sort(root, [...new Set(names)].sort());
+  const { files, leftOut } = await sort(root, [...new Set(names)].sort(byCodeUnit));
   const taken: Taken = { digests: [], data: new Map(), leftOut };
   let bytes = 0;
   for (const name of files) {

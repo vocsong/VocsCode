@@ -94,7 +94,7 @@ function table(rows: ReliabilityRow[], header: string, columns: Column[], label:
       <span key="label" className="mono" title={r.key}>
         {label(r)}
       </span>,
-      ...columns.map((c, i) => <React.Fragment key={i}>{c.cell(r)}</React.Fragment>)
+      ...columns.map((c) => <React.Fragment key={c.label}>{c.cell(r)}</React.Fragment>)
     ])
   };
 }

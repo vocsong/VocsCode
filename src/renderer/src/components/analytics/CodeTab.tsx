@@ -94,7 +94,7 @@ function table(rows: CodeOutputRow[], header: string, label: (r: CodeOutputRow) 
       <span key="label" className="mono" title={r.key}>
         {label(r)}
       </span>,
-      ...COLUMNS.map((c, i) => <React.Fragment key={i}>{c.cell(r)}</React.Fragment>)
+      ...COLUMNS.map((c) => <React.Fragment key={c.label}>{c.cell(r)}</React.Fragment>)
     ])
   };
 }

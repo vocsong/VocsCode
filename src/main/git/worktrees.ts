@@ -1,6 +1,7 @@
 /** Isolated git worktree creation, confinement, removal, restore, and checkout provenance. */
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { byCodeUnit } from '../../shared/compare';
 import { DEFAULT_BRANCH_PREFIX, branchSlug, normalizeBranchPrefix } from '../../shared/branch-prefix';
 import type { GitWorktreeInfo } from '../../shared/types';
 import { errorMessage } from '../util/async';
@@ -258,7 +259,7 @@ export async function gitIdentityFacts(cwd: string): Promise<{ origin?: string; 
     const shallow = await git(cwd, ['rev-parse', '--is-shallow-repository']);
     if (shallow.code === 0 && shallow.stdout.trim() === 'false') {
       const roots = await git(cwd, ['rev-list', '--max-parents=0', 'HEAD']);
-      const first = roots.code === 0 && !roots.truncated ? roots.stdout.trim().split('\n').filter(Boolean).sort()[0] : undefined;
+      const first = roots.code === 0 && !roots.truncated ? roots.stdout.trim().split('\n').filter(Boolean).sort(byCodeUnit)[0] : undefined;
       if (first && /^[0-9a-f]{40,64}$/i.test(first)) out.rootCommit = first;
     }
   }

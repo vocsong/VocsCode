@@ -403,12 +403,15 @@ function FilesTab({ session }: { session: SessionMeta }) {
     <div className="files">
       <div className="crumbs">
         <button type="button" onClick={() => navigate('')}>{session.cwd.split(/[\\/]/).pop()}</button>
-        {crumbs.map((c, i) => (
-          <React.Fragment key={i}>
-            <span className="muted">/</span>
-            <button type="button" onClick={() => navigate(crumbs.slice(0, i + 1).join('/'))}>{c}</button>
-          </React.Fragment>
-        ))}
+        {crumbs.map((c, i) => {
+          const to = crumbs.slice(0, i + 1).join('/');
+          return (
+            <React.Fragment key={to}>
+              <span className="muted">/</span>
+              <button type="button" onClick={() => navigate(to)}>{c}</button>
+            </React.Fragment>
+          );
+        })}
       </div>
       <div className="file-list">
         {entries.map((e) => {

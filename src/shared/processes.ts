@@ -3,6 +3,7 @@
  * harness, a tool or a terminal — as the main process last sampled it, plus the pure helpers the
  * panel uses to name and group them. No Node/Electron/DOM imports.
  */
+import { byCodeUnit } from './compare';
 
 /** Who a tracked process works for. No session means the app itself (or nothing claimed it). */
 export interface ProcessOwner {
@@ -119,7 +120,7 @@ export function isBuilderSupervisor(proc: SessionProcessLike): boolean {
 export function builderCountKey(bySession: Readonly<Record<string, readonly SessionProcessLike[]>> | undefined): string {
   if (!bySession) return '';
   const lines: string[] = [];
-  for (const id of Object.keys(bySession).sort()) {
+  for (const id of Object.keys(bySession).sort(byCodeUnit)) {
     const count = (bySession[id] ?? []).filter(isBuilderSupervisor).length;
     if (count > 0) lines.push(`${id}\t${count}`);
   }

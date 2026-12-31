@@ -111,7 +111,7 @@ export const usageLimitOf = (turn: LimitedTurn, at = turn.ts): UsageLimit | unde
   turn.status === 'failed' ? turn.limit ?? readUsageLimit(turn.error, at) : undefined;
 
 /** A moment as people say it, in this PC's own time: the time alone within a day, then with the weekday or the date. */
-export function clockTime(at: number, now = Date.now()): string {
+export function clockTime(at: number, now: number): string {
   const away = at - now;
   const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   if (away > -12 * HOUR && away < DAY) return time;

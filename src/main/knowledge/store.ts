@@ -45,6 +45,7 @@ import {
 import { ensureDir, exists, readJson } from '../util/fs';
 import { isWithin } from '../util/paths';
 import { excludeVocsCodeDir } from '../git';
+import { byCodeUnit } from '../../shared/compare';
 
 export type { KnowledgeScope } from '../../shared/knowledge';
 
@@ -646,7 +647,7 @@ export class KnowledgeStore {
   async readEpisodes(scope: KnowledgeScope, limit = 40): Promise<KnowledgeEpisode[]> {
     const dir = this.observationsDir(scope);
     if (!(await exists(dir))) return [];
-    const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.jsonl')).sort().reverse();
+    const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.jsonl')).sort(byCodeUnit).reverse();
     const out: KnowledgeEpisode[] = [];
     for (const file of files) {
       const rows = (await fs.readFile(path.join(dir, file), 'utf8')).split('\n').reverse();
