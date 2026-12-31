@@ -36,7 +36,7 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:memory', z.strictObject({ id, memoryId: id.optional(), text: z.string().max(BOT_LIMITS.memory) }), (bots, input) => bots.setMemory(input.id, input.text, input.memoryId));
   on('bots:job', z.strictObject({ id, action: z.enum(['stop', 'drop', 'clean', 'start', 'merge', 'ask', 'continue', 'hold', 'keep', 'remove', 'sync']), agreed: z.array(z.string()).optional() }), async (bots, input) => ({ message: await bots.jobAction(input.id, input.action, input.agreed) }));
   on('bots:reviewQuote', one, (bots, input) => bots.reviewQuote(input.id));
-  on('bots:review', z.discriminatedUnion('action', [z.strictObject({ id, action: z.literal('start'), head: z.string().regex(/^[0-9a-f]{40,64}$/), agreement: z.string().regex(/^[0-9a-f]{64}$/), repair: z.boolean(), criteria: z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count).optional(), more: z.boolean().optional() }), z.strictObject({ id, action: z.enum(['stop', 'repair', 'no-repair']) })]),
+  on('bots:review', z.discriminatedUnion('action', [z.strictObject({ id, action: z.literal('start'), head: z.string().regex(/^[0-9a-f]{40,64}$/), agreement: z.string().regex(/^[0-9a-f]{64}$/), repair: z.boolean(), criteria: z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count).optional(), more: z.boolean().optional() }), z.strictObject({ id, action: z.enum(['stop', 'pause', 'resume', 'repair', 'no-repair']) })]),
     async (bots, { id: jobId, ...action }) => ({ message: await bots.reviewAction(jobId, action) }));
   on('bots:ownReviewQuote', z.strictObject({ sessionId: id, what: what.optional(), on: runner.optional() }), (bots, input) => bots.own.quote(input.sessionId, input.what, input.on));
   on('bots:ownReview', z.strictObject({ sessionId: id, what, on: runner, agreement: z.string().regex(/^[0-9a-f]{64}$/), task: z.string().max(20_000), criteria: z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count) }), async (bots, input) => ({ message: await bots.own.request(input) }));
@@ -54,6 +54,7 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
     z.strictObject({ scope: z.literal('bot'), key: id, mode: z.enum(AUTO_MODES) }),
     z.strictObject({ scope: z.literal('job'), key: id, mode: z.enum(AUTO_MODES), agreement, criteria: criteria.optional() })
   ]), async (bots, input) => ({ message: await bots.setAutoReview(input as AutoChange) }));
+  on('bots:automation', z.strictObject({ stopped: z.boolean() }), async (bots, { stopped }) => ({ message: await (stopped ? bots.stopAutomation() : bots.allowAutomation()) }));
   on('bots:verification', one, (bots, input) => bots.verification(input.id));
   on('bots:draftRules', z.undefined(), (bots) => bots.draftRules());
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));

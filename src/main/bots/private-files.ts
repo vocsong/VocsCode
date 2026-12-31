@@ -7,7 +7,9 @@ import { disk, diskFs as fs } from '../util/disk-fs';
 export const BOT_STORE_FILENAME = 'bots.json';
 export const REVIEW_STORE_FILENAME = 'bot-reviews.json';
 export const OWN_REVIEW_STORE_FILENAME = 'own-reviews.json';
-const STORES = [BOT_STORE_FILENAME, REVIEW_STORE_FILENAME, OWN_REVIEW_STORE_FILENAME];
+/** Whether the user stopped all automation. */
+export const AUTOMATION_FILENAME = 'bot-automation.json';
+const STORES = [BOT_STORE_FILENAME, REVIEW_STORE_FILENAME, OWN_REVIEW_STORE_FILENAME, AUTOMATION_FILENAME];
 const nativePath = promisify(disk.realpath.native);
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const loop = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ELOOP';
@@ -23,7 +25,7 @@ function pathKey(target: string): string {
 
 function reserved(name: string): boolean {
   // Match writeJson's adjacent atomic temporary namespace, including files from an interrupted write.
-  return /^(?:bots|bot-reviews|own-reviews)\.json(?:\.(?:last-good|damaged-\d+)\.tmp)?(?:\.\d+\.\d+\.\d+\.tmp)?$/.test(name);
+  return /^(?:bots|bot-reviews|own-reviews|bot-automation)\.json(?:\.(?:last-good|damaged-\d+)\.tmp)?(?:\.\d+\.\d+\.\d+\.tmp)?$/.test(name);
 }
 
 export const PRIVATE_FILE_ERROR = 'Private file is not available.';

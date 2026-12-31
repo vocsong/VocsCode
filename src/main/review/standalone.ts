@@ -125,7 +125,7 @@ export class OwnReviews {
       const rounds = attempts.flatMap((attempt) => {
         const candidate = candidates.find((entry) => entry.id === attempt.candidateId);
         if (!candidate) return [];
-        const { v: _v, scopeId: _scope, candidateId: _candidate, criteria, generation: _generation, manifest: _manifest, report: _report, corrected: _corrected, builderModel: _builder, createdAt: _created, ...shown } = attempt;
+        const { v: _v, scopeId: _scope, candidateId: _candidate, criteria, generation: _generation, manifest: _manifest, report: _report, corrected: _corrected, limited: _limited, replaces: _replaces, builderModel: _builder, createdAt: _created, ...shown } = attempt;
         return [{
           ...shown, ...(criteria ? { criteria: criteria.map((entry) => ({ ...entry, text: texts.find((_, at) => criterionId(at) === entry.id) ?? '' })) } : {}), head: candidate.head, target: candidate.target,
           ...(this.lost.has(attempt.id) ? { unverifiable: true } : {}), findings: findings.filter(({ attemptId }) => attemptId === attempt.id).map(({ v: _version, attemptId: _attempt, ...finding }) => finding)
@@ -447,14 +447,19 @@ export class OwnReviews {
   async stop(id: string): Promise<string> {
     this.stopped.add(id);
     if (this.run?.scopeId === id) cutRun(this.run, { status: 'stopped', detail: STOPPED });
-    const running = this.run?.scopeId === id ? this.run.attemptId : undefined;
     if (!this.attemptsOf(id).some(isLiveReview)) return 'There is no review to stop';
     await this.update((draft) => {
       const at = this.ctx.now();
-      for (const attempt of draft.attempts) if (attempt.scopeId === id && attempt.id !== running && isLiveReview(attempt)) Object.assign(attempt, { status: 'stopped', detail: STOPPED, endedAt: at });
-      for (const operation of draft.operations) if (operation.scopeId === id && operation.attemptId !== running && operation.state === 'intent') Object.assign(operation, { state: 'held', detail: STOPPED, settledAt: at });
+      // Also the one that runs: the app can close before that one is settled, and it was stopped all the same.
+      for (const attempt of draft.attempts) if (attempt.scopeId === id && isLiveReview(attempt)) Object.assign(attempt, { status: 'stopped', detail: STOPPED, endedAt: at });
+      for (const operation of draft.operations) if (operation.scopeId === id && operation.state === 'intent') Object.assign(operation, { state: 'held', detail: STOPPED, settledAt: at });
     });
     return 'Review stopped';
+  }
+
+  /** All of them, each at once. */
+  async stopAll(): Promise<void> {
+    await Promise.all(this.scopes.filter(({ id }) => this.attemptsOf(id).some(isLiveReview)).map(({ id }) => this.stop(id)));
   }
 
   async hide(id: string): Promise<void> { await this.update((draft) => { for (const { id: scopeId, own } of draft.scopes) if (scopeId === id && own) own.hidden = true; }); }

@@ -1,5 +1,6 @@
 /** A job's reviews on its card: what one costs before it starts, what came of it, and what the pull request still lacks. */
 import { useState, type ReactNode } from 'react';
+import { limitText } from '@shared/bot-limits';
 import { mergesItself, type BotJob, type BotJobStatus } from '@shared/bots';
 import { HARNESS_BY_ID } from '@shared/harness-meta';
 import { modelRefName } from '@shared/model-names';
@@ -93,7 +94,7 @@ export function Round({ round, earlier, about }: { round: JobReviewRound; earlie
 const REPAIRING = { waiting: 'The findings go to the builder next.', sent: 'The builder is on the findings.', held: 'Nothing goes to the builder by itself.', answered: 'The builder has answered.' } as const;
 
 /** `open`: whether it starts unfolded. Above the composer there is room for the outcome only. */
-function Shown({ job, review, busy, open, act }: { job: BotJob; review: JobReview; busy: boolean; open: boolean; act: (action: 'stop' | 'repair' | 'no-repair') => void }) {
+function Shown({ job, review, busy, open, act }: { job: BotJob; review: JobReview; busy: boolean; open: boolean; act: (action: 'stop' | 'pause' | 'resume' | 'repair' | 'no-repair') => void }) {
   const bot = useBots((s) => s.bots.find((entry) => entry.id === job.botId));
   const last = review.rounds.at(-1);
   const now = currentRounds(review);
@@ -104,6 +105,7 @@ function Shown({ job, review, busy, open, act }: { job: BotJob; review: JobRevie
   const opens = now.filter(({ sessionId }) => known.some(({ id }) => id === sessionId));
   const { repairing } = review;
   const going = live || repairing?.state === 'waiting' || repairing?.state === 'sent';
+  const limit = now.find((round) => round.limit)?.limit;
   const missing = job.ended || going ? [] : missingForPullRequest(job, review, !!bot && mergesItself(job, bot));
   const sendable = !job.ended && !live && last.round < REVIEW_LIMITS.rounds && !repairing && !review.outdated && now.some((round) => round.status === 'changes' && round.findings.some(({ actionable }) => actionable));
   const silent = now.filter((round) => !isAnswered(round)).map(({ axis }) => AXIS_WORDS[axis]);
@@ -112,7 +114,7 @@ function Shown({ job, review, busy, open, act }: { job: BotJob; review: JobRevie
       <details className="review-body" open={open}>
         <summary className="review-head">
           {status === 'running' && <Spinner size={12} />}
-          <b role="status">{last.round > 1 ? 'Recheck' : 'Review'}: {STATUS_WORDS[status]}</b>
+          <b role="status">{last.round > 1 ? 'Recheck' : 'Review'}: {STATUS_WORDS[status]}{review.paused && ' · Paused'}</b>
           <span className="spacer" />
           <span>{review.used <= REVIEW_LIMITS.planned ? `${review.used} of ${REVIEW_LIMITS.planned} sessions` : `${review.used} sessions, ${review.most} at most`}</span>
           <Icon name="chevronRight" size={12} />
@@ -134,8 +136,17 @@ function Shown({ job, review, busy, open, act }: { job: BotJob; review: JobRevie
         {review.rounds.filter((round) => !now.includes(round)).reverse().map((round) => <Round key={round.id} round={round} earlier />)}
         {missing.length > 0 && <div className="review-missing">Still missing for the pull request:<ul>{missing.map((text) => <li key={text}>{text}</li>)}</ul></div>}
       </details>
+      {!job.ended && (review.paused
+        ? <div className="review-paused" role="status" data-testid="review-paused">You paused this review. {status === 'running' ? 'The reviewer at work finishes, and nothing starts or is sent after it' : 'Nothing of it starts or is sent'} until you continue it. Meanwhile this job is not merged by itself.</div>
+        : limit && <div className="review-paused" role="status" data-testid="review-limit">{limitText(limit).replace(/\.$/, '')}. It goes on in the same session, after your messages and other jobs.</div>)}
       <div className="bot-card-actions">
-        {going && !job.ended && <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('stop')}>Stop review</Button>}
+        {!job.ended && (review.paused
+          ? <Button size="sm" disabled={busy} title="What waits starts or is sent now" onClick={() => act('resume')}>Continue review</Button>
+          : going && <>
+            {limit && <Button size="sm" disabled={busy} title="Tries right away, for example after you bought credits or switched account" onClick={() => act('resume')}>Continue now</Button>}
+            <Button size="sm" variant="ghost" disabled={busy} title="A reviewer at work finishes. After that nothing starts or is sent until you continue, also after a restart" onClick={() => act('pause')}>Pause review</Button>
+          </>)}
+        {going && !job.ended && <Button size="sm" variant="ghost" disabled={busy} title="Ends it for good" onClick={() => act('stop')}>Stop review</Button>}
         {sendable && <Button size="sm" disabled={busy} title="The builder repairs them once, and the result is rechecked" onClick={() => act('repair')}>Send findings to the builder</Button>}
         {review.repair && live && last.round < REVIEW_LIMITS.rounds && <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('no-repair')}>Don’t repair by itself</Button>}
         {opens.map(({ id, axis, sessionId = '' }) => <Button key={id} size="sm" variant="ghost" onClick={() => void useStore.getState().setActive(sessionId).catch(toastError)}>Open {opens.length > 1 ? `${AXIS_WORDS[axis]} ` : ''}reviewer</Button>)}

@@ -33,6 +33,13 @@ new-session harness, permission and effort defaults. Compaction is app-wide and 
 sessions from their next turn; bots have context limits of their own in their settings; the harness-native `/goal` preference updates existing sessions too.
 Auto-continue and iteration defaults are copied when a new goal is created.
 
+**General → Stop all automation** stops everything Vocs Code starts by itself, also after a restart, until
+you allow it again there or above the list of bots. It ends reviews and repairs of bot jobs and own reviews, holds back bots, jobs,
+automatic merges and local branch updates, and skips routines in every session. A turn or goal that is
+under way finishes, nothing that was done is undone, your other switches stay as they are, and what you ask
+for yourself still happens. Reviews it ended don't come back when you allow automation again. If the saved
+switch can't be read, automation stays stopped.
+
 **General → Stay in the loop → Desktop notifications** controls operating-system banners.
 **Sound → Notifications** controls **Notification sounds** and **In-app banners** separately.
 Choose a tone for **Turn finished**, **Turn failed**, **Question asked**, and **Approval needed**.

@@ -27,10 +27,10 @@ const own = z.looseObject({
 // Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.
 const scope = z.looseObject({
   v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(), route: z.string().optional(),
-  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), auto: z.boolean().optional(), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), own: own.optional(), createdAt: time, updatedAt: time
+  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), auto: z.boolean().optional(), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), own: own.optional(), paused: z.object({ at: time }).optional(), createdAt: time, updatedAt: time
 });
 const candidate = z.looseObject({
-  v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), shown: z.boolean().optional(), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time,
+  v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), shown: z.boolean().optional(), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time, afterStop: z.boolean().optional(),
   notRun: z.array(z.object({ axis: z.enum(REVIEW_AXES), why: z.string(), attemptId: z.string().optional() })).optional()
 });
 const attempt = z.looseObject({
@@ -41,7 +41,7 @@ const attempt = z.looseObject({
     reported: z.object({ model: z.string().optional(), effort: effort.optional() }).optional()
   }).optional(),
   builderModel: z.string().optional(), independence: z.enum(['same', 'different', 'unknown']).optional(), manifest: z.string().optional(), status: z.enum(REVIEW_STATUSES), detail: z.string().optional(),
-  report: z.string().optional(), inspected: z.array(z.string()).optional(), limitations: z.array(z.string()).optional(), corrected: z.boolean().optional(),
+  report: z.string().optional(), inspected: z.array(z.string()).optional(), limitations: z.array(z.string()).optional(), corrected: z.boolean().optional(), limited: z.boolean().optional(), replaces: z.string().optional(),
   criteria: z.array(z.object({ id, result: z.enum(['pass', 'fail', 'unclear']), seen: z.string(), evidence: z.array(z.string()) })).optional(),
   createdAt: time, startedAt: time.optional(), endedAt: time.optional()
 });
@@ -62,9 +62,11 @@ const baseCheck = z.looseObject({
   v, id, scopeId: id, candidateId: id, head: id, from: z.object({ name: z.string(), sha: id }), to: id, brief: z.number().int().positive(), files: z.array(z.string()), redo: z.array(z.enum(REVIEW_AXES)), reason: z.string(),
   conflict: z.boolean().optional(), newer: z.boolean().optional(), at: time
 });
-const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional(), auto: z.unknown().optional() });
+const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional(), auto: z.unknown().optional(), handed: z.unknown().optional() });
 
 const emptyState = (): ReviewState => ({ version: 1, scopes: [], candidates: [], attempts: [], findings: [], operations: [] });
+/** What a change returns that has nothing to change. Nothing is written then. */
+export const UNCHANGED = Symbol('unchanged');
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 export class ReviewStore {
@@ -109,6 +111,7 @@ export class ReviewStore {
       if (this.problem) throw new Error(this.problem);
       const draft = structuredClone(this.state);
       const result = change(draft);
+      if (result === UNCHANGED) return result;
       await writeJson(this.file, draft, { mode: 0o600 });
       this.state = draft;
       return result;

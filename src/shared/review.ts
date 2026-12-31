@@ -2,6 +2,7 @@
  * Reviews of a bot's jobs: the records the app keeps of them, and what the job's card shows. Shared by main and
  * renderer; keep it free of Node, Electron and DOM imports.
  */
+import type { BotLimit } from './bot-limits';
 import type { BotJob } from './bots';
 import type { EffortLevel, HarnessId, ModelRef } from './harness-types';
 import type { OwnFacts } from './own-review';
@@ -56,6 +57,8 @@ export interface DeliveryScope {
   refreshed?: { head: string; base: string; at: number };
   /** The user asked for it outside a bot's job. Only in the file of those reviews. */
   own?: OwnFacts;
+  /** The user paused it: nothing of it starts or is sent until they go on, and nothing of the job is merged. */
+  paused?: { at: number };
   createdAt: number;
   updatedAt: number;
 }
@@ -77,6 +80,8 @@ export interface ReviewCandidate {
   rulesDigest: string;
   by: 'you' | 'app';
   at: number;
+  /** The job had been stopped before, and the user wanted it reviewed all the same. */
+  afterStop?: boolean;
   /** Axes that were left out for it and why. `attemptId`: the earlier review that still stands for it. */
   notRun?: { axis: ReviewAxis; why: string; attemptId?: string }[];
 }
@@ -124,6 +129,10 @@ export interface ReviewAttempt {
   criteria?: CriterionResult[];
   /** It was asked once to correct the form of its report. */
   corrected?: boolean;
+  /** A usage limit cut it off. It waits, and goes on in the same session. */
+  limited?: boolean;
+  /** The review that the app closed on, which this one was started for by itself. One of these is not replaced again. */
+  replaces?: string;
   createdAt: number;
   startedAt?: number;
   endedAt?: number;
@@ -210,6 +219,9 @@ export interface BaseCheck {
   at: number;
 }
 
+/** The last commit a job handed over. `over`: nothing comes of it any more, for the reason in `note`, if there is one to tell. */
+export interface HandedOver { v: 1; jobId: string; head: string; at: number; over?: boolean; note?: string }
+
 export interface ReviewState {
   version: 1;
   scopes: DeliveryScope[];
@@ -221,11 +233,13 @@ export interface ReviewState {
   baseChecks?: BaseCheck[];
   /** The switches of `review-auto.ts`, as they were saved. Only `src/main/review/auto.ts` reads them. */
   auto?: unknown;
+  /** Commits that were handed over, one per job, as `HandedOver`. Only `src/main/review/recovery.ts` reads them. */
+  handed?: unknown;
 }
 
 /** What the user can do about a job's review. `start` names the commit they were shown. */
 /** `criteria`: absent keeps those the job has. `more`: they saw that this goes past the limit. */
-export type ReviewAction = { action: 'start'; head: string; agreement: string; repair: boolean; criteria?: string[]; more?: boolean } | { action: 'stop' | 'repair' | 'no-repair' };
+export type ReviewAction = { action: 'start'; head: string; agreement: string; repair: boolean; criteria?: string[]; more?: boolean } | { action: 'stop' | 'pause' | 'resume' | 'repair' | 'no-repair' };
 
 /** What pressing Review would do, shown before it does. */
 export interface ReviewQuote {
@@ -293,6 +307,8 @@ export interface JobReviewRound extends Pick<ReviewAttempt, 'id' | 'axis' | 'rou
   head: string;
   /** What it rests on is gone or was changed. */
   unverifiable?: boolean;
+  /** It waits for this, and then goes on in its session. */
+  limit?: BotLimit;
   target: { name: string; sha: string };
   /** With their words as they were for this review. */
   criteria?: (CriterionResult & { text: string })[];
@@ -303,6 +319,8 @@ export interface JobReviewRound extends Pick<ReviewAttempt, 'id' | 'axis' | 'rou
 export interface JobReview {
   jobId: string;
   repair: boolean;
+  /** By the user, until they go on. */
+  paused?: boolean;
   used: number;
   most: number;
   rounds: JobReviewRound[];

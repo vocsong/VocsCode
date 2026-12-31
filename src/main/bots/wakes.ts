@@ -39,6 +39,8 @@ export class BotWakes {
   private readonly lastTurn = new Map<string, string>();
   /** How many times in a row a bot could not answer. */
   private readonly trouble = new Map<string, number>();
+  /** When the user last wrote or answered, by bot. */
+  private readonly wordAt = new Map<string, number>();
   private readonly origins = new Map<string, TurnOrigin>();
   /** The user's message each bot's turn answers. */
   private readonly answers = new Map<string, string>();
@@ -77,6 +79,9 @@ export class BotWakes {
   /** The user's message this turn answers, by its transcript item. */
   answering(botId: string): string | undefined { return this.origin(botId) === 'user' ? this.answers.get(botId) : undefined; }
 
+  /** Whether the user's word that this turn goes by is older than their stop of everything. */
+  isOutdated(botId: string, stoppedAt: number): boolean { return !['user', 'answer'].includes(this.origin(botId)) || (this.wordAt.get(botId) ?? 0) < stoppedAt; }
+
   /** The questions the user answered with this turn, and nothing in any other. */
   answered(botId: string): readonly string[] { return this.origin(botId) === 'answer' ? this.decided.get(botId) ?? [] : []; }
 
@@ -103,6 +108,7 @@ export class BotWakes {
 
   /** It is with the bot now, and only from here on does the bot answer the user. */
   delivered(botId: string, item: string): void {
+    this.wordAt.set(botId, this.ctx.now());
     this.origins.set(botId, 'user');
     this.answers.set(botId, item);
     this.subjects.set(botId, item);
@@ -279,11 +285,12 @@ export class BotWakes {
   /** Nothing reaches it until the user writes. */
   isDeaf(botId: string): boolean {
     const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
-    return !!bot && (bot.proactivity === 'off' || userTurnsOnly(bot)) || !!bot?.held || !!bot?.restored || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
+    return this.ctx.automation.stopped || !!bot && (bot.proactivity === 'off' || userTurnsOnly(bot)) || !!bot?.held || !!bot?.restored || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
   }
 
   private reachable(bot: Bot | undefined): bot is Bot & { chatSessionId: string } {
     if (!bot || bot.archived || bot.held || bot.restored || !bot.chatSessionId || this.delivering.has(bot.id) || this.limits.blocksChat(bot)) return false;
+    if (this.ctx.automation.stopped && !this.pending(bot.id).some((event) => event.answers)) return false;
     if (bot.proactivity === 'off' && !this.pending(bot.id).some((event) => event.owed)) return false;
     if ((this.trouble.get(bot.id) ?? 0) > RETRY_STEPS.length) return false;
     const state = this.ctx.deps.sessions.routineState(bot.chatSessionId);
@@ -320,6 +327,7 @@ export class BotWakes {
     const before = this.origins.get(bot.id);
     const decidedBefore = this.decided.get(bot.id);
     this.origins.set(bot.id, origin);
+    if (origin === 'answer') this.wordAt.set(bot.id, this.ctx.now());
     this.decided.set(bot.id, decided);
     this.silent.delete(bot.id);
     let handedOver = false;
@@ -366,7 +374,7 @@ export class BotWakes {
 
   /** Looks at facts without a model first; the bot is woken only for something it has not seen. */
   async checkIn(botId: string): Promise<'told' | 'nothing' | 'skipped'> {
-    if (this.checking.has(botId)) return 'skipped';
+    if (this.ctx.automation.stopped || this.checking.has(botId)) return 'skipped';
     this.checking.add(botId);
     try { return await this.look(botId); } finally { this.checking.delete(botId); }
   }

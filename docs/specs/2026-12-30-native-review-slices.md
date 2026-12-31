@@ -148,7 +148,7 @@ Its own job, "Send job follow-ups only to the session that built the change". No
   - The app never guesses that a job is done: only the builder's `submit_candidate` starts a review. A builder that forgets it gets none, and **Review** stays. The tool is offered only while the app owns the review.
   - **Stop review** also switches automatic reviews off for that job. Stopping the job or its builder's session only drops what waits or runs.
   - A builder that starts a reviewer itself switches them off for its job, seen from its tool calls (`review/own-review.ts`). A reviewer started from inside a script isn't seen.
-  - What is handed over and hasn't started is kept in memory. S6 lets it go on after a restart.
+  - What is handed over and hasn't started is saved since S6, so it goes on after a restart.
 
 ### S6 · Restarts, pauses and limits
 
@@ -157,6 +157,16 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Needs:** S5. **Offers:** `reconcile`.
 - **Tests:** E16, N13; E01, E10, E11 across restarts.
 - **Gates:** common, bots E2E, a formal suite of its own for "one start, one packet" (its entry in the policy needs approval; until then it runs as an ordinary test).
+- **As built**
+  - At a start, stops and switches count first. Then each review is settled from what is saved: a complete report is taken, one that waited still starts, and one that was cut off is started again once. At most two are replaced per job, never past its session limit, and not for another commit than the job has now.
+  - `review/recovery.ts` decides what the app closed on; `ReviewService` acts on it.
+  - A repair packet the builder has is never sent again. If the app closed during that repair, the packet is held, and you start a review once the builder has committed. If nobody can tell whether it arrived, it is held too, and only **Send findings** sends it. A packet that surely never left goes out once.
+  - A reviewer at a usage limit keeps its session and copy and gives its place away. It goes on there after the reset, behind your messages and other jobs, and takes no further review session or automatic turn. **Continue now** tries at once.
+  - **Pause review** lets the reviewer at work finish. Nothing starts or is sent after it, and a merge asks you, until **Continue review**. Starting a review by hand also ends the pause.
+  - **Stop all automation** is in Settings → General and has a file of its own, `bot-automation.json`. Unreadable means stopped. It ends reviews and holds back bots, jobs, merges, local branch updates and routines in every session. A turn or goal under way goes on. What you ask for yourself still happens, but a limit, repair or recheck of a review you start then waits or stays undone.
+  - Allowing automation again brings no ended review back and changes no switch. An older version of the app doesn't know this file and goes on as before.
+  - A stop or pause that was still being saved holds, since the app waits up to three seconds for it when it closes.
+  - Reviews outside bots don't go on by themselves: a restart or limit ends them, and you start them again.
 
 ### S7 · Investigator and disputes
 
