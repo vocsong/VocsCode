@@ -14,6 +14,24 @@ use vocs_engine_protocol::worker::{
 };
 use vocs_engine_protocol::{Decision, ErrorCode, MAX_LINE_BYTES, Object, Readiness};
 
+/// How long a hanging fixture lives if nobody ends it. Tests end it themselves; this only keeps a
+/// broken run from leaving processes behind, so it must stay far above every limit a test uses.
+pub const HANG: Duration = Duration::from_secs(600);
+
+/// Wait for a test to create the file named by `VOCS_FIXTURE_STREAM_GATE`.
+fn wait_for_gate() -> io::Result<()> {
+    let gate = std::env::var_os("VOCS_FIXTURE_STREAM_GATE")
+        .ok_or_else(|| io::Error::other("missing stream gate"))?;
+    let started = std::time::Instant::now();
+    while !Path::new(&gate).is_file() {
+        if started.elapsed() >= HANG {
+            return Err(io::Error::other("fixture stream gate timed out"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Script {
@@ -30,12 +48,12 @@ struct ScriptTurn {
 }
 
 /// Select a script with one argument: `normal`, `graceful`, `ignore-stop`, `late`,
-/// `abrupt`, `garbage`, `oversized`, `descendant`, `env`, `no-ready`, or `blocked-input`.
+/// `abrupt`, `garbage`, `oversized`, `descendant`, `env`, `no-ready`, `gated-ready`, or `blocked-input`.
 /// A JSON script can also supply `startup` messages before `ready`.
 /// `program` is the path to the same fixture binary, for the descendant script.
 pub fn run(program: &Path, script: &str) -> io::Result<()> {
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
-    let wait = || thread::sleep(Duration::from_secs(15));
+    let wait = || thread::sleep(HANG);
     if script == "descendant-child" {
         // A CLI integration fixture uses this descendant as the hanging provider executable.
         let _live = std::env::var_os("VOCS_FIXTURE_CLI_LOCK")
@@ -78,6 +96,7 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                 | "descendant"
                 | "env"
                 | "no-ready"
+                | "gated-ready"
                 | "blocked-input"
                 | "doctor"
                 | "doctor-timeout"
@@ -147,6 +166,9 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                     wait();
                     return Ok(());
                 }
+                if script == "gated-ready" {
+                    wait_for_gate()?;
+                }
                 if script == "normal" {
                     let mut stderr = io::stderr().lock();
                     stderr.write_all(&[b'x'; 8192])?;
@@ -203,15 +225,7 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                         }
                     }
                     "doctor-timeout" => {
-                        let gate = std::env::var_os("VOCS_FIXTURE_STREAM_GATE")
-                            .ok_or_else(|| invalid("missing stream gate"))?;
-                        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                        while !Path::new(&gate).is_file() {
-                            if std::time::Instant::now() >= deadline {
-                                return Err(invalid("fixture stream gate timed out"));
-                            }
-                            thread::sleep(Duration::from_millis(10));
-                        }
+                        wait_for_gate()?;
                         for index in 0..8 {
                             emit(WorkerMessage::Event { event: log(format!("fixture overlap {index}")) })?;
                         }
@@ -325,11 +339,11 @@ fn doctor(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        std::fs::write(
-            Path::new(cwd).join("descendant.pid"),
-            child.id().to_string(),
-        )?;
-        thread::sleep(Duration::from_secs(15));
+        // Publish atomically: the probe's deadline can end this process at any point.
+        let staged = Path::new(cwd).join("descendant.tmp");
+        std::fs::write(&staged, child.id().to_string())?;
+        std::fs::rename(staged, Path::new(cwd).join("descendant.pid"))?;
+        thread::sleep(HANG);
         return Ok(());
     }
     if script == "doctor-wrong-type" {
@@ -372,7 +386,7 @@ fn doctor(
     match script {
         "doctor-extra" => write_message(&mut output, &reply)?,
         "doctor-nonzero" => return Err(io::Error::other("fixture failed after replying")),
-        "doctor-no-exit" => thread::sleep(Duration::from_secs(15)),
+        "doctor-no-exit" => thread::sleep(HANG),
         _ => {}
     }
     Ok(())

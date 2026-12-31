@@ -85,7 +85,7 @@ pub fn run(script: &str) -> io::Result<()> {
                         },
                     )?;
                     if script == "pending-eof" {
-                        let deadline = Instant::now() + Duration::from_secs(10);
+                        let deadline = Instant::now() + vocs_engine_runner::fixture::HANG;
                         while !state.join("abandon-channel").is_file() {
                             if Instant::now() >= deadline {
                                 return Err(io::Error::other(

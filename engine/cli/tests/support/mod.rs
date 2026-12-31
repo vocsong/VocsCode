@@ -31,7 +31,12 @@ pub fn engine_binary() -> PathBuf {
         None => PathBuf::from(ENGINE),
     }
 }
-const WAIT: Duration = Duration::from_secs(12);
+/// The upper limit for something that must happen. Reaching it is a failure, so it only has to be
+/// longer than the slowest machine needs; it must also exceed `CLIENT_WAIT_MS`.
+const WAIT: Duration = Duration::from_secs(120);
+/// The longest wait the CLI accepts. Its 5 s default is for people; a loaded machine can need more
+/// for one disk-synced exchange. Tests of the deadline itself pass their own `--timeout-ms`.
+const CLIENT_WAIT_MS: &str = "60000";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub fn until<T>(what: &str, mut poll: impl FnMut() -> Option<T>) -> T {
@@ -190,6 +195,10 @@ impl Profile {
         command.args(args).arg("--state").arg(self.state());
         if let Some(who) = who {
             command.arg("--grant-file").arg(self.grant(who));
+            // `chat` is the one command with a grant that takes no client deadline.
+            if args[0] != "chat" && !args.contains(&"--timeout-ms") {
+                command.args(["--timeout-ms", CLIENT_WAIT_MS]);
+            }
         }
         command
     }
@@ -248,7 +257,10 @@ impl Profile {
             "harness": {"id":"pi", "runtime":"sdk", "model":{"provider":"offline","model":"fixture"},
                 "sdk":self.temp.0, "profile":self.temp.0},
             "resources":self.temp.0,
-            "limits": {"start_timeout_ms": if script == "no-ready" { 2000 } else { 4000 }, "stop_grace_ms":500, "exit_grace_ms":750, "termination_grace_ms":1500}
+            // `no-ready` is meant to reach its start timeout, but only after it has recorded its
+            // start. Every other script cooperates, so its waits end at the event, not the limit.
+            "limits": {"start_timeout_ms": if script == "no-ready" { 15_000 } else { 60_000 },
+                "stop_grace_ms":60_000, "exit_grace_ms":60_000, "termination_grace_ms":20_000}
         });
         fs::write(&file, serde_json::to_vec(&value).unwrap()).unwrap();
         file

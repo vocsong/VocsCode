@@ -7,7 +7,7 @@ use vocs_engine_protocol::{Operation, Reply, ReplyBody, Request, RequestBody, Ve
 
 use crate::{ClientTransport, EngineTransport, Error, Frame, PrivateDir, Transport};
 
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) struct Fixture(pub(crate) PathBuf);
 

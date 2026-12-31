@@ -7,6 +7,8 @@ import { join, resolve } from 'node:path';
 import { spawn } from '@lydell/node-pty';
 
 const binary = resolve(process.argv[2]);
+// Upper limits only, so a slow machine still passes. A helper that should be killed outlives them.
+const WAIT_MS = 120_000, HANG_MS = 600_000;
 const root = mkdtempSync(join(process.platform === 'win32' ? process.env.LOCALAPPDATA : tmpdir(), 'engine-chat-'));
 const state = join(root, 'state'), workspace = join(root, 'workspace'), grant = join(root, 'owner.json');
 const config = join(root, 'config.json'), worker = join(root, 'fixture.cjs'), audit = join(root, 'audit');
@@ -15,7 +17,7 @@ function terminal(extra, prompts, expectedExit = 0) {
     const child = spawn(binary, ['chat', '--state', state, '--workspace', workspace, '--grant-file', grant, '--config', config, ...extra],
       { cwd: root, cols: 240, rows: 60, env: { ...process.env } });
     let buffer = '', output = '', pending = false;
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`Chat timeout: ${output}`)); }, 20000);
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`Chat timeout: ${output}`)); }, WAIT_MS);
     child.onData((chunk) => {
       output += chunk;
       buffer = (buffer + chunk).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
@@ -51,7 +53,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     if (msg.input.text === 'lose-stream') {
       // Crash only once the child is running. Bound its life even if containment breaks.
       const child = require('node:child_process').spawn(process.execPath,
-        ['-e', 'console.log(process.pid); setTimeout(() => {}, 30000)'], {stdio:['ignore','pipe','ignore']});
+        ['-e', 'console.log(process.pid); setTimeout(() => {}, ${HANG_MS})'], {stdio:['ignore','pipe','ignore']});
       child.stdout.once('data', () => {
         require('node:fs').writeFileSync(${JSON.stringify(join(root,'descendant.pid'))}, String(child.pid));
         process.exit(1);
@@ -85,7 +87,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\n');
   const original = readFileSync(config, 'utf8');
   const blocked = JSON.parse(original);
-  assert.throws(() => execFileSync(binary, ['serve','--state',state,'--config',config], {stdio:'pipe',timeout:5000}),
+  assert.throws(() => execFileSync(binary, ['serve','--state',state,'--config',config], {stdio:'pipe',timeout:WAIT_MS}),
     error => error.status === 2 && /subscription routes require foreground chat/.test(error.stderr));
   blocked.harness.model.provider = 'antigravity';
   writeFileSync(config, JSON.stringify(blocked));

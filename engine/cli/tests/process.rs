@@ -170,25 +170,34 @@ fn readiness_config(p: &Profile, script: &str) -> PathBuf {
     cfg
 }
 
-fn doctor_snapshot(p: &Profile, who: &str) -> Value {
+/// Ask the engine in this process. Starting a CLI per request is slow on a loaded machine, and the
+/// engine ends a hanging probe after 22 s (`probe-budget.json`).
+fn ask(p: &Profile, who: &str, mut request: Value) -> Value {
     use vocs_engine_transport::{ClientTransport, FileMailbox, PrivateDir};
+    request["v"] = json!(1);
+    request["request_id"] = json!("in-process");
     let frame = vocs_engine_transport::Frame {
         grant: p.token(who),
-        request: serde_json::value::to_raw_value(&json!({
-            "v":1, "request_id":"doctor-snapshot", "op":"runner.doctor",
-            "target":"local", "harness":"pi", "auth_route":"offline",
-        }))
-        .unwrap(),
+        request: serde_json::value::to_raw_value(&request).unwrap(),
     };
     let mailbox = FileMailbox::open(PrivateDir::open(&p.state()).unwrap()).unwrap();
     let reply = mailbox
         .send(
             &frame,
-            Some("doctor-snapshot"),
-            std::time::Duration::from_secs(2),
+            Some("in-process"),
+            // Below the probe's 22 s, so an engine that waits for the probe fails here.
+            std::time::Duration::from_secs(15),
         )
         .expect("a bound on mailbox response time, not on the provider probe");
     serde_json::to_value(reply).unwrap()
+}
+
+fn doctor_snapshot(p: &Profile, who: &str) -> Value {
+    ask(
+        p,
+        who,
+        json!({"op":"runner.doctor", "target":"local", "harness":"pi", "auth_route":"offline"}),
+    )
 }
 
 #[test]
@@ -233,13 +242,24 @@ fn doctor_does_not_block_a_streaming_turn_and_stop_cancels_the_probe_tree() {
     assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
 
     fs::write(gate, b"release more than a supervisor queue of events").unwrap();
-    assert_eq!(p.rpc(OWNER, &["info"])["outcome"], "info");
-    p.wait_for(&id, "streaming turn completes during probe", |s| {
-        s["attempt"]["outcome"]["kind"] == "completed"
-    });
-    let tail = p.events(&id, seq);
     assert_eq!(
-        tail.iter()
+        ask(&p, OWNER, json!({"op":"engine.info"}))["outcome"],
+        "info"
+    );
+    until("streaming turn completes during probe", || {
+        let reply = ask(&p, OWNER, json!({"op":"session.get", "session_id":id}));
+        (reply["snapshot"]["attempt"]["outcome"]["kind"] == "completed").then_some(())
+    });
+    let tail = ask(
+        &p,
+        OWNER,
+        json!({"op":"session.events", "session_id":id, "after_seq":seq}),
+    );
+    assert_eq!(
+        tail["events"]
+            .as_array()
+            .unwrap()
+            .iter()
             .filter(|e| e["kind"] == "transcript"
                 && e["data"]["event"]["message"]
                     .as_str()
@@ -1128,7 +1148,32 @@ fn startup_transcript_is_recorded_before_running_and_reference_stays_private() {
 }
 
 #[test]
-fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests() {
+fn a_starting_worker_does_not_block_requests() {
+    let p = Profile::init();
+    let cfg = p.config("gated-ready");
+    let gate = p.temp.0.join("ready-gate");
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["worker"]["env"]["VOCS_FIXTURE_STREAM_GATE"] = json!(gate);
+    fs::write(&cfg, config.to_string()).unwrap();
+    let server = p.serve(&cfg);
+    let id = p.create("bot", None);
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    // The worker can't become ready until the gate opens, and the gate opens only after these
+    // replies. An engine that waited for the worker would never answer them in time.
+    assert_eq!(p.snapshot(OWNER, &id)["attempt"]["phase"], "starting");
+    assert_eq!(p.rpc(OWNER, &["doctor"])["outcome"], "doctor");
+    assert_eq!(p.snapshot(OWNER, &id)["attempt"]["phase"], "starting");
+    fs::write(gate, []).unwrap();
+    p.wait_for(&id, "worker ready after the gate opened", |s| {
+        s["attempt"]["phase"] == "running"
+    });
+    assert_eq!(p.starts().len(), 1);
+    server.stop();
+}
+
+#[test]
+fn dispatch_failures_do_not_redispatch() {
     for (script, outcome, reason) in [
         (
             "missing",
@@ -1164,15 +1209,6 @@ fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests
         let args = submit_args(&id, "turn", "1", "2");
         assert_eq!(control["revision"], 2);
         let original = p.rpc(OWNER, &args);
-        if script == "no-ready" {
-            let snapshot = p.rpc(
-                OWNER,
-                &["session", "get", "--session-id", &id, "--timeout-ms", "900"],
-            );
-            assert_eq!(snapshot["snapshot"]["attempt"]["phase"], "starting");
-            let during = p.rpc(OWNER, &["doctor", "--timeout-ms", "900"]);
-            assert_eq!(during["outcome"], "doctor");
-        }
         let end = p.wait_for(&id, "failure or channel lost", |s| {
             !s["attempt"]["outcome"].is_null() && s["writer"]["kind"] != "live"
         });
