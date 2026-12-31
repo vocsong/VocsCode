@@ -1,5 +1,5 @@
 /** New session dialog: project directory, harness, model, permission mode and worktree isolation (with its branch prefix). */
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AppSettings, EffortLevel, FileAttachment, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, PiRuntime, SessionConfig } from '../../../shared/types';
 import { projectOf } from '../../../shared/bots';
 import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../shared/branch-prefix';
@@ -21,7 +21,7 @@ import { usePromptCompletion, usePromptSize } from './composer/usePromptCompleti
 import { DictationControl, type DictationHandle, type DictationPhase } from './DictationControl';
 import { ModelPicker } from './ModelPicker';
 import { FolderPicker } from './FolderPicker';
-import { folderChoices } from '../folderChoices';
+import { folderChoicesSelector } from '../folderChoices';
 import { HARNESS_CARDS, HARNESS_GROUPS, harnessCardKey, harnessCardLabel, harnessCardSetupName, type HarnessCard } from '../harness-cards';
 import { HARNESS_PATH_SETTING, harnessPinned, setupReadiness } from '../../../shared/setup-steps';
 import { SetupChecklist, type PathSetting } from './setup/SetupChecklist';
@@ -56,13 +56,12 @@ export function NewSessionDialog() {
   const close = () => useStore.getState().openNewSession(false);
   const setActive = useStore((s) => s.setActive);
   const toast = useStore((s) => s.toast);
-  const activeSession = useStore((s) => s.sessions.find((x) => x.id === s.activeId));
+  const activeRoot = useStore((s) => projectOf(s.sessions.find((x) => x.id === s.activeId)));
 
   // The folder is chosen before the dialog opens (sidebar button or per-folder +) and can be switched
   // from the header. What the dialog shows is the folder's own remembered choices, falling back field
   // by field to the app-wide defaults (see session-defaults).
-  const projectRoot = useStore((s) => s.newSessionRoot) ?? projectOf(activeSession) ?? '';
-  const sessions = useStore((s) => s.sessions);
+  const projectRoot = useStore((s) => s.newSessionRoot) ?? activeRoot ?? '';
   const initial = resolveNewSessionDefaults(settings, projectRoot);
   const [needsChoice, setNeedsChoice] = useState(initial.harness === 'native');
   const [harness, setHarness] = useState<HarnessId>(initial.harness === 'native' ? 'pi' : initial.harness);
@@ -153,7 +152,7 @@ export function NewSessionDialog() {
 
   // Every folder the sidebar knows, once each and most recently worked in first, whichever layout the
   // sidebar is in; the current one is listed even before it has a session.
-  const folderList = folderChoices(sessions, settings, projectRoot);
+  const folderList = useStore(useMemo(() => folderChoicesSelector(projectRoot), [projectRoot]));
   const chooseRoot = (root: string) => useStore.setState({ newSessionRoot: root });
   const browseRoot = async () => {
     try {

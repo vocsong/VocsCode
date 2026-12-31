@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VocsAccountConnection, VocsAccountState, VocsHubConnectionId, VocsHubConnectionState } from '../../../shared/vocs-account';
-import { invoke } from '../api';
+import { invoke, on } from '../api';
 import { Button } from './ui';
 import { SettingsGroup, SettingsNote } from './SettingsPrimitives';
 
@@ -9,6 +9,8 @@ const actionUnconfirmed = 'The account action could not be confirmed. Retry the 
 const leftNotice = 'Sign-in was cancelled because you left this page. Start it again when you are ready.';
 const noKeychain = 'This computer has no secure keychain, so you’ll be signed out when Vocs Code closes.';
 const temporaryNote = 'This sign-in lasts up to five minutes and is kept only in memory. Restarting or signing out clears it.';
+const RETRY_MS = 2000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** Survives the unmount that cancelled a pending sign-in, so the next visit can say why it stopped. */
 let leftDuringSignIn = false;
 const signedOut: VocsAccountState = { realm: 'production', status: 'signed_out', refreshing: false, revision: -1, connections: [] };
@@ -59,6 +61,9 @@ export function VocsAccountSettings() {
   const epoch = useRef(0);
   const pending = useRef<typeof busy>(null);
   const revision = useRef(-1);
+  /** A change was told while a read or an action ran, so what that brings back may be older. */
+  const missed = useRef(false);
+  const readAgain = useRef<() => void>(() => undefined);
   const apply = (next: VocsAccountState) => {
     if (!mounted.current || next.revision < revision.current) return;
     revision.current = next.revision;
@@ -68,24 +73,38 @@ export function VocsAccountSettings() {
     mounted.current = true;
     if (leftDuringSignIn) { leftDuringSignIn = false; setNotice(leftNotice); }
     let reading = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
-      if (reading || pending.current) return;
-      reading = true;
+      if (reading || pending.current) { missed.current = true; return; }
+      reading = true; missed.current = false;
+      clearTimeout(retryTimer);
       const generation = epoch.current;
       try {
         const next = await invoke('vocsAccount:get', undefined);
         if (mounted.current && generation === epoch.current) { apply(next); setError((current) => current === statusUnavailable ? '' : current); }
       } catch {
+        if (mounted.current) retryTimer = setTimeout(() => void read(), RETRY_MS);
         if (mounted.current && generation === epoch.current) setError(statusUnavailable);
-      } finally { reading = false; }
+      } finally {
+        reading = false;
+        if (mounted.current && missed.current && !pending.current) void read();
+      }
     };
+    readAgain.current = () => void read();
+    // Main tells of every change, so nothing is asked while nothing happens.
+    const off = on('push:vocsAccountChanged', () => void read());
     void read();
-    const timer = setInterval(() => void read(), 2000);
     return () => {
-      mounted.current = false; epoch.current++; clearInterval(timer);
+      mounted.current = false; epoch.current++; off(); clearTimeout(retryTimer);
       if (pending.current === 'signIn') { leftDuringSignIn = true; void invoke('vocsAccount:cancel', undefined).catch(() => undefined); }
     };
   }, []);
+  // Main ends a kept sign-in whose year is over only when it is asked.
+  useEffect(() => {
+    if (!state?.deviceExpiresAt) return;
+    const timer = setTimeout(() => readAgain.current(), Math.min(Math.max(state.deviceExpiresAt - Date.now(), RETRY_MS), DAY_MS));
+    return () => clearTimeout(timer);
+  }, [state]);
   async function action(kind: NonNullable<typeof busy>) {
     // Synchronous guard also covers repeated clicks before React commits a render.
     if (pending.current === kind || (pending.current && kind !== 'cancel' && kind !== 'signOut')) return;
@@ -97,15 +116,16 @@ export function VocsAccountSettings() {
       const next = kind === 'signIn' ? await invoke('vocsAccount:signIn', { persist }) : await invoke(`vocsAccount:${kind}`, undefined);
       if (mounted.current && epoch.current === generation) apply(next);
     } catch {
+      missed.current = true;
       if (mounted.current && epoch.current === generation) {
         setError(kind === 'signIn' ? 'Sign-in did not complete. Try again when you are ready.' : actionUnconfirmed);
         if (kind === 'signIn') setState({ ...signedOut, revision: revision.current });
       }
     } finally {
-      if (mounted.current && epoch.current === generation) { pending.current = null; setBusy(null); }
+      if (mounted.current && epoch.current === generation) { pending.current = null; setBusy(null); if (missed.current) readAgain.current(); }
     }
   }
-  /** Hub actions run beside account polling (Connect waits on the browser), one per connection. */
+  /** Hub actions run beside account reads (Connect waits on the browser), one per connection. */
   const [hubBusy, setHubBusy] = useState<{ id: VocsHubConnectionId; kind: HubKind } | null>(null);
   const hubPending = useRef<{ id: VocsHubConnectionId; kind: HubKind } | null>(null);
   async function hubAction(id: VocsHubConnectionId, kind: HubKind) {
@@ -118,7 +138,7 @@ export function VocsAccountSettings() {
       const next = await invoke(HUB_CHANNELS[kind], { connectionId: id });
       if (mounted.current) apply(next);
     } catch {
-      if (mounted.current) setError(actionUnconfirmed);
+      if (mounted.current) { setError(actionUnconfirmed); readAgain.current(); }
     } finally {
       if (mounted.current && hubPending.current === entry) { hubPending.current = null; setHubBusy(null); }
     }
@@ -128,8 +148,8 @@ export function VocsAccountSettings() {
     const generation = ++epoch.current;
     pending.current = 'refresh'; setBusy('refresh'); setError('');
     try { const next = await invoke('vocsAccount:get', undefined); if (mounted.current && generation === epoch.current) apply(next); }
-    catch { if (mounted.current && generation === epoch.current) setError(statusUnavailable); }
-    finally { if (mounted.current && generation === epoch.current) { pending.current = null; setBusy(null); } }
+    catch { missed.current = true; if (mounted.current && generation === epoch.current) setError(statusUnavailable); }
+    finally { if (mounted.current && generation === epoch.current) { pending.current = null; setBusy(null); if (missed.current) readAgain.current(); } }
   }
   const staging = state?.realm === 'staging';
   /** The realm offers kept sign-ins (without a keychain they last until Vocs Code closes). */

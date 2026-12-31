@@ -70,6 +70,34 @@ describe('folder branch in the sidebar', () => {
     expect(view.container.textContent).toBe('');
   });
 
+  it('shares one timer and one set of listeners between folders', async () => {
+    const timers = vi.spyOn(window, 'setInterval');
+    const onWindow = vi.spyOn(window, 'addEventListener');
+    const focusListeners = () => onWindow.mock.calls.filter(([type]) => type === 'focus').length;
+    const roots = ['/a', '/b', '/c', '/d', '/e'];
+    const view = render(<>{roots.map((root) => <FolderBranch key={root} root={root} />)}</>);
+    await act(async () => {});
+    expect([timers.mock.calls.length, focusListeners()]).toEqual([1, 1]);
+    invoke.mockClear();
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(invoke.mock.calls.map(([, request]) => request.projectRoot)).toEqual(roots);
+    // Closing the first folder leaves the others refreshed.
+    view.rerender(<>{roots.slice(1).map((root) => <FolderBranch key={root} root={root} />)}</>);
+    invoke.mockClear();
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(invoke).toHaveBeenCalledTimes(4);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    invoke.mockClear();
+    await act(async () => { vi.advanceTimersByTime(60_000); fireEvent.focus(window); });
+    expect(invoke).not.toHaveBeenCalled();
+    visibility.mockRestore();
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(invoke).toHaveBeenCalledTimes(4);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.restoreAllMocks();
+  });
+
   it('ignores a late response after switching folders', async () => {
     let resolveOld!: (value: { branch: string }) => void;
     invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));

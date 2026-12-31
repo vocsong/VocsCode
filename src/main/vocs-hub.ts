@@ -58,6 +58,8 @@ const tokenSchema = z.object({
 });
 
 export interface VocsHubOptions {
+  /** Called after every change of what `states` returns. */
+  changed?: () => void;
   /** Same realm as the account broker; chosen by main, never by the renderer. */
   realm?: VocsAccountRealm;
   openExternal(url: string): Promise<void>;
@@ -141,6 +143,13 @@ async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** Tells of every write, so no path that ends or refuses a connection can forget to. */
+class WatchedMap<K, V> extends Map<K, V> {
+  constructor(private readonly changed: () => void) { super(); }
+  override set(key: K, value: V): this { super.set(key, value); this.changed(); return this; }
+  override delete(key: K): boolean { const had = super.delete(key); if (had) this.changed(); return had; }
+}
+
 export function createVocsHub(options: VocsHubOptions) {
   const realm: VocsAccountRealm = options.realm ?? 'production';
   const target = VOCS_REALMS[realm];
@@ -152,9 +161,10 @@ export function createVocsHub(options: VocsHubOptions) {
   const keychain = (id: VocsHubConnectionId) => { try { return !!options.vault && !options.vault.isMemoryOnly?.(vaultId(id)); } catch { return false; } };
   const online = () => { try { return options.isOnline?.() ?? true; } catch { return true; } };
 
-  const entries = new Map<VocsHubConnectionId, Entry>();
+  const changed = () => options.changed?.();
+  const entries = new WatchedMap<VocsHubConnectionId, Entry>(changed);
   /** Why a connection is not connected, shown until the next attempt. */
-  const errors = new Map<VocsHubConnectionId, string>();
+  const errors = new WatchedMap<VocsHubConnectionId, string>(changed);
   /** sha256(proxy bearer) → the connection instance it authorizes. */
   const capabilities = new Map<string, Entry>();
   let restoring: Promise<void> | undefined;
@@ -304,6 +314,7 @@ export function createVocsHub(options: VocsHubOptions) {
       entry.accessExpiresAt = snapshot.expiresAt;
       entry.status = 'connected'; entry.controller = undefined;
       mint(entry);
+      changed();
       log('info', `${id} connected (${granted.join(' ')})`);
     } catch (error) {
       entry.oauth?.clear(); entry.oauth = undefined;
@@ -417,6 +428,7 @@ export function createVocsHub(options: VocsHubOptions) {
       if (entry.ended) { void revoke(next); void forget(entry.id, next.clientId); return 'stale'; }
       if (entries.get(entry.id) !== entry) return 'stale';
       entry.unsaved = !saved || !keychain(entry.id);
+      changed(); // The scopes, or whether it is saved.
       if (!saved) log('warn', `${entry.id} renewal could not be saved on this computer`);
       entry.accessToken = parsed.data.access_token;
       entry.accessExpiresAt = Date.now() + parsed.data.expires_in * 1000;

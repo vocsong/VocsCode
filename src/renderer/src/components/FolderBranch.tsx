@@ -3,6 +3,30 @@ import type { IpcResponse } from '../../../shared/ipc';
 import { invoke } from '../api';
 import { Icon } from './ui';
 
+const refreshers = new Set<() => void>();
+let timer: number | undefined;
+const refreshAll = () => {
+  if (document.visibilityState === 'hidden') return;
+  for (const refresh of refreshers) refresh();
+};
+
+/** One timer and one set of listeners, however many folders are expanded. */
+function keepRefreshed(refresh: () => void): () => void {
+  if (!refreshers.size) {
+    timer = window.setInterval(refreshAll, 10_000);
+    window.addEventListener('focus', refreshAll);
+    document.addEventListener('visibilitychange', refreshAll);
+  }
+  refreshers.add(refresh);
+  return () => {
+    refreshers.delete(refresh);
+    if (refreshers.size) return;
+    window.clearInterval(timer);
+    window.removeEventListener('focus', refreshAll);
+    document.removeEventListener('visibilitychange', refreshAll);
+  };
+}
+
 /** The folder's checkout, independent of any session's isolated worktree. */
 export function FolderBranch({ root, expanded = true }: { root: string; expanded?: boolean }) {
   const [head, setHead] = useState<IpcResponse<'git:folderBranch'>>({});
@@ -25,14 +49,10 @@ export function FolderBranch({ root, expanded = true }: { root: string; expanded
       }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10_000);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    const stop = keepRefreshed(() => void refresh());
     return () => {
       disposed = true;
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      stop();
     };
   }, [root, expanded]);
 

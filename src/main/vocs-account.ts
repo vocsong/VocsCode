@@ -73,6 +73,8 @@ function notSent(error: unknown): boolean {
   return false;
 }
 interface Options {
+  /** Called after every change of what `get` returns, except the Hub's own (see `VocsHubOptions`). */
+  changed?: () => void;
   /** Defaults to production. Chosen by main (see `vocsAccountRealm`), never by the renderer. */
   realm?: VocsAccountRealm;
   openExternal(url: string): Promise<void>;
@@ -154,7 +156,7 @@ export function createVocsAccount(options: Options) {
   let generation = 0;
   let active: AbortController | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
-  const update = (patch: Partial<VocsAccountState>) => { state = { ...state, ...patch, revision: state.revision + 1 }; };
+  const update = (patch: Partial<VocsAccountState>) => { state = { ...state, ...patch, revision: state.revision + 1 }; options.changed?.(); };
   /** Forgets everything in memory. The vault is left alone: quitting keeps a kept sign-in. */
   function clear(error?: string) {
     generation++;
@@ -163,6 +165,7 @@ export function createVocsAccount(options: Options) {
     session = undefined;
     clearTimeout(expiry); expiry = undefined;
     state = { ...base(), revision: state.revision + 1, ...(error ? { error } : {}) };
+    options.changed?.();
   }
   function parseRecord(raw: string | undefined): VaultRecord | undefined {
     if (!raw) return undefined;

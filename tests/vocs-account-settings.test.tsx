@@ -2,13 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { VocsAccountState } from '../src/shared/vocs-account';
-const api = vi.hoisted(() => ({ invoke: vi.fn() }));
+const api = vi.hoisted(() => ({ invoke: vi.fn(), on: vi.fn() }));
+let told: Array<() => void> = [];
+/** Main says that the account changed. */
+const changed = () => act(async () => { for (const listener of [...told]) listener(); await vi.advanceTimersByTimeAsync(0); });
 vi.mock('../src/renderer/src/api', () => api);
 import { VocsAccountSettings } from '../src/renderer/src/components/VocsAccountSettings';
 const out = (revision = 1): VocsAccountState => ({ realm: 'staging', status: 'signed_out', revision, refreshing: false, connections: [], deviceSignIn: true, keychain: true });
 const connected = (revision = 3): VocsAccountState => ({ ...out(revision), status: 'signed_in', accountId: 'opaque-account-a', expiresAt: Date.now() + 300000, connections: [{ id: 'openrouter', name: 'OpenRouter', transport: 'streamable-http', resource: 'https://vocs-mcp-staging.vocs.workers.dev/openrouter', authorizationServer: 'https://vocs-mcp-staging.vocs.workers.dev', accountScopes: ['models:read'], authorization: 'oauth_required', executionReadiness: 'not_checked' }] });
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; }
-beforeEach(() => { api.invoke.mockReset().mockResolvedValue(out()); });
+beforeEach(() => {
+  api.invoke.mockReset().mockResolvedValue(out());
+  told = [];
+  api.on.mockReset().mockImplementation((_channel, listener) => { told.push(listener); return () => { told = told.filter((entry) => entry !== listener); }; });
+});
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 async function ready() { render(<VocsAccountSettings />); await screen.findByText('Signed out'); }
 describe('staging Vocs account settings', () => {
@@ -29,7 +36,7 @@ describe('staging Vocs account settings', () => {
     expect(screen.getByText(/Stays signed in for up to a year \(90 days unused\)/)).toBeTruthy();
     expect(screen.queryByText(/staging/i)).toBeNull();
     api.invoke.mockResolvedValue({ ...connected(4), realm: 'production' });
-    await act(async () => { await new Promise((r) => setTimeout(r, 2100)); });
+    await act(async () => { for (const listener of told) listener(); });
     expect(screen.getByText('Connected to Vocs')).toBeTruthy();
   });
   it('deduplicates sign-in and cancels without accepting an abandoned completion', async () => {
@@ -130,10 +137,10 @@ describe('staging Vocs account settings', () => {
     render(<VocsAccountSettings />);
     await act(async () => {});
     api.invoke.mockResolvedValue(out(1));
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    await changed();
     expect(screen.getByText('OpenRouter')).toBeTruthy();
     api.invoke.mockResolvedValue(out(6));
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    await changed();
     expect(screen.getByText('Signed out')).toBeTruthy();
     expect(screen.queryByText('OpenRouter')).toBeNull();
   });
@@ -143,14 +150,47 @@ describe('staging Vocs account settings', () => {
     api.invoke.mockResolvedValueOnce(connected(3)).mockImplementation((c) => c === 'vocsAccount:signOut' ? logout.promise : poll.promise);
     render(<VocsAccountSettings />);
     await act(async () => {});
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    await changed();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(screen.queryByText('opaque-account-a')).toBeNull();
     await act(async () => poll.resolve(connected(3)));
-    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    await changed();
     expect(api.invoke.mock.calls.filter(([c]) => c === 'vocsAccount:get')).toHaveLength(2);
     expect(screen.queryByText('opaque-account-a')).toBeNull();
     await act(async () => logout.resolve(out(4)));
+    expect(screen.getByText('Signed out')).toBeTruthy();
+  });
+  it('asks nothing while nothing changes, and shows a change made elsewhere at once', async () => {
+    vi.useFakeTimers();
+    const view = render(<VocsAccountSettings />); await act(async () => {});
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(api.invoke.mock.calls).toEqual([['vocsAccount:get', undefined]]);
+    api.invoke.mockResolvedValue(connected(2));
+    await changed();
+    expect(screen.getByText('opaque-account-a')).toBeTruthy();
+    view.unmount();
+    expect([told.length, vi.getTimerCount()]).toEqual([0, 0]);
+  });
+  it('reads again after a change that was told during a read or an action', async () => {
+    vi.useFakeTimers();
+    const first = deferred<VocsAccountState>(), refresh = deferred<VocsAccountState>();
+    api.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(connected(3));
+    render(<VocsAccountSettings />);
+    await changed();
+    await act(async () => first.resolve(out(1)));
+    expect(screen.getByText('opaque-account-a')).toBeTruthy();
+    api.invoke.mockImplementation((c) => c === 'vocsAccount:refresh' ? refresh.promise : Promise.resolve(out(9)));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh connections' }));
+    await changed();
+    await act(async () => refresh.resolve(connected(4)));
+    expect(screen.getByText('Signed out')).toBeTruthy();
+  });
+  it('checks a kept sign-in again when its time is over', async () => {
+    vi.useFakeTimers();
+    api.invoke.mockResolvedValueOnce({ ...connected(3), persistent: true, expiresAt: undefined, deviceExpiresAt: Date.now() + 60_000 }).mockResolvedValue(out(4));
+    render(<VocsAccountSettings />); await act(async () => {});
+    expect(screen.getByText('opaque-account-a')).toBeTruthy();
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(screen.getByText('Signed out')).toBeTruthy();
   });
   it('clears a transient read error after background recovery', async () => {
