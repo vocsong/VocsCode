@@ -3,6 +3,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { KEEP_AWAKE_CHANNEL, type KeepAwakeBridge } from '../shared/keep-awake';
 import { ROUTINES_CHANGED, ROUTINES_CHANNEL, type RoutinesBridge, type RoutineSummary } from '../shared/routines';
+import { LAUNCH_MAC_COMPANION, type CompanionLaunch } from '../shared/mac-companion';
 import type { Transport } from '../shared/transport';
 
 const api: Transport = {
@@ -33,3 +34,7 @@ const routines: RoutinesBridge = {
   }
 };
 contextBridge.exposeInMainWorld('routines', routines);
+
+if (process.platform === 'darwin') {
+  contextBridge.exposeInMainWorld('vocsMacControl', { launch: (): Promise<CompanionLaunch> => ipcRenderer.invoke(LAUNCH_MAC_COMPANION) });
+}
