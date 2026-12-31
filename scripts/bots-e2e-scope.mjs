@@ -15,7 +15,7 @@ const GUARD = 'scripts/e2e-guard.mjs';
 const BOT_FILES = [
   /^src\/main\/(?:bots|review)\//,
   /^src\/renderer\/src\/components\/bots\//,
-  /^src\/shared\/bot[^/]*\.ts$/,
+  /^src\/shared\/(?:ipc\/)?bot[^/]*\.ts$/,
   /^tests\/(?:e2e\.)?bots?[-.][^/]*\.tsx?$/,
   /^tests\/support\/bot[^/]*$/
 ];
