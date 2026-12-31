@@ -11,7 +11,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright-core';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
-import { isolatedEnv, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -735,6 +735,91 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await expect.poll(() => pixelRow.getAttribute('class')).toContain('active');
     await win.screenshot({ path: path.join(shots, 'files-02-image.png') });
   }, 180_000);
+
+  it('wraps long source lines in place and remembers wrapping after restart', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-files-wrap-'));
+    onTestFinished(() => fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    const userData = path.join(tmp, 'profile');
+    const project = path.join(tmp, 'project');
+    const id = 's_wrap';
+    const sessionDir = path.join(userData, 'sessions', id);
+    const source = path.join(project, 'src/main/bots/prompts.ts');
+    const original = [
+      'export const prompts = {',
+      '  review: "Read the changes in this worktree and explain how they affect the user. Include a short example, point out any remaining risks, and list the checks you ran.",',
+      '  summary: "Summarize the results.",',
+      '};',
+    ].join('\n');
+    await fs.mkdir(sessionDir, { recursive: true });
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, original);
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    const session: SessionMeta = {
+      id, title: 'Review prompts', createdAt: 1, updatedAt: 1,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      cwd: project, status: 'idle', harnessRef: {}, queued: 0,
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 },
+    };
+    const item: TranscriptItem = { id: 'reply', kind: 'assistant', ts: 1, text: 'See `src/main/bots/prompts.ts:2`.' };
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    await fs.writeFile(path.join(sessionDir, 'transcript.jsonl'), JSON.stringify(item) + '\n');
+
+    const open = async () => {
+      const packaged = process.env.HARNESS_E2E_EXE;
+      app = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: [...(packaged ? [] : [path.join(root, 'out', 'main', 'index.js')]), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData), timeout: 60_000,
+      });
+      const win = await app.firstWindow();
+      await win.setViewportSize({ width: 1000, height: 640 });
+      await expectQuietWindow(app);
+      await win.getByRole('link', { name: 'src/main/bots/prompts.ts:2' }).click();
+      const pane = win.getByTestId('file-pane');
+      const editor = pane.getByRole('textbox', { name: 'File contents' });
+      await expectEditorText(editor, original);
+      const toggle = pane.getByRole('button', { name: 'Wrap lines', exact: true });
+      const expectWrapped = async (wrapped: boolean) => {
+        await expect.poll(() => toggle.getAttribute('aria-pressed')).toBe(String(wrapped));
+        await expect.poll(() => pane.locator('.cm-scroller').evaluate((scroller) => {
+          const lines = scroller.querySelectorAll('.cm-line');
+          return { overflow: scroller.scrollWidth > scroller.clientWidth, taller: lines[1].clientHeight > lines[0].clientHeight };
+        })).toEqual({ overflow: !wrapped, taller: wrapped });
+      };
+      return { pane, editor, toggle, expectWrapped, app };
+    };
+
+    const { pane, editor, toggle, expectWrapped, app: first } = await open();
+    expect((await pane.boundingBox())!.width).toBeLessThan(500);
+    expect(await pane.locator('.file-preview-head').evaluate((head) => head.scrollWidth <= head.clientWidth)).toBe(true);
+    await expectWrapped(false);
+    await pane.screenshot({ path: path.join(shots, 'files-wrap-off.png') });
+    await toggle.click();
+    await expectWrapped(true);
+    await pane.screenshot({ path: path.join(shots, 'files-wrap-on.png') });
+    expect(await pane.locator('.cm-activeLineGutter').innerText()).toBe('2');
+    const save = pane.getByRole('button', { name: 'Save', exact: true });
+    expect(await save.isDisabled()).toBe(true);
+    await editor.press('z');
+    const edited = original.replace('  review', 'z  review');
+    await expectEditorText(editor, edited);
+    await editor.press('Alt+z');
+    await expectWrapped(false);
+    await expectEditorText(editor, edited);
+    expect(await save.isEnabled()).toBe(true);
+    await editor.press('ControlOrMeta+z');
+    await expectEditorText(editor, original);
+    await expect.poll(() => save.isDisabled()).toBe(true);
+    await editor.press('Alt+z');
+    await expectWrapped(true);
+    await pane.getByRole('button', { name: 'Close preview' }).click();
+    await first.close();
+    const reopened = await open();
+    await reopened.expectWrapped(true);
+    await reopened.toggle.click();
+    await reopened.expectWrapped(false);
+    expect(await fs.readFile(source, 'utf8')).toBe(original);
+  }, 120_000);
 
   it.each(['standard', 'zen'])('edits and saves from the Files overlay without reflow in %s', async (uiMode) => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-files-edit-'));
