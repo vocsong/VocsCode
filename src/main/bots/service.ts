@@ -6,11 +6,13 @@ import { leftLine } from '../../shared/bot-activity';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ReviewAction, ReviewQuote } from '../../shared/review';
+import { OWN_REVIEWS } from '../../shared/own-review';
 import type { JobVerification } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
 import { draftRule } from '../review/base';
 import { ReviewService } from '../review/service';
+import { OwnReviews } from '../review/standalone';
 import { SessionEndpoints } from '../mcp/session-endpoints';
 import { which } from '../runtime';
 import type { SessionBots } from '../session-types';
@@ -49,6 +51,8 @@ export class BotService implements SessionBots {
   private readonly tool: BotTools;
   private readonly spare: Leftovers;
   private readonly reviews: ReviewService;
+  /** Those the user asks for outside a job. */
+  readonly own: OwnReviews;
   private readonly lanes = new Lanes();
   /** How often the owner edited each bot since the app started. */
   private readonly edits = new Map<string, number>();
@@ -69,6 +73,7 @@ export class BotService implements SessionBots {
     this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
     this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news));
+    this.own = new OwnReviews(this.ctx, this.limits, this.reviews);
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
@@ -86,6 +91,8 @@ export class BotService implements SessionBots {
   start(): Promise<void> {
     return this.ready ??= (async () => {
       await this.deps.store.load();
+      // They need no bot, so they work without the saved ones too.
+      await this.own.start().catch(this.warn('own reviews'));
       if (this.deps.store.problem) return;
       await this.wakes.reconcile();
       await this.tellUnread();
@@ -131,7 +138,8 @@ export class BotService implements SessionBots {
     this.wakes.close();
     this.jobs.close();
     this.reviews.close();
-    return Promise.all([this.deps.store.close(), this.reviews.store.flush()]).then(() => undefined);
+    this.own.close();
+    return Promise.all([this.deps.store.close(), this.reviews.store.flush(), this.own.store.flush()]).then(() => undefined);
   }
 
   /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
@@ -160,12 +168,14 @@ export class BotService implements SessionBots {
   }
 
   snapshot(): BotsSnapshot {
-    if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
+    const own = this.own.views();
+    const ownReviews = own.length ? { ownReviews: structuredClone(own) } : {};
+    if (this.deps.store.problem) return { ...EMPTY_BOTS, ...ownReviews, problem: this.deps.store.problem };
     const { bots, jobs, suggestions, restore, recaps } = this.ctx.state;
     const reviews = this.reviews.views();
     const { problem } = this.reviews.store;
     return structuredClone({
-      ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}),
+      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}),
       recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
       jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
@@ -210,7 +220,7 @@ export class BotService implements SessionBots {
 
   outOfUsage(meta: SessionMeta): boolean { return this.limits.blocksSession(meta); }
 
-  review(meta: SessionMeta): ReviewContext | undefined { return this.reviews.context(meta); }
+  review(meta: SessionMeta): ReviewContext | undefined { return meta.bot?.botId === OWN_REVIEWS ? this.own.context(meta) : this.reviews.context(meta); }
 
   /** Whether the user wants a project's pull requests to begin as drafts. Undefined: they have not said. */
   private pullRequestRule(root: string): 'draft' | 'ready' | undefined { return this.deps.settings().folderSessionDefaults?.[root]?.pullRequests; }
@@ -332,7 +342,7 @@ export class BotService implements SessionBots {
 
   /** Stopping a bot also stops what it was asking for, and one of its jobs is not what it called ready any more. */
   halted({ id, bot }: SessionMeta): void {
-    if (bot?.role === 'review') { this.reviews.halted(id); return; }
+    if (bot?.role === 'review') { (bot.botId === OWN_REVIEWS ? this.own : this.reviews).halted(id); return; }
     this.ctx.forgetBackground(id);
     const turn = this.turning.get(id);
     if (turn) turn.stopped = true;
@@ -349,7 +359,7 @@ export class BotService implements SessionBots {
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
     const reviewer = this.deps.sessions.get(sessionId);
-    if (reviewer?.bot?.role === 'review') { this.reviews.onEvent(reviewer, event); return; }
+    if (reviewer?.bot?.role === 'review') { (reviewer.bot.botId === OWN_REVIEWS ? this.own : this.reviews).onEvent(reviewer, event); return; }
     this.jobs.onEvent(sessionId, event);
     if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
     const meta = this.deps.sessions.get(sessionId);
@@ -418,6 +428,7 @@ export class BotService implements SessionBots {
 
   onSessionsChanged(): void {
     this.reviews.soon();
+    this.own.soon();
     this.jobs.onSessionsChanged();
     this.endCutTurns();
     this.wakes.retryAll();

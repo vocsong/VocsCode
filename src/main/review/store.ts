@@ -8,7 +8,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { FINDING_CLASSES, REVIEW_AXES, REVIEW_STATUSES, type ReviewState } from '../../shared/review';
 import { BOT_HARNESSES } from '../../shared/bots';
-import { REVIEW_STORE_FILENAME } from '../bots/private-files';
+import { OWN_REVIEW_STORE_FILENAME, REVIEW_STORE_FILENAME } from '../bots/private-files';
 import type { Logger } from '../log';
 import { errorMessage } from '../util/async';
 import { exists, writeJson, writeText } from '../util/fs';
@@ -17,13 +17,17 @@ const time = z.number().int().nonnegative();
 const id = z.string().min(1);
 const effort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const model = z.object({ provider: z.string().min(1), model: z.string().min(1) });
-const source = z.enum(['call', 'job', 'bot', 'app', 'harness', 'none']);
+const source = z.enum(['call', 'session', 'job', 'bot', 'app', 'harness', 'none']);
 const v = z.literal(1);
+const own = z.looseObject({
+  sessionId: id, root: id, kind: z.enum(['change', 'commit', 'files']), plain: z.boolean(), title: z.string(), files: z.array(z.object({ path: z.string(), sha256: z.string().optional() })).optional(),
+  leftOut: z.array(z.object({ path: z.string(), why: z.string() })), runs: z.string(), agreement: z.string(), hidden: z.boolean().optional()
+});
 
 // Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.
 const scope = z.looseObject({
   v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(), route: z.string().optional(),
-  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), createdAt: time, updatedAt: time
+  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), own: own.optional(), createdAt: time, updatedAt: time
 });
 const candidate = z.looseObject({
   v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), shown: z.boolean().optional(), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time,
@@ -72,9 +76,10 @@ export class ReviewStore {
   /** Why reviews are off. The file is left as it is, and bots work on. */
   problem?: string;
 
-  constructor(userData: string, private readonly log: Logger = () => undefined) {
-    this.file = path.join(userData, REVIEW_STORE_FILENAME);
-    this.artifacts = path.join(userData, 'review-artifacts');
+  /** `own`: the reviews outside bots. They have a file and texts of their own, so neither kind can lose or change the other's. */
+  constructor(userData: string, private readonly log: Logger = () => undefined, own = false) {
+    this.file = path.join(userData, own ? OWN_REVIEW_STORE_FILENAME : REVIEW_STORE_FILENAME);
+    this.artifacts = path.join(userData, own ? 'own-review-artifacts' : 'review-artifacts');
   }
 
   load(): Promise<void> { return this.loaded ??= this.read(); }

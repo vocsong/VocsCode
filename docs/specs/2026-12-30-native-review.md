@@ -435,6 +435,8 @@ Settings are per project, can be narrowed per bot and job, and can be paused for
 
 A standalone review uses the session's settings, or a bot you choose. Never some bot of another project. Without either, you pick the configuration first.
 
+**As built (S10).** **Review this change…** in the Changes panel offers the session's own change, one commit, or files as they are now, with or without Git. Every one of them is one round for one click: no repair, no recheck, no hand-over between sessions. The first two reviewer sessions of a job are the most it takes, and the second only runs with criteria of yours. Files are fixed by their SHA-256 and become a commit in a temporary repository in the app's data, so the copy, gate and checks are those of a job. Files that usually hold a key or password, ignored files and links are left out and listed. With uncommitted files the rest of the last commit goes along, without what may be secret in it. For a whole change uncommitted files hold it, as for a job; for one commit they are listed as left out.
+
 Projects in other languages get review and visibility at once; their tools come through [adapters](2026-12-30-advanced-verification.md#project-adapters).
 
 ## What you see
@@ -538,7 +540,7 @@ Work, evidence, merge right and delivery are four separate dimensions. A job can
 
 ## Storage
 
-**A companion file.** `<app data>/bot-reviews.json`, version 1, beside `bots.json`. `bots.json` stays version 2 and gets **no field from this feature**.
+**A companion file.** `<app data>/bot-reviews.json`, version 1, beside `bots.json`. `bots.json` stays version 2 and gets **no field from this feature**. Standalone reviews have the same records in a file of their own, `own-reviews.json`, so they never change what jobs saved.
 
 Why: an older version parses `bots.json` with `z.object`, drops what it doesn't know, and writes the rest back at the next change. New fields there would be lost for good. It never touches a file it doesn't know. Making the schema pass unknown fields through would only help versions that aren't released yet, and raising the version would lock the older app out of its own bots.
 

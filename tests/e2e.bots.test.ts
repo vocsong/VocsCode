@@ -514,6 +514,76 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(world!.model.turns.slice(asked).filter(({ prompt }) => /Review packet|in this folder/.test(prompt))).toEqual([]);
   }, 240_000);
 
+  it('E15: reviews a session’s own change and files of a plain folder after one click each, and passes nothing on by itself', async () => {
+    const held = Promise.withResolvers<void>();
+    const report = (over: object) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'], ...over })}\n\`\`\``;
+    const { win, shot, project, invoke, model, dir } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n' },
+      settings: { uiMode: 'standard', theme: 'light', panelOpen: true, windowBounds: { width: 1360, height: 900 } },
+      answer: async (turn) => {
+        if (!turn.prompt.includes('Review the commit in this folder')) return { text: 'All right.' };
+        if (turn.step === 0) return { calls: [{ tool: 'Read', args: { file_path: 'input/brief.md' } }] };
+        if (turn.results.join(' ').includes('plain folder')) return { text: report({ inspected: ['plan.md'] }) };
+        await held.promise;
+        return { text: report({ outcome: 'changes_requested', findings: [{ id: 'F1', classification: 'defect', impact: 'Every sum is wrong: it subtracts.', location: 'add.mjs:1', expected: 'add(1, 2) is 3', observed: 'add(1, 2) is -1', path: ['Call add(1, 2)'], test: { file: 'tests/add.test.mjs', name: 'adds', body: "import { add } from '../add.mjs';\n", failsWith: '-1 !== 3' } }] }) };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await win.waitForTimeout(400);
+        await shot(`own-review-${name}-${theme}`);
+      }
+    };
+    // Claude Code also has each session named, by its first line alone and without tools.
+    const reviewTurns = () => model.turns.filter(({ prompt, tools }) => tools.length && prompt.includes('Review the commit in this folder')).length;
+    git(project, 'switch', '-qc', 'sums');
+    await fs.writeFile(path.join(project, 'add.mjs'), 'export const add = (a, b) => a - b;\n');
+    git(project, 'commit', '-qam', 'Tidy the sums');
+    const mine = await invoke('sessions:create', { title: 'Sums', config: { harness: 'claude', projectRoot: project, permissionMode: 'ask', useWorktree: false } });
+    await win.getByText('Sums', { exact: true }).first().click();
+    const panel = win.getByTestId('own-reviews');
+    await panel.getByRole('button', { name: 'Review this change…' }).click();
+    const start = win.getByRole('button', { name: 'Start review' });
+    await expect.poll(() => start.isEnabled(), soon).toBe(true);
+    expect(await win.getByTestId('own-review-costs').innerText()).toMatch(/1 extra session[\s\S]*Goes to Scripted \(127\.0\.0\.1:\d+\)/);
+    await both('before');
+    expect(reviewTurns()).toBe(0);
+    await start.click();
+    await panel.getByText('Review: Reviewing').waitFor(soon);
+    held.resolve();
+    await panel.getByText('Every sum is wrong: it subtracts.').waitFor(soon);
+    const card = win.getByTestId('own-review').filter({ has: win.getByRole('button', { name: 'Put away' }) });
+    await card.waitFor();
+    await both('result');
+    expect(await invoke('sessions:transcript', { id: mine.id })).toEqual([]);
+    expect(git(project, 'status', '--porcelain')).toBe('');
+    await card.getByRole('button', { name: 'Send findings to the session' }).click();
+    await expect.poll(async () => (await invoke('sessions:transcript', { id: mine.id })).filter((item) => item.kind === 'user' && item.text.includes('it subtracts')).length, soon).toBe(1);
+
+    const notes = path.join(dir, 'notes');
+    await fs.mkdir(notes);
+    await fs.writeFile(path.join(notes, 'plan.md'), '# Plan\n');
+    await fs.writeFile(path.join(notes, '.env'), 'KEY=fixture\n');
+    await invoke('sessions:create', { title: 'Notes', config: { harness: 'claude', projectRoot: notes, permissionMode: 'ask', useWorktree: false } });
+    await win.getByText('Notes', { exact: true }).first().click();
+    await panel.getByRole('button', { name: 'Review this change…' }).click();
+    await win.getByRole('group', { name: 'Files' }).getByText('plan.md').click();
+    expect(await start.isEnabled()).toBe(false);
+    await win.getByLabel('Run it on').selectOption('session');
+    await expect.poll(() => start.isEnabled(), soon).toBe(true);
+    await win.getByTestId('own-review-left-out').locator('summary').click();
+    await win.getByTestId('own-review-left-out').getByText('may hold a password or key').waitFor();
+    await both('folder-before');
+    await start.click();
+    await panel.getByText('Report: Nothing found').waitFor(soon);
+    expect(await panel.innerText()).not.toMatch(/commit|merge/i);
+    await both('folder-result');
+    expect((await fs.readdir(notes)).sort()).toEqual(['.env', 'plan.md']);
+    expect(reviewTurns()).toBe(4);
+  }, 240_000);
+
   it('N06, N11: keeps a review valid when somebody else merges, and takes a project’s draft rule once the user confirms it', async () => {
     const report = `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['title.txt'], limitations: ['Nothing was run.'] })}\n\`\`\``;
     const { win, shot, project, origin, invoke } = await open({

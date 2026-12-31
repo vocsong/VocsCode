@@ -24,7 +24,7 @@ type Tree = Map<string, Entry>;
 const sha256 = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex');
 
 /** Binary-safe, unlike the shared runner, and refuses output it can't hold in full. */
-function read(root: string, args: string[], options: { input?: string | Buffer; max?: number } = {}): Promise<Buffer> {
+export function read(root: string, args: string[], options: { input?: string | Buffer; max?: number } = {}): Promise<Buffer> {
   const max = options.max ?? LIST_BYTES;
   return new Promise((resolve, reject) => {
     // Without input there is no pipe for it: Git can be gone before that is closed, which looks like a failure on Linux and macOS.

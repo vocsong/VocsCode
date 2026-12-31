@@ -65,6 +65,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 | **Paused job** | A bot job a model's usage limit stopped. It continues by itself after the reset, unless you choose **Don't continue**. In code, ask `isPaused`. | A job you stopped, a queued job, or a paused routine. |
 | **Restore point** | A dropped job's commits and uncommitted files, kept in the repository for 30 days. | A backup of ignored files such as `node_modules`, which are not kept. |
 | **Leftovers** | Worktrees and landed branches no session or job accounts for, listed with what each still holds. | **Housekeep**, which archives old sessions. |
+| **Own review** | A **Review this change…** the user starts in an ordinary session: for its change, one commit, or files fixed by content, also in a folder without Git. One round, never a repair by itself. | A **review of a job**, which can send findings to the job's builder and check again. |
 | **Builder session** | The job session that owns the implementation and receives review repairs (planned, see the [native review spec](specs/2026-12-30-native-review.md)). | A playbook **Builder**, or whichever of the job's sessions is listed first. |
 | **Candidate** | One committed revision handed over for review (planned). | The branch, which can move on, or uncommitted edits. |
 | **Base refresh** | Bringing proof up to date after the target branch moved while the patch stayed the same (planned). | A repair round, which changes the patch. |

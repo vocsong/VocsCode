@@ -40,7 +40,7 @@ export function connectBots(): () => void {
   let pushed = false;
   const off = on('push:botsChanged', (snapshot) => {
     pushed = true;
-    if (live) useBots.setState({ problem: undefined, reviews: undefined, reviewProblem: undefined, ...snapshot, loaded: true });
+    if (live) useBots.setState({ problem: undefined, reviews: undefined, ownReviews: undefined, reviewProblem: undefined, ...snapshot, loaded: true });
   });
   void invoke('bots:snapshot', undefined).then(
     ({ notice, ...snapshot }) => {
