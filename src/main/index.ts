@@ -629,6 +629,7 @@ async function main(): Promise<void> {
     openTabs: (sessionId) => processesRef?.openTabs(sessionId) ?? [],
     otherProfiles: otherProfiles(app.getPath('appData'), userData),
     leasedFolders: () => worktreeLeases.leasedFolders(),
+    runsFrom: { folder: app.getAppPath(), devServer: isDev },
     notify: notifySession,
     changed: () => pushAll(PUSH_CHANNELS.botsChanged, botService.snapshot()),
     log: logTo
@@ -1058,7 +1059,9 @@ async function main(): Promise<void> {
       diagnostics,
       log: logTo
     })).then(() => withTimeout(flushIncidents(true), 1000, 'Diagnostics shutdown')
-      .catch(() => log('warn', 'Diagnostics drain timed out'))).then(() => app.exit(0));
+      .catch(() => log('warn', 'Diagnostics drain timed out')))
+      .then(() => withTimeout(botService.updateHeld(), 15_000, 'Local branch update').catch((error) => log('warn', describeError(error))))
+      .then(() => app.exit(0));
   });
 }
 

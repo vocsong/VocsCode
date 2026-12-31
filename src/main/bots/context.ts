@@ -80,6 +80,8 @@ export interface BotsDeps {
   otherProfiles?: readonly string[];
   /** Directories held by active desktop `cwd` writer/read leases so Leftovers and bot cleanup treat them as in-use. */
   leasedFolders?: () => readonly string[];
+  /** Where this app runs from. `devServer`: its window loads its source files from there, as they are right now. */
+  runsFrom?: { folder: string; devServer: boolean };
   notify: (sessionId: string, title: string, body: string, sound?: NotificationSoundEvent) => void;
   /** The saved state changed; the window gets a new snapshot. */
   changed: () => void;

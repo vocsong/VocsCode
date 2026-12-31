@@ -261,7 +261,7 @@ export interface IpcContract {
   /** Without `memoryId` it adds; empty text removes. */
   'bots:memory': [{ id: string; memoryId?: string; text: string }, void];
   /** `clean` retries a cleanup that was held up; `keep` leaves what an ended job still holds for good, and `remove` takes it away behind a restore point; `start` stops waiting and tries again; `continue` and `hold` are about a usage limit. */
-  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove'; agreed?: string[] }, { message: string }];
+  'bots:job': [{ id: string; action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove' | 'sync'; agreed?: string[] }, { message: string }];
   /** What a review of this job would cost, or why it can't be reviewed now. Starts nothing. */
   'bots:reviewQuote': [{ id: string }, ReviewQuote];
   'bots:review': [{ id: string } & ReviewAction, { message: string }];

@@ -146,7 +146,8 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
         <>
           <Header session={session} paneId={pane.id} />
           <Transcript session={session} active={active} />
-          <BotDecisions key={session.id} session={session} />
+          {/* Its own key: with the composer’s, React leaves old copies of both behind. */}
+          <BotDecisions key={`decisions-${session.id}`} session={session} />
           {session.config.harness === 'native' ? (
             <div className="composer"><div className="composer-handoff" role="status">
               Native loop is retired. Choose another harness in the header to continue. You can discard the handoff before sending.

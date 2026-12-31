@@ -112,7 +112,7 @@ export interface World {
   /** Commits a file in a job's worktree. */
   commit(cwd: string, name: string, text: string): Promise<string>;
   openPr(job: BotJob, over?: Partial<PrFacts>): PrFacts;
-  restart(over?: Pick<World, 'looking'>): Promise<World>;
+  restart(over?: Pick<World, 'looking'> & Pick<BotsDeps, 'runsFrom'>): Promise<World>;
   close(): Promise<void>;
 }
 
@@ -125,7 +125,7 @@ afterAll(async () => {
 });
 let item = 0;
 
-export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking'] } = {}): Promise<World> {
+export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking']; runsFrom?: BotsDeps['runsFrom'] } = {}): Promise<World> {
   const fresh = !over.dir;
   const dir = over.dir ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-')));
   const repo = path.join(dir, 'repo');
@@ -257,7 +257,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const service = late.service = new BotService({
     userData, store: botStore, sessions: manager, settings: () => settings,
     routines,
-    github, serverPath: 'vocs-bots.mjs', notify, endStarted, openTabs: (id) => openTabs.get(id) ?? [], lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
+    github, ...(over.runsFrom ? { runsFrom: over.runsFrom } : {}), serverPath: 'vocs-bots.mjs', notify, endStarted, openTabs: (id) => openTabs.get(id) ?? [], lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
   });
   manager.subscribe((env) => service.onEvent(env));
   await service.start();

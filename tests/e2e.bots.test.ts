@@ -243,7 +243,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await list.waitFor({ state: 'detached' });
   }, 120_000);
 
-  it('B-01 to B-03, B-05, B-07, B-11, B-14: takes a request from the chat to a merged pull request and cleans up after itself', async () => {
+  it('B-01 to B-03, B-05, B-07, B-11, B-14, B-55: takes a request from the chat to a merged pull request, cleans up after itself and updates the local branch', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const { win, shot } = await open({
@@ -354,6 +354,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await win.keyboard.press('Escape');
     await win.getByTitle('Back to Desktop Dev').click();
 
+    // Something of yours that the merge would have to go over.
+    await fs.appendFile(path.join(world!.project, 'sidebar.ts'), '// mine\n');
     await merge.click();
     await card.and(win.locator('[data-status="done"]')).waitFor(soon);
     await win.getByText('Merged and cleaned up.', { exact: true }).waitFor(soon);
@@ -371,6 +373,30 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       .rejects.toThrow(/archived.*new job from the bot chat/i);
     expect(await world!.invoke('sessions:transcript', { id: session!.id })).toEqual(archivedTranscript);
     expect(world!.model.turns).toHaveLength(turnsBeforeRetry);
+    const synced = card.getByTestId('bot-sync');
+    await synced.getByText('Merged. Your local main was not updated: you have changes in sidebar.ts.', { exact: true }).waitFor(soon);
+    expect(await fs.readFile(path.join(world!.project, 'sidebar.ts'), 'utf8')).toBe('export const redrawOnFocus = true;\n// mine\n');
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await world!.invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await shot(`${name}-${theme}`);
+      }
+    };
+    expect(await win.locator('.bot-decisions').count(), 'one place for decisions').toBe(1);
+    expect(await win.getByTestId('bot-decisions').count(), 'the merge no longer waits for you').toBe(0);
+    await both('sync-failed');
+    git(world!.project, 'checkout', '-q', '--', 'sidebar.ts');
+    await card.getByRole('button', { name: 'Update now' }).click();
+    await synced.getByText('Merged. Your local main is up to date.', { exact: true }).waitFor(soon);
+    expect(await fs.readFile(path.join(world!.project, 'sidebar.ts'), 'utf8')).toBe('export const redrawOnFocus = false;\n');
+    await both('sync-done');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const settings = win.getByRole('dialog');
+    await settings.getByLabel(/After a merge/).scrollIntoViewIfNeeded();
+    await both('sync-setting');
+    await win.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
     await shot('done');
     // One wake for the finished work and one for the merge, however many events stood behind them.
     expect(world!.model.turns.filter((turn) => isBot(turn) && turn.step === 0 && turn.prompt.includes('Updates from Vocs Code'))).toHaveLength(2);

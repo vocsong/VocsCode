@@ -27,6 +27,7 @@ import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
 import { BotLimits } from './limits';
+import { LocalSync } from './local-sync';
 import { recordDecision } from './recaps';
 import { asksForReply, chatInstructions, jobInstructions, stateText } from './prompts';
 import { newBotId, profileSchema, type BotState } from './store';
@@ -44,7 +45,7 @@ const CARD_REMINDER = 'card-reminder';
 /** How long a finished job stays listed. */
 const KEEP_ENDED_MS = 90 * DAY_MS;
 
-export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove';
+export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove' | 'sync';
 
 export class BotService implements SessionBots {
   private readonly ctx: BotContext;
@@ -55,6 +56,7 @@ export class BotService implements SessionBots {
   private readonly tool: BotTools;
   private readonly spare: Leftovers;
   private readonly reviews: ReviewService;
+  private readonly sync: LocalSync;
   /** Those the user asks for outside a job. */
   readonly own: OwnReviews;
   private readonly lanes = new Lanes();
@@ -77,6 +79,7 @@ export class BotService implements SessionBots {
     this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
     this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news));
+    this.sync = this.jobs.sync = new LocalSync(this.ctx, (news, change) => this.wakes.tell(news, change));
     this.own = new OwnReviews(this.ctx, this.limits, this.reviews);
     this.decisions = new BotDecisions(this.ctx, this.jobs, this.wakes);
     this.tool = new BotTools(this.ctx, this.jobs, this.wakes, this.decisions, (botId) => this.changed(botId), (sessionId, commit) => this.reviews.handOver(sessionId, commit));
@@ -103,6 +106,7 @@ export class BotService implements SessionBots {
       await this.tellUnread();
       await this.reviews.start();
       await this.jobs.recover();
+      await this.sync.start();
       await this.prune();
       this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
       this.pruneTimer.unref?.();
@@ -142,10 +146,14 @@ export class BotService implements SessionBots {
     this.limits.close();
     this.wakes.close();
     this.jobs.close();
+    this.sync.close();
     this.reviews.close();
     this.own.close();
     return Promise.all([this.deps.store.close(), this.reviews.store.flush(), this.own.store.flush()]).then(() => undefined);
   }
+
+  /** The very last thing before the app is gone: what had to wait for that because it runs from that folder. */
+  updateHeld(): Promise<void> { return this.sync.finish(); }
 
   /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
   systemEnding(): void { this.jobs.systemEnding(); }
@@ -448,6 +456,7 @@ export class BotService implements SessionBots {
     this.reviews.soon();
     this.own.soon();
     this.jobs.onSessionsChanged();
+    this.sync.look();
     this.endCutTurns();
     this.wakes.retryAll();
     // Before the window gets the sessions, so a job never looks forgotten between its turn and its report.
@@ -504,10 +513,12 @@ export class BotService implements SessionBots {
       if (!profile.jobHarness) delete draft.jobHarness;
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
+      if (!profile.afterMerge) delete draft.afterMerge;
       if (profile.maxWorkingJobs === undefined) delete draft.maxWorkingJobs;
       setLimits(draft, profile);
     }));
     if ((profile.maxWorkingJobs ?? WORKING_JOBS.default) > (before.maxWorkingJobs ?? WORKING_JOBS.default)) this.jobs.launchReady(botId);
+    if (profile.afterMerge) await this.sync.forget(botId);
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
     if (chat && effort && (before.harness !== profile.harness || before.effort !== profile.effort)) await this.deps.sessions.setEffort(chat.id, effort);
@@ -650,6 +661,7 @@ export class BotService implements SessionBots {
       case 'start':
         await this.jobs.retryStart(jobId);
         return 'Starting';
+      case 'sync': return this.sync.now(jobId);
       case 'continue': return this.jobs.continueNow(jobId);
       case 'hold': return this.jobs.hold(jobId);
     }

@@ -30,8 +30,8 @@ function fresh(settings: AppSettings, count: number): BotProfile {
 }
 
 function profileOf(bot: Bot): BotProfile {
-  const { name, role, color, harness, model, effort, contextLimit, jobContextLimit, projects, permissionMode, merge, proactivity, hours } = bot;
-  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(contextLimit ? { contextLimit } : {}), ...(jobContextLimit ? { jobContextLimit } : {}), projects, permissionMode, merge, proactivity, hours };
+  const { name, role, color, harness, model, effort, contextLimit, jobContextLimit, projects, permissionMode, merge, afterMerge, proactivity, hours } = bot;
+  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(contextLimit ? { contextLimit } : {}), ...(jobContextLimit ? { jobContextLimit } : {}), projects, permissionMode, merge, ...(afterMerge ? { afterMerge } : {}), proactivity, hours };
 }
 
 function ContextLimit({ label, hint, harness, value, standard, onChange }: { label: string; hint: string; harness: BotProfile['harness']; value: BotContextLimit | undefined; standard: BotContextLimit; onChange: (next: BotContextLimit) => void }) {
@@ -217,6 +217,12 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           <select value={profile.merge} onChange={(e) => patch({ merge: e.target.value as BotProfile['merge'] })}>
             <option value="ask">Always ask me</option>
             <option value="auto">Merge when checks pass</option>
+          </select>
+        </Field>
+        <Field label="After a merge" hint={profile.afterMerge ? 'Each job works in its own copy. Your folder stays as it is until you pull.' : 'Each job works in its own copy, and your folder stays on its branch. After a merge, that branch is brought up to date, never over your own changes.'}>
+          <select value={profile.afterMerge ?? ''} onChange={(e) => { const { afterMerge: _old, ...rest } = profile; setProfile(e.target.value ? { ...rest, afterMerge: 'leave' } : rest); }}>
+            <option value="">Update my local branch (default)</option>
+            <option value="leave">Leave my folder alone</option>
           </select>
         </Field>
         <Field label="What its jobs may do" hint={permissionModeHint(runtime, permissionMode)}>
