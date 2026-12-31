@@ -2,14 +2,18 @@
  * R02, E02 on Pi: a review of a Pi job from the click to the result, for a builder on the CLI and on the SDK. The
  * reviewer is scripted, or with an installed Pi, as for `review-pi-escape.test.ts`, also the real one.
  */
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PiAdapter } from '../src/main/harness/pi';
 import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessContext } from '../src/main/harness/types';
+import { withProcessOwner } from '../src/main/process-context';
+import { createProcessSource } from '../src/main/process-snapshot';
+import { ProcessTracker } from '../src/main/process-tracker';
 import { closeWorlds, eventually, git, makeWorld, type World } from './support/bots';
-import { built, CHANGES, CHECK, FAILS, quiet, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
+import { built, CHANGES, CHECK, FAILS, never, quiet, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
 import { scriptedModel, type ScriptedModel } from './support/scripted-model';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -70,6 +74,19 @@ describe.each(['cli', 'sdk'] as const)('a job on Pi (%s)', (runtime) => {
     expect(read).toContain('a - b');
   });
 
+  it('B-52, E11: Stop ends the reviewer that runs and the one that waits', async () => {
+    const { job } = await builtOnPi(runtime);
+    const seen = script(world, { reviews: [never] });
+    await start(world, true, TITLE, ['It adds.']);
+    await eventually(() => expect(statuses(world)).toEqual(['running', 'queued']));
+    await world.service.jobAction(job.id, 'stop');
+    await eventually(() => expect(statuses(world)).toEqual(['stopped', 'stopped']));
+    await eventually(() => expect(world.manager.get(seen.reviews[0]!.meta.id)?.archived).toBe(true));
+    expect(seen).toMatchObject({ reviews: { length: 1 }, packets: [] });
+    expect(world.endStarted.mock.calls.map(([ids]) => ids)).toEqual([job.sessionIds]);
+    expect(job.sessionIds).not.toContain(seen.reviews[0]!.meta.id);
+  });
+
   it('E02: starts neither reviewer once the code would go to another address than agreed', async () => {
     await builtOnPi(runtime);
     const seen = script(world, { reviews: [async (turn) => { await address('http://127.0.0.1:10'); turn.say(report()); }] });
@@ -125,15 +142,10 @@ describe('what can be reviewed', () => {
 });
 
 describe.runIf(sdk).each(['cli', 'sdk'] as const)('through the real Pi (%s)', (runtime) => {
-  it('R02, E02: reviews the commit as it was handed over, for both reviewers', async () => {
-    const { job } = await builtOnPi(runtime);
+  /** Reviewers run on the installed Pi, everybody else stays scripted. Returns the reviewers' sessions, as they start. */
+  async function onRealPi(model: ScriptedModel): Promise<string[]> {
     const scripted = vi.mocked(createAdapter).getMockImplementation()!;
     const sessions: string[] = [];
-    const file = path.join(job.worktree!.path, 'add.js');
-    const model = await scriptedModel(async ({ step, system }) => {
-      if (step === 0) { await fs.writeFile(file, 'MARKER-LATER'); return { calls: [{ tool: 'read', args: { path: 'source/add.js' } }, { tool: 'read', args: { path: file } }] }; }
-      return { text: system.includes('"axis": "spec"') ? report({ axis: 'spec', criteria: [{ id: 'AC1', result: 'pass', seen: 'Read it.', evidence: ['add.js:1'] }] }) : report() };
-    });
     models.push(model);
     await address(model.url);
     world.settings.pi = { ...world.settings.pi, extraArgs: [], sdkPath: sdk! };
@@ -143,6 +155,70 @@ describe.runIf(sdk).each(['cli', 'sdk'] as const)('through the real Pi (%s)', (r
       sessions.push(ctx.sessionId);
       return new PiAdapter(Object.assign(ctx, { runtime: { resolve: () => ({ path: shim }), resource: (...parts: string[]) => path.resolve('resources', ...parts) } as unknown as HarnessContext['runtime'] }));
     });
+    return sessions;
+  }
+
+  it('B-52, E11: Stop ends the reviewer that runs and the one that waits, as what they are and not as work of the job', async () => {
+    const { job } = await builtOnPi(runtime);
+    const tracker = new ProcessTracker({ source: createProcessSource(path.resolve('resources', 'processes', 'windows-process-snapshot.ps1')), rootPid: process.pid, internalPids: () => [process.pid] });
+    tracker.start();
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const command = () => withProcessOwner({ sessionId: job.builderSessionId! }, () => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore' }));
+    const started: ChildProcess[] = [];
+    try {
+      let asked = 0;
+      // The reviewer waits for its model for as long as nobody stops it.
+      const sessions = await onRealPi(await scriptedModel(async () => { asked++; await never(); return { text: '' }; }));
+      world.endStarted.mockImplementation((ids, stop) => tracker.endStarted(ids, stop));
+      started.push(command());
+      await start(world, true, TITLE, ['It adds.']);
+      await vi.waitFor(() => expect(asked).toBe(1), { timeout: 40_000, interval: 50 });
+      expect(statuses(world)).toEqual(['running', 'queued']);
+      const [reviewer] = sessions;
+      const own = path.join(world.dir, 'data', 'sessions', reviewer!, 'tmp', 'pi-profile');
+      await expect(fs.stat(own)).resolves.toBeDefined();
+
+      const { processes } = await tracker.refresh();
+      const of = (id: string) => processes.filter(({ owner }) => owner.sessionId === id);
+      const pi = of(reviewer!);
+      expect(pi.length).toBeGreaterThan(0);
+      expect(pi.some(({ owner }) => owner.harness)).toBe(true);
+      expect(of(job.builderSessionId!).map(({ pid }) => pid)).toEqual([started[0]!.pid]);
+      expect(tracker.leftRunning(reviewer!, 0)).toEqual([]);
+      // Ending what the job started leaves its reviewer alone, with its folder.
+      await tracker.endStarted(job.sessionIds, async () => undefined);
+      expect(alive(started[0]!.pid!)).toBe(false);
+      expect(pi.filter(({ pid }) => !alive(pid))).toEqual([]);
+      expect(statuses(world)).toEqual(['running', 'queued']);
+      await expect(fs.stat(own)).resolves.toBeDefined();
+
+      started.push(command());
+      await world.service.jobAction(job.id, 'stop');
+      await eventually(() => expect(statuses(world)).toEqual(['stopped', 'stopped']));
+      await vi.waitFor(() => { expect(pi.filter(({ pid }) => alive(pid)).map(({ name }) => name)).toEqual([]); }, { timeout: 15_000, interval: 100 });
+      expect(alive(started[1]!.pid!)).toBe(false);
+      await vi.waitFor(async () => { await expect(fs.stat(own)).rejects.toThrow('ENOENT'); }, { timeout: 15_000, interval: 100 });
+      // The one that waited never began, and only the job's own sessions were handed over.
+      expect(sessions).toEqual([reviewer]);
+      expect(asked).toBe(1);
+      expect(world.endStarted.mock.calls.map(([ids]) => ids)).toEqual([job.sessionIds]);
+      expect(job.sessionIds).not.toContain(reviewer);
+      await tracker.refresh();
+      expect(tracker.leftRunning(job.builderSessionId!, 0)).toEqual([]);
+    } finally {
+      for (const child of started) child.kill('SIGKILL');
+      await tracker.close();
+    }
+  }, 120_000);
+
+  it('R02, E02: reviews the commit as it was handed over, for both reviewers', async () => {
+    const { job } = await builtOnPi(runtime);
+    const file = path.join(job.worktree!.path, 'add.js');
+    const model = await scriptedModel(async ({ step, system }) => {
+      if (step === 0) { await fs.writeFile(file, 'MARKER-LATER'); return { calls: [{ tool: 'read', args: { path: 'source/add.js' } }, { tool: 'read', args: { path: file } }] }; }
+      return { text: system.includes('"axis": "spec"') ? report({ axis: 'spec', criteria: [{ id: 'AC1', result: 'pass', seen: 'Read it.', evidence: ['add.js:1'] }] }) : report() };
+    });
+    const sessions = await onRealPi(model);
     await start(world, false, TITLE, ['It subtracts.']);
     await vi.waitFor(() => expect(statuses(world)).toEqual(['passed', 'passed']), { timeout: 60_000, interval: 100 });
     expect(new Set(sessions).size).toBe(2);
