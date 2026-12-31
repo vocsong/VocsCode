@@ -1,4 +1,5 @@
 node_modules/
+/.vocs-update/
 out/
 out-bots-test/
 dist/
