@@ -141,6 +141,9 @@ export class SessionManager {
       getActive: (id) => this.active.get(id),
       getSession: (id) => this.get(id),
       settings: () => this.settings(),
+      contextLimit: (meta) => meta.bot ? this.deps.bots?.contextLimit?.(meta) : undefined,
+      outOfUsage: (meta) => !!meta.bot && this.deps.bots?.outOfUsage?.(meta) === true,
+      settled: (id) => { if (!this.dispatch.releaseHeld(id)) this.pushSessions(); },
       note: (id, text, level) => this.note(id, text, level),
       log: (level, message) => this.deps.log(level, message)
     });
@@ -302,6 +305,7 @@ export class SessionManager {
       acquireTurnLeaseSync: (meta, override) => this.acquireTurnLeaseSync(meta, override),
       acquireTurnLease: (meta, override) => this.acquireTurnLease(meta, override),
       releaseLeaseIfIdle: (id, reason, allowPending) => this.releaseLeaseIfIdle(id, reason, allowPending),
+      compactBeforeTurn: (id) => this.compaction.beforeTurn(id),
       ensureActive: (id, beforeStart) => this.ensureActive(id, beforeStart),
       stopOrdinary: (id) => this.stopOrdinary(id),
       interrupt: (id) => this.interrupt(id),
@@ -1263,6 +1267,7 @@ export class SessionManager {
     return this.withConfigDispatch(id, async () => {
       this.deps.log('info', `[${id}] interrupt requested`);
       this.cancelApprovals(id, active, 'Interrupted');
+      this.compaction.turnEnded(active, 'interrupted');
       await active.adapter.interrupt();
     });
   }
@@ -1567,7 +1572,10 @@ export class SessionManager {
           if (streaming) this.stream.checkpointStream(sessionId, active, item);
           else active.checkpoints?.delete(item.id);
         }
-        if (item.kind === 'turn' && active) active.turnPending = undefined;
+        if (item.kind === 'turn' && active) {
+          active.turnPending = undefined;
+          this.compaction.turnEnded(active, item.status);
+        }
         if (item.kind === 'turn' && meta) this.onTurnFinished(meta, item);
         if (item.kind === 'user' && meta) this.deps.analytics.recordUserMessage(meta, item);
         if (item.kind === 'tool') {

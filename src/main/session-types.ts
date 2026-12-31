@@ -103,6 +103,10 @@ export interface SessionBots {
   instructions(meta: SessionMeta): string | undefined;
   /** What bounds a review that is under way. Without it, a review session does not start. */
   review?(meta: SessionMeta): ReviewContext | undefined;
+  /** How large this session may grow before its context is compacted. `app`: whatever Settings says. */
+  contextLimit?(meta: SessionMeta): AutoCompactionThreshold | 'app';
+  /** Its account waits for a usage limit to reset. */
+  outOfUsage?(meta: SessionMeta): boolean;
   /** Changes when the owner edits what those say, so the conversation's next turn starts a runtime that knows. */
   revision(meta: SessionMeta): string;
   /** The conversation's own tools, bound to the runtime that is starting. */

@@ -1,6 +1,7 @@
 /** Making and changing a bot: who it is, what it runs on, where it works and how far it goes alone. */
 import { useEffect, useState } from 'react';
-import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotProfile } from '../../../../shared/bots';
+import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, DEFAULT_CONTEXT_LIMITS, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotContextLimit, type BotProfile } from '../../../../shared/bots';
+import { autoCompactionThresholdLabel } from '../../../../shared/compaction';
 import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
 import type { AppSettings, EffortLevel, PermissionMode } from '../../../../shared/types';
 import { canInvoke, invoke, invokeErrorMessage } from '../../api';
@@ -27,8 +28,16 @@ function fresh(settings: AppSettings, count: number): BotProfile {
 }
 
 function profileOf(bot: Bot): BotProfile {
-  const { name, role, color, harness, model, effort, projects, permissionMode, merge, proactivity, hours } = bot;
-  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), projects, permissionMode, merge, proactivity, hours };
+  const { name, role, color, harness, model, effort, contextLimit, jobContextLimit, projects, permissionMode, merge, proactivity, hours } = bot;
+  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(contextLimit ? { contextLimit } : {}), ...(jobContextLimit ? { jobContextLimit } : {}), projects, permissionMode, merge, proactivity, hours };
+}
+
+function ContextLimit({ label, hint, harness, value, standard, onChange }: { label: string; hint: string; harness: BotProfile['harness']; value: BotContextLimit | undefined; standard: BotContextLimit; onChange: (next: BotContextLimit) => void }) {
+  return <Field label={label} hint={harness === 'antigravity' ? 'Antigravity decides this by itself.' : hint}>
+    <select value={value ?? standard} disabled={harness === 'antigravity'} onChange={(e) => onChange(e.target.value as BotContextLimit)}>
+      {BOT_CONTEXT_LIMITS.map((limit) => <option key={limit} value={limit}>{limit === 'app' ? 'Same as the app setting' : `${autoCompactionThresholdLabel(limit)}${limit === standard ? ' (default)' : ''}`}</option>)}
+    </select>
+  </Field>;
 }
 
 export function BotEditor({ bot, onClose }: { bot?: Bot; onClose: () => void }) {
@@ -160,6 +169,8 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
         <div className="wide"><Field label="Maximum concurrent jobs" hint={validLimit ? 'Extra jobs wait for a free slot. Lowering this limit won’t stop running jobs.' : `Enter a whole number from ${WORKING_JOBS.min} to ${WORKING_JOBS.max}.`}>
           <input type="number" min={WORKING_JOBS.min} max={WORKING_JOBS.max} step={1} required aria-invalid={!validLimit} value={limit} onChange={(e) => setLimit(e.target.value)} />
         </Field></div>
+        <ContextLimit label="Context limit, chat" hint="At this size, older messages are summarised: details can get lost, and each turn uses less." harness={harness} value={profile.contextLimit} standard={DEFAULT_CONTEXT_LIMITS.chat} onChange={(contextLimit) => patch({ contextLimit })} />
+        <ContextLimit label="Context limit, jobs" hint="The same for each of its jobs. Running ones follow a change from their next turn." harness={runtime} value={profile.jobContextLimit} standard={DEFAULT_CONTEXT_LIMITS.job} onChange={(jobContextLimit) => patch({ jobContextLimit })} />
         <Field label="On its own" hint={PROACTIVITY_LABELS[profile.proactivity].description}>
           <select value={profile.proactivity} onChange={(e) => patch({ proactivity: e.target.value as BotProfile['proactivity'] })}>
             {BOT_PROACTIVITY.map((level) => <option key={level} value={level}>{PROACTIVITY_LABELS[level].label}</option>)}

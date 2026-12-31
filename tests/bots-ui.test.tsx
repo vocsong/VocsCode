@@ -1130,6 +1130,31 @@ describe('making and changing a bot', () => {
     expect(dialog.textContent).toContain('For its chat and its jobs. A job gets another level only if you ask for it.');
   });
 
+  it('B-54: shows the default context limits to a new bot and to one saved without any, and saves a choice', async () => {
+    const limits = (dialog: HTMLElement) => ['Context limit, chat', 'Context limit, jobs'].map((label) => field(dialog, new RegExp(`^${label}`)) as HTMLSelectElement);
+    const { unmount } = render(<BotDialogs />);
+    act(() => editBot());
+    const fresh = await screen.findByRole('dialog', { name: 'New bot' });
+    expect(limits(fresh).map(({ value, selectedOptions }) => [value, selectedOptions[0]?.text])).toEqual([['250k', '250k tokens (default)'], ['300k', '300k tokens (default)']]);
+    expect([...limits(fresh)[0]!.options].map(({ value }) => value)).toEqual(['100k', '150k', '200k', '250k', '300k', '500k', '50%', '75%', '90%', 'app']);
+    fireEvent.change(field(fresh, 'Name'), { target: { value: 'Keeper' } });
+    fireEvent.change(limits(fresh)[1]!, { target: { value: 'app' } });
+    answers['bots:create'] = (profile) => bot(profile);
+    await act(async () => { fireEvent.click(within(fresh).getByRole('button', { name: 'Create bot' })); });
+    expect(calls('bots:create')).toMatchObject([{ name: 'Keeper', jobContextLimit: 'app' }]);
+    unmount();
+
+    world({ bots: [bot({ jobContextLimit: '150k' })] });
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog', { name: 'Desktop Dev settings' });
+    expect(limits(dialog).map(({ value }) => value)).toEqual(['250k', '150k']);
+    fireEvent.change(limits(dialog)[0]!, { target: { value: '100k' } });
+    answers['bots:update'] = ({ profile }) => profile;
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })); });
+    expect((calls('bots:update') as [{ profile: Bot }])[0].profile).toMatchObject({ contextLimit: '100k', jobContextLimit: '150k' });
+  });
+
   it('leaves out an effort the chosen model does not have', async () => {
     const plain = { provider: 'anthropic', id: 'claude-haiku', displayName: 'Haiku', supportedEfforts: [] };
     world({ bots: [bot({ effort: 'medium', model: { provider: 'anthropic', model: 'claude-haiku' } })] });

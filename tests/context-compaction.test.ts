@@ -209,7 +209,7 @@ describe('automatic compaction thresholds', () => {
 describe('engines that compact themselves', () => {
   const nativeEngine = () => ({ setAutoCompactionWindow: vi.fn(async () => undefined) });
 
-  it('hands over the window instead of requesting compaction at an idle boundary', async () => {
+  it('hands over the window for inside a turn, and still asks for compaction between turns', async () => {
     const engine = nativeEngine();
     const fixture = compactionFixture('75%', async () => undefined, engine);
 
@@ -218,9 +218,7 @@ describe('engines that compact themselves', () => {
     await settleAsync();
 
     expect(engine.setAutoCompactionWindow).toHaveBeenCalledWith(750_000);
-    expect(fixture.compact).not.toHaveBeenCalled();
-    const notes = fixture.transcript.filter((item) => item.kind === 'info').map((item) => (item.kind === 'info' ? item.text : ''));
-    expect(notes.join('\n')).not.toContain('Automatic context compaction requested');
+    expect(fixture.compact).toHaveBeenCalledTimes(1);
   });
 
   it('waits for a reported context window before handing over a percentage', async () => {
