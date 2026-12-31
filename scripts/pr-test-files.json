@@ -89,6 +89,7 @@
   "tests/harness-homes.test.ts",
   "tests/store-reset-and-layers.test.ts",
   "tests/static-budget.test.ts",
+  "tests/unused-code.test.ts",
   "tests/import-graph.test.ts",
   "tests/strict-index-ratchet.test.ts",
   "tests/lint-suggest.test.ts",
