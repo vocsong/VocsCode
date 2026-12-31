@@ -70,6 +70,8 @@ export function registerSettingsProviderHandlers(ctx: HandlerContext): void {
       }
     }
     if (Object.keys(patch).length) deps.push(PUSH_CHANNELS.settingsChanged, await settings.update(patch));
+    // Consent goes with the project, whatever else of it fails to be forgotten.
+    await deps.bots?.forgetProject(root).catch((error: unknown) => { deps.log('warn', `automatic reviews of a removed project: ${errorMessage(error)}`); });
     deps.log('info', `folder removed from app: ${root} (${removedSessions} session${removedSessions === 1 ? '' : 's'})`);
     return { removedSessions };
   });

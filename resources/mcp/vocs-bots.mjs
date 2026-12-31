@@ -55,6 +55,15 @@ export const TOOLS = [
   tool('nothing_to_report', 'End an update or check-in the user doesn\'t need to hear about. Write nothing else in that turn.')
 ];
 
+/** What the session that builds a job gets instead, if the user has the app review that job. */
+export const JOB_TOOLS = [
+  tool('submit_candidate', 'Say that a commit of this job is ready for review. Call it once everything is committed and your own check passed, then end your turn. It takes no wishes: whether and how the commit is reviewed is the user’s choice.', {
+    commit: { type: 'string', pattern: '^[0-9a-fA-F]{7,64}$', description: 'Id of the commit your branch is at, as git rev-parse HEAD prints it.' }
+  }, ['commit'])
+];
+const OFFERED = process.env.VOCS_BOTS_FOR === 'job' ? JOB_TOOLS : TOOLS;
+const CHECK = OFFERED === TOOLS ? 'Check with list_jobs before trying again.' : 'Nothing may have been handed over. Say so in your report.';
+
 async function call(name, args) {
   const url = process.env.VOCS_BOTS_URL;
   const token = process.env.VOCS_BOTS_TOKEN;
@@ -64,10 +73,10 @@ async function call(name, args) {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(110_000),
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ tool: name, args })
   }).catch(() => null);
-  if (!response) return failed('The app did not answer. Check with list_jobs before trying again.');
+  if (!response) return failed('The app did not answer. ' + CHECK);
   if (response.status !== 200) return failed('The app refused this call. Nothing was done.');
   const result = await response.json().catch(() => null);
-  if (typeof result?.text !== 'string') return failed('The app sent an unreadable answer. Check with list_jobs before trying again.');
+  if (typeof result?.text !== 'string') return failed('The app sent an unreadable answer. ' + CHECK);
   return { ...(result.ok ? {} : { isError: true }), content: [{ type: 'text', text: result.text }] };
 }
 
@@ -79,8 +88,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   const respond = () => process.stdout.write(JSON.stringify(reply) + '\n');
   if (msg.method === 'initialize') reply.result = { protocolVersion: msg.params?.protocolVersion ?? '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'vocs-bots', version: '1.0.0' } };
   else if (msg.method === 'ping') reply.result = {};
-  else if (msg.method === 'tools/list') reply.result = { tools: TOOLS };
-  else if (msg.method === 'tools/call' && TOOLS.some((entry) => entry.name === msg.params?.name)) {
+  else if (msg.method === 'tools/list') reply.result = { tools: OFFERED };
+  else if (msg.method === 'tools/call' && OFFERED.some((entry) => entry.name === msg.params?.name)) {
     // Starting a job can take a while; keep answering other calls meanwhile.
     void call(msg.params.name, msg.params.arguments ?? {}).then((result) => { reply.result = result; respond(); });
     continue;

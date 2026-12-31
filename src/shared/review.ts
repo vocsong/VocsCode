@@ -48,6 +48,8 @@ export interface DeliveryScope {
   briefs: { revision: number; text: string; at: number; criteria?: string[] }[];
   /** Sessions the user allowed beyond the limit. */
   granted?: number;
+  /** What is allowed comes from a switch, not from a start of the user's own. Every step then asks that switch again. */
+  auto?: boolean;
   /** The user wants the findings sent although one of the reviews gave no answer. */
   partial?: boolean;
   /** GitHub was last asked to test this commit again together with this tip of the target. Saved before it is asked, so it is asked once. */
@@ -217,6 +219,8 @@ export interface ReviewState {
   operations: ReviewOperation[];
   /** Absent in a file from before there were any. */
   baseChecks?: BaseCheck[];
+  /** The switches of `review-auto.ts`, as they were saved. Only `src/main/review/auto.ts` reads them. */
+  auto?: unknown;
 }
 
 /** What the user can do about a job's review. `start` names the commit they were shown. */

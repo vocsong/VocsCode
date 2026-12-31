@@ -4,6 +4,7 @@ import { profileSchema } from '../bots/store';
 import { BOT_LIMITS } from '../../shared/bots';
 import { CRITERIA_LIMITS } from '../../shared/review';
 import { OWN_LIMITS } from '../../shared/own-review';
+import { AUTO_MODES, type AutoChange } from '../../shared/review-auto';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
 import type { BotService } from '../bots/service';
 import type { HandlerContext } from './context';
@@ -44,6 +45,15 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
     await (input.action === 'hide' ? bots.own.hide(input.id) : bots.own.recheck(input.id));
     return { message: '' };
   });
+  const criteria = z.array(z.string().trim().min(1).max(CRITERIA_LIMITS.length)).max(CRITERIA_LIMITS.count);
+  const root = z.string().min(1).max(4096);
+  const agreement = z.string().regex(/^[0-9a-f]{64}$/).optional();
+  on('bots:autoQuote', z.discriminatedUnion('scope', [z.strictObject({ scope: z.literal('project'), key: root }), z.strictObject({ scope: z.literal('job'), key: id })]), (bots, input) => bots.autoReviewQuote(input.scope, input.key));
+  on('bots:auto', z.discriminatedUnion('scope', [
+    z.strictObject({ scope: z.literal('project'), key: root, mode: z.enum(AUTO_MODES), agreement }),
+    z.strictObject({ scope: z.literal('bot'), key: id, mode: z.enum(AUTO_MODES) }),
+    z.strictObject({ scope: z.literal('job'), key: id, mode: z.enum(AUTO_MODES), agreement, criteria: criteria.optional() })
+  ]), async (bots, input) => ({ message: await bots.setAutoReview(input as AutoChange) }));
   on('bots:verification', one, (bots, input) => bots.verification(input.id));
   on('bots:draftRules', z.undefined(), (bots) => bots.draftRules());
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));

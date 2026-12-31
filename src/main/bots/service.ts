@@ -7,6 +7,7 @@ import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } f
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ReviewAction, ReviewQuote } from '../../shared/review';
 import { OWN_REVIEWS } from '../../shared/own-review';
+import type { AutoChange, AutoQuote } from '../../shared/review-auto';
 import type { JobVerification } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
@@ -74,7 +75,7 @@ export class BotService implements SessionBots {
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
     this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news));
     this.own = new OwnReviews(this.ctx, this.limits, this.reviews);
-    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
+    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId), (sessionId, commit) => this.reviews.handOver(sessionId, commit));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
@@ -174,8 +175,9 @@ export class BotService implements SessionBots {
     const { bots, jobs, suggestions, restore, recaps } = this.ctx.state;
     const reviews = this.reviews.views();
     const { problem } = this.reviews.store;
+    const autoReviews = this.reviews.autoView();
     return structuredClone({
-      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}),
+      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}), ...(autoReviews ? { autoReviews } : {}),
       recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
       jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
@@ -208,7 +210,7 @@ export class BotService implements SessionBots {
     // Antigravity gets these in front of each message from its bot, and the first of those is the brief.
     const isFirst = meta.config.harness === 'antigravity' && job.briefs?.[meta.id] !== undefined;
     const brief = job.ownBriefs?.[meta.id] ?? (meta.id === job.builderSessionId ? job.brief : undefined);
-    return jobInstructions(bot, job, isFirst ? undefined : brief, this.pullRequestRule(job.projectRoot));
+    return jobInstructions(bot, job, isFirst ? undefined : brief, this.pullRequestRule(job.projectRoot), meta.id === job.builderSessionId ? this.reviews.owns(job) : undefined);
   }
 
   /** Reviewers keep the app's own setting. */
@@ -249,8 +251,13 @@ export class BotService implements SessionBots {
     return this.chatText(this.ctx.bot(botId));
   }
 
+  /** For a job only whether the app reviews it: its builder has a tool more then, and is told so. */
   revision(meta: SessionMeta): string {
     const bot = this.botOf(meta);
+    if (meta.bot?.role === 'job') {
+      const job = this.ctx.findJob(meta.bot.jobId);
+      return job && meta.id === job.builderSessionId && this.reviews.owns(job) || '';
+    }
     return JSON.stringify([bot && this.edits.get(bot.id), bot && botProjects(bot, this.deps.settings().folders)]);
   }
 
@@ -268,13 +275,15 @@ export class BotService implements SessionBots {
 
   async tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]> {
     const bot = this.deps.sessions.get(sessionId)?.bot;
-    if (bot?.role !== 'chat') return [];
-    const endpoint = await this.endpoints.open(sessionId, current, async (input) => JSON.stringify(await this.tool.call(bot.botId, input)));
+    const job = bot?.role === 'job' ? this.ctx.findJob(bot.jobId) : undefined;
+    if (!bot || bot.role !== 'chat' && !(job && sessionId === job.builderSessionId && this.reviews.owns(job))) return [];
+    const { botId } = bot;
+    const endpoint = await this.endpoints.open(sessionId, current, async (input) => JSON.stringify(await (job ? this.tool.submit(sessionId, input) : this.tool.call(botId, input))));
     if (!endpoint) throw new Error('This bot’s tools could not start.');
     const node = which('node');
     const def: McpServerDef = {
       id: 'vocs-bots', builtin: 'vocs-bots', transport: 'stdio', command: node ?? process.execPath, args: [this.deps.serverPath], timeoutMs: 110_000,
-      env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token }
+      env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token, ...(job ? { VOCS_BOTS_FOR: 'job' } : {}) }
     };
     return [{ def, missing: [], secretEnvKeys: ['VOCS_BOTS_TOKEN'], secretHeaderKeys: [] }];
   }
@@ -385,6 +394,7 @@ export class BotService implements SessionBots {
       return;
     }
     const { item } = event;
+    if (owner.role === 'job' && item.kind === 'tool') this.reviews.saw(owner.jobId, sessionId, item);
     if (owner.role === 'job' && item.kind === 'approval') {
       const resolved = !!item.decision;
       void this.ctx.update((draft) => recordDecision(draft, owner.jobId, `${sessionId}:${item.id}`, resolved)).catch(this.warn(`${owner.jobId} decision`));
@@ -570,10 +580,26 @@ export class BotService implements SessionBots {
     this.ctx.job(jobId);
     switch (input.action) {
       case 'start': return this.reviews.request(jobId, input);
-      case 'stop': return this.reviews.stop(jobId);
-      case 'repair': return this.reviews.allowRepair(jobId, true);
-      case 'no-repair': return this.reviews.allowRepair(jobId, false);
+      case 'stop': return this.reviews.stopByUser(jobId);
+      case 'repair': return this.reviews.repairByUser(jobId, true);
+      case 'no-repair': return this.reviews.repairByUser(jobId, false);
     }
+  }
+
+  autoReviewQuote(scope: 'project' | 'job', key: string): Promise<AutoQuote> { return this.reviews.autoQuote(scope, key); }
+
+  /** Only the user's window comes here. */
+  async setAutoReview(change: AutoChange): Promise<string> {
+    if (change.scope === 'bot') this.ctx.bot(change.key);
+    await this.reviews.setAuto(change);
+    if (change.scope === 'bot' && change.mode === 'repair') return 'It goes by what each project says';
+    return change.mode === 'off' ? 'Nothing is reviewed by itself here any more' : change.mode === 'review' ? 'Reviewed by itself, without repair' : 'Reviewed and repaired by itself';
+  }
+
+  /** The project was taken out of the app. If it comes back, it begins without a switch. */
+  async forgetProject(root: string): Promise<void> {
+    await this.start();
+    if (!this.reviews.store.problem) await this.reviews.auto.forget(({ scope, key }) => scope === 'project' && samePath(key, root));
   }
 
   async jobAction(jobId: string, action: JobAction, agreed?: string[]): Promise<string> {

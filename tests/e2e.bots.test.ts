@@ -584,6 +584,71 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(reviewTurns()).toBe(4);
   }, 240_000);
 
+  it('R07: once a project is switched on, reviews what a builder hands over by itself, and stops for one job at a click', async () => {
+    const report = `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'] })}\n\`\`\``;
+    const handed: string[] = [];
+    const { win, shot, project, invoke } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 900 } },
+      answer: (turn) => {
+        if (isBot(turn)) return !turn.prompt.includes('Tidy the sums') ? { text: 'All right.' } : turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Tidy the sums', brief: 'Tidy add.mjs without changing what it does.\n\nAcceptance criteria:\n1. It still adds two numbers.' } }] };
+        if (turn.prompt.includes('Review the commit in this folder')) return turn.step ? { text: report } : { calls: [{ tool: 'Read', args: { file_path: 'input/diff.patch' } }] };
+        if (!turn.prompt.includes('Tidy add.mjs')) return { text: 'Sums' };
+        if (turn.step === 0) return { calls: [{ tool: 'Bash', args: { command: "echo '// Sums.' >> add.mjs && git commit -qam 'Tidy the sums' && git rev-parse HEAD", description: 'Tidy and commit' } }] };
+        if (turn.step === 1) return { calls: [{ tool: 'submit_candidate', args: { commit: /[0-9a-f]{40}/.exec(turn.results.join(' '))?.[0] ?? 'none' } }] };
+        handed.push(turn.results.join(' '));
+        return { text: 'Tidied.' };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await win.waitForTimeout(400);
+        await shot(`auto-${name}-${theme}`);
+      }
+    };
+    await makeBot(win, 'Desktop Dev');
+    expect(await invoke('bots:snapshot', undefined)).not.toHaveProperty('autoReviews');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const pick = win.getByLabel(/^Automatic reviews in /);
+    await pick.scrollIntoViewIfNeeded();
+    expect(await pick.inputValue()).toBe('off');
+    await pick.selectOption('repair');
+    const terms = win.getByTestId('auto-terms');
+    await terms.waitFor();
+    expect(await terms.innerText()).toMatch(/Up to 5 extra sessions per job, 9 at most[\s\S]*Desktop Dev: [\s\S]*go to Scripted \(127\.0\.0\.1:\d+\)/);
+    await both('project-dialog');
+    await win.getByRole('button', { name: 'Switch on' }).click();
+    await expect.poll(() => pick.inputValue(), soon).toBe('repair');
+    await both('settings');
+    await win.getByRole('button', { name: 'Cancel' }).click();
+
+    // Nobody clicks anything from here on.
+    await say(win, 'Tidy the sums, please');
+    await expect.poll(async () => (await invoke('bots:snapshot', undefined)).reviews?.[0]?.rounds.map(({ status }) => status), soon).toEqual(['passed']);
+    expect(handed.join()).toContain('is handed over');
+    const [job] = await jobs();
+    const { reviews } = await invoke('bots:snapshot', undefined);
+    expect(reviews).toMatchObject([{ used: 1, rounds: [{ axis: 'standards', head: git(project, 'rev-parse', job!.worktree!.branch) }] }]);
+    expect((await world!.github()).prs).toEqual([]);
+    const card = win.getByTestId('bot-job').last();
+    const line = card.getByTestId('auto-review');
+    await line.getByText('Automatic reviews on, with one repair').waitFor(soon);
+    await line.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await both('card-on');
+
+    await card.getByRole('button', { name: 'Stop automatic reviews' }).click();
+    await line.getByText('You switched them off for this job.').waitFor(soon);
+    await both('card-off');
+    await card.getByRole('button', { name: 'Review automatically' }).click();
+    await terms.waitFor();
+    expect(await terms.getByLabel(/Your criteria/).inputValue()).toBe('It still adds two numbers.');
+    await both('job-dialog');
+    await win.getByRole('button', { name: 'Cancel' }).click();
+    expect((await invoke('bots:snapshot', undefined)).autoReviews?.jobs).toMatchObject([{ mode: 'off', from: 'job' }]);
+  }, 240_000);
+
   it('N06, N11: keeps a review valid when somebody else merges, and takes a project’s draft rule once the user confirms it', async () => {
     const report = `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['title.txt'], limitations: ['Nothing was run.'] })}\n\`\`\``;
     const { win, shot, project, origin, invoke } = await open({

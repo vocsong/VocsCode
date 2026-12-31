@@ -60,6 +60,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 | **Bot** | One persona for an area of work: its name, role, harness, model, projects, memory and one conversation. | A running process, or a security boundary: every bot has your account's access. |
 | **Bot job** | One outcome a bot is responsible for, in one project. It owns one worktree and branch and one or more sessions, and ends when the app has cleaned them up. | A turn, or a session you started yourself. |
 | **Review of a job** | Fresh, read-only sessions each read one commit of a bot job in a copy of their own and report: **Standards** looks for defects and broken project rules, **Spec** checks the user's criteria. It is advice. | **Independent verification**, which runs the required checks again, and a second session the bot adds to a job. |
+| **Automatic review** | A review of a job that starts when its builder hands over a commit, because you switched it on for the project or that job after seeing what it costs and who gets the code. | A merge permission, or a review the bot or builder arranges itself. |
 | **What holds this change** | On a bot job's card: engine outcome, develop checklist, hosted CI and people's decisions side by side, and who can act on what is open. It only reads. | The **develop decision** in it, which is about this app's rules for `develop` and is not permission to merge. |
 | **Check-in** | A read-only turn the app gives a bot when you come back and something changed. It can suggest one thing. | An **update**, which tells a bot about a job it already owns. |
 | **Paused job** | A bot job a model's usage limit stopped. It continues by itself after the reset, unless you choose **Don't continue**. In code, ask `isPaused`. | A job you stopped, a queued job, or a paused routine. |
@@ -67,7 +68,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 | **Leftovers** | Worktrees and landed branches no session or job accounts for, listed with what each still holds. | **Housekeep**, which archives old sessions. |
 | **Own review** | A **Review this change…** the user starts in an ordinary session: for its change, one commit, or files fixed by content, also in a folder without Git. One round, never a repair by itself. | A **review of a job**, which can send findings to the job's builder and check again. |
 | **Builder session** | The job session that owns the implementation and receives review repairs (planned, see the [native review spec](specs/2026-12-30-native-review.md)). | A playbook **Builder**, or whichever of the job's sessions is listed first. |
-| **Candidate** | One committed revision handed over for review (planned). | The branch, which can move on, or uncommitted edits. |
+| **Candidate** | One committed revision handed over for review. | The branch, which can move on, or uncommitted edits. |
 | **Base refresh** | Bringing proof up to date after the target branch moved while the patch stayed the same (planned). | A repair round, which changes the patch. |
 | **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |
 

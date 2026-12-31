@@ -47,7 +47,7 @@ describe('the stdio server', () => {
     const endpoint = (await endpoints.open('chat', () => true, handled))!;
     const ask = client({ VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token });
     const { tools } = (await ask('tools/list')).result as { tools: { name: string; inputSchema?: { properties?: Record<string, { enum?: string[] }> }; _meta?: object }[] };
-    expect(tools.map((tool) => tool.name).sort()).toEqual([...BUILTIN_READ_ONLY_TOOLS['vocs-bots']!].sort());
+    expect(tools.map((tool) => tool.name).sort()).toEqual(BUILTIN_READ_ONLY_TOOLS['vocs-bots']!.filter((name) => name !== 'submit_candidate').sort());
     // Claude Code hides MCP tools behind a search unless each one says otherwise.
     expect(tools.every((tool) => JSON.stringify(tool._meta) === '{"anthropic/alwaysLoad":true}')).toBe(true);
     expect(tools.find((tool) => tool.name === 'message_job')?.inputSchema?.properties?.mode?.enum).toEqual(['steer', 'queue']);
@@ -64,6 +64,19 @@ describe('the stdio server', () => {
     endpoints.revoke('chat');
     expect((await ask('tools/call', { name: 'list_jobs' })).result).toMatchObject({ isError: true });
     expect(handled).toHaveBeenCalledTimes(3);
+  });
+
+  it('offers the builder of a job one tool, which only names a commit', async () => {
+    const endpoints = new SessionEndpoints();
+    const handled = vi.fn(async () => JSON.stringify({ ok: true, text: 'handed over' }));
+    const endpoint = (await endpoints.open('job', () => true, handled))!;
+    const ask = client({ VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token, VOCS_BOTS_FOR: 'job' });
+    const { tools } = (await ask('tools/list')).result as { tools: { name: string; inputSchema: object }[] };
+    expect(tools.map(({ name, inputSchema }) => [name, inputSchema])).toEqual([['submit_candidate', { type: 'object', additionalProperties: false, required: ['commit'], properties: { commit: expect.anything() } }]]);
+    expect((await ask('tools/call', { name: 'start_job', arguments: {} })).error).toBeDefined();
+    expect((await ask('tools/call', { name: 'submit_candidate', arguments: { commit: 'abcdef1' } })).result).toEqual({ content: [{ type: 'text', text: 'handed over' }] });
+    expect(handled).toHaveBeenCalledExactlyOnceWith({ tool: 'submit_candidate', args: { commit: 'abcdef1' } }, expect.any(Function));
+    endpoints.revoke('job');
   });
 
   it('answers nobody without the exact capability, and never a web page', async () => {

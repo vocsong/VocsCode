@@ -837,7 +837,7 @@ export class SessionManager {
         );
         if (!available()) throw new Error('Session runtime is no longer current');
         // A job's bot asks for the merge, in its own conversation.
-        return m.bot ? servers.filter(({ def }) => def.id !== 'vocs-merge') : servers;
+        return m.bot ? [...await this.deps.bots?.tools(id, available) ?? [], ...servers.filter(({ def }) => def.id !== 'vocs-merge')] : servers;
       },
       ownedMcpIds: () => builtinServerIds(),
       emit: (event) => { if (current()) this.emit(id, event, runtime?.()); },
@@ -918,7 +918,7 @@ export class SessionManager {
     const adapter = ownedAdapter(createAdapter(meta.config.harness, ctx), { sessionId: id });
     const active: ActiveSession = {
       adapter,
-      ...(meta.bot?.role === 'chat' ? { botRevision: this.deps.bots?.revision(meta) } : {}),
+      ...(meta.bot && meta.bot.role !== 'review' ? { botRevision: this.deps.bots?.revision(meta) } : {}),
       startupDispatched: false,
       tearingDown: false,
       uncertain: false,

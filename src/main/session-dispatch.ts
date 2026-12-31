@@ -621,6 +621,8 @@ export class SessionDispatchController {
     const meta = this.host.getSession(id);
     const active = this.host.getActive(id);
     if (!meta || active?.botRevision === undefined || active.botRevision === this.host.bots?.revision(meta)) return;
+    // What a job left running would end with its harness. It is told the next time.
+    if (meta.bot?.role === 'job' && meta.ongoing?.length) return;
     if (active.starting || active.adapter.busy || active.turnPending || active.approvals.size || active.compactionInFlight) return;
     await this.host.stopOrdinary(id);
     this.showHeld(id);

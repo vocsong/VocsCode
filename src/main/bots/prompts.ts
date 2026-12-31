@@ -79,8 +79,16 @@ export function chatInstructions(bot: Bot, projects: readonly string[], drafts: 
   ].filter(Boolean).join('\n\n');
 }
 
-/** `brief`: what this session was opened for. It is its first message too, which a compaction can take away. `pullRequests`: how the user wants them opened in this project. */
-export function jobInstructions(bot: Bot, job: BotJob, brief?: string, pullRequests?: 'draft' | 'ready'): string {
+/** The app has the job's commits reviewed. Prompts can't enforce this, so the app also watches for a reviewer the builder starts. */
+const appReviews = (mode: 'review' | 'repair'): string => [
+  `- The user has Vocs Code review this job’s commits${mode === 'repair' ? ' and send you what is found, once' : ''}. Do your own focused check and commit everything. Then call submit_candidate with the commit’s full id and end your turn with your report. It only says that the commit is ready. Don’t push it before you hear how the review went, unless the task says so.`,
+  '- While the app owns the review, don’t arrange one yourself: no vreview, no claude -p, pi -p or codex exec, no review subagent and no request for a reviewer. If you start one, the app pauses its own.',
+  '- If the user or this repository asks for a playbook’s own review, that one counts: do it, don’t call submit_candidate, and say so in your report.',
+  '- A review replaces no required check and no independent verification. Those stay yours: run what the project asks for, and name what is missing.'
+].join('\n');
+
+/** `brief`: what this session was opened for. It is its first message too, which a compaction can take away. `pullRequests`: how the user wants them opened in this project. `reviews`: the app has its commits reviewed. */
+export function jobInstructions(bot: Bot, job: BotJob, brief?: string, pullRequests?: 'draft' | 'ready', reviews?: 'review' | 'repair'): string {
   return [
     `# You are working on a job for ${bot.name}, a bot in Vocs Code`,
     bot.role.trim(),
@@ -89,6 +97,7 @@ export function jobInstructions(bot: Bot, job: BotJob, brief?: string, pullReque
       pullRequests === 'draft' ? `- When a PR is in scope, open it as a draft ${DRAFT_WORK} Mark only this job’s own PR, and verify its state on the host before reporting back. If the task says that the user wants it ready at once, or a draft for good, that wins: say so in your report. Review readiness never authorizes merging or overrides approvals, CI or policy holds.` : prHandoff,
       ONE_PUSH,
       jobScope,
+      ...(reviews ? [appReviews(reviews)] : []),
       '- Use applicable playbook guidance within this scope. Flag significant uncovered risks in your report for the parent bot instead of starting extra verification or review.',
       decisions,
       `- ${bot.name} reads your reply at the end of each turn and talks to the user for you. If you need an answer, end your turn with the question.`,

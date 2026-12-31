@@ -8,6 +8,7 @@ import { invoke } from '../../api';
 import { toastError, useStore } from '../../store';
 import { useBots } from '../../store/bots';
 import { askConfirm, Button, Field, Icon, Spinner } from '../ui';
+import { useAutoReview } from './AutoReview';
 
 const NOT_NOW: readonly BotJobStatus[] = ['queued', 'working', 'background', 'paused', 'cleaning'];
 const CLASS_WORDS = { defect: 'Defect', criterion: 'Broken rule', suspicion: 'Suspicion', taste: 'Taste', 'missing-proof': 'Proof missing', policy: 'Policy question' } as const;
@@ -150,6 +151,7 @@ export function useReview(job: BotJob, status: BotJobStatus, busy: boolean, open
   const asks = useStore((s) => !!job.attention || s.sessions.some(({ id, status: at }) => at === 'awaiting' && job.sessionIds.includes(id)));
   const [held, setHeld] = useState<string>();
   const going = !!review?.rounds.some(isLiveReview) || review?.repairing?.state === 'waiting' || review?.repairing?.state === 'sent';
+  const auto = useAutoReview(job, busy, open, run);
   const ask = (anchor: HTMLElement) => run(async () => {
     setHeld(undefined);
     const quote = await invoke('bots:reviewQuote', { id: job.id });
@@ -162,10 +164,14 @@ export function useReview(job: BotJob, status: BotJobStatus, busy: boolean, open
     return (await invoke('bots:review', { id: job.id, action: 'start', head: quote.head, agreement: quote.agreement, repair, criteria, ...(needs > quote.sessions.most ? { more: true } : {}) })).message;
   });
   return {
-    button: !job.ended && !job.plain && job.sessionIds.length > 0 && !going && !asks && !NOT_NOW.includes(status)
-      && <Button size="sm" disabled={busy} title="Shows what it costs first" onClick={(e) => void ask(e.currentTarget)}>Review</Button>,
+    button: <>
+      {!job.ended && !job.plain && job.sessionIds.length > 0 && !going && !asks && !NOT_NOW.includes(status)
+        && <Button size="sm" disabled={busy} title="Shows what it costs first" onClick={(e) => void ask(e.currentTarget)}>Review</Button>}
+      {auto.button}
+    </>,
     panel: <>
       {held && !going && !job.ended && <div className="review-held" role="status" data-testid="review-held">{held}</div>}
+      {auto.line}
       {review && <Shown job={job} review={review} busy={busy} open={open} act={(action) => void run(async () => (await invoke('bots:review', { id: job.id, action })).message)} />}
     </>
   };

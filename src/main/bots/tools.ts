@@ -41,6 +41,8 @@ const schemas = {
   suggest: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title), reason: line(1000), brief: line(BOT_LIMITS.brief) }),
   nothing_to_report: z.strictObject({})
 };
+/** The one tool of a job's own session: it names a commit and nothing else. */
+const submitSchema = z.strictObject({ tool: z.literal('submit_candidate'), args: z.strictObject({ commit: z.string().regex(/^[0-9a-fA-F]{7,64}$/, 'Give the commit’s id, as git rev-parse HEAD prints it.') }) });
 type ToolName = keyof typeof schemas;
 type Args<K extends ToolName> = z.output<(typeof schemas)[K]>;
 
@@ -60,8 +62,16 @@ export class BotTools {
   constructor(
     private readonly ctx: BotContext, private readonly jobs: BotJobs, private readonly wakes: BotWakes,
     /** What the user changed about a bot since its harness was told who it is. Asking passes it on. */
-    private readonly changed: (botId: string) => string | undefined
+    private readonly changed: (botId: string) => string | undefined,
+    private readonly handOver: (sessionId: string, commit: string) => Promise<string>
   ) {}
+
+  /** From a job's session. It gets none of the bot's tools. */
+  async submit(sessionId: string, raw: unknown): Promise<{ ok: boolean; text: string }> {
+    const parsed = submitSchema.safeParse(raw);
+    if (!parsed.success) return { ok: false, text: `Not done: ${parsed.error.issues.map(({ path: at, message }) => `${at.join('.') || 'arguments'}: ${message}`).join('; ')}` };
+    try { return { ok: true, text: await this.handOver(sessionId, parsed.data.args.commit) }; } catch (error) { return { ok: false, text: errorMessage(error) }; }
+  }
 
   async call(botId: string, raw: unknown): Promise<{ ok: boolean; text: string }> {
     try {
