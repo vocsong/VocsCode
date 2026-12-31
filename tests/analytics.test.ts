@@ -4,6 +4,7 @@ import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { addDay, AnalyticsStore, apportion, dayKey, emptyDay, summarize, tokensPerSecond, toolCallFromItem, turnSpeed, usageDelta } from '../src/main/analytics';
+import { buildScope } from '../src/renderer/src/components/analytics/model';
 import { dimensionSeries, emptyDimensions, rollupDays } from '../src/shared/usage-rollup';
 import type { SessionMeta, TranscriptItem, UsageSessionRecord, UsageTotals } from '../src/shared/types';
 
@@ -574,6 +575,48 @@ describe('per-tool-call tracking', () => {
     expect(s.days.map((d) => [d.date, d.usage.toolCalls])).toEqual([['2025-06-09', 6]]);
     expect(s.sessions.map((x) => x.toolCalls)).toEqual([3, 2]);
     expect(s.modelTools).toEqual([{ key: 'anthropic/same-model', label: 'anthropic/same-model', name: 'read', calls: 6, errors: 2, declined: 2, durationMs: 1500 }]);
+  });
+
+  it('reports ordinary and delegated live calls under the same harness rows in all time and in a bounded range', async () => {
+    const dir = tmpDir();
+    const t0 = Date.UTC(2025, 5, 9, 12);
+    const claude = meta('ordinary', 'claude', usage({ turns: 1 }));
+    const pi = meta('delegating', 'pi', usage({ turns: 1 }));
+    const store = openStore(dir, { log });
+    await store.load([]);
+    store.recordUsage(claude, claude.usage, t0);
+    store.recordUsage(pi, pi.usage, t0);
+    store.recordToolCall('ordinary', toolItem('own', { name: 'Read' }), t0);
+    store.recordSubagent(pi, { agentId: 'a1', status: 'completed', toolUses: 30 }, t0);
+    store.recordSubagent(pi, { agentId: 'a2', status: 'error', toolUses: 7 }, t0);
+    // A call whose session is unknown has no harness to file it under, in either range.
+    store.recordToolCall('missing', toolItem('orphan', { name: 'Bash' }), t0);
+    await store.flush();
+
+    const file = path.join(dir, 'analytics.json');
+    const fresh = openStore(dir, { log });
+    await fresh.load([]);
+    const scopeOf = (from: AnalyticsStore, range: 0 | 30) => buildScope(from.summary(range, t0), range, t0);
+    const delegated = { key: 'pi', label: 'pi', name: 'subagent', calls: 37, errors: 7, declined: 0, durationMs: 0 };
+    const ordinary = { key: 'claude', label: 'claude', name: 'Read', calls: 1, errors: 0, declined: 0, durationMs: 250 };
+    for (const range of [0, 30] as const) {
+      const scope = scopeOf(fresh, range);
+      expect(scope.days.at(-1)?.date).toBe('2025-06-09');
+      expect(scope.toolTotals).toEqual({ calls: 39, errors: 7, declined: 0, durationMs: 500 });
+      expect(scope.totals.toolCalls).toBe(39);
+      expect(scope.harnessTools, `range ${range}`).toEqual([delegated, ordinary]);
+    }
+
+    // A day saved before delegated calls were filed per day keeps that gap: nothing fills it in.
+    const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+    delete saved.days['2025-06-09'].by.harnessTool.pi;
+    const oldDir = tmpDir();
+    await fs.writeFile(path.join(oldDir, 'analytics.json'), JSON.stringify(saved));
+    const old = openStore(oldDir, { log });
+    await old.load([]);
+    expect(scopeOf(old, 0).harnessTools).toEqual([delegated, ordinary]);
+    expect(scopeOf(old, 30).harnessTools).toEqual([ordinary]);
+    expect(scopeOf(old, 30).toolTotals.calls).toBe(39);
   });
 
   it.each([false, true])('loads legacy aggregates without inventing harness errors or replaying old calls (existing slices: %s)', async (hasSlices) => {
