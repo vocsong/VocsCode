@@ -4,8 +4,8 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { botProjects, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, type Bot, type BotJob } from '../../shared/bots';
-import { AXIS_WORDS, axesOf, criteriaIn, criteriaOf, criterionId, INDEPENDENCE_WORDS, isAnswered, isLiveReview, REVIEW_AXES, REVIEW_HARNESS, REVIEW_LIMITS, sameCriteria, STATUS_WORDS, type DeliveryScope, type JobReview, type ReviewAxis, type ReviewAttempt, type ReviewCandidate, type ReviewFinding, type ReviewOperation, type ReviewQuote, type ReviewState, type ReviewStatus } from '../../shared/review';
-import type { SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
+import { AXIS_WORDS, axesOf, criteriaIn, criteriaOf, criterionId, INDEPENDENCE_WORDS, isAnswered, isLiveReview, canReview, REVIEW_AXES, REVIEW_LIMITS, sameCriteria, STATUS_WORDS, type DeliveryScope, type JobReview, type ReviewAxis, type ReviewAttempt, type ReviewCandidate, type ReviewFinding, type ReviewOperation, type ReviewQuote, type ReviewState, type ReviewStatus } from '../../shared/review';
+import type { PiRuntime, SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
 import { WorktreeLeaseConflictError } from '../../shared/worktree-leases';
 import { usageLimitOf, type UsageLimit } from '../../shared/usage-limit';
 import { harnessShort } from '../../shared/session-title';
@@ -19,10 +19,10 @@ import type { ReviewContext } from '../harness/types';
 import { redactSecrets } from '../log';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
-import { CopyGate } from './gate';
+import { REVIEWERS } from './harnesses';
 import { answersOf, keepsChecks, packetMark, repairPacket, seenRepair } from './repair';
 import { correctionText, fileOf, readReport, type Report } from './report';
-import { claudeFileSettings, independence, managedHooks, resolveRoleSession, reviewerPrompt, reviewerTask, sendsTo, type RoleSession } from './roles';
+import { independence, resolveRoleSession, reviewerPrompt, reviewerTask, type RoleSession } from './roles';
 import { changedFiles, describeChange, ReviewCopies, ReviewHeld, type ReviewCopy } from './snapshot';
 import { ReviewStore } from './store';
 
@@ -280,25 +280,28 @@ export class ReviewService {
     }
   }
 
-  /** What the reviewer runs on, with what Claude Code's own settings add for jobs. Or why it can't run. */
-  private async role(job: BotJob, bot: Bot, axis: ReviewAxis = 'standards'): Promise<RoleSession & { held?: string }> {
+  /** What the reviewer runs on, with what the harness's own settings add for jobs, and who gets the code. Or why it can't run. */
+  private async role(job: BotJob, bot: Bot, axis: ReviewAxis = 'standards'): Promise<RoleSession & { held?: string; piRuntime?: PiRuntime; goesTo: { name: string; route: string } }> {
     const settings = this.ctx.deps.settings();
     const role = resolveRoleSession(axis, job, bot, settings);
-    if (role.harness !== REVIEW_HARNESS) return { ...role, held: `Waiting for a supported review session. This job runs on ${harnessShort(role.harness)}, and the app can’t yet keep a ${harnessShort(role.harness)} reviewer inside its copy. Not reviewed.` };
-    const file = await claudeFileSettings(settings.claude.settingSources, this.ctx.builderOf(job)?.cwd ?? job.projectRoot);
-    const held = file.held ?? await managedHooks();
-    if (held) return { ...role, held: `${held} Not reviewed.` };
-    // As for any session without a model of its own: the app's choice first, then what Claude Code's settings say.
-    const chosen = role.model ?? settings.defaultModelByHarness[REVIEW_HARNESS];
-    const model = chosen ?? (file.model ? { provider: 'anthropic', model: file.model } : undefined);
+    const { harness } = role;
+    if (!canReview(harness)) return { ...role, goesTo: { name: '', route: '' }, held: `Waiting for a supported review session. This job runs on ${harnessShort(harness)}, and the app can’t yet keep a ${harnessShort(harness)} reviewer inside its copy. Not reviewed.` };
+    const builder = this.ctx.builderOf(job);
+    const piRuntime = harness === 'pi' ? builder?.config.piRuntime : undefined;
+    // As for any session without a model of its own: the app's choice first, then what the harness's settings say. Pi's SDK doesn't ask the app.
+    const chosen = role.model ?? (piRuntime === 'sdk' ? undefined : settings.defaultModelByHarness[harness]);
+    const file = await REVIEWERS[harness].settings(settings, chosen, { roots: [builder?.cwd ?? job.projectRoot, job.projectRoot], ...(piRuntime ? { piRuntime } : {}) });
+    const model = chosen ?? file.model;
+    const goesTo = await REVIEWERS[harness].sendsTo(settings, model);
+    const held = file.held ?? goesTo.held;
     return {
-      ...role, ...(model ? { model } : {}), ...(!role.effort && file.effort ? { effort: file.effort } : {}),
+      ...role, goesTo, ...(piRuntime ? { piRuntime } : {}), ...(held ? { held: `${held} Not reviewed.` } : {}), ...(model ? { model } : {}), ...(!role.effort && file.effort ? { effort: file.effort } : {}),
       source: { ...role.source, ...(role.model || !model ? {} : { model: chosen ? 'app' as const : 'harness' as const }), ...(!role.effort && file.effort ? { effort: 'harness' as const } : {}) }
     };
   }
 
   /** Claude Code has no such level, so it isn't asked for one. */
-  private static asked({ model, effort }: RoleSession): Pick<RoleSession, 'model' | 'effort'> { return { ...(model ? { model } : {}), ...(effort && effort !== 'minimal' ? { effort } : {}) }; }
+  private static asked({ harness, model, effort }: RoleSession): Pick<RoleSession, 'model' | 'effort'> { return { ...(model ? { model } : {}), ...(effort && (effort !== 'minimal' || harness !== 'claude') ? { effort } : {}) }; }
 
   /** What a click on Review would do right now. */
   async quote(jobId: string): Promise<ReviewQuote> { return (await this.assess(jobId)).quote; }
@@ -316,7 +319,7 @@ export class ReviewService {
     const left = Math.max(0, this.limitOf(scope) - used);
     const known = scope?.briefs.at(-1)?.criteria;
     const suggested = known ? [] : criteriaIn(job.brief);
-    const goesTo = sendsTo(this.ctx.deps.settings(), role.model);
+    const { goesTo } = role;
     const route = digest(goesTo.route);
     const quote: ReviewQuote = { jobId, harness: role.harness, ...ReviewService.asked(role), sendsTo: goesTo.name, agreement: '', round: answered ? answered.round + 1 : 1, used, sessions: { planned: Math.max(0, REVIEW_LIMITS.planned - used), most: left }, standards: true, criteria: known ?? suggested, ...(suggested.length ? { suggested: true } : {}), repairable: false };
     const held = (reason: string) => ({ route, quote: { ...quote, held: reason } });
@@ -328,7 +331,7 @@ export class ReviewService {
     if (!job.sessionIds.length) return held('This job has not started yet.');
     const builder = this.ctx.builderOf(job);
     if (!builder) return held(job.builderSessionId === UNKNOWN_BUILDER ? 'The app can’t tell which session built this, so nobody could answer the findings.' : 'The session that built this is gone, so nobody could answer the findings.');
-    if (builder.config.harness !== REVIEW_HARNESS) return held(`Waiting for a supported review session. The builder runs on ${harnessShort(builder.config.harness)}. Not reviewed.`);
+    if (!canReview(builder.config.harness)) return held(`Waiting for a supported review session. The builder runs on ${harnessShort(builder.config.harness)}. Not reviewed.`);
     if (attempts.some(isLiveReview)) return held('A review of this job is already under way.');
     if (this.isPending(this.packetOf(scope?.id ?? ''))) return held('The findings are with the builder. Its new commit is rechecked by itself.');
     if (!this.jobs.isQuiet(job)) return held('The job is still working, or something waits for it. Review it once it is done.');
@@ -350,7 +353,7 @@ export class ReviewService {
       const target = await projectBase(job.projectRoot, job.pr?.base);
       if (!target) return held('Git can’t find the branch this is to land on.');
       if (await isAncestor(job.projectRoot, head, target.sha)) return held('There is no commit to review yet.');
-      const agreement = digest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, route, quote.round, attempts.length]));
+      const agreement = digest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, route, quote.round, attempts.length, role.piRuntime]));
       return { route, quote: { ...quote, head, agreement, target: target.name, ...(axesOf(quote, quote.criteria).length ? {} : { held: DONE_BEFORE, revisable: true }) } };
     } catch (error) {
       if (error instanceof ReviewHeld) return held(error.message);
@@ -515,8 +518,8 @@ export class ReviewService {
     try {
       if (await this.lookAtHead(job) !== candidate.head) run.cut ??= { status: 'stale', detail: 'The job had another commit before this review began.' };
       const role = await this.role(job, bot, attempt.axis);
-      if (role.held) throw new ReviewHeld(role.held);
-      const goesTo = sendsTo(this.ctx.deps.settings(), role.model);
+      if (role.held || !canReview(role.harness)) throw new ReviewHeld(role.held ?? 'This harness can’t be reviewed on.');
+      const { goesTo } = role;
       if (digest(goesTo.route) !== scope.route) throw new ReviewHeld(`The code would now go to ${goesTo.name}${goesTo.name === scope.sendsTo ? ' at another address' : ''}, not to ${scope.sendsTo ?? 'whom you were shown'}. Start it again if that is all right.`);
       if (!run.cut) copy = await this.copies.make({
         id: attempt.id, repo: job.projectRoot, outside: [job.projectRoot, ...(job.worktree ? [job.worktree.path] : [])], head: candidate.head, mergeBase: candidate.mergeBase, brief: criteria.length ? withCriteria(brief?.text ?? job.brief, criteria) : brief?.text ?? job.brief,
@@ -525,10 +528,10 @@ export class ReviewService {
       if (copy && !run.cut && !this.closed) {
         if (!await this.jobs.takeAutoTurn(job.id)) throw new ReviewHeld('The job has used up its automatic turns. Write to the bot, then review it.');
         const { root, manifest } = copy;
-        run.context = { gate: new CopyGate(root), prompt: reviewerPrompt(round, attempt.axis), route: goesTo.route };
+        run.context = { gate: REVIEWERS[role.harness].gate(root), prompt: reviewerPrompt(round, attempt.axis), route: goesTo.route };
         const meta = await sessions.createForBot({
           title: `${job.title} · ${name}${round > 1 ? 'recheck' : 'review'}`,
-          config: { harness: role.harness, ...(role.model ? { model: role.model } : {}), ...(role.effort ? { effort: role.effort } : {}), projectRoot: job.projectRoot, permissionMode: 'plan', useWorktree: false }
+          config: { harness: role.harness, ...(role.model ? { model: role.model } : {}), ...(role.effort ? { effort: role.effort } : {}), ...(role.piRuntime ? { piRuntime: role.piRuntime } : {}), projectRoot: job.projectRoot, permissionMode: 'plan', useWorktree: false }
         }, { botId: bot.id, role: 'review', jobId: job.id, attemptId: attempt.id }, root);
         run.sessionId = meta.id;
         await this.edit(attempt.id, (draft) => Object.assign(draft, {
@@ -779,7 +782,7 @@ export class ReviewService {
     const head = await this.lookAtHead(job);
     const state = await checkoutState(job.worktree?.path ?? '');
     const sent = this.toSend(packet.attemptIds ?? [packet.attemptId]);
-    const { proofs, early } = seenRepair(since, sent, builder.cwd);
+    const { proofs, early } = seenRepair(since, sent, builder.cwd, builder.config.harness);
     if (head) for (const { ref, test } of sent) {
       const proof = proofs.get(ref);
       if (!test || proof?.state !== 'confirmed') continue;
