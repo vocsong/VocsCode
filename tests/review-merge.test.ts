@@ -232,6 +232,8 @@ it('N09: a new job with a repair pushes once, after the last round, and has its 
   done();
   await eventually(() => expect(statuses(world)).toEqual(['changes', 'passed']));
   await quiet(world);
+  // It goes along with the user's next message, and is saved a moment after the result.
+  await eventually(() => expect(world.state().events.map(({ text }) => text).join()).toContain('push once'));
   await world.manager.send(world.state().bots[0]!.chatSessionId!, { text: 'And?' });
   await eventually(() => expect(world.jobOf(TITLE).pr?.state).toBe('open'));
   expect(await pushes()).toBe(1);

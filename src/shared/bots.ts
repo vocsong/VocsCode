@@ -65,6 +65,8 @@ export interface BotProfile {
   /** What its jobs may do unasked. Its conversation is read-only whatever this says. */
   permissionMode: PermissionMode;
   merge: 'ask' | 'auto';
+  /** Absent: once a pull request is merged, the user's own copy of its target branch is brought up to date. */
+  afterMerge?: 'leave';
   proactivity: BotProactivity;
   /** Local hours in which it may check in. */
   hours: { from: number; to: number };
@@ -166,6 +168,28 @@ export interface BotJobCleanup {
   at: number;
 }
 
+/** How bringing the user's own copy of the target branch up to date goes, once the pull request was merged. */
+export interface BotJobSync {
+  branch: string;
+  /** `todo`: about to, or it waits for a session. `held`: until this app closes. `skipped`: there is nothing to update. `failed`: tried again after the next merge and at the next start. */
+  state: 'todo' | 'held' | 'done' | 'skipped' | 'failed';
+  /** What it waits for, or why it was not done, as the end of a sentence. */
+  reason?: string;
+  /** This app runs from that folder, still as it was before. */
+  restart?: boolean;
+}
+
+/** The line on an ended job's card. The bot reads the same words. */
+export function syncText({ branch, state, reason, restart }: BotJobSync): string {
+  const local = `Merged. Your local ${branch}`;
+  switch (state) {
+    case 'todo': return reason ? `${local} is updated ${reason}.` : `${local} is being updated.`;
+    case 'held': return `${local} is updated when you close Vocs Code, because it runs from that folder.`;
+    case 'done': return `${local} is up to date.${restart ? ' Restart Vocs Code to use the new version.' : ''}`;
+    default: return `${local} was not updated: ${reason ?? 'Git could not do it'}.`;
+  }
+}
+
 /** What an ended job still holds, and so what removing it takes away. */
 export interface BotJobWork {
   folders: string[];
@@ -247,6 +271,8 @@ export interface BotJob {
   seenTurns: Record<string, string>;
   ended?: { outcome: BotJobOutcome; summary: string; at: number };
   cleanup?: BotJobCleanup;
+  /** Absent unless its pull request was merged and its bot updates the user's branch after that. */
+  sync?: BotJobSync;
   /** What it has that is not merged or committed stays on purpose. Its bot or the user said so. */
   keep?: boolean;
   /** The same from before it was carried on, so a build that Git leaves out is not lost with its next end. */

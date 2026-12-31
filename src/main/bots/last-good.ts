@@ -18,6 +18,8 @@ function holdJob(job: BotJob, now: number): string {
   delete job.discard;
   delete job.agreed;
   if (job.ended) {
+    // The branch may have moved since, and nothing goes on by itself.
+    if (job.sync && job.sync.state !== 'done') delete job.sync;
     // One that keeps its work does so until the user says otherwise.
     if (job.cleanup && job.cleanup.state !== 'done' && !(job.cleanup.state === 'blocked' && holdsWork(job.cleanup.why))) {
       job.cleanup = { state: 'blocked', why: 'files', reason: 'Its clean-up was loaded from an older copy, so it did not go on by itself. Choose whether to keep or remove what it still has.', at: now };

@@ -23,8 +23,9 @@ import { isWithin, samePath } from '../util/paths';
 import { ADDED, count, discards, explain, holdsWork, LEFT_ALONE, mayPass, some, unmerged } from './cleanup';
 import { Lanes, newId, UNKNOWN_BUILDER, type BotContext, type NewEvent } from './context';
 import type { BotLimits } from './limits';
+import type { LocalSync } from './local-sync';
 import { mergeCommand, refusedJobs } from './merge-words';
-import { jobLine, LIMIT_OVER, LIMITED_JOB, lookFirst } from './prompts';
+import { jobLine, LIMIT_OVER, LIMITED_JOB, lookFirst, syncNews } from './prompts';
 import { Steps, Stuck } from './steps';
 import type { BotEvent, BotState } from './store';
 import { isStallNews, isStallOf, JobWatch } from './watch';
@@ -331,6 +332,9 @@ export class BotJobs {
   private closed = false;
   /** Reviews of these jobs. `holds`: a reviewer is at work, in the job's own place. `isActive`: one goes on by itself. `blocks`: nothing may be merged past it. */
   reviews?: { holds(id: string): boolean; blocks(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void; builderStopped(id: string): void; beforeMerge(id: string, pr: { url: string; head: string; base: string }, may: () => boolean): Promise<MergeHold> };
+
+  /** Brings the user's own branch up to date after a merge. */
+  sync?: LocalSync;
 
   constructor(
     private readonly ctx: BotContext,
@@ -918,6 +922,7 @@ export class BotJobs {
         const queued = await this.ctx.editJob(id, (draft) => {
           delete draft.ended;
           delete draft.cleanup;
+          delete draft.sync;
           if (draft.keep) draft.kept = true;
           delete draft.keep;
           delete draft.discard;
@@ -1905,7 +1910,9 @@ export class BotJobs {
       delete draft.background;
       delete draft.cutOff;
       delete draft.paused;
+      this.sync?.mark(draft);
     });
+    this.sync?.soon();
     await this.endReview(id, 'The job ended.');
     await this.settleCard(asked, 'dismissed');
     return this.clean(id);
@@ -1969,7 +1976,7 @@ export class BotJobs {
     this.retries.delete(id);
     // Once its bot has heard why something was left, it is no news that this is so still, or is over.
     const quiet = !this.promised.delete(id) && before !== undefined && (cleanup.state === 'done' || before === cleanup.why);
-    await this.tell({ botId: job.botId, jobId: id, key: `end:${id}`, title: `${id} · ${job.title}`, text: message, ...(quiet ? { quiet } : {}) }, this.ctx.jobChange(id, (draft) => {
+    await this.tell({ botId: job.botId, jobId: id, key: `end:${id}`, title: `${id} · ${job.title}`, text: `${message}${syncNews(this.ctx.findJob(id)?.sync)}`, ...(quiet ? { quiet } : {}) }, this.ctx.jobChange(id, (draft) => {
       draft.cleanup = cleanup;
       if (cleanup.state === 'done') delete draft.agreed;
     }));

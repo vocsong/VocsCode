@@ -78,6 +78,7 @@ export const profileSchema = z.strictObject({
   projects: z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(100)]),
   permissionMode,
   merge: z.enum(['ask', 'auto']),
+  afterMerge: z.literal('leave').optional(),
   proactivity: z.enum(BOT_PROACTIVITY),
   hours: z.strictObject({ from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) }).refine(({ from, to }) => from < to)
 });
@@ -104,12 +105,13 @@ const job = z.object({
   ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
   // A reason that this version does not know reads as none, and the sentence saved with it still says what it was.
   cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), why: z.enum(BOT_HELD).optional().catch(undefined), calm: z.boolean().optional(), reason: z.string().optional(), at: time }).optional(),
+  sync: z.object({ branch: z.string(), state: z.enum(['todo', 'held', 'done', 'skipped', 'failed']), reason: z.string().optional(), restart: z.boolean().optional() }).optional().catch(undefined),
   keep: z.boolean().optional(), kept: z.boolean().optional(), discard: z.boolean().optional(), agreed: z.array(z.string()).optional(),
   mergedBy: z.enum(['you', 'bot']).optional()
 });
 const savedLimit = z.enum(BOT_CONTEXT_LIMITS).optional().catch(undefined);
 const stateSchema = z.object({
-  version: z.literal(2), bots: z.array(bot), jobs: z.array(job), contextLimits: z.record(z.string(), z.object({ chat: savedLimit, job: savedLimit })).optional(),
+  version: z.literal(2), bots: z.array(bot), jobs: z.array(job), contextLimits: z.record(z.string(), z.object({ chat: savedLimit, job: savedLimit })).optional(), leaveFolder: z.array(z.string()).optional(),
   suggestions: z.array(z.object({
     id: z.string(), botId: z.string(), title: z.string(), reason: z.string(), projectRoot: z.string(), brief: z.string(),
     state: z.enum(['open', 'started', 'later', 'never']), at: time
@@ -182,21 +184,23 @@ function fromPreview(raw: unknown): BotState | undefined {
   return state;
 }
 
-/** Earlier versions refuse a whole file over one unknown field in a bot, and skip one beside the bots. So its context limits go there. */
+/** Earlier versions refuse a whole file over one unknown field in a bot, and skip one beside the bots. So its context limits go there, and whether it leaves the user's folder alone. */
 function toFile({ bots, ...state }: BotState) {
   const contextLimits = Object.fromEntries(bots.flatMap(({ id, contextLimit: chat, jobContextLimit: job }) => chat || job ? [[id, { ...(chat ? { chat } : {}), ...(job ? { job } : {}) }]] : []));
-  return { ...state, bots: bots.map(({ contextLimit: _chat, jobContextLimit: _job, ...bot }) => bot), ...(Object.keys(contextLimits).length ? { contextLimits } : {}) };
+  const leaveFolder = bots.flatMap(({ id, afterMerge }) => afterMerge ? [id] : []);
+  return { ...state, bots: bots.map(({ contextLimit: _chat, jobContextLimit: _job, afterMerge: _after, ...bot }) => bot), ...(Object.keys(contextLimits).length ? { contextLimits } : {}), ...(leaveFolder.length ? { leaveFolder } : {}) };
 }
 
 /** Reads what any version so far saved. */
 function readState(raw: unknown): BotState | undefined {
   const current = stateSchema.safeParse(raw);
-  const { contextLimits = {}, ...saved } = current.success ? current.data : {};
+  const { contextLimits = {}, leaveFolder = [], ...saved } = current.success ? current.data : {};
   const state = current.success ? saved as BotState : fromPreview(raw);
   for (const entry of state?.bots ?? []) {
     const { chat, job } = contextLimits[entry.id] ?? {};
     if (chat) entry.contextLimit = chat;
     if (job) entry.jobContextLimit = job;
+    if (leaveFolder.includes(entry.id)) entry.afterMerge = 'leave';
   }
   for (const entry of state?.jobs ?? []) {
     // Earlier versions forgot a stop once it was on file. Nobody is to be told that such a job stands still.

@@ -1,7 +1,7 @@
 /** Live cards for a bot's jobs and suggestions, drawn from current state wherever they appear. */
 import { useState } from 'react';
 import { background, lastActivity, leftLine } from '../../../../shared/bot-activity';
-import { botEffort, jobDetail, jobPhase, jobStatus, mergesItself, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
+import { botEffort, jobDetail, jobPhase, jobStatus, mergesItself, syncText, type BotHeld, type BotJob, type BotJobStatus, type BotJobWork, type BotRestorePoint } from '../../../../shared/bots';
 import { effortOptionsFor, HARNESS_BY_ID } from '../../../../shared/harness-meta';
 import { invoke, invokeErrorMessage } from '../../api';
 import { basename, relTime } from '../../format';
@@ -114,7 +114,7 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
       setBusy(false);
     }
   };
-  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'keep' | 'remove' | LimitAction, agreed?: string[]) => act(async () => (await invoke('bots:job', { id: job.id, action, ...(agreed ? { agreed } : {}) })).message);
+  const run = (action: 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'keep' | 'remove' | 'sync' | LimitAction, agreed?: string[]) => act(async () => (await invoke('bots:job', { id: job.id, action, ...(agreed ? { agreed } : {}) })).message);
   const drop = async (anchor: HTMLElement) => {
     if (!await askConfirm({
       title: `Drop “${job.title}”?`, anchor, danger: true, confirmLabel: 'Drop job',
@@ -142,7 +142,9 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
   return (
     <>
       <div className="bot-card-detail">{basename(job.projectRoot)}{effort && <JobEffort job={job} />} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}${left && ` · ${left}`}${last && ` · ${last}`}` : jobDetail(job, status, own, merges)}</div>
+      {job.sync && <div className="bot-card-detail" data-testid="bot-sync">{syncText(job.sync)}</div>}
       <div className="bot-card-actions">
+        {job.sync?.state === 'failed' && <Button size="sm" disabled={busy} title="Tries once more, without touching your own changes" onClick={() => void run('sync')}>Update now</Button>}
         {first && <Button size="sm" onClick={() => void useStore.getState().setActive(first.id).catch(toastError)}>Open session</Button>}
         {pr && first && <Button size="sm" variant="ghost" icon="pr" onClick={() => void openJobPullRequest(pr.url).catch(toastError)}>PR {pr.number}</Button>}
         {(status === 'working' || status === 'background' || !job.ended && (background(own).length > 0 || !!job.live?.left?.length)) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</Button>}

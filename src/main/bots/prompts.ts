@@ -1,7 +1,7 @@
 /** What a bot is told: who it is, how it works, and what changed since it last looked. */
 import path from 'node:path';
 import { lastActivity, leftLine } from '../../shared/bot-activity';
-import { jobDetail, jobStatus, mergesItself, userTurnsOnly, type Bot, type BotJob } from '../../shared/bots';
+import { jobDetail, jobStatus, mergesItself, syncText, userTurnsOnly, type Bot, type BotJob, type BotJobSync } from '../../shared/bots';
 import type { SessionMeta } from '../../shared/types';
 import type { BotEvent } from './store';
 
@@ -68,6 +68,8 @@ export function chatInstructions(bot: Bot, projects: readonly string[], drafts: 
       '- Only the user starts work. You may continue jobs they approved. Offer anything new with suggest, for something concrete you saw. Up to 3 can be open.',
       '- request_merge asks the user, unless they let the job through before: with Merging in your settings, with “Merge when ready” on its card, or with a message that says nothing else, such as “merge it”. You can’t do that for them. If they ask for it in other words, point them to that button.',
       '- When the user writes to you, a merge that was waiting no longer counts. If it should still go ahead, call request_merge again. If they want it held back, call stop_job.',
+      bot.afterMerge === 'leave' ? '- After a merge the app leaves the user’s own project folder alone: they chose that. Their local branch stays behind until they pull.'
+        : '- After a merge the app itself brings the user’s local copy of the target branch up to date in their project folder, by fast-forward only and never over their own changes. The job’s update and its line say how that went. Go by that: never tell them to pull once it is done, and do nothing about it yourself.',
       '- After finish_job the app checks and cleans up. It never removes work that is not merged or committed. If that is meant to stay, such as a build to try out, call finish_job with keep and say so in the summary.',
       '- Without keep you are told what was left. Files the job forgot, or work the user expects to be merged: settle it with message_job, or ask the user with a card. Otherwise leave it.',
       '- Each job’s line says what its card says. “Needs you” means the user has to act there: name the button in one line, or ask with a card if there is none. Never say that nothing is needed while a card says it.',
@@ -128,13 +130,16 @@ export const LIMIT_OVER = 'Your last turn was cut off because the model’s usag
 /** For its bot, instead of an error. It can be read much later, so it says nothing that changes until then. */
 export const LIMITED_JOB = 'The model’s usage limit stopped it partway. That is no failure, and nothing you have to repair. The app looks after that, and list_jobs says where the job stands now.';
 
+/** In the words of the card, so the bot can answer questions about it. */
+export const syncNews = (sync: BotJobSync | undefined): string => sync ? ` Its card tells the user: “${syncText(sync)}”` : '';
+
 export function jobLine(job: BotJob, sessions: readonly SessionMeta[], bot: Bot, stopped?: string): string {
   const status = jobStatus(job, sessions);
   const waits = status === 'deciding' || status === 'idle';
   // The user's words for this name the bot, and here it reads them itself.
   const detail = waits && !job.attention ? stopped ? '' : [`${job.stopped ? 'It was stopped. ' : ''}${leftLine(job.live) || 'Nothing is running'}`, lastActivity(job)].filter(Boolean).join(' · ')
     : `${status === 'needs-you' ? 'Needs you (the user): ' : status === 'kept' ? 'Ended, nothing needed from the user: ' : ''}${jobDetail(job, status, sessions, mergesItself(job, bot))}`;
-  return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${detail}${job.pr ? ` (${job.pr.url})` : ''}${stopped ? `${detail ? '. ' : ''}${stopped}` : ''}`;
+  return `${job.id} "${job.title}" in ${path.basename(job.projectRoot)}: ${detail}${job.pr ? ` (${job.pr.url})` : ''}${stopped ? `${detail ? '. ' : ''}${stopped}` : ''}${job.sync ? '.' : ''}${syncNews(job.sync)}`;
 }
 
 const triage = 'Use list_jobs to triage every open job you own. Check current state with read_job before acting within this turn’s limits. Automated updates never authorize extra testing or review.';

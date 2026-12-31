@@ -583,6 +583,24 @@ describe('cards', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   });
 
+  it('B-55: says how the local branch fared after a merge, with a button only when it could not be updated', async () => {
+    const ended = { ended: { outcome: 'landed' as const, summary: 'x', at: 1 }, cleanup: { state: 'done' as const, at: 1 } };
+    const names = () => screen.getAllByRole('button').map((button) => button.textContent);
+    const { rerender } = render(<JobCard job={job({ ...ended, sync: { branch: 'develop', state: 'done' } })} />);
+    expect(screen.getByTestId('bot-sync').textContent).toBe('Merged. Your local develop is up to date.');
+    expect(names()).not.toContain('Update now');
+    rerender(<JobCard job={job({ ...ended, sync: { branch: 'develop', state: 'held' } })} />);
+    expect(screen.getByTestId('bot-sync').textContent).toContain('when you close Vocs Code');
+    expect(names()).not.toContain('Update now');
+    rerender(<JobCard job={job({ ...ended, sync: { branch: 'develop', state: 'failed', reason: 'you have changes in src/x.ts' } })} />);
+    expect(screen.getByTestId('bot-sync').textContent).toBe('Merged. Your local develop was not updated: you have changes in src/x.ts.');
+    expect(screen.getByRole('article').getAttribute('data-status'), 'it asks for nothing').toBe('done');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Update now' })); });
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'sync' }]);
+    rerender(<JobCard job={job(ended)} />);
+    expect(screen.queryByTestId('bot-sync')).toBeNull();
+  });
+
   it('B-21: a suggestion takes one of three answers, then shows which', async () => {
     const open = { id: 'sug_1', botId: 'dev', projectRoot: 'C:/work/app', title: 'Tidy tests', reason: 'They are slow.', brief: 'x', state: 'open' as const, at: 1 };
     useBots.setState({ suggestions: [open] });
@@ -1081,6 +1099,19 @@ describe('making and changing a bot', () => {
     expect(calls('bots:create')).toMatchObject([{ name: 'Site Keeper', projects: ['C:/work/site'], harness: 'pi', merge: 'ask', proactivity: 'suggest', permissionMode: 'full-auto', effort: 'medium', hours: { from: 8, to: 20 } }]);
     await waitFor(() => expect(calls('bots:open')).toEqual([{ id: 'dev' }]));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('B-55: updates the local branch after a merge unless told not to, and says how', async () => {
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog');
+    const choice = field(dialog, /After a merge/) as HTMLSelectElement;
+    expect(choice.selectedOptions[0]!.textContent).toBe('Update my local branch (default)');
+    expect(dialog.textContent).toContain('After a merge, that branch is brought up to date, never over your own changes.');
+    answers['bots:update'] = () => bot();
+    fireEvent.change(choice, { target: { value: 'leave' } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /^Save/ })); });
+    expect(calls('bots:update')).toMatchObject([{ profile: { afterMerge: 'leave' } }]);
   });
 
   it('N11: proposes the draft rule of a project with its source, and keeps it only once it is chosen', async () => {

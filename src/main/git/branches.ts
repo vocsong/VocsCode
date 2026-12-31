@@ -1,6 +1,8 @@
 /** Branch listing, overview, fast-forward update, deletion, fetch-prune, and worktree pruning. */
 import type { GitBranchInfo, GitBranchOverview, GitBranchOverviewItem } from '../../shared/types';
-import { BASE_BRANCHES, BRANCH_NAME_RE, canonicalDir, git, gitRoot, timedOut, withRepoGitMutex } from './exec';
+import path from 'node:path';
+import { onDisk } from '../util/disk-fs';
+import { BASE_BRANCHES, BRANCH_NAME_RE, canonicalDir, failure, git, gitRoot, timedOut, withRepoGitMutex, type GitRun } from './exec';
 import { gitPrMap } from './github';
 import { gitWorktrees } from './worktrees';
 
@@ -134,6 +136,60 @@ export async function gitDeleteBranch(cwd: string, branch: string, force: boolea
   return { ok: r.code === 0, error: (r.stderr || r.stdout).trim() || undefined };
 }
 
+/** Asks origin where a branch stands. Only the remote-tracking ref moves. */
+export const gitFetchBranch = (root: string, branch: string): Promise<GitRun> => git(root, ['fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], 120_000);
+
+export type BranchForward =
+  /** `files`: a checkout changed with it. */
+  | { ok: true; files: boolean }
+  /** `error`: for whoever clicked. `files`: the user's own that stand in the way, `untracked` if Git doesn't know them. */
+  | { ok: false; why: 'missing' | 'commits' | 'elsewhere' | 'unfinished' | 'files' | 'locked' | 'git'; error: string; ahead?: number; files?: string[]; untracked?: boolean };
+
+/** Which of the user's files a fast-forward would have to change. Only asked once Git has refused it. */
+async function filesInTheWay(dir: string, from: string, to: string): Promise<{ files: string[]; untracked: boolean }> {
+  const names = async (...args: string[]) => (await git(dir, ['diff', '--name-only', '--no-renames', '-z', ...args])).stdout.split('\0').filter(Boolean);
+  const [changed, added, own] = await Promise.all([names('--diff-filter=a', from, to), names('--diff-filter=A', from, to), names('HEAD')]);
+  const edited = changed.filter((name) => own.includes(name));
+  if (edited.length) return { files: edited, untracked: false };
+  const there = await Promise.all(added.map((name) => onDisk(path.join(dir, name))));
+  return { files: added.filter((_name, index) => there[index]), untracked: true };
+}
+
+/**
+ * Moves a local branch forward to where origin was last seen, and nothing else: Git refuses whatever is no fast-forward or
+ * would touch a changed, untracked or ignored file, and then leaves all of it as it was. `byApp`: nobody clicked, so only
+ * the checkout at `root` may change with it, and none of the repository's hooks run.
+ */
+export function gitForwardBranch(root: string, branch: string, byApp = false): Promise<BranchForward> {
+  return withRepoGitMutex(root, 'branch.forward', async () => {
+    const at = async (ref: string) => (await git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).stdout.trim();
+    const contains = async (commit: string, tip: string) => (await git(root, ['merge-base', '--is-ancestor', commit, tip])).code === 0;
+    const [from, to] = await Promise.all([at(`refs/heads/${branch}`), at(`refs/remotes/origin/${branch}`)]);
+    if (!from) return { ok: false, why: 'missing', error: `Branch ${branch} does not exist locally.` };
+    if (!to) return { ok: false, why: 'git', error: `Branch ${branch} was never fetched from origin.` };
+    if (await contains(to, from)) return { ok: true, files: false };
+    if (!await contains(from, to)) {
+      const ahead = Number((await git(root, ['rev-list', '--count', `${to}..${from}`])).stdout.trim());
+      return { ok: false, why: 'commits', ahead, error: `${branch} has ${ahead} ${ahead === 1 ? 'commit' : 'commits'} that origin does not have, so it can't be fast-forwarded.` };
+    }
+    const holder = (await gitWorktrees(root)).worktrees.find((entry) => entry.branch === branch);
+    if (!holder) {
+      // Not checked out anywhere, so only the ref moves. Git also refuses this while a rebase of the branch is under way.
+      const moved = await git(root, ['fetch', '--quiet', '.', `refs/remotes/origin/${branch}:refs/heads/${branch}`]);
+      return moved.code === 0 ? { ok: true, files: false } : { ok: false, why: 'unfinished', error: failure(moved) };
+    }
+    if (byApp && await canonicalDir(holder.path) !== await canonicalDir(root)) return { ok: false, why: 'elsewhere', error: `${branch} is checked out in ${holder.path}.` };
+    // Git would stash if the user set that up, and by default it overwrites ignored files without a word.
+    const merged = await git(holder.path, ['-c', 'merge.autoStash=false', ...(byApp ? ['-c', 'core.hooksPath=/dev/null'] : []), 'merge', '--ff-only', '--no-overwrite-ignore', '--quiet', to], 600_000);
+    if (merged.code === 0) return { ok: true, files: true };
+    const error = failure(merged);
+    if (error.includes('index.lock')) return { ok: false, why: 'locked', error };
+    for (const head of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) if ((await git(holder.path, ['rev-parse', '--verify', '--quiet', head])).code === 0) return { ok: false, why: 'unfinished', error };
+    const { files, untracked } = await filesInTheWay(holder.path, from, to);
+    return files.length ? { ok: false, why: 'files', error, files, untracked } : { ok: false, why: 'git', error };
+  });
+}
+
 /** Fast-forwards a local branch to its upstream, whether or not it is checked out. */
 export async function gitUpdateBranch(cwd: string, branch: string): Promise<{ ok: boolean; error?: string }> {
   const root = await gitRoot(cwd);
@@ -142,20 +198,12 @@ export async function gitUpdateBranch(cwd: string, branch: string): Promise<{ ok
   return withRepoGitMutex(root, 'branch.update', async () => {
     const local = (await git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
     if (!local) return { ok: false, error: `Branch ${branch} does not exist locally.` };
-    const wts = await gitWorktrees(root);
-    const wt = wts.worktrees.find((w) => w.branch === branch);
-    if (wt) {
-      // Checked out in a worktree: fetch there and fast-forward, so the shared ref cannot move behind the checkout.
-      const dirty = await git(wt.path, ['status', '--porcelain=v1']);
-      if (dirty.stdout.trim()) return { ok: false, error: 'Uncommitted changes in the worktree — commit or stash them first.' };
-      const fetch = await git(wt.path, ['fetch', 'origin', branch], 120_000);
-      if (fetch.code !== 0) return { ok: false, error: (fetch.stderr || fetch.stdout).trim() || 'git fetch failed' };
-      const merge = await git(wt.path, ['merge', '--ff-only', 'FETCH_HEAD'], 120_000);
-      return { ok: merge.code === 0, error: merge.code === 0 ? undefined : (merge.stderr || merge.stdout).trim() || 'git merge failed' };
-    }
-    // Not checked out anywhere: fetch directly into the ref; git refuses a non-fast-forward.
-    const ff = await git(root, ['fetch', 'origin', `${branch}:${branch}`], 120_000);
-    return { ok: ff.code === 0, error: ff.code === 0 ? undefined : (ff.stderr || ff.stdout).trim() || 'git fetch failed' };
+    const wt = (await gitWorktrees(root)).worktrees.find((w) => w.branch === branch);
+    if (wt && (await git(wt.path, ['status', '--porcelain=v1'])).stdout.trim()) return { ok: false, error: 'Uncommitted changes in the worktree — commit or stash them first.' };
+    const fetch = await gitFetchBranch(root, branch);
+    if (fetch.code !== 0) return { ok: false, error: failure(fetch) };
+    const moved = await gitForwardBranch(root, branch);
+    return moved.ok ? { ok: true } : { ok: false, error: moved.error };
   });
 }
 

@@ -101,6 +101,7 @@ Defaults:
 | B-52 | A job has something running in the background | Choose **Stop**, which is there for as long as something of it runs, or ask its bot to stop it | From the click on, neither the app nor its bot sends it anything. Its sessions stop, then what they started ends, with its children. Nothing else does: not what you run in a terminal tab, not another session's work, not the same program started by you, not a browser or an editor the job opened. What would not end, can hold a window of yours, or can't be proven to be the job's, runs on and the card names it (**Still running**). If the app can't read what runs, it ends nothing more and the card says that. A turn that ends, an interrupted session and a usage limit end nothing. See [What Stop ends](#what-stop-ends) |
 | B-53 | A job is finished or dropped, or its kept work removed, while a browser, an editor or a terminal tab of its sessions is open | It is cleaned up, also after a restart | What is proven to be the job’s work ends, by the same rule as Stop. The rest stays open. If nothing holds the folder, it goes as usual. If something does, the folder stays whole and the card names what is still open. See [What cleaning up ends](#what-cleaning-up-ends) |
 | B-54 | A bot's chat or job at or over its context limit | Its turn ends, or a message waits for it | Older messages are summarised first, once, then the message goes out. No report or notification comes of it. Still over afterwards: one note, and no further try until it has grown |
+| B-55 | A job's pull request was merged, by the app or by anyone on GitHub | The job ends | The app brings your local copy of the pull request's target branch up to date in the project folder, and the job's card says whether that worked and why not. The bot reads the same words. Nothing waits for it, it asks nothing and doesn't wake the bot. See [After a merge](#after-a-merge) |
 | B-60 | A bot needs the user to decide something, in any turn | It calls `ask_decision` | A card waits above the message box, together with open merges and questions of its jobs, and the bot goes on. Up to 5 are open; the same question replaces the old one; one about a job closes with it. The sidebar counts them as “Needs you” |
 | B-61 | A question is open | Choose an option, or write your own answer | The bot hears it once, in a turn of its own that counts as the user's, also after a restart. A chosen option lets it start the one job it names, use the effort it names, or let the job it is about go on past a limit or a hold, if its card says so. Nothing is merged, and no setting or permission changes. **Dismiss** answers nothing, and the bot can't ask it again by itself |
 | B-62 | Merges are let through | The bot calls `request_merge` with `ask` | The merge card comes all the same, also after new commits or failed checks. Only **Merge when ready** on the job’s card takes that away |
@@ -221,6 +222,18 @@ Known limits:
 - Whether something is a server or a timer is read from its name. A guess that is wrong only keeps the app quiet.
 - A question to you is found by its question mark in what the bot said since you last wrote.
 
+### After a merge
+
+`src/main/bots/local-sync.ts` does this, not the model. It is on for every bot; **After a merge** in its settings turns it off.
+
+- **What it does.** It fetches the target branch from `origin` and fast-forwards the local one. If the folder is on another branch, only the local branch moves and no file changes. It never merges, rebases, stashes, switches or creates a branch, and runs no hook of the repository.
+- **What it leaves alone.** Commits of your own on that branch, and changed, untracked or ignored files that the merge would change. Other changes stay as they are and don't stop it. A branch that is checked out in another worktree also stays.
+- **When.** Merges close together share one update. If a session is in the middle of something in the project folder itself, it waits for that. What failed is tried again after the next merge, at the next start, or with **Update now** on the card.
+- **When the app runs from that folder.** Under `electron-vite dev` the window would load the new source files while the app behind it is still the old one. So the update waits until the app closes. A built app, as with `npm start`, is updated at once and the card says that a restart is needed.
+- **How the switch is saved.** Beside the bots in `bots.json`, as `leaveFolder`, because an older version refuses a file with an unknown field in a bot. An older version drops it with its next save, and the update is on again.
+
+Known limits: only the remote called `origin`. The app can't see other programs, or another copy of itself, at work in the folder. Dependencies are not installed. A dev app that is killed rather than closed updates at its next start only if that has no dev server, or when it is next closed.
+
 ### When the saved bots are damaged
 
 `src/main/bots/store.ts` keeps `bots.json.last-good.tmp` beside `bots.json`; `last-good.ts` decides what is held back.
@@ -238,13 +251,13 @@ Owner of every row: the lead. Live provider behaviour is the owner's acceptance 
 
 ## Test seams
 
-- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, B-49, B-51 to B-53, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, B-49, B-51 to B-53, B-55, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
 - **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, damaged, newer and locked files with and without a usable copy (B-49, B-50), and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
 - **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life. The same for what Stop may end (B-52), for Windows and POSIX, and once with real processes on the system the tests run on. Cleaning up (B-53) runs once on Windows with real programs, a real terminal tab and real worktrees.
-- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47, B-49, B-51, B-52). L2. The same suite runs its first journey, B-37 and B-52 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
+- **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47, B-49, B-51, B-52, B-55). L2. The same suite runs its first journey, B-37 and B-52 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art
 
