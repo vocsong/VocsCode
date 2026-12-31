@@ -26,7 +26,7 @@ import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
 import { ClaudeGatewayBridges, GATEWAY_BRIDGES, GATEWAY_ENV_NAMES, gatewayBridgeFor } from './claude-gateway-mcp';
 import { ClaudeOngoingTracker } from './claude-ongoing';
-import { reviewEnv, reviewLaunchEnv } from './claude-review';
+import { assertReviewSignIn, reviewEnv, reviewLaunchEnv } from './claude-review';
 import {
   claudeHarnessCommands,
   claudeProjectInstructions,
@@ -319,6 +319,12 @@ export class ClaudeAdapter implements HarnessAdapter {
       if (typeof ready === 'string' || !ready) {
         this.abort.abort();
         throw new Error(`Claude Code did not confirm the reviewer’s limits${typeof ready === 'string' ? `: ${ready}` : ''}.`);
+      }
+      try {
+        assertReviewSignIn(ready.account);
+      } catch (error) {
+        this.abort.abort();
+        throw error;
       }
     }
     if (this.gatewayBridges.hasOpen) this.pump = this.pump.finally(() => this.gatewayBridges.closeAll());

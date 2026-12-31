@@ -53,7 +53,7 @@ export function independence(builder: string | undefined, reviewer: string | und
 }
 
 const SIGN_IN = /^(?:apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|forceLogin\w+)$/;
-const SIGN_IN_ENV = /^(?:ANTHROPIC_|AWS_|GOOGLE_|GCLOUD_|CLOUD_ML_|VERTEX_|AZURE_|CLAUDE_CODE_(?:USE_|SKIP_|OAUTH_|API_|CLIENT_)|(?:HTTPS?|ALL)_PROXY$|USE_BUILTIN_RIPGREP$|RIPGREP_CONFIG_PATH$)/i;
+const SIGN_IN_ENV = /^(?:ANTHROPIC_|AWS_|GOOGLE_|GCLOUD_|CLOUD_ML_|VERTEX_|AZURE_|CLAUDE_CODE_(?:USE_|SKIP_|OAUTH_|API_|CLIENT_)|(?:HTTPS?|ALL)_PROXY$|NODE_EXTRA_CA_CERTS$|USE_BUILTIN_RIPGREP$|RIPGREP_CONFIG_PATH$)/i;
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export interface HarnessFileSettings { held?: string; model?: string; effort?: EffortLevel }

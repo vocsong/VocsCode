@@ -81,7 +81,7 @@ describe('a sign-in in Claude Code’s own settings files, which a reviewer does
       expect(held).not.toContain('secret-value');
     }
   });
-  it.each(['ANTHROPIC_BASE_URL', 'https_proxy', 'ALL_PROXY', 'USE_BUILTIN_RIPGREP', 'RIPGREP_CONFIG_PATH'])('holds it for %s in .claude.json, which Claude Code always reads', async (name) => {
+  it.each(['ANTHROPIC_BASE_URL', 'https_proxy', 'ALL_PROXY', 'NODE_EXTRA_CA_CERTS', 'USE_BUILTIN_RIPGREP', 'RIPGREP_CONFIG_PATH'])('holds it for %s in .claude.json, which Claude Code always reads', async (name) => {
     for (const file of ['home/.claude.json', 'home/.config.json']) {
       const { held } = await ask({ [file]: { env: { [name]: 'secret-value' } } }, []);
       expect(held).toContain(name);
@@ -93,7 +93,7 @@ describe('a sign-in in Claude Code’s own settings files, which a reviewer does
   });
   it('holds it for a variable that takes the code somewhere the app can’t name', async () => {
     const ask = (env: NodeJS.ProcessEnv) => claudeFileSettings([], '', { CLAUDE_CONFIG_DIR: path.join(os.tmpdir(), 'vocs-no-such-folder'), ...env });
-    for (const env of [{ CLAUDE_CODE_USE_BEDROCK: '1' }, { ANTHROPIC_CUSTOM_HEADERS: 'secret-value' }, { ANTHROPIC_UNIX_SOCKET: 'secret-value' }, { HTTPS_PROXY: 'socks5://secret-value' }]) {
+    for (const env of [{ CLAUDE_CODE_USE_BEDROCK: '1' }, { ANTHROPIC_CUSTOM_HEADERS: 'secret-value' }, { ANTHROPIC_UNIX_SOCKET: 'secret-value' }, { NODE_EXTRA_CA_CERTS: 'secret-value' }, { HTTPS_PROXY: 'socks5://secret-value' }]) {
       const { held } = await ask(env);
       expect(held).toContain(Object.keys(env)[0]);
       expect(held).not.toContain('secret-value');

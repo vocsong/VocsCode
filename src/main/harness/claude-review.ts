@@ -1,6 +1,7 @@
 /** What a review on Claude starts with: who gets the code and through whom, a short list of variables, and a Claude Code folder of its own. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { AccountInfo } from '@anthropic-ai/claude-agent-sdk';
 import { ANTHROPIC_DEFAULT_BASE_URL } from '../../shared/providers';
 import { claudeConfigDir, claudeStateFile } from '../harness-homes';
 import { writeJson } from '../util/fs';
@@ -21,6 +22,8 @@ const PROXY_NAMES = ['https_proxy', 'http_proxy', 'all_proxy'];
 export function reviewEnvHold(env: NodeJS.ProcessEnv): string | undefined {
   const name = Object.keys(env).find((key) => NOT_FOLLOWED.test(named(key)) && env[key]?.trim() && !/^(?:0|false|no|off)$/i.test(env[key]?.trim() ?? ''));
   if (name) return `The variable ${name} changes where Claude Code sends the code or how it signs in, so the app can’t tell who would get it.`;
+  const certificate = Object.keys(env).find((key) => named(key) === 'NODE_EXTRA_CA_CERTS' && env[key]?.trim());
+  if (certificate) return `The variable ${certificate} makes Claude Code trust a certificate of its own. A reviewer isn’t given it, so it may not be able to connect.`;
   const proxy = Object.keys(env).find((key) => PROXY_NAMES.includes(key.toLowerCase()) && env[key]?.trim() && !isWeb(env[key]?.trim() ?? ''));
   return proxy ? `The proxy in the variable ${proxy} can’t be read, so the app can’t tell who the code would pass through.` : undefined;
 }
@@ -88,6 +91,16 @@ export async function reviewLaunchEnv(env: Env, agreed: string, tempDir: string,
     // A sign-in profile there can name another address.
     ANTHROPIC_CONFIG_DIR: dir
   };
+}
+
+/**
+ * What Claude Code says of its sign-in as it starts, before it gets a prompt. The variable that points it to the usual
+ * one is not documented, so a later version may not follow it.
+ */
+export function assertReviewSignIn(account: AccountInfo | undefined): void {
+  const has = (source: string | undefined) => !!source && source !== 'none';
+  // For a subscription it names no source at all.
+  if (!account || account.tokenSource === 'none' && !has(account.apiKeySource)) throw new Error('The reviewer couldn’t use your Claude sign-in, so nothing was sent. Check that Claude Code is signed in. If it is, this version of Claude Code may keep the sign-in where a reviewer can’t reach it.');
 }
 
 async function signedIn(env: NodeJS.ProcessEnv): Promise<boolean> {

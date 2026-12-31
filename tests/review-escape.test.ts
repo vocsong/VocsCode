@@ -20,9 +20,12 @@ import { scriptedModel, type ModelAnswer, type ScriptedModel } from './support/s
 
 /** Claude Code starts, and never confirms what it was handed. */
 const unready = vi.hoisted(() => ({ now: false }));
+/** As a Claude Code that doesn't follow the variable for where the sign-in is. */
+const unfollowed = vi.hoisted(() => ({ now: false }));
 vi.mock('@anthropic-ai/claude-agent-sdk', async (original) => {
   const sdk = await original<typeof import('@anthropic-ai/claude-agent-sdk')>();
   return { ...sdk, query: (...args: Parameters<typeof sdk.query>) => {
+    if (unfollowed.now) delete args[0].options?.env?.CLAUDE_SECURESTORAGE_CONFIG_DIR;
     const q = sdk.query(...args);
     if (unready.now) q.initializationResult = () => Promise.reject(new Error('no answer'));
     return q;
@@ -174,14 +177,18 @@ describe('through the real Claude Code', () => {
   });
 
   it('sends nothing without Claude Code’s word that it took in the gate, or to another address than agreed', async () => {
-    const from = model.turns.length;
+    // An address of its own: a process of the test before can still have a request on its way to the model.
+    const own = await elsewhere();
     const read = [{ tool: 'Read', args: { file_path: path.join(root, 'source', 'a.ts') } }];
     const url = process.env.ANTHROPIC_BASE_URL;
-    process.env.ANTHROPIC_BASE_URL = `${model.url}/elsewhere`;
-    try { await expect(attempt(read)).rejects.toThrow('Where the code would go has changed'); } finally { process.env.ANTHROPIC_BASE_URL = url; }
-    unready.now = true;
-    try { await expect(attempt(read)).rejects.toThrow('did not confirm the reviewer’s limits'); } finally { unready.now = false; }
-    expect(model.turns).toHaveLength(from);
+    process.env.ANTHROPIC_BASE_URL = own.url;
+    try {
+      await expect(attempt(read)).rejects.toThrow('Where the code would go has changed');
+      unready.now = true;
+      await expect(attempt(read, undefined, own.url)).rejects.toThrow('did not confirm the reviewer’s limits');
+    } finally { unready.now = false; process.env.ANTHROPIC_BASE_URL = url; }
+    expect(own.seen.filter((asked) => asked.includes('/v1/messages'))).toEqual([]);
+    await own.close();
   });
 });
 
@@ -280,7 +287,7 @@ describe('what the environment and Claude Code’s own files would change', () =
     }
   }, 120_000);
 
-  it('keeps a subscription’s sign-in where it is', async () => {
+  it('keeps a subscription’s sign-in where it is, and sends nothing if it can’t be used', async () => {
     const file = path.join(dir, 'home/.claude/.credentials.json');
     await put(file, JSON.stringify({ claudeAiOauth: { accessToken: 'scripted-token', refreshToken: 'scripted-refresh', expiresAt: Date.now() + 86_400_000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }));
     delete process.env.ANTHROPIC_API_KEY;
@@ -291,6 +298,11 @@ describe('what the environment and Claude Code’s own files would change', () =
       expect([...other.signedIn]).toEqual(['Bearer scripted-token']);
       const own = path.join(TEMP(), 'claude-profile');
       for (const name of await fs.readdir(own, { recursive: true })) if ((await fs.stat(path.join(own, name))).isFile()) expect(await fs.readFile(path.join(own, name), 'utf8'), name).not.toContain('scripted-');
-    } finally { await fs.rm(file); }
+      const asked = () => other.seen.filter((url) => url.includes('/v1/messages')).length;
+      const from = asked();
+      unfollowed.now = true;
+      await expect(attempt(read(), undefined, shown().route)).rejects.toThrow('The reviewer couldn’t use your Claude sign-in, so nothing was sent.');
+      expect(asked()).toBe(from);
+    } finally { unfollowed.now = false; await fs.rm(file); }
   }, 90_000);
 });
