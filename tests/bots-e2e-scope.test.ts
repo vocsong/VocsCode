@@ -22,7 +22,7 @@ describe('bots E2E scope in this repository', () => {
   it.each([
     'src/main/session-manager.ts', // bot code names it by type and is handed it at run time
     'src/main/git/exec.ts', 'src/shared/usage-limit.ts', 'src/main/routines/scheduler.ts',
-    'src/main/handlers/bots.ts', 'src/main/index.ts', 'src/renderer/src/components/Transcript.tsx', 'src/shared/ipc.ts',
+    'src/main/handlers/bots.ts', 'src/main/index.ts', 'src/main/boot/sessions-and-bots.ts', 'src/main/boot/shutdown.ts', 'src/renderer/src/components/Transcript.tsx', 'src/shared/ipc.ts',
     'tests/e2e-ui.ts', 'tests/support/scripted-model.ts', 'tests/fixtures/gh-bare-remote.cjs', 'resources/mcp/vocs-bots.mjs',
     'scripts/e2e-guard.mjs', 'scripts/e2e-guard-report.mjs', 'scripts/test-shard.mjs', 'package-lock.json', '.github/workflows/ci.yml'
   ])('finds the shared file %s', (file) => {

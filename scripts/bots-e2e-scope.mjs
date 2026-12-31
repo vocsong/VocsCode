@@ -26,6 +26,9 @@ const BY_PATH = [
   '.github/workflows/ci.yml', 'scripts/bots-e2e-scope.mjs'
 ];
 
+// Builds, starts and stops the bots with everything else, partly through what other phases hand over.
+const STARTS_THE_APP = /^src\/main\/(?:index\.ts$|boot\/)/;
+
 const TYPE_IMPORTS = /^(?:import|export) type\b[^'"]*['"][^'"]+['"]/gm;
 
 /** @param {string} file Repo-relative Git path (forward slashes). */
@@ -50,7 +53,7 @@ export function botsE2eFiles(root) {
   };
   for (const file of [SUITE, GUARD]) if (!tracked.has(file)) throw new Error(`${file} is missing`);
 
-  const files = new Set([...BY_PATH, ...[...tracked].filter(isBotFile)]);
+  const files = new Set([...BY_PATH, ...[...tracked].filter((file) => isBotFile(file) || STARTS_THE_APP.test(file))]);
   const botSource = (/** @type {string} */ file) => file.startsWith('src/') && isBotFile(file);
   for (const file of tracked) {
     if (!/^src\/.*\.tsx?$/.test(file)) continue;
