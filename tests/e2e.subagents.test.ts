@@ -393,8 +393,7 @@ describe.runIf(enabled)('electron e2e: subagents panel', () => {
       // Choosing the session model clears the pin, and only the pin: the author's comment, the
       // other fields and the prompt are the file's own business.
       await select.selectOption('');
-      await expect.poll(() => fs.readFile(file, 'utf8').then((text) => text.includes('model:')), { timeout: 20_000 }).toBe(false);
-      expect(await fs.readFile(file, 'utf8')).toBe(original.replace('model: retired-model-9\n', ''));
+      await expect.poll(() => fs.readFile(file, 'utf8'), { timeout: 20_000 }).toBe(original.replace('model: retired-model-9\n', ''));
       // Nothing is pinned any more, so the warning goes with the pin.
       await expect.poll(() => win.locator('.subagents .callout.warn').count(), { timeout: 20_000 }).toBe(0);
 

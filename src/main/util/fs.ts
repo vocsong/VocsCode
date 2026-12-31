@@ -1,5 +1,5 @@
 /** Filesystem helpers shared by the main process: JSON and JSONL persistence. Path containment lives in `./paths`. */
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Logger } from '../log';
 import { diskFs } from './disk-fs';
@@ -113,6 +113,22 @@ export async function writeText(file: string, text: string): Promise<void> {
   } finally {
     if (writeChain.get(file) === run) writeChain.delete(file);
   }
+}
+
+/**
+ * `writeText` for a file the user owns, such as an agent definition in their project. The rename
+ * inside `writeText` would swap a symbolic link for a plain file and, on POSIX, replace a read-only
+ * one, so this writes to the file a link points at and refuses what an in-place write would refuse.
+ */
+export async function writeUserText(file: string, text: string): Promise<void> {
+  const linked = await fs.lstat(file).then((s) => s.isSymbolicLink(), () => false);
+  const target = linked ? await fs.realpath(file).catch((e: NodeJS.ErrnoException) => {
+    throw e.code === 'ENOENT' ? new Error(`${path.basename(file)} is a link to a file that does not exist.`) : e;
+  }) : file;
+  await fs.access(target, constants.W_OK).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== 'ENOENT') throw e; // a new file has nothing to protect
+  });
+  await writeText(target, text);
 }
 
 /** Queue behind any in-flight atomic write so its rename cannot recreate a cleared file. */
