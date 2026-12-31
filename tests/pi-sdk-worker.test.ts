@@ -942,7 +942,7 @@ test.runIf(Boolean(packageDir))('recomputes project trust on SDK reload and bloc
   const fixtureWorker = path.join(f.root, 'sdk-worker.mjs');
   const approvals = path.join(f.root, 'vocs-code-approvals.ts');
   await Promise.all([path.basename(worker), 'sdk-version.mjs', 'sdk-mcp-ui.mjs', 'vocs-code-approvals.ts',
-    'subagent-gate.ts', 'vocs-code-mcp.ts', 'mcp-client.ts',
+    'subagent-gate.ts', 'review-gate.ts', 'vocs-code-mcp.ts', 'mcp-client.ts',
   ].map((file) => copyFile(path.join(path.dirname(worker), file), path.join(f.root, file))));
   // Pi exposes ctx.reload() to extension commands, not as an RPC command.
   const reloadExtension = path.join(f.root, 'fixture-reload.ts');

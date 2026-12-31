@@ -187,9 +187,9 @@ describe('round one', () => {
 
   it('N16: holds a review on a harness it can’t bound, and never takes another', async () => {
     const world = await makeWorld();
-    const { job, head } = await built(world, TITLE, { jobHarness: 'pi' });
+    const { job, head } = await built(world, TITLE, { jobHarness: 'antigravity' });
     const quote = await quiet(world);
-    expect(quote).toMatchObject({ harness: 'pi' });
+    expect(quote).toMatchObject({ harness: 'antigravity' });
     expect(quote.held).toMatch(/^Waiting for a supported review session\..*Not reviewed\.$/);
     await expect(world.service.reviewAction(job.id, { action: 'start', head, agreement: '', repair: false })).rejects.toThrow('Waiting for a supported review session');
     expect(world.manager.list().some((meta) => meta.bot?.role === 'review')).toBe(false);

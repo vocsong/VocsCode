@@ -151,7 +151,7 @@ If you change your mind midway ("make recovery manual"), a new brief revision st
 | Harness | Now | In this plan |
 | --- | --- | --- |
 | Claude | A host gate sees every call, but only checks paths for edits (`gateTool` in `src/main/harness/claude.ts`) | S1 |
-| Pi | The extension gate allows `read`, `grep`, `find` and `ls` without looking at paths (`decideToolCall` in `resources/pi/subagent-gate.ts`) | S3. Until then the review is held |
+| Pi | The extension gate allows `read`, `grep`, `find` and `ls` without looking at paths (`decideToolCall` in `resources/pi/subagent-gate.ts`) | S3, for the SDK and the CLI: a review process loads only the app's gate, and starts only if Pi confirms it. It runs in a Pi folder of its own, made for it and deleted afterwards, with only the one provider, model and sign-in it needs; it can't renew that sign-in. It starts offline, so it installs and downloads nothing. The user is shown the address and the one proxy it goes through, only that proxy is handed over, and Pi has to report the same address before anything is sent. What the app can't tell holds the review: no known address, a `!command` key, a sign-in that runs out within a quarter of an hour, an extension that sets up the provider, and providers whose address Pi makes up later (GitHub Copilot, Azure, Bedrock, Vertex, Cloudflare, Radius) |
 | Antigravity | Reads are allowed without a path check (`onRequestPermission` in `src/main/harness/acp.ts`), and the app may not start turns there by itself | Held. S11 allows a review **you** start, only if the escape tests pass on the real CLI |
 
 **What is held.** Only the review, with "Waiting for a supported review session" and the reason. If a review is optional, the job goes on and shows **Not reviewed**. If the repository or you require it, delivery is held too. The build itself is never held.
@@ -280,6 +280,7 @@ For Spec, every criterion has one answer: `pass` with a place in the commit, `fa
 - It passes, or can't be made to run: **not confirmed**. The builder changes nothing for it and says why. Setup, compile and collection errors confirm nothing.
 - The proof is the command, exit code and output the app sees in the session's own tool events, not the builder's summary. Without them the finding stays unconfirmed.
 - The card says beside each confirmed finding: "Seen in the builder's session, not run by the app." A builder that deliberately fakes its commands or output could still get there, until the runner in S12 runs the tests.
+- **On Pi, fewer repairs are confirmed.** Any command between writing a described test and running it leaves the finding unconfirmed, unless that command runs another described test: the app can't tell what it changed. The same goes for an edit of the test the app can't follow. Unconfirmed isn't wrong; the recheck still reads the repair.
 - If no test is possible (a visual fault, say), the reviewer gives exact steps and the builder records what it saw.
 - The builder may not weaken the test. A changed assertion is shown next to the described one.
 

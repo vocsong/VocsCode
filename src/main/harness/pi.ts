@@ -4,6 +4,7 @@ import { parseQuestionPayload, QUESTION_MARKER, QUESTION_RESPONSE_LIMIT, QUESTIO
 import { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../../../resources/pi/vocs-code-fast-mode';
 import { PI_MODELS_SYNC_COMMAND, PI_MODELS_SYNC_MARKER } from '../../../resources/pi/vocs-code-models';
 import { SUBAGENT_CONTROL_COMMAND, SUBAGENT_CONTROL_MARKER, type SubagentControlKind } from '../../../resources/pi/subagent-control';
+import { REVIEW_CALL_MARKER } from '../../../resources/pi/review-gate';
 import { CONTEXT_TRACE_MARKER, parseContextTrace } from '../../../resources/pi/context-trace';
 import { JsonlContextTraceStore, type ContextTraceStore } from '../context-engine/trace-store';
 import { isEffortLevel } from '../../shared/harness-meta';
@@ -16,6 +17,7 @@ import { LineSplitter, deferred, errorMessage, shortId, truncate, withTimeout, t
 import { reportHarnessCommands } from './commands';
 import { OPTIONS_ALLOW_DENY } from './permissions';
 import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode, writePiSupplementalModels } from './pi-launch';
+import { assertReviewModel } from './pi-review';
 import { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo, piThinkingLevel, type PiModel } from './pi-models';
 import { piSdkStartupError } from '../pi/sdk-runtime';
 import { PI_SUBAGENT_MARKER, PiSubagentTracker, SUBAGENT_TOOLS } from './pi-subagents';
@@ -63,6 +65,8 @@ export class PiAdapter implements HarnessAdapter {
   /** Set only while the running Pi SDK process was launched with metadata context tracing. */
   private contextTrace: ContextTraceStore | undefined;
   private extensionCapabilities = new Set<string>();
+  /** Calls of a reviewer that its gate let through. */
+  private readonly gated = new Set<string>();
   /** Desktop Stop/Steer requests awaiting the subagents extension's receipt, by request id. */
   private readonly subagentControls = new Map<string, { runId: string; kind: SubagentControlKind; ack: Deferred<void> }>();
   private readonly modelSyncs = new Map<string, Deferred<void>>();
@@ -115,6 +119,7 @@ export class PiAdapter implements HarnessAdapter {
   private async startRuntime(): Promise<void> {
     this.extensionNonce = randomUUID();
     this.extensionCapabilities.clear();
+    this.gated.clear();
     this.extensionFailure = null;
     this.exited = false;
     this.transportError = null;
@@ -204,6 +209,7 @@ export class PiAdapter implements HarnessAdapter {
       this.throwTransportError();
       // session_start notifications are emitted before get_state is handled in RPC mode.
       this.assertExtensionsReady();
+      if (this.ctx.review) await assertReviewModel(this.ctx.review, meta.config.model, state.model);
       if (state.sessionFile) this.ctx.updateRef({ piSessionFile: state.sessionFile });
       if (state.model) {
         this.activeModelContextWindow = typeof state.model.contextWindow === 'number' && Number.isFinite(state.model.contextWindow) && state.model.contextWindow > 0 ? state.model.contextWindow : undefined;
@@ -222,6 +228,7 @@ export class PiAdapter implements HarnessAdapter {
       if (checkFolder && await checkMissingPiSessionDir(meta.cwd)) {
         throw new Error(`Pi could not start: session folder is missing or not a directory: ${meta.cwd}. Restore the folder or use an existing worktree.`);
       }
+      if (this.ctx.review && !this.extensionCapabilities.has('review') && errorMessage(error).startsWith('pi exited')) throw new Error('Pi did not start with a reviewer’s limits. This version may be too old for them; update Pi. Nothing was sent.');
       throw error;
     }
     ready = true;
@@ -232,13 +239,15 @@ export class PiAdapter implements HarnessAdapter {
 
   private assertExtensionsReady(): void {
     // A bot's conversation is launched without subagents: it delegates through its own jobs.
-    const required = ['approvals', 'tools', ...(this.ctx.conversationOnly ? [] : ['subagents'])];
+    // A review has the gate and nothing else.
+    const required = this.ctx.review ? ['review'] : ['approvals', 'tools', ...(this.ctx.conversationOnly ? [] : ['subagents'])];
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {
       const detail = this.extensionFailure
         ? (this.runtimeMode === 'cli' ? this.extensionFailure : 'A required extension failed.')
         : `Missing readiness: ${missing.join(', ')}.`;
+      if (this.ctx.review) throw new Error(`Pi did not confirm the reviewer’s limits. ${this.extensionFailure ?? detail} Nothing was sent.`);
       throw new Error(`Incompatible Pi runtime: Vocs Code requires working approvals and tool compatibility extensions. ${detail} Check the Pi profile and installation in Settings → Harnesses; no prompt was sent.`);
     }
   }
@@ -422,6 +431,7 @@ export class PiAdapter implements HarnessAdapter {
       case 'tool_execution_end': {
         const e = ev as { toolCallId: string; toolName: string; result?: { content?: { type: string; text?: string }[]; details?: Record<string, unknown> }; isError: boolean };
         const item = this.toolItems.get(e.toolCallId);
+        if (this.ctx.review && !e.isError && !this.gated.has(e.toolCallId)) { this.stopReview(); return; }
         if (!item || item.status !== 'running') return;
         const declined = this.declinedTools.delete(e.toolCallId);
         const text = (e.result?.content ?? []).map((c) => (c.type === 'text' ? c.text ?? '' : '[image]')).join('\n');
@@ -486,6 +496,11 @@ export class PiAdapter implements HarnessAdapter {
     }
   }
 
+  private stopReview(): void {
+    this.ctx.emit({ type: 'error', message: 'The review was stopped: Pi ran a tool without asking the app first.', fatal: true });
+    void this.dispose();
+  }
+
   private ensureAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
     if (!this.currentAssistant) {
       this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true };
@@ -523,7 +538,8 @@ export class PiAdapter implements HarnessAdapter {
       }
     };
     // A dialog emitted by the retiring run must not wedge cancellation or acquire a new grant.
-    if ((this.steeringInterrupt || this.pendingSteers > 0) && ['select', 'confirm', 'input', 'editor'].includes(req.method)) {
+    // A reviewer asks nobody: its gate decides, and nothing else is loaded that could.
+    if ((this.ctx.review || this.steeringInterrupt || this.pendingSteers > 0) && ['select', 'confirm', 'input', 'editor'].includes(req.method)) {
       respond({ cancelled: true });
       return;
     }
@@ -656,7 +672,7 @@ export class PiAdapter implements HarnessAdapter {
       return true;
     }
     // Trace markers are ours only while tracing is on; otherwise the notice is handled as before.
-    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, PI_MODELS_SYNC_MARKER, SUBAGENT_CONTROL_MARKER,
+    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, PI_MODELS_SYNC_MARKER, SUBAGENT_CONTROL_MARKER, REVIEW_CALL_MARKER,
       ...(this.contextTrace ? [CONTEXT_TRACE_MARKER] : [])].find((prefix) => message.startsWith(prefix));
     if (!marker) return false;
     try {
@@ -671,9 +687,11 @@ export class PiAdapter implements HarnessAdapter {
           if (payload.ok === true) control.ack.resolve();
           else if (payload.ok === false) control.ack.reject(new Error(typeof payload.error === 'string' && payload.error ? payload.error : 'The subagent did not accept the control.'));
         }
+      } else if (marker === REVIEW_CALL_MARKER) {
+        if (typeof payload.toolCallId === 'string') this.gated.add(payload.toolCallId);
       } else if (marker === PI_FAST_MODE_MARKER) {
         this.usage.handleFastModeNotification(payload);
-      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
+      } else if (marker === PI_READY_MARKER && (payload.capability === 'review' || payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
         if (payload.ready === false) this.extensionCapabilities.delete(payload.capability);
         else this.extensionCapabilities.add(payload.capability);
       } else if (marker === PI_EXTENSION_ERROR_MARKER) {

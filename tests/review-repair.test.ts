@@ -15,7 +15,7 @@ const tool = (name: string, input: object, status: 'done' | 'error', output = ''
 const write = (file = test.file, content = `import { run } from '../src/a';\n${test.body}`) => tool('Write', { file_path: path.join(cwd, file), content }, 'done');
 const fix = tool('Edit', { file_path: path.join(cwd, 'src/a.ts'), old_string: 'x', new_string: 'y' }, 'done');
 const run = (output: string, status: 'done' | 'error', text = command) => tool('Bash', { command: text }, status, output);
-const proof = (...items: TranscriptItem[]) => { const seen = seenRepair(items, [{ ref: 'F1', test }], cwd); return { ...seen.proofs.get('F1'), early: seen.early }; };
+const proof = (...items: TranscriptItem[]) => { const seen = seenRepair(items, [{ ref: 'F1', test }], cwd, 'claude'); return { ...seen.proofs.get('F1'), early: seen.early }; };
 
 describe('N03', () => {
   it('confirms a test that fails as described before anything else changes, and passes afterwards', () => {
@@ -37,7 +37,7 @@ describe('N03', () => {
   });
   it('confirms nothing by a broken build, even one that was described, or without an exit code', () => {
     const broken = { ...test, failsWith: 'Cannot find module' };
-    const seen = seenRepair([write(), run('Exit code 1\nError: Cannot find module "x"', 'error')], [{ ref: 'F1', test: broken }], cwd);
+    const seen = seenRepair([write(), run('Exit code 1\nError: Cannot find module "x"', 'error')], [{ ref: 'F1', test: broken }], cwd, 'claude');
     expect(seen.proofs.get('F1')).toMatchObject({ state: 'not-failing' });
     expect(proof(write(), run('expected 2 to be 1', 'error'))).toMatchObject({ state: 'not-failing' });
   });
@@ -63,7 +63,7 @@ describe('files written from a shell', () => {
   const passed = bash(node, 'TAP version 13\nok 1 - starts once\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0');
   const added = bash(`mkdir -p tests && cat > tests/recover.test.mjs <<'EOF'\n${body}\nEOF`);
   const repaired = bash("cat > recover.mjs <<'EOF'\nexport async function recover() {}\nEOF");
-  const see = (...items: TranscriptItem[]) => { const seen = seenRepair(items, [{ ref: 'F1', test: described }], cwd); return { ...seen.proofs.get('F1'), early: seen.early }; };
+  const see = (...items: TranscriptItem[]) => { const seen = seenRepair(items, [{ ref: 'F1', test: described }], cwd, 'claude'); return { ...seen.proofs.get('F1'), early: seen.early }; };
 
   it('count like those of the file tools', () => {
     expect(see(added, failed, repaired, passed)).toMatchObject({ state: 'confirmed', detail: 'It failed as described, and passed after the repair.', early: [] });
@@ -88,7 +88,7 @@ describe('files written from a shell', () => {
 });
 
 describe('what an independent verifier got past the rule', () => {
-  const one = (described: DescribedTest, ...items: TranscriptItem[]) => seenRepair(items, [{ ref: 'F1', test: described }], cwd).proofs.get('F1');
+  const one = (described: DescribedTest, ...items: TranscriptItem[]) => seenRepair(items, [{ ref: 'F1', test: described }], cwd, 'claude').proofs.get('F1');
   const plain: DescribedTest = { ...test, body: "it('runs once', () => { throw new Error('started again'); });", failsWith: 'started again' };
   const said = 'Exit code 1\nFAIL runs once\nstarted again';
   it('a file name that was only printed is no file', () => {

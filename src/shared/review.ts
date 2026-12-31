@@ -20,7 +20,10 @@ export const REVIEW_LIMITS = { rounds: 2, planned: 5, sessions: 9 } as const;
 /** What the app does by itself when the target branch moves, before it asks: reviews done again for a job, and moves it goes along with. */
 export const BASE_LIMITS = { redone: 2, moves: 3 } as const;
 export const CRITERIA_LIMITS = { count: 30, length: 1_000 } as const;
-export const REVIEW_HARNESS: HarnessId = 'claude';
+/** The harnesses the app can keep a reviewer inside its copy on. `src/main/review/harnesses.ts` says how for each. */
+export const REVIEW_HARNESSES = ['claude', 'pi'] as const satisfies readonly HarnessId[];
+export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
+export const canReview = (harness: HarnessId): harness is ReviewHarness => (REVIEW_HARNESSES as readonly HarnessId[]).includes(harness);
 
 /** What the user allowed for one job, and what its reviews are measured against. Holds the builder too, since an older app version drops that from the bots' own file. */
 export interface DeliveryScope {
