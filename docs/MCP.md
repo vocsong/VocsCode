@@ -43,7 +43,7 @@ tool's import dialog understands. The cost is that it is nominally Claude's file
   `approvalPolicy: 'never'`. Making them callable means auto-approving MCP tool calls in a harness
   with no approval UI, which is a permission decision for the user, not a default.
 
-Dialects: `src/main/mcp/effective.ts`. Native client: `src/main/harness/native/mcp-tools.ts`.
+Dialects: `src/main/mcp/effective.ts`.
 Pi bridge: `resources/pi/vocs-code-mcp.ts`. Codex suppression of app-owned names:
 `src/main/harness/codex-mcp-config.ts`.
 
@@ -81,7 +81,7 @@ switched off per repo.
 Resolution and the per-harness secret channel: `src/main/mcp/effective.ts`, `tests/mcp.test.ts`.
 
 **Tool calls.** Gating and the read-only allowlist for the app's own servers:
-`src/shared/builtin-tools.ts`, `tests/native-mcp.test.ts`, `tests/pi-mcp-builtin-trust.test.ts`.
+`src/shared/builtin-tools.ts`, `tests/permission-tiers.test.ts`, `tests/pi-mcp-builtin-trust.test.ts`.
 
 **Memory gateway.** See [Local Knowledge and Memory](INTELLIGENCE.md).
 

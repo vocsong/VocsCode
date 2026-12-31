@@ -19,7 +19,6 @@ anchors:
   - file: src/main/harness/codex-exec.ts
   - file: src/main/harness/cursor.ts
   - file: src/main/harness/pi.ts
-  - file: src/main/harness/native/
 related:
   - One normalized event stream across every harness
   - Permission modes are per session and enforced at dispatch
@@ -38,7 +37,7 @@ The product promise — "one desktop app for every coding agent" — sits on top
 - **Cursor** has no approval channel either; its sandbox plus Plan-mode read-only tool allowlist is the boundary, and MCP is inherited from Cursor's own `mcp.json` (import/export only).
 - **Pi** runs `pi --mode rpc` with bundled approvals and MCP-bridge extensions.
 - **ACP agents** (DeepSeek Harness and friends) negotiate approvals over `session/request_permission` and receive servers in `session/new.mcpServers`.
-- **The native loop** uses its own bash/read/write/edit/glob/grep tools and speaks to Anthropic or any OpenAI-compatible endpoint; it runs the MCP client itself once that mode lands.
+- **The native loop** is retired and its engine is deleted. Old sessions stay readable and searchable; continuing one means switching it to another harness.
 
 Two design consequences follow. First, features must be described per harness rather than assumed: an operation an agent cannot gate is bounded by a sandbox, not by a prompt. Second, the harness list is referenced in more than one place (including agent-facing config), so it must stay consistent everywhere when it changes.
 

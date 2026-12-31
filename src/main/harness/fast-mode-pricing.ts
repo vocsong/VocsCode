@@ -1,9 +1,9 @@
-import type { ModelInfo } from '../../../shared/types';
+import type { ModelInfo } from '../../shared/types';
 
 /** USD / million tokens. Explicit published Fast rates, never a guessed universal multiplier.
  * https://developers.openai.com/api/docs/pricing
  * https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing
- * Native Anthropic cache writes use the default five-minute TTL.
+ * Anthropic cache writes use the default five-minute TTL.
  */
 export function fastModePricing(model: string, inputTokens: number): ModelInfo['pricing'] | undefined {
   const id = model.toLowerCase().replace(/-\d{4}-\d{2}-\d{2}$/, '').replace(/-\d{8}$/, '');

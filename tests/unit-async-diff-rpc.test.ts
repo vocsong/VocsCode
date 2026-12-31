@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { JsonRpcStdioClient } from '../src/main/harness/jsonrpc';
-import { globToRegExp } from '../src/main/harness/native/tools';
 import { gateAction } from '../src/main/harness/permissions';
 import { isDangerousCommand } from '../src/main/harness/types';
 import { AsyncQueue, LineSplitter } from '../src/main/util/async';
@@ -44,17 +43,6 @@ describe('AsyncQueue', () => {
     q.close();
     await consumer;
     expect(out).toEqual([1, 2]);
-  });
-});
-
-describe('globToRegExp', () => {
-  it('matches ** and * and braces', () => {
-    const re = globToRegExp('src/**/*.{ts,tsx}');
-    expect(re.test('src/a.ts')).toBe(true);
-    expect(re.test('src/x/y/z.tsx')).toBe(true);
-    expect(re.test('src/x/y/z.js')).toBe(false);
-    expect(globToRegExp('*.md').test('README.md')).toBe(true);
-    expect(globToRegExp('*.md').test('docs/README.md')).toBe(false);
   });
 });
 

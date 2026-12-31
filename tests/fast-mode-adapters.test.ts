@@ -3,13 +3,13 @@ import type { CodexOptions } from '@openai/codex-sdk';
 import type { HarnessId, ModelRef, ProviderConfig, SessionEvent, SessionMeta } from '../src/shared/types';
 import { defaultSettings } from '../src/main/settings';
 import { emptyUsage } from '../src/main/models/static-models';
-import { AsyncQueue, deferred } from '../src/main/util/async';
+import { AsyncQueue } from '../src/main/util/async';
 import { makeTestHarnessContext } from './support/harness-context';
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(), flags: vi.fn(), interrupt: vi.fn(), request: vi.fn(), spawn: vi.fn(),
   codex: vi.fn(), startThread: vi.fn(), resumeThread: vi.fn(), runStreamed: vi.fn(),
-  openai: vi.fn(), anthropic: vi.fn(), notifications: new Map<string, (p: unknown) => void>()
+  notifications: new Map<string, (p: unknown) => void>()
 }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: mocks.query }));
 vi.mock('@openai/codex-sdk', () => ({ Codex: class {
@@ -24,14 +24,10 @@ vi.mock('../src/main/harness/jsonrpc', () => ({ JsonRpcStdioClient: class {
   onServerRequest() {}
   async close() {}
 } }));
-vi.mock('openai', () => ({ default: class { chat = { completions: { create: mocks.openai } }; } }));
-vi.mock('@anthropic-ai/sdk', () => ({ default: class { messages = { stream: mocks.anthropic }; } }));
 
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { CodexExecAdapter } from '../src/main/harness/codex-exec';
-import { NativeAdapter } from '../src/main/harness/native';
-import { anthropicStep, openaiStep, type StepParams } from '../src/main/harness/native/drivers';
 
 const OPENAI: ProviderConfig = { id: 'openai', name: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', hasApiKey: true, enabled: true, models: [] };
 const ANTHROPIC: ProviderConfig = { ...OPENAI, id: 'anthropic', name: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com' };
@@ -67,9 +63,6 @@ function turns(events: SessionEvent[]) { return events.filter((e) => e.type === 
 function completeCodex(status = 'completed') {
   mocks.notifications.get('turn/completed')!({ threadId: 'thread', turn: { id: 'turn', status, error: null } });
 }
-function params(provider = OPENAI, model = GPT.model, fastMode = true): StepParams {
-  return { provider, model, fastMode, apiKey: 'test', system: 'test', history: [{ role: 'user', text: 'hello' }], tools: [], signal: new AbortController().signal, onText: vi.fn(), onReasoning: vi.fn() };
-}
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -93,12 +86,6 @@ beforeEach(() => {
     yield { type: 'turn.started' };
     yield { type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } };
   })() }));
-  mocks.openai.mockImplementation(async () => (async function* () {
-    yield { choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }], service_tier: 'priority' };
-  })());
-  mocks.anthropic.mockImplementation(() => Object.assign((async function* () {})(), {
-    finalMessage: async () => ({ content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 1, output_tokens: 1, speed: 'fast' }, stop_reason: 'end_turn' })
-  }));
 });
 afterEach(async () => { messages.close(); await Promise.all(adapters.splice(0).map((adapter) => adapter.dispose())); });
 
@@ -368,111 +355,28 @@ describe('Codex exec SDK Fast mode boundary', () => {
     await adapter.send({ text: 'hello', mode: 'now' });
     await vi.waitFor(() => expect(adapter.busy).toBe(false));
   });
-});
 
-describe('native Fast mode provider boundary', () => {
-  it('sends OpenAI fast only on first-party supported models and recognizes priority responses', async () => {
-    const p = params();
-    p.onFastMode = vi.fn();
-    await openaiStep(p);
-    expect(mocks.openai).toHaveBeenLastCalledWith(expect.objectContaining({ service_tier: 'fast' }), expect.any(Object));
-    expect(p.onFastMode).toHaveBeenCalledWith(true, 'OpenAI reported service tier: priority');
-    for (const p of [params({ ...OPENAI, baseUrl: 'https://gateway.example' }), params(OPENAI, 'gpt-4.1'), params(OPENAI, 'gpt-5.3-codex-spark'), params({ ...OPENAI, id: 'openrouter', kind: 'openrouter' })]) {
-      await openaiStep(p);
-      expect(mocks.openai.mock.calls.at(-1)![0]).not.toHaveProperty('service_tier');
-    }
-  });
-
-  it('sends Anthropic speed and its beta header only for supported first-party Opus', async () => {
-    const p = params(ANTHROPIC, OPUS.model);
-    p.onFastMode = vi.fn();
-    await anthropicStep(p);
-    expect(mocks.anthropic).toHaveBeenLastCalledWith(expect.objectContaining({ speed: 'fast' }), expect.objectContaining({ headers: { 'anthropic-beta': 'fast-mode-2026-02-01' } }));
-    expect(p.onFastMode).toHaveBeenCalledWith(true, 'Anthropic reported speed: fast');
-    for (const p of [params(ANTHROPIC, 'claude-sonnet-4-6'), params(ANTHROPIC, 'claude-opus-4-7'), params({ ...ANTHROPIC, baseUrl: 'https://gateway.example' }, OPUS.model), params(ANTHROPIC, OPUS.model, false)]) {
-      await anthropicStep(p);
-      expect(mocks.anthropic.mock.calls.at(-1)![0]).not.toHaveProperty('speed');
-      expect(mocks.anthropic.mock.calls.at(-1)![1]).not.toHaveProperty('headers');
-    }
-  });
-
-  it('restores requested mode, toggles both ways before persistence, and completes exactly once per turn', async () => {
-    const { ctx, meta, events } = fixture('native', true);
-    const adapter = track(new NativeAdapter(ctx));
-    await adapter.start();
-    expect(meta.fastModeStatus?.state).toBe('requested');
+  it('prices a Fast turn at the published premium rate, cached input included', async () => {
+    const { ctx, events } = fixture('codex-exec', true);
+    mocks.runStreamed.mockImplementationOnce(async () => ({ events: (async function* () {
+      yield { type: 'turn.completed', usage: { input_tokens: 200_000, cached_input_tokens: 100_000, output_tokens: 100_000 } };
+    })() }));
+    const adapter = track(new CodexExecAdapter(ctx));
     await adapter.send({ text: 'hello', mode: 'now' });
     await vi.waitFor(() => expect(adapter.busy).toBe(false));
-    expect(meta.fastModeStatus?.state).toBe('on');
-    await adapter.setFastMode(false);
-    await adapter.send({ text: 'standard', mode: 'now' });
-    await vi.waitFor(() => expect(adapter.busy).toBe(false));
-    expect(mocks.openai.mock.calls.at(-1)![0].service_tier).toBe('default');
-    expect(meta.config.fastMode).toBe(true);
-    expect(meta.fastModeStatus?.state).toBe('off');
-    expect(turns(events)).toHaveLength(2);
-    expect(turns(events)).toMatchObject([{ item: { status: 'completed' } }, { item: { status: 'completed' } }]);
-    await adapter.setFastMode(true);
-    await adapter.setModel({ provider: 'openai', model: 'gpt-4.1' });
-    expect(meta.fastModeStatus?.state).toBe('unavailable');
-    await expect(adapter.setFastMode(true)).rejects.toThrow('not available');
+    expect(turns(events)).toMatchObject([{ item: { status: 'completed', costUsd: expect.closeTo(3.55, 8) } }]);
   });
 
-  it.each([
-    ['openai', GPT, 3.55],
-    ['anthropic', OPUS, 7.35]
-  ] as const)('prices observed %s Fast usage at published premium rates, including cache tokens', async (provider, model, cost) => {
-    const { ctx, events } = fixture('native', true, model);
-    if (provider === 'openai') mocks.openai.mockImplementationOnce(async () => (async function* () {
-      yield { choices: [], service_tier: 'priority', usage: { prompt_tokens: 200_000, completion_tokens: 100_000, prompt_tokens_details: { cached_tokens: 100_000 } } };
-    })());
-    else mocks.anthropic.mockImplementationOnce(() => Object.assign((async function* () {})(), {
-      finalMessage: async () => ({ content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 100_000, output_tokens: 100_000, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 100_000, speed: 'fast' }, stop_reason: 'end_turn' })
-    }));
-    const adapter = track(new NativeAdapter(ctx));
-    await adapter.send({ text: 'hello', mode: 'now' });
-    await vi.waitFor(() => expect(adapter.busy).toBe(false));
-    expect(turns(events)).toHaveLength(1);
-    expect(turns(events)[0]).toMatchObject({ item: { status: 'completed', costUsd: cost } });
-  });
-
-  it('does not substitute standard pricing when a Fast rate is unknown', async () => {
-    const { ctx, events } = fixture('native', true, { provider: 'openai', model: 'gpt-6-future' });
-    const adapter = track(new NativeAdapter(ctx));
+  it('warns instead of using the standard price when no Fast rate is published', async () => {
+    const { ctx, events } = fixture('codex-exec', true);
+    // GPT-5.4 publishes no Fast rate for a context this long.
+    mocks.runStreamed.mockImplementationOnce(async () => ({ events: (async function* () {
+      yield { type: 'turn.completed', usage: { input_tokens: 300_000, cached_input_tokens: 0, output_tokens: 1 } };
+    })() }));
+    const adapter = track(new CodexExecAdapter(ctx));
     await adapter.send({ text: 'hello', mode: 'now' });
     await vi.waitFor(() => expect(adapter.busy).toBe(false));
     expect(events).toContainEqual(expect.objectContaining({ type: 'item.upsert', item: expect.objectContaining({ kind: 'info', level: 'warn', text: expect.stringContaining('Reported spend excludes these requests') }) }));
-  });
-
-  it('resets previously observed on to requested and reports a rejected premium request as unavailable', async () => {
-    const { ctx, meta, events } = fixture('native', true);
-    const adapter = track(new NativeAdapter(ctx));
-    await adapter.send({ text: 'first', mode: 'now' });
-    await vi.waitFor(() => expect(adapter.busy).toBe(false));
-    expect(meta.fastModeStatus?.state).toBe('on');
-    const pending = deferred<never>();
-    mocks.openai.mockReturnValueOnce(pending.promise);
-    await adapter.send({ text: 'second', mode: 'now' });
-    expect(meta.fastModeStatus?.state).toBe('requested');
-    await vi.waitFor(() => expect(mocks.openai).toHaveBeenCalledTimes(2));
-    pending.reject(new Error('Fast tier unavailable'));
-    await vi.waitFor(() => expect(adapter.busy).toBe(false));
-    expect(meta.fastModeStatus).toMatchObject({ state: 'unavailable', detail: 'Fast tier unavailable' });
-    expect(turns(events)).toMatchObject([{ item: { status: 'completed' } }, { item: { status: 'failed' } }]);
-  });
-
-  it('cancels one premium request without retrying or claiming effective Fast mode', async () => {
-    const { ctx, meta, events } = fixture('native', true);
-    mocks.openai.mockImplementationOnce((_body: unknown, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
-      options.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
-    }));
-    const adapter = track(new NativeAdapter(ctx));
-    await adapter.send({ text: 'hello', mode: 'now' });
-    await vi.waitFor(() => expect(mocks.openai).toHaveBeenCalledTimes(1));
-    await adapter.interrupt();
-    await vi.waitFor(() => expect(adapter.busy).toBe(false));
-    expect(turns(events)).toMatchObject([{ item: { status: 'interrupted' } }]);
-    expect(meta.fastModeStatus?.state).toBe('requested');
-    expect(mocks.openai).toHaveBeenCalledTimes(1);
+    expect(turns(events)).toMatchObject([{ item: { costUsd: 0 } }]);
   });
 });

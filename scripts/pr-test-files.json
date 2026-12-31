@@ -18,7 +18,6 @@
   "tests/endpoint-adapters.test.ts",
   "tests/pi-subagent-attribution.test.ts",
   "tests/session-instructions.test.ts",
-  "tests/native-tool-reliability.test.ts",
   "tests/frontmatter.test.ts",
   "tests/knowledge-store.test.ts",
   "tests/knowledge-llm.test.ts",

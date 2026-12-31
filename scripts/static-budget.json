@@ -9,10 +9,10 @@
     "src/main/index.ts"
   ],
   "ceilings": {
-    "asUnknownAs": 37,
-    "nonNull": 214,
-    "swallowedCatch": 157,
-    "commentOnlyCatch": 87,
+    "asUnknownAs": 33,
+    "nonNull": 210,
+    "swallowedCatch": 154,
+    "commentOnlyCatch": 84,
     "emptyCatch": 0,
     "any": 0,
     "tsIgnore": 0,
@@ -162,21 +162,6 @@
     },
     "src/main/harness/jsonrpc.ts": {
       "commentOnlyCatch": 1
-    },
-    "src/main/harness/native/drivers.ts": {
-      "asUnknownAs": 4
-    },
-    "src/main/harness/native/index.ts": {
-      "nonNull": 1,
-      "commentOnlyCatch": 1
-    },
-    "src/main/harness/native/mcp-tools.ts": {
-      "swallowedCatch": 1
-    },
-    "src/main/harness/native/tools.ts": {
-      "nonNull": 3,
-      "swallowedCatch": 2,
-      "commentOnlyCatch": 2
     },
     "src/main/harness/pi-models.ts": {
       "commentOnlyCatch": 1

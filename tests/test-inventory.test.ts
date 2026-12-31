@@ -49,7 +49,7 @@ describe('test registration inventory', () => {
     const windows = windowsOfflineFiles(root);
     expect(windows).toEqual(expect.arrayContaining([
       'tests/claude-endpoint.test.ts', 'tests/format.test.ts', 'tests/intelligence-graphify.test.ts', 'tests/local-control-windows.test.ts',
-      'tests/mcp-client.test.ts', 'tests/mcp-shared-server.test.ts', 'tests/native-tool-reliability.test.ts', 'tests/new-session-dialog.test.tsx',
+      'tests/mcp-client.test.ts', 'tests/mcp-shared-server.test.ts', 'tests/new-session-dialog.test.tsx',
       'tests/pi-startup-compatibility.test.ts', 'tests/process-snapshot.test.ts', 'tests/runtime.test.ts'
     ]));
     for (const { file, scan } of sources) {

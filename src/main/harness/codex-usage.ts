@@ -3,7 +3,7 @@ import type { ModelInfo, SessionEvent, UsageTotals } from '../../shared/types';
 import { estimateCostUsd, findContextWindow, findPricing } from '../models/static-models';
 import { TurnUsageTracker } from '../util/turn-usage';
 import { CODEX_FAST_PRICING_UNAVAILABLE_MSG, isCodexFastTier } from './codex-provider';
-import { fastModePricing } from './native/fast-mode-pricing';
+import { fastModePricing } from './fast-mode-pricing';
 
 function positiveFinite(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;

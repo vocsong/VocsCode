@@ -5,7 +5,7 @@ import { estimateCostUsd } from '../models/static-models';
 import { deferred, type Deferred } from '../util/async';
 import { TurnUsageTracker } from '../util/turn-usage';
 import { UsageReporter } from '../util/usage-reporter';
-import { fastModePricing } from './native/fast-mode-pricing';
+import { fastModePricing } from './fast-mode-pricing';
 
 const PI_FAST_FALLBACK_MULTIPLIER = 2;
 const PI_FAST_FALLBACK_ESTIMATE = `${PI_FAST_FALLBACK_MULTIPLIER}x Pi's standard cost estimate`;

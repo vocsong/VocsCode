@@ -95,7 +95,7 @@ The `develop` branch was inspected during proposal preparation. The following ex
 | GitNexus | `src/main/mcp/gitnexus.ts` | On-demand code structure and impact analysis |
 | Graphify / evidence | Existing intelligence services and Knowledge UI | Conceptual graph and evidence packets; reuse existing bounded compilation |
 | Pi subagents | `resources/pi/vocs-code-subagents.ts` and sibling modules; `src/main/harness/pi-subagents.ts` | Structured task handoffs and bounded results, preserve existing approvals |
-| Native loop | `src/main/harness/native/prompt.ts` and existing native drivers | Later integration when primary experiment is proven |
+| Native loop | Retired; its engine code is deleted | None |
 | Antigravity | `src/main/harness/antigravity.ts`, ACP integration | External native baseline; adapter-observable context only |
 | Normalized events | Existing shared `SessionEvent` definitions and harness adapters | Common context event schema, avoid renderer harness-specific logic |
 | Existing tests | `tests/fixtures/pi-scripted-provider.mjs`, `tests/pi-sdk-worker.test.ts`, `tests/context-compaction.test.ts`, `tests/formal-compaction-window.test.ts`, Pi E2E and subagent suites | Deterministic integration and regression test seams |

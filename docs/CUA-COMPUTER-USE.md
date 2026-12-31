@@ -7,8 +7,7 @@ Design decisions for computer use through [trycua/cua](https://github.com/trycua
 
 **Cua Driver is an MCP server, plus a skill. It is not a harness adapter and not a new native
 tool.** A harness adapter runs an agent loop; Cua Driver has no model and no loop, so it is a tool
-backend, the shape the MCP layer already transports. The native loop reaches it through its own
-MCP client. The skill is agent guidance and secondary.
+backend, the shape the MCP layer already transports. The skill is agent guidance and secondary.
 
 ## 3. Runtime topology (the one real design decision)
 
