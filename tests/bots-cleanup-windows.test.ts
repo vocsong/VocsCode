@@ -84,6 +84,21 @@ describe.runIf(process.platform === 'win32')('cleaning up beside programs of the
     expect(await there(folder)).toBe(false);
   }, 120_000);
 
+  it('ends the server of a job that finished, which nobody stopped before, and leaves its browser open', async () => {
+    const { world, job, folder, pids } = await working({ browser: { exe: 'gui', cwd: 'elsewhere' }, server: { exe: 'node' } });
+    world.chat = async ({ text, call }) => { if (text.endsWith('End it')) await call('finish_job', { job: job.id, outcome: 'done', summary: 'It runs.' }); };
+    const { chatSessionId } = world.service.snapshot().bots[0]!;
+    await vi.waitFor(() => expect(world.manager.get(chatSessionId!)?.status).toBe('idle'), soon);
+    expect(world.endStarted).not.toHaveBeenCalled();
+    expect(state(pids)).toEqual({ browser: true, server: true });
+    await world.manager.send(chatSessionId!, { text: 'End it' });
+    await vi.waitFor(() => expect(world.jobOf(TITLE)).toMatchObject({ ended: { outcome: 'finished' }, cleanup: { state: 'done' } }), soon);
+    // Only the clean-up asked for it, and once.
+    expect(world.endStarted).toHaveBeenCalledExactlyOnceWith(job.sessionIds, expect.any(Function), expect.any(Function));
+    expect(state(pids)).toEqual({ browser: true, server: false });
+    expect(await there(folder)).toBe(false);
+  }, 120_000);
+
   it('leaves an editor and a terminal tab in the folder open, keeps the folder whole and names both', async () => {
     const { world, job, folder, pids, terminals, tracker, sessionId } = await working({ editor: { exe: 'gui' } });
     const tab = terminals.create(sessionId, { shell: 'cmd' });

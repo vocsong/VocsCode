@@ -155,13 +155,22 @@ describe('a program that holds the folder', () => {
     expect(await there(job.worktree!.path)).toBe(false);
   });
 
-  it('is named when kept work is to be removed, and again after a restart, with everything still there', async () => {
+  it('is no longer named once the next try runs into something else', async () => {
+    const { world, job, finish } = await ended(async () => undefined, null, { waits: { tidyMs: [300, 60_000] } });
+    holds(world, job);
+    await finish();
+    expect(card(world).text).toContain('Still running: code');
+    world.endProcesses.mockImplementation(() => Promise.reject(new Error('The disk is busy')));
+    await eventually(() => expect(card(world)).toMatchObject({ status: 'cleaning', text: 'Cleaning up' }));
+  });
+
+  it('is named when kept work is to be removed, with everything still there, and the removal goes on by the same rule after a restart', async () => {
     const { world, job } = await ended(async (cwd, w) => { await commits(1)(cwd, w); await draft(cwd); }, { keep: true });
     holds(world, job);
     await world.service.jobAction(job.id, 'remove');
     await eventually(() => expect(card(world)).toMatchObject({ status: 'needs-you', text: `${names}, then choose “Clean up again”.` }));
     expect(await fs.readFile(path.join(job.worktree!.path, 'notes.md'), 'utf8')).toBe('draft\n');
-    // The app looks again by itself after a restart, by the same rule.
+    // By then nothing holds it any more.
     const again = await world.restart();
     await eventually(() => expect(again.jobOf(TITLE).cleanup?.state).toBe('done'));
     expect(again.endStarted).toHaveBeenCalledWith(job.sessionIds, expect.any(Function), expect.any(Function));

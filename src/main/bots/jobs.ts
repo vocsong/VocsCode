@@ -1926,7 +1926,12 @@ export class BotJobs {
         this.promised.add(id);
         // Closing it now saves the user from being asked later.
         const reason = held.why === 'open' ? explain(error, job, left, true).reason : undefined;
-        if (reason) await this.ctx.editJob(id, (draft) => { if (draft.cleanup?.state === 'pending') draft.cleanup.reason = reason; });
+        await this.ctx.editJob(id, (draft) => {
+          if (draft.cleanup?.state !== 'pending') return;
+          if (reason) draft.cleanup.reason = reason;
+          // What an earlier try ran into is over.
+          else delete draft.cleanup.reason;
+        });
         return `${summary} ${reason ? `It is not cleaned up yet. ${reason}` : 'Its clean-up isn’t finished yet, and the app tries again by itself.'}`.trim();
       }
       cleanup = { state: 'blocked', ...held, at: this.ctx.now() };

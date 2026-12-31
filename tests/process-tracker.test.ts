@@ -452,6 +452,16 @@ describe('process tracker', () => {
       expect([t.openTabs('s1'), t.openTabs('s2')]).toEqual([['My tab'], []]);
     });
 
+    it('still names what outlived a stop after a clean-up that was not to go on', async () => {
+      source.table.push(proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe'));
+      source.commands.set(2002, 'node stubborn.js');
+      const t = tracker({ signal: deadly([2002]) });
+      t.claim(2000, { sessionId: 's1' });
+      await t.endStarted(['s1'], gone(2000));
+      await t.endStarted(['s1'], async () => undefined, async () => false);
+      expect(t.leftRunning('s1', Infinity)).toEqual(['stubborn.js']);
+    });
+
     it('names what would not end, once with what is under it', async () => {
       source.table.push(proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe'), proc(2003, 2002, T0 - 19_000, 'node.exe'), proc(2004, 2000, T0 - 18_000, 'node.exe'));
       source.commands.set(2002, 'node stubborn.js').set(2003, 'node worker.js').set(2004, 'node vite.js');

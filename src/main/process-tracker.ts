@@ -358,12 +358,12 @@ export class ProcessTracker {
     const before = await this.look(LOOK_BEFORE_MS);
     const stopped = new Map<string, Stopped>();
     for (const id of sessionIds) {
-      this.unended.delete(id);
       // Someone can write to it as soon as its harness is told to go, and what starts then is not to be ended.
       stopped.set(id, { at: this.now(), nth: this.claimed });
       await stop(id);
     }
     if (mayEnd && !await mayEnd()) return true;
+    for (const id of sessionIds) this.unended.delete(id);
     for (let round = 0; ; round++) {
       const latest = await this.look(LOOK_AFTER_MS);
       if (!latest) return false;
