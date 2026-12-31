@@ -271,6 +271,8 @@ export interface IpcContract {
   'bots:review': [{ id: string } & ReviewAction, { message: string }];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
+  /** What each project's own rules say about draft pull requests. Only a proposal: the setting is the user's. */
+  'bots:draftRules': [void, { root: string; file: string; says: string }[]];
   /** What an ended job still holds right now. */
   'bots:jobWork': [{ id: string }, BotJobWork];
   /** The same two for the bot itself, whose jobs are decided on one by one. */

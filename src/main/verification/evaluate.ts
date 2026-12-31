@@ -551,7 +551,7 @@ export function evaluateVerification(input: VerificationInput): VerificationView
   for (const { name, why: left, stands } of ofApp.values()) {
     const answer = standing.find((decision) => decision.source.kind === 'app' && decision.who.name === name && (isYes(decision) || isNo(decision)));
     if (!answer) silent = true;
-    if (!answer && left && stands) review.reasons.push(why('review-stands', `${name}: passed for commit ${stands.slice(0, 8)}. The app sees no need to look again. ${left}`));
+    if (!answer && left && stands) review.reasons.push(why('review-stands', `${name}: passed for commit ${stands.slice(0, 8)}. ${left} Press Review on the job’s card to have it look at this commit.`));
     else if (!answer && left) review.reasons.push(why('review-left-out', `${name}: ${left}`));
     else if (!answer && review.decisions.length) review.reasons.push(why('review-unanswered', name));
   }

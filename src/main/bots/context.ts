@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { isOpenJob, isWorking, type Bot, type BotJob } from '../../shared/bots';
 import type { NotificationSoundEvent } from '../../shared/notification-sounds';
 import type { AppSettings, GitIssueList, GitMergePreview, GitMergeRequest, GitPullRequestList, SessionMeta } from '../../shared/types';
-import type { PrFacts } from '../git/github';
+import type { PrFacts, TestedCheck } from '../git/github';
 import type { PrResult } from '../git/exec';
 import type { Logger } from '../log';
 import type { RoutineScheduler } from '../routines/scheduler';
@@ -22,6 +22,10 @@ export interface BotGitHub {
   preview(url: string): Promise<GitMergePreview | { error: string }>;
   /** `wanted` is asked right before GitHub gets it, and can still call it off. */
   merge(request: GitMergeRequest, wanted: () => boolean): Promise<PrResult>;
+  /** What the required checks tested this commit with. Undefined if GitHub can't say. */
+  tested(url: string, head: string): Promise<TestedCheck[] | undefined>;
+  /** Writes the target's tip into the description, which makes GitHub test the two together. `wanted` is asked right before it is sent. */
+  retest(url: string, head: string, base: { name: string; sha: string }, wanted: () => boolean): Promise<PrResult>;
   pullRequests(root: string): Promise<GitPullRequestList>;
   issues(root: string): Promise<GitIssueList>;
 }

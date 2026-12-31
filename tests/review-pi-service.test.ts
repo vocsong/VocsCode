@@ -61,6 +61,33 @@ describe.each(['cli', 'sdk'] as const)('a job on Pi (%s)', (runtime) => {
     expect(reviewOf(world)?.rounds[0]?.settings).toMatchObject({ harness: 'pi', asked: { model: MODEL, effort: 'high' } });
   });
 
+  it('N06, N07: survives an unconnected move of the target, and is done again on Pi after a connected one', async () => {
+    const { job, head } = await builtOnPi(runtime, { merge: 'auto' });
+    let there = '';
+    let allowed: unknown;
+    const seen = script(world, { reviews: [says(report()), async (turn) => {
+      const file = path.join(turn.meta.cwd, 'input', 'target.patch');
+      there = await fs.readFile(file, 'utf8');
+      allowed = await turn.ctx.review!.gate.check('read', { path: file });
+      turn.say(report());
+    }] });
+    await start(world);
+    await eventually(() => expect(statuses(world)).toEqual(['passed']));
+    const pr = { url: 'https://github.com/o/r/pull/1', head, base: 'main' };
+    const look = () => world.service['reviews'].beforeMerge(job.id, pr, () => true);
+    await world.commit(world.repo, 'far.md', 'far\n');
+    expect(await look()).toEqual({});
+    expect(reviewOf(world)?.axes[0]?.base).toContain('no shared files');
+    await world.commit(world.repo, 'uses.js', "export { add } from './add.js';\n");
+    expect(await look()).toEqual({ wait: expect.stringContaining('uses.js') as string });
+    await eventually(() => expect(statuses(world)).toEqual(['passed', 'passed']));
+    expect(seen.reviews[1]!.meta.config).toMatchObject({ harness: 'pi', piRuntime: runtime, permissionMode: 'plan' });
+    expect(there).toContain('uses.js');
+    expect(allowed).toMatchObject({ allow: true });
+    expect(reviewOf(world)?.rounds[1]).toMatchObject({ why: 'base', round: 1, head });
+    expect(await look()).toEqual({});
+  });
+
   it('E02: an edit after handover changes nothing of what is reviewed', async () => {
     const { job } = await builtOnPi(runtime);
     let read = '';

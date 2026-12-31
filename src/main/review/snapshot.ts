@@ -18,7 +18,7 @@ export const COPY_LIMITS = { files: 60_000, bytes: 400 * 1024 * 1024 } as const;
 const CHUNK = { files: 2_000, bytes: 24 * 1024 * 1024 };
 const LIST_BYTES = 64 * 1024 * 1024;
 
-interface Entry { path: string; mode: string; oid: string; bytes: number }
+export interface Entry { path: string; mode: string; oid: string; bytes: number }
 type Tree = Map<string, Entry>;
 
 const sha256 = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex');
@@ -51,7 +51,7 @@ function read(root: string, args: string[], options: { input?: string | Buffer; 
   });
 }
 
-async function tree(root: string, commit: string): Promise<Tree> {
+export async function tree(root: string, commit: string): Promise<Tree> {
   const found: Tree = new Map();
   for (const line of (await read(root, ['ls-tree', '-r', '-z', '-l', '--full-tree', commit])).toString('utf8').split('\0')) {
     const [, mode, oid, size, name] = /^(\d+) \w+ ([0-9a-f]+) +(\d+|-)\t([\s\S]+)$/.exec(line) ?? [];
@@ -92,7 +92,7 @@ async function rulesFor(repo: string, base: Tree, changed: readonly string[]): P
 }
 
 /** Reads these in one go and checks each against its own id. */
-async function blobs(repo: string, entries: readonly Entry[]): Promise<Buffer[]> {
+export async function blobs(repo: string, entries: readonly Entry[]): Promise<Buffer[]> {
   if (!entries.length) return [];
   const data = await read(repo, ['cat-file', '--batch'], { input: entries.map(({ oid }) => `${oid}\n`).join(''), max: entries.reduce((sum, { bytes }) => sum + bytes + 200, 0) });
   let at = 0;
@@ -109,11 +109,11 @@ async function blobs(repo: string, entries: readonly Entry[]): Promise<Buffer[]>
 /** With both names of a renamed file. */
 export const changedFiles = async (root: string, from: string, to: string): Promise<string[]> =>
   (await read(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to])).toString('utf8').split('\0').filter(Boolean);
-const patch = (root: string, from: string, to: string): Promise<Buffer> => read(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--full-index', '-M', from, to]);
+const patch = (root: string, from: string, to: string, files: readonly string[] = []): Promise<Buffer> => read(root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--full-index', '-M', from, to, '--', ...files]);
 
-/** What a review of `head` against `mergeBase` would be bound to. */
-export async function describeChange(root: string, mergeBase: string, head: string): Promise<{ changed: string[]; patchId: string; rulesDigest: string }> {
-  const work = [changedFiles(root, mergeBase, head), tree(root, mergeBase), patch(root, mergeBase, head)] as const;
+/** What a review of `head` against `mergeBase` would be bound to. The rules are those of `target`, the tip it is to land on. */
+export async function describeChange(root: string, mergeBase: string, head: string, target = mergeBase): Promise<{ changed: string[]; patchId: string; rulesDigest: string }> {
+  const work = [changedFiles(root, mergeBase, head), tree(root, target), patch(root, mergeBase, head)] as const;
   await Promise.allSettled(work); // No Git process is still at work in the project once this has failed.
   const [changed, base, diff] = await Promise.all(work);
   const id = diff.length ? (await read(root, ['patch-id', '--stable'], { input: diff })).toString('utf8').split(' ', 1)[0] ?? '' : '';
@@ -131,6 +131,8 @@ export interface CopyRequest {
   brief: string;
   /** Round 2: what was found before, and the commit it was found in. */
   earlier?: { findings: string; head: string };
+  /** The tip it is to land on, whose rules count. `moved`: something changed there that matters here, in these files or, if none is named, in any. */
+  target?: { sha: string; moved?: readonly string[] };
 }
 
 export interface ReviewCopy {
@@ -196,17 +198,18 @@ export class ReviewCopies {
     }
   }
 
-  private async fill(root: string, { id, repo, head, mergeBase, brief, earlier }: CopyRequest): Promise<ReviewCopy> {
+  private async fill(root: string, { id, repo, head, mergeBase, brief, earlier, target }: CopyRequest): Promise<ReviewCopy> {
     const work = [
-      tree(repo, head), tree(repo, mergeBase), changedFiles(repo, mergeBase, head), patch(repo, mergeBase, head), earlier ? patch(repo, earlier.head, head) : Promise.resolve(undefined)
+      tree(repo, head), tree(repo, mergeBase), changedFiles(repo, mergeBase, head), patch(repo, mergeBase, head), earlier ? patch(repo, earlier.head, head) : Promise.resolve(undefined),
+      target?.moved ? patch(repo, mergeBase, target.sha, target.moved) : Promise.resolve(undefined), target ? tree(repo, target.sha) : Promise.resolve(undefined)
     ] as const;
     await Promise.allSettled(work);
-    const [source, base, changed, diff, since] = await Promise.all(work);
+    const [source, base, changed, diff, since, moved, rules = base] = await Promise.all(work);
     const limitations: string[] = [...source.keys()].some((name) => DEPENDENCIES.test(name)) ? ['This project keeps installed packages (node_modules) in Git. They are not in the copy.'] : [];
     const wanted = [
       ...[...source.values()].filter(({ path: name }) => !DEPENDENCIES.test(name)).map((entry) => ({ entry, to: `source/${entry.path}` })),
       ...changed.filter((name) => !DEPENDENCIES.test(name)).flatMap((name) => { const entry = base.get(name); return entry ? [{ entry, to: `input/base/${name}` }] : []; }),
-      ...(await rulesFor(repo, base, changed)).map((entry) => ({ entry, to: `input/rules/${entry.path}` }))
+      ...(await rulesFor(repo, rules, changed)).map((entry) => ({ entry, to: `input/rules/${entry.path}` }))
     ];
     const total = wanted.reduce((sum, { entry }) => sum + entry.bytes, 0);
     if (wanted.length > COPY_LIMITS.files || total > COPY_LIMITS.bytes) throw new ReviewHeld('This project is too large for a review copy.');
@@ -236,6 +239,7 @@ export class ReviewCopies {
     await put('input/brief.md', brief);
     await put('input/diff.patch', diff);
     if (earlier && since) { await put('input/earlier-findings.json', earlier.findings); await put('input/since.patch', since); }
+    if (moved) await put('input/target.patch', moved);
     await put('input/manifest.json', JSON.stringify({ head, mergeBase, changed, limitations, files: Object.fromEntries(await fingerprint(root)) }, null, 1));
     const all = await fingerprint(root);
     return { id, root, manifest: digest(all), input: new Set([...all.keys()].filter((name) => name.startsWith('input/'))), source: new Set(files.flatMap(({ entry, to }) => (to.startsWith('source/') ? [entry.path] : []))), changed, limitations };

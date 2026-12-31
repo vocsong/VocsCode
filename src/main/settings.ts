@@ -300,6 +300,7 @@ export function normalizeFolderSessionDefaults(stored: unknown): Record<string, 
     const branchPrefix = normalizeBranchPrefix(s.branchPrefix);
     if (branchPrefix) d.branchPrefix = branchPrefix;
     if (typeof s.acpAgent === 'string' && s.acpAgent.trim()) d.acpAgent = s.acpAgent.trim().slice(0, 64);
+    if (s.pullRequests === 'draft' || s.pullRequests === 'ready') d.pullRequests = s.pullRequests;
     if (Object.keys(d).length) out[root] = d;
   }
   return out;

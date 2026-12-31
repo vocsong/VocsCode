@@ -33,11 +33,12 @@ function Costs({ quote, onRepair, onCriteria }: { quote: ReviewQuote; onRepair: 
         <li>{axes.length === 0
           ? <b>Nothing is left to check on this commit. Change the criteria to have Spec look again.</b>
           : <><b>{many(axes.length, 'extra session')}</b> now: {axes.includes('standards') && 'Standards looks for defects and broken project rules'}{axes.length > 1 && ', then '}{axes.includes('spec') && 'Spec checks your criteria'}.{axes.length > 1 && ' Neither sees what the other found.'}{!quote.standards && ' Standards has reviewed this commit already.'}</>}</li>
+        {quote.again?.map((why) => <li key={why} data-testid="review-again">{why}</li>)}
         <li>At most {REVIEW_LIMITS.planned} sessions are planned for a job, a recheck after a repair included, and {REVIEW_LIMITS.sessions} is the limit. {quote.used} used so far.</li>
         {over > 0 && <li className="review-warns" data-testid="review-over"><b>This goes past the limit.</b> Starting it allows {over} more for this job, this once.</li>}
         <li>{harness}, {quote.model ? modelRefName(quote.model) : `${harness}’s own default model`}{quote.effort && `, ${quote.effort} effort`}, as for the job. It counts toward your subscription or API bill; how much isn’t known beforehand.</li>
         <li>The commit’s files and the job’s task go to {quote.sendsTo}.</li>
-        <li>It is advice. Merging works as before.</li>
+        <li>It is advice and no permission to merge. While it runs, nothing of this job is merged.</li>
       </ul>
       {quote.repairable && <label className="review-repair"><input type="checkbox" onChange={(e) => onRepair(e.target.checked)} /><span>Let the builder repair what is found, once and all together, and recheck it. This also uses the builder’s session.</span></label>}
     </div>
@@ -115,12 +116,13 @@ function Shown({ job, review, busy, open, act }: { job: BotJob; review: JobRevie
           <Icon name="chevronRight" size={12} />
         </summary>
         {review.outdated && !live && <div className="review-warns">The job has newer commits. This result is about an older one.</div>}
-        {review.axes.map(({ axis, id, why }) => {
+        {review.axes.map(({ axis, id, why, base }) => {
           const round = now.find((entry) => entry.id === id);
           return (
             <section key={axis} className="review-axis" data-testid={`review-${axis}`} data-status={round?.status ?? 'none'} aria-label={AXIS_WORDS[axis]}>
               <div className="review-axis-head"><b>{AXIS_WORDS[axis]}</b>: {round ? STATUS_WORDS[round.status] : 'Not reviewed'}</div>
               {why && <div>{why}</div>}
+              {base && <div data-testid="review-base">{base}</div>}
               {round && <Round round={round} earlier={false} />}
             </section>
           );

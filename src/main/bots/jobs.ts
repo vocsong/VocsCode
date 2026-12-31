@@ -16,6 +16,7 @@ import { git, gitFolderBranch, gitRoot } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
 import { resolveRoleSession } from '../review/roles';
+import type { MergeHold } from '../review/service';
 import { errorMessage } from '../util/async';
 import { diskFs, onDisk } from '../util/disk-fs';
 import { isWithin, samePath } from '../util/paths';
@@ -264,6 +265,8 @@ export class BotJobs {
   private readonly run = randomUUID();
   /** News a bot was shown when it asked to merge, ahead of the update that brings it. */
   private readonly shown = new Set<string>();
+  /** One merge at a time into each target branch, so that none goes out on a tip another has just moved. */
+  private readonly targets = new Lanes();
   /** Since when GitHub can't say whether a job's pull request can be merged. */
   private readonly undecided = new Map<string, number>();
   /** Jobs whose merge GitHub has right now, which is too late to stop. */
@@ -326,8 +329,8 @@ export class BotJobs {
   private settleTimer?: NodeJS.Timeout;
   private pollTimer?: NodeJS.Timeout;
   private closed = false;
-  /** Reviews of these jobs. `holds`: a reviewer is at work, in the job's own place. `isActive`: one goes on by itself. */
-  reviews?: { holds(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void };
+  /** Reviews of these jobs. `holds`: a reviewer is at work, in the job's own place. `isActive`: one goes on by itself. `blocks`: nothing may be merged past it. */
+  reviews?: { holds(id: string): boolean; blocks(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void; beforeMerge(id: string, pr: { url: string; head: string; base: string }, may: () => boolean): Promise<MergeHold> };
 
   constructor(
     private readonly ctx: BotContext,
@@ -1544,7 +1547,8 @@ export class BotJobs {
     const passed = open && next.checks === 'passed' && (before?.checks !== 'passed' || moved);
     const comments = open ? await this.newComments(job, facts) : [];
     const changesAsked = open && facts.decision === 'CHANGES_REQUESTED' && job.seenReview?.decision !== facts.decision;
-    const outdated = !!job.mergeRequest && open && job.mergeRequest.head !== next.head;
+    const elsewhere = !!job.mergeRequest && open && !!next.base && job.mergeRequest.base !== next.base;
+    const outdated = elsewhere || !!job.mergeRequest && open && job.mergeRequest.head !== next.head;
     // Whoever pushed it: the bot has only heard about what the job reported. A job at work, or just done, reports soon.
     const unreported = open && !!next.head && !job.reported?.includes(next.head) && (why === 'turn' || !this.isBusy(job) && !this.reports(job));
     const failures = failed ? job.checkFailures + 1 : passed ? 0 : job.checkFailures;
@@ -1562,7 +1566,8 @@ export class BotJobs {
         !onHold && !changesAsked && comments.every(({ own }) => own));
     }
     if (facts.conflicts && open && (moved || !before)) say('conflicts', `${next.url} conflicts with ${next.base}.`);
-    if (outdated) say('commits', `${next.url} has new commits since you asked to merge it. Look at them and ask again.`);
+    if (elsewhere) say('commits', `${next.url} goes to ${next.base} now, not to ${job.mergeRequest?.base}, which you asked to merge it into. Look at it and ask again.`);
+    else if (outdated) say('commits', `${next.url} has new commits since you asked to merge it. Look at them and ask again.`);
     else if (unreported) say('commits', `${next.url} is at ${next.head?.slice(0, 8)}, which is not what this job last reported. Look at what changed before you ask to merge it.`);
     if (passed && !asking && (!job.mergeRequest || onHold || outdated)) say('checks', `Checks passed on ${next.url}.`);
     const change = this.ctx.jobChange(id, (draft) => {
@@ -1663,17 +1668,28 @@ export class BotJobs {
   private async tryMerge(id: string, again = false): Promise<string> {
     const job = this.ctx.job(id);
     const { pr, mergeRequest: request } = job;
-    if (!pr || !request || pr.head !== request.head) return 'The pull request changed. Look at it and ask again.';
+    if (!pr || !request || pr.head !== request.head || pr.base !== request.base) return 'The pull request changed. Look at it and ask again.';
     if (pr.checks === 'running' || pr.checks === 'unknown') return 'Its checks are still running. The app carries on when they pass, and tells you if they don’t.';
     if (request.cardId && !again) return ASKED;
     let leave = this.leave(id, again);
     let failure: string | undefined;
+    let held: MergeHold | undefined;
+    if (leave === 'ask') {
+      held = await this.reviews?.beforeMerge(id, { url: pr.url, ...request }, () => false);
+      leave = this.leave(id, again);
+      if (held?.wait && (leave === 'merge' || leave === 'ask')) return held.wait;
+      if (leave === 'merge') return 'The user has just let it through. The app looks again in a minute, and tells you how it goes.';
+    }
     if (leave === 'merge') {
       if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
       const ready = pr.incomplete ? 'Some of its comments could not be read.' : await this.readyMerge(request.head, request.base, pr.url);
       if (typeof ready === 'string') failure = ready;
       else if (this.leave(id, again) === 'merge') {
-        failure = await this.sendMerge(id, again, ready);
+        failure = await this.targets.run(`${job.projectRoot}\n${request.base}`, async () => {
+          // The last thing before it goes: the target can have moved until now.
+          held = await this.reviews?.beforeMerge(id, { url: pr.url, ...request }, () => this.leave(id, again) === 'merge');
+          return held?.wait ?? held?.ask ?? this.sendMerge(id, again, ready);
+        });
         if (!failure) {
           await this.confirmMerged(id, 'bot');
           return 'Merged.';
@@ -1681,6 +1697,8 @@ export class BotJobs {
       }
       // GitHub takes a while to answer. If the request was taken back since, it doesn't matter what GitHub said.
       leave = this.leave(id, again);
+      if (held?.wait && (leave === 'merge' || leave === 'ask')) return held.wait;
+      if (failure && !held?.ask && leave === 'merge' && this.reviews?.blocks(id)) return 'A review of it has just begun, so nothing was merged. The app looks again after that.';
       if (leave !== 'merge') failure = undefined;
       const hesitates = failure === UNCONFIRMED ? this.undecided.get(id) ?? this.ctx.now() : undefined;
       if (hesitates === undefined) this.undecided.delete(id);
@@ -1702,7 +1720,7 @@ export class BotJobs {
     const bot = this.ctx.bot(job.botId);
     const chat = bot.chatSessionId;
     if (!chat) throw new Error('The bot’s conversation is gone.');
-    const reason = failure ? `It could not be merged for you: ${failure}` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
+    const reason = held?.ask && (!failure || failure === held.ask) ? held.ask : failure ? `It could not be merged for you: ${failure}` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
     const card: MergeCard = { url: pr.url, head: request.head, base: request.base, summary: request.summary, reason, sessionId: chat, source: 'tool' };
     const cardId = this.ctx.deps.sessions.postCard(chat, { text: `Merge requested: ${pr.url} — ${request.summary}`, mergeRequest: card });
     await this.ctx.editJob(id, (draft) => { if (draft.mergeRequest) draft.mergeRequest.cardId = cardId; });
@@ -1753,7 +1771,7 @@ export class BotJobs {
     try {
       // GitHub is asked about it once more before it gets the merge, so only then is it too late to stop.
       const result = await this.ctx.deps.github.merge(request, () => {
-        if (this.leave(id, again) !== 'merge') return false;
+        if (this.leave(id, again) !== 'merge' || this.reviews?.blocks(id)) return false;
         this.sending.add(id);
         return true;
       });

@@ -236,7 +236,7 @@ const REASON_ACTORS: Record<VerificationReasonCode, VerificationActor | null> = 
   'no-tests-run': 'job', 'tests-unknown': 'job', 'tests-skipped': 'job', 'checklist-blocks': 'job', 'checklist-needs-evidence': 'job', 'checklist-contradiction': 'job',
   'skips-unreviewed': 'outside', 'skip-list-incomplete': 'job', 'skip-other-platform': 'job', 'skip-new': 'job', 'skip-affected': 'job', 'skip-unexplained': 'job',
   'advisory-not-run': null, 'wrong-producer': 'job', 'ci-missing': 'github', 'ci-pending': 'github', 'ci-not-successful': 'job', 'ci-base-unknown': 'outside',
-  'ci-other-base': 'job', 'ci-retried': null, 'review-missing': 'reviewer', 'review-refused': 'job', 'review-inconclusive': 'reviewer', 'review-unanswered': 'reviewer', 'review-left-out': 'reviewer', 'review-stands': 'person', 'person-required': 'approver',
+  'ci-other-base': 'job', 'ci-retried': null, 'review-missing': 'reviewer', 'review-refused': 'job', 'review-inconclusive': 'reviewer', 'review-unanswered': 'reviewer', 'review-left-out': 'reviewer', 'review-stands': 'reviewer', 'person-required': 'approver',
   'not-fresh': 'reviewer', 'same-family': null, 'family-required': 'reviewer', 'family-unknown': null, 'read-only-review': null, 'verification-missing': 'verifier',
   'same-person': 'approver', 'approval-missing': 'owner', 'approval-refused': 'owner', 'changes-unknown': 'outside', 'decision-other-pull-request': null,
   'decision-other-commit': null, 'decision-ended': null, 'decision-unused': null, 'decision-other-policy': null, 'waiver-not-owner': null, 'waiver-no-check': null, 'waiver-not-allowed': null,

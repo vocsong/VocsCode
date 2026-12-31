@@ -21,7 +21,7 @@ export interface VerificationRequest extends Pick<VerificationInput, 'runs' | 'd
   /** Absolute paths of the engine's plan and report, and of the recorded checklist run. */
   files: { plan?: string | undefined; report?: string | undefined; checklist?: string | undefined };
   /** Files and decisions that can only be picked once the pull request is known. They replace those given here. */
-  about?: (pullRequest: PullRequestFacts) => Promise<Pick<VerificationRequest, 'files' | 'decisions' | 'reviewers'>>;
+  about?: (pullRequest: PullRequestFacts) => Promise<Pick<VerificationRequest, 'files' | 'decisions' | 'reviewers' | 'testedBases'>>;
   /** Hosted run address to the target commit it was merged with, where someone confirmed that. */
   testedBases?: Record<string, string>;
 }
@@ -52,8 +52,9 @@ export async function readVerification(request: VerificationRequest, { git, gh }
     return result.code === 0 && !result.truncated ? result.stdout : undefined;
   };
   const answer = await ask('pr', 'view', String(request.pullRequest), '--repo', repository, '--json', PULL_REQUEST_FIELDS);
-  const pullRequest = parsePullRequest(parseJson(answer), request.testedBases);
-  const { files, decisions, reviewers } = pullRequest && request.about ? await request.about(pullRequest) : request;
+  const asked = parsePullRequest(parseJson(answer), request.testedBases);
+  const { files, decisions, reviewers, testedBases } = asked && request.about ? await request.about(asked) : request;
+  const pullRequest = asked && parsePullRequest(parseJson(answer), testedBases);
   const [plan, report, checklist] = await Promise.all([readRecord(files.plan), readRecord(files.report), readRecord(files.checklist)]);
 
   let trusted: TrustedInputs | undefined;

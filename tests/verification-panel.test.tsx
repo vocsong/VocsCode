@@ -123,10 +123,10 @@ function world({ branch = 'feature', ids = ['static.lint', 'offline.changed-test
   return { github, review, head };
 }
 
-async function ask({ github, review }: ReturnType<typeof world>): Promise<JobVerification> {
+async function ask({ github, review, stands = new Map() }: ReturnType<typeof world> & { stands?: Map<string, string> }): Promise<JobVerification> {
   const job = { projectRoot: repo, pr: { url, number: 7, state: 'open' as const, checks: 'passed' as const, merge: 'ready' as const } };
   const handlers = new Map<string, (request: unknown) => Promise<unknown>>();
-  const bots = { start: async () => undefined, verification: () => jobVerification(job, review, { git, gh: github }) };
+  const bots = { start: async () => undefined, verification: () => jobVerification(job, review, { git, gh: github }, async () => stands) };
   registerBotHandlers({ deps: { bots: bots as unknown as BotService }, handle: (channel: string, answer: (request: unknown) => Promise<unknown>) => { handlers.set(channel, answer); } } as unknown as Parameters<typeof registerBotHandlers>[0]);
   return await handlers.get('bots:verification')!({ id: 'job_1' }) as JobVerification;
 }
@@ -318,8 +318,9 @@ it('shows a pass the app lets stand from an earlier commit as just that: the rev
     return { ...reviewed(one, two), axes: [{ axis: 'standards', id: one.id, why: kept }, { axis: 'spec', id: two.id }] };
   };
   const { items, sources, decisions } = await panel({ review: review() });
-  expect(items.review).toMatchObject({ actor: 'person', state: 'open' });
-  expect(items.review!.text).toContain(`The app’s Standards reviewer: passed for commit ${heads.weak.slice(0, 8)}. The app sees no need to look again. ${kept} The project asks for a review of this commit.`);
+  // Open, but not only a person can settle it: the reviewer can be sent to this commit.
+  expect(items.review).toMatchObject({ actor: 'reviewer', state: 'open' });
+  expect(items.review!.text).toContain(`The app’s Standards reviewer: passed for commit ${heads.weak.slice(0, 8)}. ${kept} Press Review on the job’s card to have it look at this commit. The project asks for a review of this commit.`);
   expect(sources['People’s decisions']).toContain('0 of 2 given');
   expect(decisions).toEqual([expect.stringMatching(/^false: .*Standards.*made for another commit/), expect.stringMatching(/^false: .*Spec/)]);
   // A person's review of this commit settles it, one of the older commit does not.
@@ -330,8 +331,47 @@ it('shows a pass the app lets stand from an earlier commit as just that: the rev
   for (const over of [{ unverifiable: true }, { target: { name: 'develop', sha: heads.weak } }]) {
     const other = (await panel({ review: review(over) })).items.review!;
     expect(other).toMatchObject({ actor: 'reviewer', state: 'open' });
-    expect(other.text).not.toContain('no need to look again');
+    expect(other.text).not.toContain('Press Review');
   }
+});
+
+it('N06: counts a review made on another tip only where the app worked out that it survives, and says why', async () => {
+  const older = reviewed(round({ target: { name: 'develop', sha: heads.weak } }), spec());
+  const see = async (stands: Map<string, string>) => {
+    const answer = await ask({ ...world({ review: older }), stands });
+    if (!('view' in answer)) throw new Error(answer.held);
+    return { item: answer.view.requirements.find(({ id }) => id === 'review')!, said: answer.view.decisions.find(({ decision }) => decision.id === 'rev_1')! };
+  };
+  expect(await see(new Map())).toMatchObject({ item: { state: 'open' }, said: { counts: false } });
+  expect(await see(new Map([['rev_1', 'Still valid: no shared files']]))).toMatchObject({ item: { state: 'met' }, said: { counts: true, decision: { subject: { head: heads.feature }, limits: ['Still valid: no shared files'] } } });
+  // It never makes up for a finding or a missing report.
+  for (const over of [{ status: 'changes' as const }, { unverifiable: true }]) {
+    const answer = await ask({ ...world({ review: reviewed(round(over), spec()) }), stands: new Map([['rev_1', 'x']]) });
+    expect('view' in answer && answer.view.requirements.find(({ id }) => id === 'review')?.state, JSON.stringify(over)).toBe('open');
+  }
+});
+
+it('N08: counts hosted CI once the commit it tested is confirmed to have this head and this base as parents', async () => {
+  const merge = 'c'.repeat(40);
+  const ci = async (run: number, parents: string[]) => {
+    const made = world({ pr: { statusCheckRollup: [{ __typename: 'CheckRun', name: 'typecheck · test · build (ubuntu)', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: at, completedAt: at, detailsUrl: `https://github.com/example/app/actions/runs/${run}/job/1` }] } });
+    const before = made.github.getMockImplementation()!;
+    made.github.mockImplementation(async (cwd, args) => {
+      const target = args.find((arg) => arg.startsWith('repos/')) ?? '';
+      const said = (value: unknown) => ({ code: 0, stderr: '', stdout: typeof value === 'string' ? value : JSON.stringify(value) });
+      if (target.endsWith('/logs')) return said(`x [command]git log -1 --format=%H\nx ${merge}\n`);
+      if (target.includes('/jobs')) return said({ jobs: [{ id: 1, conclusion: 'success' }] });
+      if (target.includes('/actions/runs/')) return said({ event: 'pull_request', head_sha: made.head });
+      if (target.includes('/git/commits/')) return said({ parents: parents.map((sha) => ({ sha })) });
+      return before(cwd, args);
+    });
+    const answer = await ask(made);
+    if (!('view' in answer)) throw new Error(answer.held);
+    return answer.view.requirements.find(({ id }) => id.startsWith('ci:'))!;
+  };
+  expect(await ci(901, [base, heads.feature])).toMatchObject({ state: 'met' });
+  expect(await ci(902, [heads.weak, heads.feature])).toMatchObject({ state: 'open', reasons: [{ code: 'ci-other-base' }] });
+  expect(await ci(903, [base, heads.weak])).toMatchObject({ state: 'open', reasons: [{ code: 'ci-base-unknown' }] });
 });
 
 it('finds the newest records that are about this commit, whatever they are called, and shows an outdated one as outdated', async () => {
@@ -443,6 +483,7 @@ it('only reads: no writing command goes to Git or GitHub, and nothing in the che
   const setup = world();
   const before = [run('status', '--porcelain'), run('for-each-ref'), readdirSync(evidence).join()];
   await ask(setup);
-  expect(setup.github.mock.calls.map(([, args]) => args.slice(0, 2).join(' ')).sort()).toEqual(['api repos/example/app/commits/develop', 'pr view']);
+  expect(setup.github.mock.calls.map(([, args]) => args.slice(0, 2).join(' ')).sort()).toEqual(['api repos/example/app/actions/runs/1', 'api repos/example/app/actions/runs/1/jobs?per_page=100', 'api repos/example/app/commits/develop', 'pr view']);
+  expect(setup.github.mock.calls.flatMap(([, args]) => args)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(?:-X|--method|-f|-F|--input)$/)]));
   expect([run('status', '--porcelain'), run('for-each-ref'), readdirSync(evidence).join()]).toEqual(before);
 });
