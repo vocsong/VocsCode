@@ -76,9 +76,9 @@ export async function reviewLaunchEnv(env: Env, agreed: string, tempDir: string,
   const { proxy, route } = reviewRoute(env.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL, source);
   if (route !== agreed) throw new Error('Where the code would go has changed since you agreed to this review. Start it again.');
   const state = await readState(source);
-  const dir = path.join(tempDir, 'claude-profile');
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  // A new one each time: a process that was just stopped can still write in the last one. They go with the session's temporary files.
+  await fs.mkdir(tempDir, { recursive: true, mode: 0o700 });
+  const dir = await fs.mkdtemp(path.join(tempDir, 'claude-profile-'));
   // Claude Code reads here whether Windows' own password store holds the sign-in.
   const inWindows = record(state.cachedGrowthBookFeatures).tengu_windows_credman === true;
   await writeJson(path.join(dir, '.claude.json'), { hasCompletedOnboarding: true, ...(inWindows ? { cachedGrowthBookFeatures: { tengu_windows_credman: true } } : {}) });

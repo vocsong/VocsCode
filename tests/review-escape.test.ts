@@ -10,6 +10,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSettings } from '../src/main/settings';
 import { ClaudeAdapter } from '../src/main/harness/claude';
+import { reviewLaunchEnv } from '../src/main/harness/claude-review';
 import { CopyGate } from '../src/main/review/gate';
 import { claudeFileSettings, reviewerPrompt, reviewerTask, sendsTo } from '../src/main/review/roles';
 import { RuntimeResolver } from '../src/main/runtime';
@@ -287,6 +288,14 @@ describe('what the environment and Claude Code’s own files would change', () =
     }
   }, 120_000);
 
+  it('has a folder of its own at each launch, so one that is still in use is no obstacle', async () => {
+    const launch = () => reviewLaunchEnv({}, 'https://api.anthropic.com', TEMP(), { CLAUDE_CONFIG_DIR: path.join(dir, 'home/.claude') });
+    const first = (await launch()).CLAUDE_CONFIG_DIR ?? '';
+    await put(path.join(first, 'sessions', 'in-use'), '');
+    expect((await launch()).CLAUDE_CONFIG_DIR).not.toBe(first);
+    expect(await fs.readdir(first)).toContain('sessions');
+  });
+
   it('never takes an API key out of Claude Code’s own file, for this address or another', async () => {
     delete process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_BASE_URL = other.url;
@@ -304,8 +313,9 @@ describe('what the environment and Claude Code’s own files would change', () =
       process.env.HTTPS_PROXY = other.url;
       expect((await attempt(read(), undefined, shown().route)).seen).toContain(INSIDE);
       expect([...other.signedIn]).toEqual(['Bearer scripted-token']);
-      const own = path.join(TEMP(), 'claude-profile');
-      for (const name of await fs.readdir(own, { recursive: true })) if ((await fs.stat(path.join(own, name))).isFile()) expect(await fs.readFile(path.join(own, name), 'utf8'), name).not.toContain('scripted-');
+      const files = (await fs.readdir(TEMP(), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && entry.parentPath.includes('claude-profile-'));
+      expect(files.map(({ name }) => name)).toContain('.claude.json');
+      for (const entry of files) expect(await fs.readFile(path.join(entry.parentPath, entry.name), 'utf8'), entry.name).not.toContain('scripted-');
       const asked = () => other.seen.filter((url) => url.includes('/v1/messages')).length;
       const from = asked();
       unfollowed.now = true;
