@@ -474,7 +474,7 @@ export class BotJobs {
     const left = this.watch.left(job);
     const reviewing = !!this.reviews?.isActive(job.id);
     const more = this.isWorking(job) || reviewing || this.reports(job) || answering === 'running' || answering === 'starting' || unread && !this.deaf(job.botId);
-    return { ...(reviewing ? { reviewing } : {}), ...(activeAt === undefined ? {} : { activeAt }), ...(more ? {} : { next: unread ? 'unread' : 'you' }), ...(this.watch.isStuck(job) ? { stuck: true } : {}), ...(left.length ? { left } : {}), ...(this.unsure.has(job.id) ? { unsure: true } : {}) };
+    return { ...(this.isHeld(job.id) ? { starting: true } : {}), ...(reviewing ? { reviewing } : {}), ...(activeAt === undefined ? {} : { activeAt }), ...(more ? {} : { next: unread ? 'unread' : 'you' }), ...(this.watch.isStuck(job) ? { stuck: true } : {}), ...(left.length ? { left } : {}), ...(this.unsure.has(job.id) ? { unsure: true } : {}) };
   }
 
   /** Has the window drawn again if one of the jobs stands differently, or its last activity is a minute out. */
@@ -484,7 +484,7 @@ export class BotJobs {
     for (const job of this.ctx.state.jobs) {
       if (job.ended) { this.shownLive.delete(job.id); continue; }
       const [now, before] = [this.live(job, unread.has(job.id)), this.shownLive.get(job.id)];
-      if (before && now.next === before.next && now.stuck === before.stuck && now.unsure === before.unsure && now.left?.join() === before.left?.join() && (now.activeAt === undefined) === (before.activeAt === undefined) && (now.activeAt ?? 0) - (before.activeAt ?? 0) < 60_000) continue;
+      if (before && now.starting === before.starting && now.next === before.next && now.stuck === before.stuck && now.unsure === before.unsure && now.left?.join() === before.left?.join() && (now.activeAt === undefined) === (before.activeAt === undefined) && (now.activeAt ?? 0) - (before.activeAt ?? 0) < 60_000) continue;
       this.shownLive.set(job.id, now);
       news = true;
     }
