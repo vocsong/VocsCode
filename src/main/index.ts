@@ -951,9 +951,9 @@ async function main(): Promise<void> {
     () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
   void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
   // Looked for before any session starts, so none in use is among them.
-  void clearReviewFolders(leftReviewFolders(path.join(userData, 'sessions')), (message) => {
+  void clearReviewFolders(leftReviewFolders(path.join(userData, 'sessions')), (message, signInLeft) => {
     log('warn', message);
-    if (Notification.isSupported()) new Notification({ title: 'A copy of your Pi sign-in is still there', body: message }).show();
+    if (Notification.isSupported()) new Notification({ title: signInLeft ? 'A copy of your Pi sign-in is still there' : 'A review’s temporary folder is still there', body: message }).show();
   });
   void botService.start().catch((error) => log('warn', `bots: startup failed: ${describeError(error)}`));
   const worktreeLifecycle = new WorktreeLifecycleManager({
