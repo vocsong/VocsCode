@@ -1,11 +1,11 @@
 /** The New Session dialog's state: what the folder's defaults open it on, and starting the session. */
 import { useEffect, useRef, useState } from 'react';
-import type { AppSettings, SessionConfig } from '../../../../shared/types';
-import { projectOf } from '../../../../shared/bots';
-import { insertTranscript, updateLiveSpan } from '../../../../shared/dictation';
-import { harnessRoutedText } from '../../../../shared/harness-commands';
-import { resolveNewSessionDefaults, withFolderSessionDefaults } from '../../../../shared/session-defaults';
-import { isSharedSkillCommand, parseSharedSkillCommand } from '../../../../shared/shared-skills';
+import type { AppSettings, SessionConfig } from '@shared/types';
+import { projectOf } from '@shared/bots';
+import { insertTranscript, updateLiveSpan } from '@shared/dictation';
+import { harnessRoutedText } from '@shared/harness-commands';
+import { resolveNewSessionDefaults, withFolderSessionDefaults } from '@shared/session-defaults';
+import { isSharedSkillCommand, parseSharedSkillCommand } from '@shared/shared-skills';
 import { invoke } from '../../api';
 import { rememberEffort, rememberWithoutEffort } from '../../sessionActions';
 import { useStore } from '../../store';

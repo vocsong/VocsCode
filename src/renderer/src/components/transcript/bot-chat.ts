@@ -3,9 +3,9 @@
  * reasoning and app-written messages stay in the transcript and under Show details. When it isn't
  * certain that a text is only a remark on the way to the answer, it is shown.
  */
-import { isLateNote } from '../../../../shared/bots';
-import type { TranscriptItem } from '../../../../shared/types';
-import { readUsageLimit, usageLimitOf } from '../../../../shared/usage-limit';
+import { isLateNote } from '@shared/bots';
+import type { TranscriptItem } from '@shared/types';
+import { readUsageLimit, usageLimitOf } from '@shared/usage-limit';
 import { findCachedTranscriptAncestor } from '../../transcript-delta';
 import type { RenderChunk } from '../../transcript-window';
 import { isThinkingOnly, linkChunks, type ToolItem } from './grouping';

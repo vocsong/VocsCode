@@ -1,8 +1,8 @@
 /** Settings → Harnesses: every choice New Session offers, what each still needs, and its advanced options. */
 import { useEffect, useRef, useState } from 'react';
-import { harnessPinned, setupReadiness, type SetupAction } from '../../../../shared/setup-steps';
-import type { AcpAgentPreset, AppSettings } from '../../../../shared/types';
-import { npmInstallId } from '../../../../shared/harness-setup';
+import { harnessPinned, setupReadiness, type SetupAction } from '@shared/setup-steps';
+import type { AcpAgentPreset, AppSettings } from '@shared/types';
+import { npmInstallId } from '@shared/harness-setup';
 import { invoke } from '../../api';
 import { HARNESS_GROUPS, harnessCardKey, harnessCardSetupName, type HarnessCard } from '../../harness-cards';
 import { openSettings } from '../../settings-nav';

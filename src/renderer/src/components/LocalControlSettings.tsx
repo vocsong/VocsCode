@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { LocalControlOwnerState } from '../../../shared/local-control';
+import type { LocalControlOwnerState } from '@shared/local-control';
 import { canInvoke, invoke, invokeErrorMessage, platform } from '../api';
 import { useStore } from '../store';
 import { SettingsGroup } from './SettingsPrimitives';

@@ -1,11 +1,11 @@
 /** What the new session runs on: the harness, its models and readiness, and the model, effort, speed and permission level picked. */
 import { useEffect, useRef, useState } from 'react';
-import type { AppSettings, EffortLevel, HarnessId, ModelInfo, ModelRef, PermissionMode, PiRuntime } from '../../../../shared/types';
-import { fastModeSupport } from '../../../../shared/fast-mode';
-import { closestPermissionMode, effortOptionsFor } from '../../../../shared/harness-meta';
-import { modelName as formatModelName } from '../../../../shared/model-names';
-import { rememberedModel, type NewSessionDefaults } from '../../../../shared/session-defaults';
-import { harnessPinned, setupReadiness } from '../../../../shared/setup-steps';
+import type { AppSettings, EffortLevel, HarnessId, ModelInfo, ModelRef, PermissionMode, PiRuntime } from '@shared/types';
+import { fastModeSupport } from '@shared/fast-mode';
+import { closestPermissionMode, effortOptionsFor } from '@shared/harness-meta';
+import { modelName as formatModelName } from '@shared/model-names';
+import { rememberedModel, type NewSessionDefaults } from '@shared/session-defaults';
+import { harnessPinned, setupReadiness } from '@shared/setup-steps';
 import { invoke } from '../../api';
 import { HARNESS_CARDS, harnessCardKey, harnessCardSetupName, type HarnessCard } from '../../harness-cards';
 import { useStore } from '../../store';

@@ -1,8 +1,8 @@
 /**
  * Workspace layout, split panes, navigation history, panels, file/PR/subagent reveals, and modal UI slice.
  */
-import { parseGitHubPullRequestUrl } from '../../../shared/github-pull-request';
-import type { GitPullRequestDetail } from '../../../shared/types';
+import { parseGitHubPullRequestUrl } from '@shared/github-pull-request';
+import type { GitPullRequestDetail } from '@shared/types';
 import { invoke, invokeErrorMessage, canInvoke } from '../api';
 import { showOutsideFile } from '../file-open';
 import { workspaceRelativePath } from '../file-refs';

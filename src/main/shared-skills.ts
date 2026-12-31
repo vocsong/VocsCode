@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, promises as fs, type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { byCodeUnit } from '../shared/compare';
 import { FRONTMATTER_DIALECTS, splitFrontmatter } from '../shared/frontmatter';
 import { SHARED_SKILL_NAME, type SharedSkillDocument, type SharedSkillInfo, type SharedSkillReceipt } from '../shared/shared-skills';
 
@@ -414,7 +415,7 @@ export class SharedSkillsStore {
       }
       const approvals = await this.approvalsForInfo();
       const skills: SharedSkillInfo[] = [];
-      for (const name of names.sort()) {
+      for (const name of names.sort(byCodeUnit)) {
         const found = await this.skill(root, name).catch(() => undefined);
         if (found) skills.push(info(found.doc, approvals));
       }
@@ -489,7 +490,7 @@ export class SharedSkillsStore {
         if (stored.entries.size > MAX_ENTRIES) refuse('Too many shared skill approvals.');
         const target = stored.dir ?? await openDirectory(path.dirname(stored.file), true);
         if (!target) refuse(BAD_APPROVALS);
-        const approvals = Object.fromEntries([...stored.entries.keys()].sort().map((key) => [key, stored.entries.get(key)]));
+        const approvals = Object.fromEntries([...stored.entries.keys()].sort(byCodeUnit).map((key) => [key, stored.entries.get(key)]));
         const bytes = Buffer.from(`${JSON.stringify({ version: 1, approvals })}\n`, 'utf8');
         await replaceFile(target, stored.leaf, bytes, stored.stat, () => checkSkillBytes(dir, file));
       } else {

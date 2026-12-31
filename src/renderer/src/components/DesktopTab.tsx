@@ -5,7 +5,7 @@
  * focus) so the user can see what is happening without watching the desktop itself.
  */
 import { useCallback, useEffect, useState } from 'react';
-import type { CuaPreviewResult, CuaStatus, SessionMeta } from '../../../shared/types';
+import type { CuaPreviewResult, CuaStatus, SessionMeta } from '@shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { CuaCard } from './CuaCard';

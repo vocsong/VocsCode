@@ -1,8 +1,8 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import type { FsEntry, SessionMeta } from '../../../shared/types';
-import { nativeGoalCommands } from '../../../shared/goal-driver';
-import { runningSubagentCount } from '../../../shared/ongoing';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
+import type { FsEntry, SessionMeta } from '@shared/types';
+import { nativeGoalCommands } from '@shared/goal-driver';
+import { runningSubagentCount } from '@shared/ongoing';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
 import { invoke, invokeErrorMessage } from '../api';
 import { useGitDiff, useGitSummary } from '../gitReads';
 import { GitPanelCache } from '../git-panel-cache';
@@ -403,12 +403,15 @@ function FilesTab({ session }: { session: SessionMeta }) {
     <div className="files">
       <div className="crumbs">
         <button type="button" onClick={() => navigate('')}>{session.cwd.split(/[\\/]/).pop()}</button>
-        {crumbs.map((c, i) => (
-          <React.Fragment key={i}>
-            <span className="muted">/</span>
-            <button type="button" onClick={() => navigate(crumbs.slice(0, i + 1).join('/'))}>{c}</button>
-          </React.Fragment>
-        ))}
+        {crumbs.map((c, i) => {
+          const to = crumbs.slice(0, i + 1).join('/');
+          return (
+            <React.Fragment key={to}>
+              <span className="muted">/</span>
+              <button type="button" onClick={() => navigate(to)}>{c}</button>
+            </React.Fragment>
+          );
+        })}
       </div>
       <div className="file-list">
         {entries.map((e) => {

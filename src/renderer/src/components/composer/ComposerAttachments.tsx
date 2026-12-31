@@ -1,5 +1,5 @@
 /** Composer attachment strips, text-only model vision warning, and image base64 encoder. */
-import type { FileAttachment, ImageAttachment } from '../../../../shared/types';
+import type { FileAttachment, ImageAttachment } from '@shared/types';
 import { FileAttachmentChips } from '../../attachments';
 import { Button, Icon } from '../ui';
 

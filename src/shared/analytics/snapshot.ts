@@ -16,6 +16,7 @@ import type { PullRequestRecord } from './pull-requests';
 import type { ReliabilityReport, ReliabilityRow } from './reliability';
 import { addCounters, addToolUsage, COUNTER_FIELDS, emptyCounters, emptySlice, emptyToolUsage } from '../usage-rollup';
 import { ANALYTICS_SNAPSHOT_SCHEMA, PULL_REQUEST_PART_PREFIX, type AnalyticsSnapshotManifest, type AnalyticsSnapshotMeta } from './snapshot-wire';
+import { byCodeUnit } from '../compare';
 
 export type { AnalyticsSnapshotManifest, AnalyticsSnapshotMeta, SnapshotPartRef } from './snapshot-wire';
 
@@ -259,7 +260,7 @@ function monthOf(ts: number): string {
 /** Splits a snapshot into its parts, in a stable order with stable JSON so unchanged parts hash the same. */
 export function partitionSnapshot(snapshot: AnalyticsSnapshot): SnapshotPart[] {
   const dayMonths = new Map<string, Record<string, UsageDay>>();
-  for (const date of Object.keys(snapshot.days).sort()) {
+  for (const date of Object.keys(snapshot.days).sort(byCodeUnit)) {
     const month = date.slice(0, 7);
     const bucket = dayMonths.get(month) ?? {};
     bucket[date] = snapshot.days[date];

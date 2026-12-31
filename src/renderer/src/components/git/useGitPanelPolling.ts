@@ -1,6 +1,6 @@
 /** Checkout-scoped data reads, visibility/focus polling, and turn-end activity refresh for the Git panel. */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import type { SessionMeta } from '../../../../shared/types';
+import type { SessionMeta } from '@shared/types';
 import { invoke } from '../../api';
 import type { GitPanelCache, GitPanelRead, GitPanelReadOptions } from '../../git-panel-cache';
 import { useStore } from '../../store';

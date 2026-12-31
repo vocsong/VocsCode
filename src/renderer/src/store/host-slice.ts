@@ -2,8 +2,8 @@
  * Host lifecycle (boot/resync/reset), settings, model catalog, availability,
  * onboarding, terminals, Vesta agent, updates, remote policy, and toast notifications slice.
  */
-import { EMPTY_AGENT_STATE } from '../../../shared/agent';
-import type { AppSettings, HarnessId } from '../../../shared/types';
+import { EMPTY_AGENT_STATE } from '@shared/agent';
+import type { AppSettings, HarnessId } from '@shared/types';
 import { canInvoke, invoke, on } from '../api';
 import * as panes from '../panes';
 import { inSidebarView, sidebarViewOf } from '../sessionOrder';

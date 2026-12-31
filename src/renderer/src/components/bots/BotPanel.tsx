@@ -1,6 +1,6 @@
 /** A bot's side panel: its jobs, and what it remembers. */
 import { useState } from 'react';
-import { BOT_LIMITS, isOverJob, jobStatus, type Bot, type BotMemory } from '../../../../shared/bots';
+import { BOT_LIMITS, isOverJob, jobStatus, type Bot, type BotMemory } from '@shared/bots';
 import { invoke } from '../../api';
 import { basename } from '../../format';
 import { toastError, useStore } from '../../store';

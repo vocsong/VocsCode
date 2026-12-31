@@ -1268,7 +1268,7 @@ export class BotJobs {
       this.launchNext();
       return;
     }
-    const left = leftRunning(this.ctx.deps.sessions.get(meta.id) ?? meta);
+    const left = leftRunning(this.ctx.deps.sessions.get(meta.id) ?? meta, Date.now());
     const closed = turn.cut === 'closed';
     const how = turn.status === 'completed' ? 'finished a turn' : turn.status === 'failed' ? `stopped with an error: ${turn.error ?? this.ctx.deps.sessions.get(meta.id)?.statusDetail ?? 'unknown'}` : 'was stopped';
     const ending = closed ? `Vocs Code closed while ${which} was working, so that turn never finished. Message the job to carry on, or ask the user.` : `${which.charAt(0).toUpperCase()}${which.slice(1)} ${how}.`;

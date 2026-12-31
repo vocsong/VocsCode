@@ -6,7 +6,7 @@
  * mode the runtime should start in.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { CUA_PERMISSION_MODES, type CuaPermissionMode, type CuaSettings, type CuaStatus } from '../../../shared/types';
+import { CUA_PERMISSION_MODES, type CuaPermissionMode, type CuaSettings, type CuaStatus } from '@shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { askConfirm, Badge, Button, Icon, Toggle } from './ui';

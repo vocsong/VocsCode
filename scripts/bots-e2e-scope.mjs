@@ -46,8 +46,8 @@ export function botsE2eFiles(root) {
   const tracked = new Set(execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 }).split('\0').filter(Boolean));
   const importsOf = (/** @type {string} */ file, /** @type {RegExp | string} */ ignore = '') => {
     const text = readFileSync(path.join(root, file), 'utf8').replace(ignore, '');
-    return [...text.matchAll(/(?:\bfrom|\bimport|\bimport\(|\brequire\()\s*['"](\.[^'"]+)['"]/g)].flatMap(([, specifier]) => {
-      const target = path.posix.join(path.posix.dirname(file), specifier);
+    return [...text.matchAll(/(?:\bfrom|\bimport|\bimport\(|\brequire\()\s*['"]((?:\.|@shared\/)[^'"]+)['"]/g)].flatMap(([, specifier]) => {
+      const target = specifier.startsWith('.') ? path.posix.join(path.posix.dirname(file), specifier) : specifier.replace('@shared/', 'src/shared/');
       return [target, `${target}.ts`, `${target}.tsx`, `${target}/index.ts`, `${target}/index.tsx`].find((name) => tracked.has(name)) ?? [];
     });
   };

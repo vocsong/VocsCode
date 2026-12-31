@@ -1,7 +1,7 @@
 /** Spend: the hero figure, daily and cumulative spend, breakdowns by model/harness/project, and model rates. */
 import { useState } from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
-import { totalTokens } from '../../../../shared/usage-rollup';
+import type { AnalyticsSummary } from '@shared/types';
+import { totalTokens } from '@shared/usage-rollup';
 import { basename, fmtCost, fmtTokens, harnessShort } from '../../format';
 import { BarList, ChartCard, ColumnChart, DataTable, LineChart, Segmented, seriesTable } from './charts';
 import { cumulative, delta, fmtCompact, fmtUnit, METRICS, plural, SPLITS, splitSeries, type Scope, type Split } from './model';

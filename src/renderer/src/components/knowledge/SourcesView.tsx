@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { resolveIntelligenceSettings, type GraphIndexStatus, type IntelligenceSettings, type ReflectionMode } from '../../../../shared/intelligence';
+import { resolveIntelligenceSettings, type GraphIndexStatus, type IntelligenceSettings, type ReflectionMode } from '@shared/intelligence';
 import { invoke } from '../../api';
 import { Badge, Button, Spinner } from '../ui';
 import { InlineError, LOCAL_RECALL_NOTE, LOCAL_RECALL_PRIVACY_NOTICE, LOCAL_REFLECTION_NOTE, REFLECTION_PRIVACY_NOTICE, shortDate } from './controls';

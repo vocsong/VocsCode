@@ -1,9 +1,9 @@
 /** Local app slash-command dispatcher for the Composer (`/help`, `/doctor`, `/model`, `/pr`, etc.). */
-import type { EffortLevel, ModelInfo, PermissionMode, ProviderConfig, SessionMeta } from '../../../../shared/types';
-import { formatDoctorReport } from '../../../../shared/doctor';
-import { HARNESS_BY_ID, effortOptionsFor } from '../../../../shared/harness-meta';
-import { slashEntries, type SlashScope } from '../../../../shared/harness-commands';
-import { parseTypedModel } from '../../../../shared/model-names';
+import type { EffortLevel, ModelInfo, PermissionMode, ProviderConfig, SessionMeta } from '@shared/types';
+import { formatDoctorReport } from '@shared/doctor';
+import { HARNESS_BY_ID, effortOptionsFor } from '@shared/harness-meta';
+import { slashEntries, type SlashScope } from '@shared/harness-commands';
+import { parseTypedModel } from '@shared/model-names';
 import { invoke } from '../../api';
 import { fmtSessionSpend, fmtTokens } from '../../format';
 import { setSessionEffort } from '../../sessionActions';

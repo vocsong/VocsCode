@@ -1,5 +1,5 @@
 /** Pure and runtime-scoped helpers shared by store slices. */
-import type { SessionMeta } from '../../../shared/types';
+import type { SessionMeta } from '@shared/types';
 import * as panes from '../panes';
 import type { PaneLayout } from '../panes';
 import { recencyAt, sortSessionRows } from '../sessionOrder';

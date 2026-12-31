@@ -2,11 +2,11 @@
  * View model for the analytics dashboard: the scoped slice of a summary (all time or a bounded
  * range), the chart series derived from it, and the display formatters the tabs share.
  */
-import type { AnalyticsDayPoint, AnalyticsSummary, FileUsageRow, HarnessModelToolRow, HarnessToolRow, ModelToolRow, ToolUsage, ToolUsageRow, UsageBucket, UsageCounters, UsageSessionRecord } from '../../../../shared/types';
+import type { AnalyticsDayPoint, AnalyticsSummary, FileUsageRow, HarnessModelToolRow, HarnessToolRow, ModelToolRow, ToolUsage, ToolUsageRow, UsageBucket, UsageCounters, UsageSessionRecord } from '@shared/types';
 import { hasUsageSliceActivity } from '@shared/analytics/usage-summary';
 import { HARNESS_BY_ID } from '@shared/harness-meta';
-import { modelKeyLabel, modelName } from '../../../../shared/model-names';
-import { addCounters, COUNTER_FIELDS, dimensionSeries, emptyCounters, fillDays, rollupDays, speedTps, splitHarnessModelKey, totalTokens, type SliceDimension } from '../../../../shared/usage-rollup';
+import { modelKeyLabel, modelName } from '@shared/model-names';
+import { addCounters, COUNTER_FIELDS, dimensionSeries, emptyCounters, fillDays, rollupDays, speedTps, splitHarnessModelKey, totalTokens, type SliceDimension } from '@shared/usage-rollup';
 import { basename, fmtCost, fmtTokens, harnessShort } from '../../format';
 import type { AnalyticsRange, AnalyticsTab } from '../../store';
 

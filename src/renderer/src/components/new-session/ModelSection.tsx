@@ -1,8 +1,8 @@
 /** The model picker, or the setup steps that stand in its way, with the recheck and CLI-update actions. */
 import { useState } from 'react';
-import type { AppSettings, HarnessId } from '../../../../shared/types';
-import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
-import { npmInstallId, type NpmHarnessId } from '../../../../shared/harness-setup';
+import type { AppSettings, HarnessId } from '@shared/types';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { npmInstallId, type NpmHarnessId } from '@shared/harness-setup';
 import { canInvoke, invoke } from '../../api';
 import { harnessCardSetupName } from '../../harness-cards';
 import { useStore } from '../../store';

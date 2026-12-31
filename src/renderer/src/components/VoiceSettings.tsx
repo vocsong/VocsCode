@@ -3,8 +3,8 @@
  * local whisper.cpp model with its download and server state.
  */
 import { useEffect, useState } from 'react';
-import { DEFAULT_DICTATION, DICTATION_IDLE_MINUTES, LOCAL_MODELS, cloudSttFor, localModel, type DictationCompute, type DictationLocalStatus, type DictationSettings } from '../../../shared/dictation';
-import type { AppSettings } from '../../../shared/types';
+import { DEFAULT_DICTATION, DICTATION_IDLE_MINUTES, LOCAL_MODELS, cloudSttFor, localModel, type DictationCompute, type DictationLocalStatus, type DictationSettings } from '@shared/dictation';
+import type { AppSettings } from '@shared/types';
 import { invoke, on } from '../api';
 import { useStore } from '../store';
 import { Badge, Button, Field, Icon, Spinner, Toggle } from './ui';

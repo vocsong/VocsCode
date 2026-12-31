@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { resizeObserver } from '../resize-observer';
-import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
-import type { SessionMeta, TranscriptItem } from '../../../shared/types';
+import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '@shared/github-pull-request';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';

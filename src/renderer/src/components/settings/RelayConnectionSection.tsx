@@ -5,8 +5,8 @@
  * keychain; the relay is not configurable here (main reports the one this desktop uses).
  */
 import { useEffect, useState } from 'react';
-import { DEFAULT_REMOTE_ORIGIN, remoteOrigin } from '../../../../shared/pairing';
-import type { AppSettings, RemoteDeviceInfo, RemoteState } from '../../../../shared/types';
+import { DEFAULT_REMOTE_ORIGIN, remoteOrigin } from '@shared/pairing';
+import type { AppSettings, RemoteDeviceInfo, RemoteState } from '@shared/types';
 import { invoke, on } from '../../api';
 import { askConfirm, Button, Field, Toggle } from '../ui';
 

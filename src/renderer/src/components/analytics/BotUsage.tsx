@@ -1,6 +1,6 @@
-import { OWN_REVIEWS } from '../../../../shared/own-review';
+import { OWN_REVIEWS } from '@shared/own-review';
 import { useState } from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
+import type { AnalyticsSummary } from '@shared/types';
 import { fmtCost, harnessShort } from '../../format';
 import { useBots } from '../../store/bots';
 import { Button } from '../ui';

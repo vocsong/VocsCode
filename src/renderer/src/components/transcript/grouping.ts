@@ -1,6 +1,6 @@
 /** Pure transcript grouping, chunk comparison, link-kind routing, and scroll-pinning helpers. */
-import { imageMimeType } from '../../../../shared/image-files';
-import type { SessionMeta, TranscriptItem } from '../../../../shared/types';
+import { imageMimeType } from '@shared/image-files';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { platform } from '../../api';
 import { workspaceRelativePath } from '../../file-refs';
 import { findCachedTranscriptAncestor } from '../../transcript-delta';

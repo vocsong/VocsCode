@@ -10,6 +10,7 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { byCodeUnit } from '../../shared/compare';
 import type { AppSettings, ModelRef } from '../../shared/types';
 import {
   KNOWLEDGE_PUBLISH_DIR,
@@ -143,7 +144,7 @@ export class KnowledgeService {
         /* staleness is advisory; never fail the view over it */
       }
     }
-    const updated = pages.map((p) => p.meta.updatedAt).filter((v): v is string => !!v).sort().pop();
+    const updated = pages.map((p) => p.meta.updatedAt).filter((v): v is string => !!v).sort(byCodeUnit).pop();
     const job = this.lastJobs.get(scope.projectRoot);
     const running = this.jobs.has(scope.projectRoot);
     return {

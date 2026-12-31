@@ -1,6 +1,6 @@
 /** Transcript row dispatchers and collapsible work/command groups. */
 import { memo, useEffect, useRef, useState } from 'react';
-import type { TranscriptItem } from '../../../../shared/types';
+import type { TranscriptItem } from '@shared/types';
 import { fmtCost, fmtDuration, fmtRate, fmtTokens } from '../../format';
 import { useStore } from '../../store';
 import { chunkKey, type RenderChunk } from '../../transcript-window';

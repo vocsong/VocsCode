@@ -1,7 +1,7 @@
 /** GitHub PR and issue detail dialogs with on-demand conversation comments. */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { GitComment, GitIssue, GitPullRequest } from '../../../../shared/types';
-import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
+import type { GitComment, GitIssue, GitPullRequest } from '@shared/types';
+import { parseGitHubPullRequestUrl } from '@shared/github-pull-request';
 import { invoke } from '../../api';
 import { relTime } from '../../format';
 import { installMarkdownHandlers, renderMarkdown } from '../../markdown';

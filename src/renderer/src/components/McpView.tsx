@@ -3,14 +3,14 @@
  * store so a definition can be copied across. Per-repo servers live on the right-panel MCP tab.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { McpServerDef, McpStoreInfo } from '../../../shared/types';
-import { MCP_BUILTIN_IDS } from '../../../shared/types';
-import { mcpIdIssues } from '../../../shared/mcp-ids';
+import type { McpServerDef, McpStoreInfo } from '@shared/types';
+import { MCP_BUILTIN_IDS } from '@shared/types';
+import { mcpIdIssues } from '@shared/mcp-ids';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { McpServerForm, emptyServer } from './McpServerForm';
 import { ConnectorLibrary, safeDestination, useConnections } from './ConnectorLibrary';
-import { recipeFor } from '../../../shared/connectors';
+import { recipeFor } from '@shared/connectors';
 import { CuaCard } from './CuaCard';
 import { askConfirm, Badge, Button, EmptyState, Icon, Spinner, Toggle } from './ui';
 

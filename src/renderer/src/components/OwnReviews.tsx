@@ -1,10 +1,10 @@
 /** Reviews the user asks for in a session of their own: what one would send where, before it starts, and what came of it. */
 import { useEffect, useRef, useState } from 'react';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
-import { modelRefName } from '../../../shared/model-names';
-import { findingsMessage, isLiveOwn, reportText, type OwnQuote, type OwnReview, type OwnRunner, type OwnWhat } from '../../../shared/own-review';
-import { AXIS_WORDS, criteriaOf, overallStatus, STATUS_WORDS } from '../../../shared/review';
-import type { SessionMeta } from '../../../shared/types';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { modelRefName } from '@shared/model-names';
+import { findingsMessage, isLiveOwn, reportText, type OwnQuote, type OwnReview, type OwnRunner, type OwnWhat } from '@shared/own-review';
+import { AXIS_WORDS, criteriaOf, overallStatus, STATUS_WORDS } from '@shared/review';
+import type { SessionMeta } from '@shared/types';
 import { invoke, invokeErrorMessage } from '../api';
 import { relTime } from '../format';
 import { toastError, useStore } from '../store';

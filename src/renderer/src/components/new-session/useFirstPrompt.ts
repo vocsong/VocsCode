@@ -1,10 +1,10 @@
 /** The first message being drafted: its text, Shared skill pin, attachments, goal, completion and dictation. */
 import { useEffect, useRef, useState } from 'react';
-import type { FileAttachment, ImageAttachment, PiRuntime } from '../../../../shared/types';
-import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '../../../../shared/dictation';
-import type { HarnessCommand } from '../../../../shared/harness-commands';
-import { SLASH_COMMANDS } from '../../../../shared/harness-meta';
-import { parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../../../../shared/shared-skills';
+import type { FileAttachment, ImageAttachment, PiRuntime } from '@shared/types';
+import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '@shared/dictation';
+import type { HarnessCommand } from '@shared/harness-commands';
+import { SLASH_COMMANDS } from '@shared/harness-meta';
+import { parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '@shared/shared-skills';
 import { canInvoke, invoke } from '../../api';
 import { readAttachments } from '../../attachments';
 import { useStore } from '../../store';

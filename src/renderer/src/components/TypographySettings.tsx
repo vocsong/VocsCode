@@ -18,7 +18,7 @@ import {
   type FontPreset,
   type FontRole,
   type TypographySettings as Typography
-} from '../../../shared/typography';
+} from '@shared/typography';
 import { Button, Field } from './ui';
 
 const installed = new Map<string, boolean>();

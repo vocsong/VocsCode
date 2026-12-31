@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { resolveIntelligenceSettings } from '../../../shared/intelligence';
-import { authorityOf, isPendingStatus, isServable, pageIdFromPath, pathForProposal, type KnowledgeGraph, type KnowledgeJobState, type KnowledgePageDetail, type KnowledgePageSummary, type KnowledgeView } from '../../../shared/knowledge';
-import type { SessionMeta } from '../../../shared/types';
+import { resolveIntelligenceSettings } from '@shared/intelligence';
+import { authorityOf, isPendingStatus, isServable, pageIdFromPath, pathForProposal, type KnowledgeGraph, type KnowledgeJobState, type KnowledgePageDetail, type KnowledgePageSummary, type KnowledgeView } from '@shared/knowledge';
+import type { SessionMeta } from '@shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers, renderMarkdown } from '../markdown';
 import { useStore } from '../store';

@@ -1,10 +1,10 @@
 /** Reviews that start by themselves: the switch of a job on its card, those of projects and a bot in its settings, and what each costs first. */
 import { useState, type ReactNode } from 'react';
-import type { Bot, BotJob } from '../../../../shared/bots';
-import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
-import { modelRefName } from '../../../../shared/model-names';
-import { BASE_LIMITS, criteriaOf, REVIEW_LIMITS } from '../../../../shared/review';
-import type { AutoMode, AutoQuote } from '../../../../shared/review-auto';
+import type { Bot, BotJob } from '@shared/bots';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { modelRefName } from '@shared/model-names';
+import { BASE_LIMITS, criteriaOf, REVIEW_LIMITS } from '@shared/review';
+import type { AutoMode, AutoQuote } from '@shared/review-auto';
 import { invoke } from '../../api';
 import { basename } from '../../format';
 import { toastError, useStore } from '../../store';

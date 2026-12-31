@@ -1,7 +1,7 @@
 /** Activity: turns, agent time and output speed over the range, plus a calendar of busy days. */
 import { useState } from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
-import { speedTps } from '../../../../shared/usage-rollup';
+import type { AnalyticsSummary } from '@shared/types';
+import { speedTps } from '@shared/usage-rollup';
 import { harnessShort } from '../../format';
 import { BarList, ChartCard, ColumnChart, Heatmap, LineChart, Segmented, seriesTable } from './charts';
 import { delta, fmtCompact, fmtMs, fmtTps, METRICS, plural, speedSeries, SPLITS, splitSeries, type Scope, type Split } from './model';

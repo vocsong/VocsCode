@@ -3,7 +3,7 @@
  * its card says and offers, and what happened to it since the user last wrote.
  */
 import { useEffect, useRef, useState } from 'react';
-import { jobDetail, mergesItself } from '../../../../shared/bots';
+import { jobDetail, mergesItself } from '@shared/bots';
 import { resizeObserver } from '../../resize-observer';
 import { useBots, type ListedJob } from '../../store/bots';
 import { Icon } from '../ui';

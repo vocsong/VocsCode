@@ -3,6 +3,7 @@ import { isUtf8 } from 'node:buffer';
 import { constants, type BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { byCodeUnit } from '../shared/compare';
 import { imageMimeType, type WorkspaceImage } from '../shared/image-files';
 import type { FsEntry } from '../shared/types';
 import { FILE_PREVIEW_MAX_BYTES, type IpcResponse, type WorkspaceFileResolution } from '../shared/ipc';
@@ -139,7 +140,7 @@ export async function resolveWorkspaceFile(root: string, target: string, policy?
       return { status: 'incomplete' };
     }
   }
-  candidates.sort();
+  candidates.sort(byCodeUnit);
   if (candidates.length === 1) return { status: 'resolved', path: candidates[0]!, kind: 'file' };
   return candidates.length ? { status: 'ambiguous', paths: candidates } : { status: 'missing' };
 }

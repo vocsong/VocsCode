@@ -4,7 +4,7 @@
  * pi-subagents' agents/subagents.json. Package commands shell out to the user's own pi binary.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import type { PiPackageItem, PiPreferences, PiPreferencesPatch, PiPromptName, PiResourceItem, PiResourceType, PiSetup, PiSubagentsPatch, PiSubagentsSettings } from '../../../shared/types';
+import type { PiPackageItem, PiPreferences, PiPreferencesPatch, PiPromptName, PiResourceItem, PiResourceType, PiSetup, PiSubagentsPatch, PiSubagentsSettings } from '@shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { askConfirm, Badge, Button, Field, Icon, Spinner, Toggle } from './ui';

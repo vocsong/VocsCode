@@ -1,6 +1,6 @@
 /** Tools & files: call volume and reliability per tool, and the files the agents touched most. */
 import { useState } from 'react';
-import type { AnalyticsSummary, HarnessModelToolRow, HarnessToolRow, ModelToolRow } from '../../../../shared/types';
+import type { AnalyticsSummary, HarnessModelToolRow, HarnessToolRow, ModelToolRow } from '@shared/types';
 import { harnessShort } from '../../format';
 import { Button } from '../ui';
 import { BarList, ChartCard, ColumnChart, DataTable, Legend, Meter, Segmented, seriesTable, StackedBar, type TableSpec } from './charts';

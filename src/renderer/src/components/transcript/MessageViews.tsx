@@ -1,7 +1,7 @@
 /** Message-level transcript views: pinned prompt, user bubbles, and assistant prose/reasoning. */
 import { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
-import type { TranscriptItem } from '../../../../shared/types';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '@shared/github-pull-request';
+import type { TranscriptItem } from '@shared/types';
 import { invoke } from '../../api';
 import { useCanInvoke } from '../../capabilities';
 import { useStore } from '../../store';

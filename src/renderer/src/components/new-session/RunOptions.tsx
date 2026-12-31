@@ -1,8 +1,8 @@
 /** How the session runs: reasoning effort, permissions (only the levels the harness offers) and fast mode. */
 import { useId } from 'react';
-import type { EffortLevel, PermissionMode } from '../../../../shared/types';
-import { FAST_MODE_COST_WARNING } from '../../../../shared/fast-mode';
-import { PERMISSION_MODE_LABELS, permissionModeHint } from '../../../../shared/harness-meta';
+import type { EffortLevel, PermissionMode } from '@shared/types';
+import { FAST_MODE_COST_WARNING } from '@shared/fast-mode';
+import { PERMISSION_MODE_LABELS, permissionModeHint } from '@shared/harness-meta';
 import { Field, Toggle } from '../ui';
 import type { HarnessChoice } from './useHarnessChoice';
 

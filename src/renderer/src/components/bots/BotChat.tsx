@@ -1,6 +1,6 @@
 /** Rows that only a bot's own chat has: its reply, a short note, and the line that says what it is doing. */
 import { useContext, useEffect, useRef, useState } from 'react';
-import type { TranscriptItem } from '../../../../shared/types';
+import type { TranscriptItem } from '@shared/types';
 import { useStore } from '../../store';
 import { useBots } from '../../store/bots';
 import type { RenderChunk } from '../../transcript-window';

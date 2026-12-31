@@ -18,6 +18,7 @@
  *
  * A PID alone is never trusted: every comparison also matches the creation time.
  */
+import { byCodeUnit } from '../shared/compare';
 import type { ProcessEndResult, ProcessList, ProcessOwner, ProcessSummary, ProcessTarget, SessionOngoingProcess, TrackedProcess } from '../shared/processes';
 import { classifySessionOngoingProcesses, canSeeInto, CONSOLE_HOSTS, describeAmong, describeProcess, isMcpInfrastructure, processKey, sessionCommands, splitCommandLine } from '../shared/processes';
 import { readJson, writeJson } from './util/fs';
@@ -548,7 +549,7 @@ export class ProcessTracker {
     for (const id of this.signs.keys()) if (!live.has(id) && !commands.has(id)) this.signs.delete(id);
     for (const id of new Set([...commands.keys(), ...this.signs.keys()])) {
       const clear = canSeeInto(commands.get(id) ?? []);
-      const own = (commands.get(id) ?? []).map(processKey).sort();
+      const own = (commands.get(id) ?? []).map(processKey).sort(byCodeUnit);
       const [keys, cpuMs, before] = [own.join(), own.reduce((sum, key) => sum + cpuOf(key), 0), this.signs.get(id)];
       if (!before || before.keys !== keys || cpuMs - before.cpuMs >= SIGN_CPU_MS) this.signs.set(id, { keys, cpuMs, at, clear });
       else before.clear = clear;

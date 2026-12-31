@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import type { IntelligenceEvidence } from '../../../../shared/intelligence';
-import type { IpcResponse } from '../../../../shared/ipc';
+import type { IntelligenceEvidence } from '@shared/intelligence';
+import type { IpcResponse } from '@shared/ipc';
 import { invoke } from '../../api';
 import { Badge, Button } from '../ui';
 import { LookupFeedback } from './LookupFeedback';

@@ -3,9 +3,9 @@
  * Explicitly refreshes model catalogs, checks CLI updates and updates runtimes in place.
  */
 import { useRef, useState } from 'react';
-import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
-import { harnessStatus } from '../../../../shared/harness-setup';
-import type { HarnessId, HarnessUpdate } from '../../../../shared/types';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { harnessStatus } from '@shared/harness-setup';
+import type { HarnessId, HarnessUpdate } from '@shared/types';
 import { invoke } from '../../api';
 import { useStore } from '../../store';
 import { Badge, Button, Spinner } from '../ui';

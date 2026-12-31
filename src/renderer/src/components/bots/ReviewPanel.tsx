@@ -1,9 +1,9 @@
 /** A job's reviews on its card: what one costs before it starts, what came of it, and what the pull request still lacks. */
 import { useState, type ReactNode } from 'react';
-import { mergesItself, type BotJob, type BotJobStatus } from '../../../../shared/bots';
-import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
-import { modelRefName } from '../../../../shared/model-names';
-import { AXIS_WORDS, axesOf, criteriaOf, currentRounds, INDEPENDENCE_WORDS, isAnswered, isLiveReview, missingForPullRequest, overallStatus, REVIEW_LIMITS, STATUS_WORDS, type JobReview, type JobReviewRound, type ReviewQuote } from '../../../../shared/review';
+import { mergesItself, type BotJob, type BotJobStatus } from '@shared/bots';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { modelRefName } from '@shared/model-names';
+import { AXIS_WORDS, axesOf, criteriaOf, currentRounds, INDEPENDENCE_WORDS, isAnswered, isLiveReview, missingForPullRequest, overallStatus, REVIEW_LIMITS, STATUS_WORDS, type JobReview, type JobReviewRound, type ReviewQuote } from '@shared/review';
 import { invoke } from '../../api';
 import { toastError, useStore } from '../../store';
 import { useBots } from '../../store/bots';

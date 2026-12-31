@@ -1,7 +1,7 @@
 /** The sidebar's Bots list: a tree of bots, the most recently used first, with each bot's jobs under it. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent } from 'react';
-import { jobDetail, mergesItself, type Bot } from '../../../../shared/bots';
-import type { SessionMeta } from '../../../../shared/types';
+import { jobDetail, mergesItself, type Bot } from '@shared/bots';
+import type { SessionMeta } from '@shared/types';
 import { invoke } from '../../api';
 import { relTime } from '../../format';
 import { toastError, useStore } from '../../store';

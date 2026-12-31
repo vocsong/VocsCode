@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { IpcResponse } from '../../../shared/ipc';
+import type { IpcResponse } from '@shared/ipc';
 import { invoke } from '../api';
 import { Icon } from './ui';
 

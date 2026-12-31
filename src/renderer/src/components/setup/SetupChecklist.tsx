@@ -4,7 +4,7 @@
  * the picker. Either way the next action, and a path override, stay inside the dialog.
  */
 import { useId, useState } from 'react';
-import type { SetupAction, SetupReadiness } from '../../../../shared/setup-steps';
+import type { SetupAction, SetupReadiness } from '@shared/setup-steps';
 import { Button, Icon, Spinner } from '../ui';
 import { useSetupAction } from './useSetupAction';
 import { SetupStepMark } from './SetupStepMark';
