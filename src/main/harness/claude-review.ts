@@ -69,7 +69,8 @@ export const claudeStateFiles = (env: NodeJS.ProcessEnv): string[] => [path.join
 /**
  * The last step before a launch: `env` as it will be, checked against what the user agreed to, with a Claude Code
  * folder of the reviewer's own. The user's `.claude.json` can set any variable, so it is not loaded. A subscription's
- * sign-in stays where it is and is renewed there, by Claude Code itself: no copy is made.
+ * sign-in stays where it is and is renewed there, by Claude Code itself: no copy is made. An API key in that file is not
+ * taken out of it either: it could reach an address it isn't meant for.
  */
 export async function reviewLaunchEnv(env: Env, agreed: string, tempDir: string, source: NodeJS.ProcessEnv = process.env): Promise<Env> {
   const { proxy, route } = reviewRoute(env.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL, source);
@@ -81,10 +82,8 @@ export async function reviewLaunchEnv(env: Env, agreed: string, tempDir: string,
   // Claude Code reads here whether Windows' own password store holds the sign-in.
   const inWindows = record(state.cachedGrowthBookFeatures).tengu_windows_credman === true;
   await writeJson(path.join(dir, '.claude.json'), { hasCompletedOnboarding: true, ...(inWindows ? { cachedGrowthBookFeatures: { tengu_windows_credman: true } } : {}) });
-  // A key made by Claude Code's own sign-in lies in the file that isn't loaded. It counts only without another sign-in.
-  const key = env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || typeof state.primaryApiKey !== 'string' || await signedIn(source) ? undefined : state.primaryApiKey;
   return {
-    ...env, ...(key ? { ANTHROPIC_API_KEY: key } : {}), ...(proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy } : {}),
+    ...env, ...(proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy } : {}),
     CLAUDE_CONFIG_DIR: dir,
     // Empty means the usual place.
     CLAUDE_SECURESTORAGE_CONFIG_DIR: source.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? source.CLAUDE_CONFIG_DIR ?? '',
@@ -100,10 +99,5 @@ export async function reviewLaunchEnv(env: Env, agreed: string, tempDir: string,
 export function assertReviewSignIn(account: AccountInfo | undefined): void {
   const has = (source: string | undefined) => !!source && source !== 'none';
   // For a subscription it names no source at all.
-  if (!account || account.tokenSource === 'none' && !has(account.apiKeySource)) throw new Error('The reviewer couldn’t use your Claude sign-in, so nothing was sent. Check that Claude Code is signed in. If it is, this version of Claude Code may keep the sign-in where a reviewer can’t reach it.');
-}
-
-async function signedIn(env: NodeJS.ProcessEnv): Promise<boolean> {
-  const dir = env.CLAUDE_SECURESTORAGE_CONFIG_DIR || claudeConfigDir({ env });
-  return fs.readFile(path.join(dir, '.credentials.json'), 'utf8').then((content) => !!record(JSON.parse(content)).claudeAiOauth, () => false);
+  if (!account || account.tokenSource === 'none' && !has(account.apiKeySource)) throw new Error('The reviewer couldn’t use your Claude sign-in, so nothing was sent. Check that Claude Code is signed in. If it is, it may keep the sign-in where a reviewer can’t reach it, such as an API key in its own .claude.json.');
 }

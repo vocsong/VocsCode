@@ -287,6 +287,14 @@ describe('what the environment and Claude Code’s own files would change', () =
     }
   }, 120_000);
 
+  it('never takes an API key out of Claude Code’s own file, for this address or another', async () => {
+    delete process.env.ANTHROPIC_API_KEY;
+    process.env.ANTHROPIC_BASE_URL = other.url;
+    await put(state(), JSON.stringify({ hasCompletedOnboarding: true, primaryApiKey: 'scripted-key' }));
+    await expect(attempt(read(), undefined, shown().route)).rejects.toThrow('The reviewer couldn’t use your Claude sign-in, so nothing was sent.');
+    expect(other.seen.filter((url) => url.includes('/v1/messages'))).toEqual([]);
+  }, 90_000);
+
   it('keeps a subscription’s sign-in where it is, and sends nothing if it can’t be used', async () => {
     const file = path.join(dir, 'home/.claude/.credentials.json');
     await put(file, JSON.stringify({ claudeAiOauth: { accessToken: 'scripted-token', refreshToken: 'scripted-refresh', expiresAt: Date.now() + 86_400_000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }));
