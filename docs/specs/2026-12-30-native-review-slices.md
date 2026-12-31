@@ -126,6 +126,12 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Tests:** N06, N07, N08, N09, N10, N11.
 - **Gates:** E2E git and bots.
 - **Approval:** none for the code. It changes how the app follows policy, not the policy.
+- **As built:**
+  - The app looks where the target is each time a merge is asked for or about to go out (`ReviewService.beforeMerge`). It holds the merge while a review goes on, and has the user decide about findings that are left. A job without a review merges as before.
+  - The rules of a review are those on the target's tip, no longer those on the merge base, so that a review done again sees new ones.
+  - What hosted CI tested comes from the commit its checkout printed, whose parents GitHub names. It is looked up again when needed instead of being saved.
+  - The app edits a description only when it may merge that job by itself, and only where the target's own workflow runs on `edited`. Otherwise it asks. It never pushes or merges the target branch into a job.
+  - The builder opens the pull request and marks it ready, as before. The draft rule only changes what it is told, and a wish for one job stands in that job's brief.
 
 ### S5 · Opt in once, then it runs
 

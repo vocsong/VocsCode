@@ -365,7 +365,7 @@ export class ReviewService {
         // Without a review of this very commit, one can still count for it: the target may be all that was taken in.
         for (const { axis, attempt } of own.length ? own : this.standing(scope)) if (attempt && isConclusive(attempt)) {
           const criteria = this.briefOf(scope, attempt)?.criteria ?? [];
-          const move = await this.weigh(attempt, { head, base: target.sha, brief: this.candidate(attempt)?.brief ?? 0 }, job);
+          const move = await this.weigh(attempt, { head, target: target.name, base: target.sha, brief: this.candidate(attempt)?.brief ?? 0 }, job);
           if (!move.newer) quote.round = answered.round;
           if (move.redo.includes(axis)) again.push(`${AXIS_WORDS[axis]} ${move.newer ? `has only seen the earlier commit ${short(this.candidate(attempt)?.head ?? '')}` : `has to look again, because ${target.name} moved: ${move.reason}`}.`);
           else if (axis === 'standards') quote.standards = false;
@@ -728,9 +728,10 @@ export class ReviewService {
   // ---- before a merge -------------------------------------------------------------------------
 
   /** What the target's tip means for this review. The task it is asked with is the one that counts now. */
-  private weigh(attempt: ReviewAttempt, now: Now, job: BotJob): Promise<BaseResult> {
+  private weigh(attempt: ReviewAttempt, { target, ...now }: Now & { target: string }, job: BotJob): Promise<BaseResult> {
     const candidate = this.candidate(attempt);
     if (!candidate) return Promise.resolve({ files: [], redo: [attempt.axis], reason: 'its record is gone' });
+    if (candidate.target.name !== target) return Promise.resolve({ files: [], redo: [attempt.axis], reason: `the commit was compared with ${candidate.target.name}` });
     const key = [candidate.id, now.head, now.base, now.brief].join(' ');
     const known = this.moves.get(key);
     if (known) return known;
@@ -749,7 +750,7 @@ export class ReviewService {
     if (!scope || !job) return found;
     for (const { axis, attempt } of this.standing(scope)) {
       const candidate = attempt && this.candidate(attempt);
-      if (!attempt || !candidate || !isConclusive(attempt) || candidate.target.name !== now.target) continue;
+      if (!attempt || !candidate || !isConclusive(attempt)) continue;
       const { redo, reason } = await this.weigh(attempt, { ...now, brief: scope.briefs.at(-1)?.revision ?? 0 }, job);
       if (!redo.includes(axis)) found.set(attempt.id, `Reviewed as ${short(candidate.head)} on ${now.target} ${short(candidate.target.sha)}. Still valid for ${short(now.head)} on ${short(now.base)}: ${reason}`);
     }
@@ -778,7 +779,7 @@ export class ReviewService {
     const tip = await freshTip(job.projectRoot, pr.base);
     if (!tip) return { ask: `The app could not read where ${pr.base} is now, so it can’t tell whether the review still counts.` };
     const brief = scope.briefs.at(-1)?.revision ?? 0;
-    const looked = await Promise.all(passed.map(async ({ axis, attempt }) => ({ axis, attempt, move: await this.weigh(attempt, { head: pr.head, base: tip, brief }, job), candidate: this.candidate(attempt) })));
+    const looked = await Promise.all(passed.map(async ({ axis, attempt }) => ({ axis, attempt, move: await this.weigh(attempt, { head: pr.head, target: pr.base, base: tip, brief }, job), candidate: this.candidate(attempt) })));
     const known = (candidateId: string) => this.store.current.baseChecks?.some((entry) => entry.candidateId === candidateId && entry.head === pr.head && entry.to === tip && entry.brief === brief);
     const fresh = looked.filter(({ candidate, move }, at) => candidate && !move.newer && (candidate.target.sha !== tip || candidate.head !== pr.head) && !known(candidate.id) && looked.findIndex((entry) => entry.candidate?.id === candidate.id) === at);
     if (fresh.length) await this.update((draft) => {
@@ -796,6 +797,8 @@ export class ReviewService {
       const moved = `${pr.base} moved to ${short(tip)}, and the review no longer counts: ${reason}.`;
       if (conflict) return { wait: `${moved} Have the job take ${pr.base} in, settle the conflict, and push once. The review is done again after that.` };
       if (restless) return { ask: `${moved} ${restless}` };
+      // Nothing starts by itself again after the user's Stop.
+      if (now.some(({ attempt }) => attempt?.status === 'stopped')) return { ask: `${moved} You stopped a review of it, so none is started by itself.` };
       const redone = this.attemptsOf(scope.id).filter((attempt) => attempt.why === 'base' && this.candidate(attempt)?.by === 'app').length;
       if (redone + redo.length > BASE_LIMITS.redone) return { ask: `${moved} The app has already had ${redone} done again by itself. Press Review on the job’s card for another one.` };
       const free = this.limitOf(scope) - this.used(this.attemptsOf(scope.id));

@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { TestedCheck } from '../src/main/git';
+import type { TestedCheck } from '../src/main/git/github';
 import { closeWorlds, eventually, git, makeWorld, type World } from './support/bots';
 import { aWhile, built, CHANGES, OPUS, quiet, repairs, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
 
@@ -111,6 +111,25 @@ it('touches no pull request of a job that asks before it merges, and says on the
   expect(await ready(world, chat)).toContain('The user was asked');
   expect((await cardOf(world, chat))?.reason).toContain('have not been seen to test this commit together with main');
   expect(world.github.retest).not.toHaveBeenCalled();
+  expect(world.github.merge).not.toHaveBeenCalled();
+});
+
+it('does not carry a review over to another target, and starts none by itself after a stop', async () => {
+  const world = await makeWorld();
+  const { chat, seen, pr, job } = await reviewed(world);
+  git(world.repo, 'branch', 'next');
+  world.prs.set(pr.url, { ...pr, base: 'next' });
+  // Stopped while the redone one waits: from then on only the user starts one.
+  const before = world.job;
+  world.job = (turn) => turn.meta.bot?.role === 'review' ? (seen.reviews.push(turn), new Promise<void>(() => undefined)) : before(turn);
+  expect(await ready(world, chat)).toContain('the commit was compared with main. Standards is done again now');
+  await eventually(() => expect(seen.reviews).toHaveLength(2));
+  await world.service.reviewAction(job.id, { action: 'stop' });
+  world.clock.now += 60_000;
+  await eventually(() => expect(world.jobOf(TITLE).mergeRequest?.cardId).toBeDefined());
+  expect((await cardOf(world, chat))?.reason).toContain('gave no answer');
+  await aWhile();
+  expect(seen.reviews).toHaveLength(2);
   expect(world.github.merge).not.toHaveBeenCalled();
 });
 
