@@ -415,7 +415,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     if (!el) return;
     anchor.current = { firstId: items[0]?.id ?? null, fromBottom: el.scrollHeight - el.scrollTop };
     // Room taken by something below, such as a question to the user, is no scrolling away from the end.
-    if (el.clientHeight === viewportH) setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    if (!viewportH || el.clientHeight === viewportH) setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
     if (typeof requestAnimationFrame !== 'function') {
       setScrollTop(el.scrollTop);
       return;

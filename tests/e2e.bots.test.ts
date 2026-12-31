@@ -1432,7 +1432,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await line.getByText('Thinking…').waitFor(soon);
     expect(await states(strip, '.ongoing-desc', '.bot-pill'), 'its jobs stand where they stood').toEqual(above);
     expect(await states(tree.getByTestId('bot-job-row'), '.bot-job-title', '.bot-job-state')).toMatchObject(above);
-    const [status, jobsBox] = [(await line.boundingBox())!, (await win.locator('.ongoing-jobs').boundingBox())!];
+    const [status, jobsBox] = [(await line.boundingBox())!, (await win.getByTestId('ongoing-jobs').boundingBox())!];
     expect(status.y + status.height).toBeLessThanOrEqual(jobsBox.y);
     await shot('tree-strip-chat');
     answer();
