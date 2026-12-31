@@ -27,10 +27,13 @@ async function writePrivatePrompt(dir: string, name: string, text: string): Prom
   return file;
 }
 
+/** Windows takes 32,767 characters for a whole command line, and a bot's instructions can be longer than that. */
+const MAX_PROMPT_ARGUMENT = 8_000;
+
 async function appendSystemPrompt(args: string[], value: string, command: string, fallbackFile: string): Promise<void> {
   let argument = value;
-  if (usesWindowsCommandShim(command) && /[%\r\n]/.test(value)) {
-    // Pi accepts prompt-file paths. This crosses cmd.exe without changing the prompt text.
+  if (value.length > MAX_PROMPT_ARGUMENT || usesWindowsCommandShim(command) && /[%\r\n]/.test(value)) {
+    // Pi accepts prompt-file paths. This also crosses cmd.exe without changing the prompt text.
     await fs.writeFile(fallbackFile, value, 'utf8');
     argument = fallbackFile;
   }

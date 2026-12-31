@@ -5,7 +5,7 @@
 import { background, backgroundLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
 import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits';
 import type { JobReview } from './review';
-import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
+import type { AutoCompactionThreshold, EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
 
@@ -35,6 +35,12 @@ export const MAX_CHECK_FAILURES = 3;
 export const RESTORE_DAYS = 30;
 export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000 } as const;
 
+/** How large a bot's chat, or one of its jobs, may grow before older messages are summarised. `app`: whatever Settings says. */
+export const BOT_CONTEXT_LIMITS = ['100k', '150k', '200k', '250k', '300k', '500k', '50%', '75%', '90%', 'app'] as const satisfies readonly (AutoCompactionThreshold | 'app')[];
+export type BotContextLimit = (typeof BOT_CONTEXT_LIMITS)[number];
+/** Also what a bot has that was saved without one. */
+export const DEFAULT_CONTEXT_LIMITS = { chat: '250k', job: '300k' } as const satisfies Record<'chat' | 'job', BotContextLimit>;
+
 /** What the user chooses. */
 export interface BotProfile {
   name: string;
@@ -49,6 +55,9 @@ export interface BotProfile {
   model?: ModelRef;
   /** For its chat and its jobs; see `botEffort`. */
   effort?: EffortLevel;
+  /** Absent: `DEFAULT_CONTEXT_LIMITS`. */
+  contextLimit?: BotContextLimit;
+  jobContextLimit?: BotContextLimit;
   /** Project folders it may work in; `all` follows the sidebar's folder list. */
   projects: 'all' | string[];
   /** What its jobs may do unasked. Its conversation is read-only whatever this says. */
@@ -189,6 +198,8 @@ export interface BotJob {
   builderSessionId?: string;
   /** What each of its sessions is to start on, until that has reached it. */
   briefs?: Record<string, string>;
+  /** What a session added later was opened for. Unlike `briefs` it stays, because a compaction can take the message away. */
+  ownBriefs?: Record<string, string>;
   /** The project is a plain folder: its jobs work in it directly, one at a time. */
   plain?: boolean;
   /** Absent until it starts, and for a plain folder. */

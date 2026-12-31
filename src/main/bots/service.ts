@@ -1,7 +1,7 @@
 /** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan, userTurnsOnly } from '../../shared/bots';
+import { BOT_LIMITS, DEFAULT_CONTEXT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotContextLimit, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan, userTurnsOnly } from '../../shared/bots';
 import { leftLine } from '../../shared/bot-activity';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
@@ -24,12 +24,17 @@ import { Leftovers } from './leftovers';
 import { BotLimits } from './limits';
 import { recordDecision } from './recaps';
 import { chatInstructions, jobInstructions, stateText } from './prompts';
-import { newBotId, type BotState } from './store';
+import { newBotId, profileSchema, type BotState } from './store';
 import { BotTools } from './tools';
 import { BotWakes } from './wakes';
 import { dropRestorePoint, restoreBranch } from './worktrees';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+function setLimits(bot: Bot, { contextLimit, jobContextLimit }: BotProfile): void {
+  if (contextLimit) bot.contextLimit = contextLimit; else delete bot.contextLimit;
+  if (jobContextLimit) bot.jobContextLimit = jobContextLimit; else delete bot.jobContextLimit;
+}
+
 /** How long a finished job stays listed. */
 const KEEP_ENDED_MS = 90 * DAY_MS;
 
@@ -188,8 +193,21 @@ export class BotService implements SessionBots {
       return this.chatText(bot);
     }
     const job = this.ctx.findJob(meta.bot.jobId);
-    return job && jobInstructions(bot, job);
+    if (!job) return;
+    // Antigravity gets these in front of each message from its bot, and the first of those is the brief.
+    const isFirst = meta.config.harness === 'antigravity' && job.briefs?.[meta.id] !== undefined;
+    const brief = job.ownBriefs?.[meta.id] ?? (meta.id === job.builderSessionId ? job.brief : undefined);
+    return jobInstructions(bot, job, isFirst ? undefined : brief);
   }
+
+  /** Reviewers keep the app's own setting. */
+  contextLimit(meta: SessionMeta): BotContextLimit {
+    const bot = this.botOf(meta);
+    if (!bot || !meta.bot || meta.bot.role === 'review') return 'app';
+    return (meta.bot.role === 'chat' ? bot.contextLimit : bot.jobContextLimit) ?? DEFAULT_CONTEXT_LIMITS[meta.bot.role];
+  }
+
+  outOfUsage(meta: SessionMeta): boolean { return this.limits.blocksSession(meta); }
 
   review(meta: SessionMeta): ReviewContext | undefined { return this.reviews.context(meta); }
 
@@ -428,6 +446,9 @@ export class BotService implements SessionBots {
 
   async update(botId: string, profile: BotProfile): Promise<Bot> {
     const before = this.ctx.bot(botId);
+    const kept = Object.keys(profileSchema.shape).filter((key) => key !== 'contextLimit' && key !== 'jobContextLimit') as (keyof BotProfile)[];
+    // A session looks these up before each turn, so its runtime can stay.
+    if (kept.every((key) => JSON.stringify(before[key]) === JSON.stringify(profile[key]))) return this.ctx.editBot(botId, (draft) => { setLimits(draft, profile); return structuredClone(draft); });
     const moved = before.harness !== profile.harness || JSON.stringify(before.model) !== JSON.stringify(profile.model);
     const chat = before.chatSessionId ? this.deps.sessions.get(before.chatSessionId) : undefined;
     if (moved && chat && !this.ctx.settled(chat)) throw new Error('This bot is in the middle of a turn. Change its harness or model once it is idle.');
@@ -438,6 +459,7 @@ export class BotService implements SessionBots {
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
       if (profile.maxWorkingJobs === undefined) delete draft.maxWorkingJobs;
+      setLimits(draft, profile);
     }));
     if ((profile.maxWorkingJobs ?? WORKING_JOBS.default) > (before.maxWorkingJobs ?? WORKING_JOBS.default)) this.jobs.launchReady(botId);
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
