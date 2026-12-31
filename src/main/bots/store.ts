@@ -30,6 +30,8 @@ export interface BotEvent {
   owed?: boolean;
   /** The question the user answered with this. Such an event is the user's word, and goes out in a turn of its own. */
   answers?: string;
+  /** It went out before, in a turn that did not end well, so the bot may have acted on it. */
+  again?: boolean;
   /** The message it went out with, and the last turn that had ended by then. It is gone once the message's own turn ended well. */
   given?: { item: string; after?: string };
   at: number;
@@ -93,7 +95,7 @@ const job = z.object({
     url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
     checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), openedAt: time.optional(), headAt: time.optional(), incomplete: z.boolean().optional()
   }).optional(),
-  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional(), reason: z.string().optional(), ask: z.boolean().optional() }).optional(), mayMerge: z.boolean().optional(),
+  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional(), reason: z.string().optional() }).optional(), mayMerge: z.boolean().optional(), ownWord: z.boolean().optional(),
   background: z.record(z.string(), z.array(z.object({ id: z.string(), label: z.string() }))).optional(), cutOff: z.record(z.string(), z.array(z.string())).optional(),
   paused: z.object({ at: time, sessions: z.array(z.string()), off: z.boolean().optional() }).optional(),
   halted: z.boolean().optional(), stopped: z.boolean().optional(), stalls: z.array(z.object({ key: z.string(), at: time })).optional(), attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup', 'closed']), text: z.string(), at: time }).optional(),
@@ -114,7 +116,7 @@ const stateSchema = z.object({
   })),
   decisions: z.array(z.object({
     id: z.string(), botId: z.string(), jobId: z.string().optional(), question: z.string(), why: z.string(),
-    options: z.array(z.object({ label: z.string(), does: z.string(), starts: z.object({ projectRoot: z.string(), title: z.string() }).optional(), effort: effort.optional() })),
+    options: z.array(z.object({ label: z.string(), does: z.string(), starts: z.object({ projectRoot: z.string(), title: z.string() }).optional(), effort: effort.optional(), goesOn: z.boolean().optional() })),
     recommended: time, many: z.boolean().optional(), state: z.enum(['open', 'answered', 'dismissed', 'withdrawn', 'replaced', 'over']),
     answer: z.object({ chosen: z.array(time), words: z.string().optional() }).optional(), started: z.array(time).optional(), at: time
   })).default([]),
@@ -127,7 +129,7 @@ const stateSchema = z.object({
   })).optional(),
   events: z.array(z.object({
     turnStatus: z.enum(['completed', 'interrupted', 'failed']).optional(),
-    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), answers: z.string().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), answers: z.string().optional(), again: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
   schedules: z.array(z.string()),

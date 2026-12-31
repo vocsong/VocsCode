@@ -690,11 +690,7 @@ export class BotService implements SessionBots {
 
   /** Only the user's window comes here. Without an answer the question was dismissed. */
   async answerDecision(id: string, answer?: { chosen: number[]; words?: string | undefined }): Promise<void> {
-    const botId = this.ctx.state.decisions.find((entry) => entry.id === id)?.botId;
     await this.decisions.answer(id, answer && { chosen: answer.chosen, ...(answer.words ? { words: answer.words } : {}) });
-    // Answering is writing to it, so it goes on.
-    const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
-    if (answer && bot && (bot.held || bot.restored)) await this.setHeld(bot.id, false);
   }
 
   /** It asked in its text for a reply, by itself, and nothing is on a card. It is reminded once, and not of what it says to that. */

@@ -42,10 +42,11 @@ const schemas = {
   suggest: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title), reason: line(1000), brief: line(BOT_LIMITS.brief) }),
   ask_decision: z.strictObject({
     question: line(BOT_LIMITS.question), why: line(BOT_LIMITS.why), recommended: z.number().int().min(1).max(4), many: z.boolean().optional(), job: jobId.optional(),
-    options: z.array(z.strictObject({ label: line(BOT_LIMITS.option), does: line(BOT_LIMITS.does), start_job: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title) }).optional(), effort })).min(2).max(4)
+    options: z.array(z.strictObject({ label: line(BOT_LIMITS.option), does: line(BOT_LIMITS.does), start_job: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title) }).optional(), effort, continue_job: z.boolean().optional() })).min(2).max(4)
   }).refine((input) => input.recommended <= input.options.length, 'recommended is the number of one of the options.')
     .refine((input) => new Set(input.options.map(({ label }) => normal(label))).size === input.options.length, 'Give each option a label of its own.')
-    .refine((input) => !!input.job || input.options.every((option) => !option.effort || option.start_job), 'An effort needs the job it is for: name it in job, or start one with the option.'),
+    .refine((input) => !!input.job || input.options.every((option) => !option.effort || option.start_job), 'An effort needs the job it is for: name it in job, or start one with the option.')
+    .refine((input) => input.options.every((option) => !option.continue_job || input.job && !option.start_job), 'continue_job is about the job named in job, and does not go with start_job.'),
   withdraw_decision: z.strictObject({ decision: z.string().regex(/^dec_[a-f0-9]{6}$/, 'Use an id such as dec_ab12cd.') }),
   nothing_to_report: z.strictObject({})
 };
@@ -125,6 +126,8 @@ export class BotTools {
   private level(bot: Bot, wanted: EffortLevel | undefined, job?: string, named?: EffortLevel): { effort?: EffortLevel } {
     if (!wanted) return named ? { effort: named } : {};
     if (wanted === named || this.decisions.allowsEffort(bot.id, wanted, job)) return { effort: wanted };
+    // The card named a level for this job, and that is what they agreed to.
+    if (named) throw new Error(`Not done: the user chose ${named} effort for this job. Use that, or leave effort out.`);
     const own = botEffort(bot, this.ctx.deps.settings().defaultEffort);
     if (!this.byUser(bot) && (!own || EFFORT_LEVELS.indexOf(wanted) > EFFORT_LEVELS.indexOf(own))) {
       throw new Error(`Not done: ${own ? `${wanted} is above your own effort, ${own}` : `you have no effort of your own to compare ${wanted} with`}, and nothing the user said in this turn names it. Leave effort out to go on without it. If the work needs more, ask with ask_decision and give the option that effort; choosing it is what allows it.`);
@@ -139,7 +142,7 @@ export class BotTools {
       const scheduled = origin === 'schedule';
       const answer = origin === 'answer' ? this.decisions.start(bot.id, root, title) : undefined;
       const level = this.level(bot, wanted, undefined, answer?.effort);
-      const said = answer ? this.decisions.words(bot.id) : (await this.said(bot))?.text ?? '';
+      const said = answer ? answer.said : (await this.said(bot))?.text ?? '';
       const asksFirst = refusesMerge(said);
       const job = await this.jobs.start(bot.id, { scheduled, projectRoot: root, title, brief, ...level, ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) }, answer?.take);
       if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
@@ -148,7 +151,7 @@ export class BotTools {
     },
     add_session: async (bot, { job, brief, effort: wanted }) => {
       const target = this.own(bot, job);
-      if ((target.jobHarness ?? bot.harness) === 'antigravity' && !this.onTheirWord(bot, target)) throw new Error('Only the user can request another Antigravity session. Ask with ask_decision, and name this job in it.');
+      if ((target.jobHarness ?? bot.harness) === 'antigravity' && !this.onTheirWord(bot, target)) throw new Error('Only the user can request another Antigravity session. Ask with ask_decision, with this job and continue_job in the option.');
       await this.jobs.addSession(target.id, brief, { ...this.level(bot, wanted, target.id), byUser: this.onTheirWord(bot, target) || this.wakes.origin(bot.id) === 'schedule' });
       return 'The session is working. You’ll be told when it reports.';
     },
@@ -160,7 +163,7 @@ export class BotTools {
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
     message_job: async (bot, { job, text, effort: wanted, mode }) => {
       const target = this.own(bot, job);
-      if ((this.ctx.builderOf(target)?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.onTheirWord(bot, target)) throw new Error('Only the user can request an Antigravity follow-up. Ask with ask_decision, and name this job in it.');
+      if ((this.ctx.builderOf(target)?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.onTheirWord(bot, target)) throw new Error('Only the user can request an Antigravity follow-up. Ask with ask_decision, with this job and continue_job in the option.');
       return this.jobs.message(target.id, text, { ...this.level(bot, wanted, target.id), ...(mode ? { mode } : {}), byUser: this.onTheirWord(bot, target) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
@@ -243,7 +246,7 @@ export class BotTools {
     },
     ask_decision: async (bot, { question, why, options, recommended, many, job }) => this.decisions.ask(bot, {
       question, why, recommended: recommended - 1, ...(many ? { many } : {}), ...(job ? { jobId: this.own(bot, job).id } : {}),
-      options: options.map(({ label, does, start_job: starts, effort: at }) => ({ label, does, ...(starts ? { starts: { projectRoot: this.project(bot, starts.project), title: starts.title } } : {}), ...(at ? { effort: at } : {}) }))
+      options: options.map(({ label, does, start_job: starts, effort: at, continue_job: goesOn }) => ({ label, does, ...(goesOn ? { goesOn } : {}), ...(starts ? { starts: { projectRoot: this.project(bot, starts.project), title: starts.title } } : {}), ...(at ? { effort: at } : {}) }))
     }),
     withdraw_decision: async (bot, { decision }) => this.decisions.withdraw(bot, decision),
     nothing_to_report: async (bot) => {
@@ -254,8 +257,8 @@ export class BotTools {
 
   private byUser(bot: Bot): boolean { return this.wakes.origin(bot.id) === 'user'; }
 
-  /** The user wrote this turn's message, or answered a question about this very job. */
-  private onTheirWord(bot: Bot, job: BotJob): boolean { return this.byUser(bot) || this.decisions.isAbout(bot.id, job.id); }
+  /** The user wrote this turn's message, or let this very job go on. */
+  private onTheirWord(bot: Bot, job: BotJob): boolean { return this.byUser(bot) || this.decisions.letsGoOn(bot.id, job.id); }
 
   /** A reminder or routine for a conversation the app may not prompt would be skipped, so none is set. */
   private canBeWoken(bot: Bot): void {

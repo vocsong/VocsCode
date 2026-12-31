@@ -87,8 +87,13 @@ export class BotWakes {
     return this.ctx.state.events.some((event) => given.has(event.id) && event.key === key);
   }
 
-  /** The user did something with this bot, so it is worth trying again. */
-  userActed(botId: string): void { this.trouble.delete(botId); }
+  /** The user did something with this bot, so it is worth trying again, and now. */
+  userActed(botId: string): void {
+    this.trouble.delete(botId);
+    clearTimeout(this.timers.get(botId));
+    this.timers.delete(botId);
+    this.schedule(botId);
+  }
 
   /** The user's message is about to go out. Returns the unread updates to put in front of it. */
   userTurn(botId: string, item: string, withNews: boolean): BotEvent[] {
@@ -178,12 +183,16 @@ export class BotWakes {
     this.handed.delete(botId);
     const subject = this.subjects.get(botId);
     this.subjects.delete(botId);
+    // What an answer allows ends with its turn.
+    if (this.origins.get(botId) === 'answer') this.forgetAnswer(botId);
     if (limited) {
       if (subject) await this.owe(botId, subject);
+      await this.unread(over);
       return;
     }
     if (status === 'failed') {
       if (over.some((batch) => batch.events.size || batch.done)) this.retryLater(botId);
+      await this.unread(over);
       return;
     }
     this.trouble.delete(botId);
@@ -192,6 +201,17 @@ export class BotWakes {
     if (read.size) await this.ctx.update((draft) => { draft.events = draft.events.filter((event) => !read.has(event.id)); });
     for (const id of read) this.heard.delete(id);
     for (const batch of over) await batch.done?.();
+  }
+
+  private forgetAnswer(botId: string): void {
+    this.origins.delete(botId);
+    this.decided.delete(botId);
+  }
+
+  /** The turn these went out with did not end well. No later turn can say that they were heard. */
+  private async unread(over: readonly Handed[]): Promise<void> {
+    const ids = new Set(over.flatMap((batch) => [...batch.events]));
+    if (ids.size) await this.ctx.update((draft) => { for (const event of draft.events) if (ids.has(event.id)) { delete event.given; event.again = true; } });
   }
 
   /** The bot could not deal with something the user or a routine wrote, so it gets that once the usage limit is over. */
@@ -227,7 +247,7 @@ export class BotWakes {
     }
     await this.ctx.update((draft) => {
       draft.events = draft.events.filter((event) => !heard.has(event.id));
-      for (const event of draft.events) delete event.given;
+      for (const event of draft.events) if (event.given) { delete event.given; event.again = true; }
     });
   }
 
@@ -313,9 +333,10 @@ export class BotWakes {
     } catch (error) {
       if (handedOver) await this.turnEnded(bot.id, 'failed');
       else {
-        if (this.origins.get(bot.id) === origin && before) {
-          this.origins.set(bot.id, before);
-          this.decided.set(bot.id, decidedBefore ?? []);
+        if (this.origins.get(bot.id) === origin) {
+          this.forgetAnswer(bot.id);
+          if (before) this.origins.set(bot.id, before);
+          if (decidedBefore) this.decided.set(bot.id, decidedBefore);
         }
         const { sessions } = this.ctx.deps;
         const state = sessions.routineState(bot.chatSessionId);

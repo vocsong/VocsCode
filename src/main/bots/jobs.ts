@@ -63,7 +63,7 @@ const GONE = 'Its session is gone. Drop the job, or start a new one.';
 const lostText = (job: BotJob): string => `${job.builderSessionId === UNKNOWN_BUILDER ? 'It can’t be told which of its sessions did this work' : 'The session that did this work is gone'}. What was still to be sent to it is kept, and went to no other session.`;
 const BUSY = 'It is still working. Wait for its update.';
 const PARTWAY = 'A usage limit stopped it partway, so it can’t be merged or finished before it has gone on.';
-const HELD = 'A usage limit stopped it, and the user said it should not continue by itself. Ask them with ask_decision, and name this job in it.';
+const HELD = 'A usage limit stopped it, and the user said it should not continue by itself. Ask them with ask_decision, with this job and continue_job in the option.';
 
 export interface JobInput {
   projectRoot: string;
@@ -839,7 +839,7 @@ export class BotJobs {
   private async spend(job: BotJob, byUser: boolean): Promise<void> {
     if (byUser || job.autoTurns < MAX_AUTO_TURNS && job.checkFailures < MAX_CHECK_FAILURES) return;
     await this.needsUser(job.id, 'limit', job.checkFailures >= MAX_CHECK_FAILURES ? `Its checks failed ${job.checkFailures} times in a row.` : 'It has gone back and forth without finishing.', false);
-    throw new Error('This job needs the user now. Ask them how to go on with ask_decision, and name this job in it.');
+    throw new Error('This job needs the user now. Ask them how to go on with ask_decision, with this job and continue_job in the option.');
   }
 
   /** Whether the job has a steering message waiting beyond any outbox batch already being sent. */
@@ -1198,7 +1198,7 @@ export class BotJobs {
     if (job.ended || job.plain) throw new Error('There is nothing to merge.');
     const waits = job.pr?.state === 'open' && !job.mergeRequest && !this.isWorking(job);
     await this.tell({ ...this.mergeNews(job, `The user lets this one merge without being asked again.${waits ? ' If its pull request is ready, call request_merge.' : ''}`), ...(waits ? { quiet: false } : {}) },
-      this.ctx.jobChange(id, (draft) => { draft.mayMerge = true; }));
+      this.ctx.jobChange(id, (draft) => { draft.mayMerge = true; delete draft.ownWord; }));
     if (job.mergeRequest) this.lane(id, 'merge', () => this.syncPr(id));
   }
 
@@ -1619,16 +1619,19 @@ export class BotJobs {
 
   /** The bot judged the current head ready. Whether that is enough to merge is not the bot's call. `said`: what the user wrote, when this turn answers them. `card`: ask them in any case. */
   requestMerge(id: string, summary: string, said?: Promise<Said | undefined>, card = false): Promise<string> {
+    // Saved whatever comes of this call: a later one, or a new commit, must not get past it.
+    const flagged = card ? this.ctx.editJob(id, (draft) => { draft.ownWord = true; }) : undefined;
     const told = said?.catch((error: unknown): undefined => { this.warn(`${id} could not read the user’s message`)(error); });
     const { botId, ended } = this.ctx.job(id);
     if (ended) return Promise.resolve(`It already ended: ${ended.summary}`);
-    if (this.unread(botId)) return Promise.resolve(UNREAD);
-    if (this.isStopUnsaved(id)) return this.settleStops(id).then(() => this.requestMerge(id, summary, said));
+    if (this.unread(botId)) return Promise.resolve(flagged).then(() => UNREAD);
+    if (this.isStopUnsaved(id)) return Promise.resolve(flagged).then(() => this.settleStops(id)).then(() => this.requestMerge(id, summary, said, card));
     const asOf = this.asOf(id);
     // This turn began before the user changed the bot. That is enough to ask them, and to merge the next one decides.
     const outdated = this.outdated(botId);
     const read = new Set(this.shown);
     return this.lanes.run(id, async () => {
+      await flagged;
       const current = await this.syncPr(id, 'asking');
       const allowed = await told;
       const job = this.ctx.job(id);
@@ -1645,9 +1648,9 @@ export class BotJobs {
       const ask = !notReady && !failed && !news.length && pr?.head && pr.base ? { head: pr.head, base: pr.base } : undefined;
       // Something the user clicks from here on is saved after this, so it wins.
       await this.ctx.editJob(id, (draft) => {
-        if (go) draft.mayMerge = true;
+        if (go && !card) draft.mayMerge = true;
         const before = draft.mergeRequest?.head === ask?.head ? draft.mergeRequest : undefined;
-        if (ask) draft.mergeRequest = { ...ask, summary, at: before?.at ?? this.ctx.now(), asOf: outdated ? 'before a change' : asOf, ...(card || before?.ask ? { ask: true } : {}), ...(before?.reason ? { reason: before.reason } : {}), ...(before?.cardId ? { cardId: before.cardId } : {}) };
+        if (ask) draft.mergeRequest = { ...ask, summary, at: before?.at ?? this.ctx.now(), asOf: outdated ? 'before a change' : asOf, ...(before?.reason ? { reason: before.reason } : {}), ...(before?.cardId ? { cardId: before.cardId } : {}) };
       });
       if (notReady) return `The user lets this one merge without being asked again, but it isn’t ready: ${notReady} Ask again then.`;
       if (failed) throw new Error('Its checks failed. Fix them first.');
@@ -1668,7 +1671,7 @@ export class BotJobs {
     if (!job.mergeRequest || again && !stands) return 'changed';
     if (this.hasWork(job)) return 'busy';
     // A card can always be shown: then the user decides.
-    if (job.mergeRequest.ask || !mergesItself(job, this.ctx.bot(job.botId))) return 'ask';
+    if (!mergesItself(job, this.ctx.bot(job.botId))) return 'ask';
     return stands ? 'merge' : 'changed';
   }
 
@@ -1728,7 +1731,7 @@ export class BotJobs {
     const bot = this.ctx.bot(job.botId);
     const chat = bot.chatSessionId;
     if (!chat) throw new Error('The bot’s conversation is gone.');
-    const reason = held?.ask && (!failure || failure === held.ask) ? held.ask : failure ? `It could not be merged for you: ${failure}` : request.ask && mergesItself(job, bot) ? `${bot.name} wants your own word for this one, although it may merge.` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
+    const reason = held?.ask && (!failure || failure === held.ask) ? held.ask : failure ? `It could not be merged for you: ${failure}` : job.ownWord && (job.mayMerge ?? bot.merge === 'auto') ? `${bot.name} wants your own word for this one, although it may merge.` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
     const card: MergeCard = { url: pr.url, head: request.head, base: request.base, summary: request.summary, reason, sessionId: chat, source: 'tool' };
     const cardId = this.ctx.deps.sessions.postCard(chat, { text: `Merge requested: ${pr.url} — ${request.summary}`, mergeRequest: card });
     await this.ctx.editJob(id, (draft) => { if (draft.mergeRequest) Object.assign(draft.mergeRequest, { cardId, reason }); });

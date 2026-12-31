@@ -120,8 +120,6 @@ export interface BotMergeRequest {
   cardId?: string;
   /** What that card says about why the user is asked. */
   reason?: string;
-  /** The bot wants the user's own word for this one, so it is asked for even if merges are let through. */
-  ask?: boolean;
 }
 
 export interface BotRestorePoint {
@@ -218,6 +216,8 @@ export interface BotJob {
   mergeRequest?: BotMergeRequest;
   /** What the user decided for this job alone: merge without asking once it is ready, or ask. Absent, it goes by the bot's own setting. */
   mayMerge?: boolean;
+  /** The bot wants the user's own word for this one, so they are asked even if merges are let through. Only the user's button takes it away. */
+  ownWord?: boolean;
   /** Someone stopped it, and nothing of it has worked since. */
   halted?: boolean;
   /** A usage limit stopped it. Ask `isPaused`. */
@@ -281,6 +281,8 @@ export interface BotDecisionOption {
   starts?: { projectRoot: string; title: string };
   /** The level that job may run at; without one to start, the job the question is about. */
   effort?: EffortLevel;
+  /** The job the question is about may go on, past a limit or a hold. */
+  goesOn?: boolean;
 }
 
 /** A question on a card that waits, while the bot goes on. */
@@ -306,9 +308,9 @@ export interface BotDecision {
 }
 
 /** What a choice allows beyond what the bot may do anyway. The card and the bot read the same words. */
-export function optionEffect({ starts, effort }: BotDecisionOption, about?: string): string | undefined {
+export function optionEffect({ starts, effort, goesOn }: BotDecisionOption, about?: string): string | undefined {
   if (starts) return `Starts a job in ${starts.projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? starts.projectRoot}: “${starts.title}”${effort ? `, at ${effort} effort` : ''}`;
-  return effort ? `Lets ${about ? `“${about}”` : 'the job'} work at ${effort} effort` : undefined;
+  return effort || goesOn ? `Lets ${about ? `“${about}”` : 'the job'} go on${effort ? ` at ${effort} effort` : ''}` : undefined;
 }
 
 export interface JobRecap {
@@ -391,7 +393,7 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
 export const botEffort = (bot: Pick<BotProfile, 'effort'>, appDefault: EffortLevel | undefined): EffortLevel | undefined => bot.effort ?? appDefault;
 
 /** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
-export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');
+export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'ownWord' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && !job.ownWord && (job.mayMerge ?? bot.merge === 'auto');
 
 const TO_DO = { limit: 'Tell the bot how to go on.', start: 'Choose “Try again”, or drop the job.', closed: 'Write to the bot to carry on.', merge: '', cleanup: '' } as const;
 /** What happened, and what the user can do about it. */
@@ -430,7 +432,7 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
     case 'review': {
       if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
       // The bot called it ready, so only its checks are missing.
-      if (job.mergeRequest) return line(pr, merges && !job.mergeRequest.ask ? 'merges when its checks pass' : 'asks you when its checks pass');
+      if (job.mergeRequest) return line(pr, merges ? 'merges when its checks pass' : 'asks you when its checks pass');
       return line(job.pr?.checks === 'running' ? `${pr} · checks running` : `${pr} open`, then);
     }
     default: return line(job.live?.reviewing ? 'Its commit is being reviewed' : 'The bot decides what comes next', leftLine(job.live), lastActivity(job, now), then);

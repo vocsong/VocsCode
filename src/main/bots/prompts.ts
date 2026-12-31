@@ -37,7 +37,7 @@ export function chatInstructions(bot: Bot, projects: readonly string[], drafts: 
         '- An answer to ask_question comes in the user’s own turn, so within it you may start the job or use the effort they chose. Antigravity follow-ups require a direct user request.'
       ] : [
         `- In a turn the user wrote, call ${bot.harness === 'pi' ? 'ask_user' : 'AskUserQuestion'} if your next step depends on the answer, and wait for the answer. Reassess it before asking another question.`,
-        '- Everywhere else, and for anything that can wait, call ask_decision. It waits above their message box while you go on, and the answer comes in a turn of its own. Name the job it is about. An option that means new work names it in start_job, and one that means more effort names the level. The app allows exactly what the chosen option says, once, so say in full what each option does.',
+        '- Everywhere else, and for anything that can wait, call ask_decision. It waits above their message box while you go on, and the answer comes in a turn of its own. Name the job it is about. An option that means new work names it in start_job, one that means more effort names the level, and one that lets a job go on past a limit or a hold sets continue_job. The app allows exactly what the chosen option says, once, so say in full what each option does.',
         '- Never use a card that blocks in an update, a check-in or a routine: the user may be away.',
         '- Take back a question that no longer applies with withdraw_decision. Dismissed or skipped is not consent: leave that work blocked, and don’t ask it again by yourself.'
       ]),
@@ -155,12 +155,21 @@ export function answerText(events: readonly BotEvent[]): string {
   return [
     'The user answered your question on its card.',
     ...events.map(section),
+    ...(events.some((event) => event.again) ? ['You may have started on it already, in a turn that was cut off. Check with list_jobs first, and repeat nothing.'] : []),
     'Act on it now, within exactly what it says. It is no approval for a merge, a permission or a setting. Anything else that is new needs the user again.'
   ].join('\n\n');
 }
 
 // ponytail: only an order to reply followed by quoted or bold text. Other wordings pass; widen it if bots keep finding them.
-const ASKS_FOR_REPLY = /(?:^|[.!?:;–—-]\s+|\b(?:please|just|or|then|you can|to)\s+)(?:reply|respond|answer|write|say|type)(?:\s+(?:with|back|me|here|to me))*\s*:?\s*(?:["“‘'`]|\*\*)\S/im;
+// "To write" and "or say" are ordinary prose, and what follows "write" or "type" in backticks is mostly a file or a name.
+const ORDERED = String.raw`(?:^[\s>*-]*|[.!?:;,–—-]\s+|\b(?:please|just|then|you can)\s+)`;
+const FILLER = String.raw`(?:\s+(?:with|back|me|here|to me))*\s*:?\s*`;
+const QUOTED = String.raw`(?:["“‘']|\*\*)\S`;
+const ASKS_FOR_REPLY = new RegExp([
+  String.raw`(?:${ORDERED}|\b(?:to|or)\s+)(?:reply|respond|answer)${FILLER}(?:${QUOTED}|${'`'}\S)`,
+  String.raw`${ORDERED}(?:write|say|type)${FILLER}${QUOTED}`,
+  String.raw`${ORDERED}say${FILLER}${'`'}\S`
+].join('|'), 'im');
 /** Whether a message tells the user to type a certain phrase. */
 export const asksForReply = (text: string): boolean => ASKS_FOR_REPLY.test(text.replace(/```[^]*?```/g, ''));
 

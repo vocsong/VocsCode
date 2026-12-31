@@ -124,6 +124,43 @@ describe('answering', () => {
     expect(job.id).toBe(world.jobOf('First').id);
   });
 
+  it.each([['Leave it', false], ['Go on', true]] as const)('“%s” lets a job past its limit: %s', async (_label, passes) => {
+    const replies: Reply[] = [];
+    const { world, chat, job } = await onUpdate((call) => call('ask_decision', question({ job: current!.jobOf('First').id, options: [{ label: 'Go on', does: 'It tries again.', continue_job: true }, { label: 'Leave it', does: 'It stays as it is.' }] })), {}, async (call) => {
+      replies.push(await call('message_job', { job: current!.jobOf('First').id, text: 'Go on' }));
+    });
+    await world.service['ctx'].editJob(job.id, (draft) => { draft.autoTurns = 10; });
+    await world.service.answerDecision(open(world)[0]!.id, { chosen: [passes ? 0 : 1] });
+    await eventually(() => expect(replies.map(({ ok }) => ok)).toEqual([passes]));
+    await idle(world, chat);
+    expect(world.jobOf('First').autoTurns).toBe(passes ? 0 : 10);
+    expect(answers(world)[0]).toContain(passes ? 'That allows: Lets “First” go on.' : 'nothing past a limit or a hold');
+  });
+
+  it('holds a new job to the option: its level and its no to merging', async () => {
+    const replies: Reply[] = [];
+    const { world, chat } = await onUpdate((call) => call('ask_decision', question({ options: [{ label: 'Fix it, but don’t merge it', does: 'Starts a fix.', start_job: { project: 'repo', title: 'Fix the cache' }, effort: 'low' }, options[1]] })), { effort: 'high', merge: 'auto' }, async (call) => {
+      for (const effort of ['high', undefined]) replies.push(await call('start_job', { project: 'repo', title: 'Fix the cache', brief: 'x', ...(effort ? { effort } : {}) }));
+    });
+    await world.service.answerDecision(open(world)[0]!.id, { chosen: [0] });
+    await eventually(() => expect(replies.map(({ ok }) => ok)).toEqual([false, true]));
+    await idle(world, chat);
+    expect(world.jobOf('Fix the cache')).toMatchObject({ effort: 'low', mayMerge: false });
+  });
+
+  it('is told again after a turn that failed, with a warning, and its rights end with the turn', async () => {
+    const { world, chat } = await onUpdate((call) => call('ask_decision', question()));
+    let failed = false;
+    world.chat = ({ text }) => { if (text.startsWith(ANSWER) && !failed) { failed = true; throw new Error('Overloaded'); } };
+    await world.service.answerDecision(open(world)[0]!.id, { chosen: [0] });
+    await eventually(() => expect(answers(world)).toHaveLength(2));
+    await idle(world, chat);
+    expect(answers(world)[0]).not.toContain('repeat nothing');
+    expect(answers(world)[1]).toContain('Check with list_jobs first, and repeat nothing.');
+    await eventually(() => expect(world.state().events.filter((event) => event.answers)).toEqual([]));
+    expect(world.service['wakes'].origin(world.service.snapshot().bots[0]!.id)).toBe('update');
+  });
+
   it('waits while the bot works, survives a restart, and arrives once', async () => {
     const { world, chat } = await onUpdate((call) => call('ask_decision', question()));
     const gate = Promise.withResolvers<void>();
@@ -197,6 +234,29 @@ it('request_merge with ask shows the card although merges are let through, and w
   }
 });
 
+it('what a job must be asked for stays asked for, until the user presses its button', async () => {
+  const world = await makeWorld();
+  const replies: Reply[] = [];
+  world.job = async ({ meta, say }) => { await world.commit(meta.cwd, 'fix.txt', `${replies.length}\n`); if (!world.prs.size) world.openPr(world.jobOf('First'), { checks: 'failed' }); say('Opened it.'); };
+  world.chat = async ({ text, call }) => { if (/Ask (now|again)$/.test(text)) replies.push(await call('request_merge', { job: world.jobOf('First').id, summary: 'x', ...(text.endsWith('Ask now') ? { ask: true } : {}) })); };
+  const { chat } = await withJob(world, 'First', { merge: 'auto' });
+  await eventually(() => expect(world.jobOf('First').pr?.checks).toBe('failed'));
+  await idle(world, chat);
+  await world.manager.send(chat, { text: 'Ask now' });
+  await eventually(() => expect(replies.map(({ ok }) => ok), 'its checks failed').toEqual([false]));
+  await idle(world, chat);
+  const [pr] = [...world.prs.values()];
+  world.prs.set(pr!.url, { ...pr!, checks: 'passed' });
+  await world.manager.send(chat, { text: 'Ask again' });
+  await eventually(() => expect(replies).toHaveLength(2));
+  await idle(world, chat);
+  expect(world.jobOf('First').ownWord).toBe(true);
+  expect(world.github.merge).not.toHaveBeenCalled();
+  await world.service.jobAction(world.jobOf('First').id, 'merge');
+  expect(world.jobOf('First')).toMatchObject({ mayMerge: true });
+  expect(world.jobOf('First').ownWord).toBeUndefined();
+});
+
 it('offers up to three suggestions at a time', async () => {
   const replies: Reply[] = [];
   await onUpdate(async (call) => { for (const title of ['A', 'A', 'B', 'C', 'D']) replies.push(await call('suggest', { project: 'repo', title, reason: 'x', brief: 'x' })); });
@@ -205,8 +265,8 @@ it('offers up to three suggestions at a time', async () => {
 
 describe('a request to type something', () => {
   it('is found only where the user is told to reply with quoted text', () => {
-    for (const text of ['If you agree, please reply with “merge it”.', 'Done. Write "go on" to continue.', '- Say **yes**', 'You can reply `skip`.']) expect(asksForReply(text), text).toBe(true);
-    for (const text of ['The docs now say “beta”.', 'It printed "yes".', 'I will write the tests.', 'Reply when you have time.', '```\nsay "hi"\n```']) expect(asksForReply(text), text).toBe(false);
+    for (const text of ['If you agree, please reply with “merge it”.', 'Done. Write "go on" to continue.', '- Say **yes**', 'You can reply `skip`.', 'To merge it, reply with **merge it**.', 'If you want both, write “merge both”.', 'Use the button, or reply “go on”.']) expect(asksForReply(text), text).toBe(true);
+    for (const text of ['The docs now say “beta”.', 'It printed "yes".', 'I will write the tests.', 'Reply when you have time.', 'The job needs to write `config.json`.', 'It has to say "done" at the end.', 'Next, write `config.json` again.', 'It can log or write “ready”.', '- Type `BotDecision` is new.', '```\nsay "hi"\n```']) expect(asksForReply(text), text).toBe(false);
   });
 
   it('gets one reminder in an automatic turn, and none if a card is open', async () => {

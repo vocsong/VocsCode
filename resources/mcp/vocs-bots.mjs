@@ -60,7 +60,8 @@ export const TOOLS = [
       label: text('Short name of the answer, for its button.', 80),
       does: text('Everything that happens if the user chooses it. Hide nothing: the card shows it in full.', 500),
       start_job: { type: 'object', additionalProperties: false, required: ['project', 'title'], description: 'Only if this answer means new work: the one job it lets you start.', properties: { project: text('Project name or path from your list.'), title: text('The exact title you will give start_job.', 120) } },
-      effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Only if this answer sets the thinking effort: of that new job, or else of the job this is about.' }
+      effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Only if this answer sets the thinking effort: of that new job, or else of the job this is about.' },
+      continue_job: { type: 'boolean', description: 'true: this answer lets the job this is about go on past a limit or a hold, or lets you follow up on an Antigravity job. Needs job. Never set it on an answer such as “leave it”.' }
     } } },
     recommended: { type: 'integer', minimum: 1, maximum: 4, description: 'Number of the option you recommend, counting from 1.' },
     many: { type: 'boolean', description: 'true: more than one may be chosen.' },
