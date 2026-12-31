@@ -12,7 +12,6 @@ import type {
   GitMergeMethod,
   HarnessId,
   HarnessRef,
-  MergeCard,
   ModelRef,
   PermissionMode,
   SessionConfig,
@@ -22,8 +21,7 @@ import type {
   TranscriptItem,
   UserInput
 } from '../shared/types';
-import { handoffSuggestion, mergeSuggestion } from './merge-suggestion';
-import { SessionEndpoints } from './mcp/session-endpoints';
+import { handoffSuggestion } from './merge-suggestion';
 import { branchNameFromText, branchSlug, normalizeBranchPrefix } from '../shared/branch-prefix';
 import { fastModeSupport } from '../shared/fast-mode';
 import { HARNESS_BY_ID, assertPermissionModeOffered, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
@@ -47,19 +45,19 @@ import { emptyUsage, enrichModelsFromProviders } from './models/static-models';
 import { applyModelOverrides } from '../shared/model-overrides';
 import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
-import { finalizeTranscriptPage, resolvePageBounds, type ByteSpan } from './transcript-index';
 import type { TranscriptPage } from '../shared/transcript-page';
 import type { LimitedTurn } from '../shared/usage-limit';
 import { generateBranchName, generateSessionTitle, titleFromPrompt } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { representsChatImport } from './chat-import-identity';
 import { SessionCompactionController } from './session-compaction';
-import { exportSessionMarkdown, forkSession } from './session-fork';
+import { forkSession } from './session-fork';
 import { SessionGitStateController } from './session-git-state';
 import { SessionGoalController, type GoalAction, type GoalActionOpts } from './session-goal';
 import { SessionHarnessSwitchController } from './session-harness-switch';
 import { seedSessionPreamble, SessionPreamble } from './session-preamble';
 import { SessionStreamController } from './session-stream';
+import { SessionTranscriptController } from './session-transcript';
 import {
   describeModel,
   describeResume,
@@ -151,8 +149,6 @@ export class SessionManager {
   /** How many callers keep each session's lease. See `keepLease`. */
   private readonly keptLeases = new Map<string, number>();
   private listeners = new Set<(env: SessionEventEnvelope) => void>();
-  /** Prevents overlapping background transcript compaction for the same session. */
-  private compactingTranscripts = new Set<string>();
   // Builders are app-owned, so they can outlive a harness runtime or precede its startup.
   private builderItems = new Map<string, OngoingItem[]>();
   private persistTimers = new Map<string, NodeJS.Timeout>();
@@ -172,6 +168,7 @@ export class SessionManager {
   private readonly goals: SessionGoalController;
   private readonly stream: SessionStreamController;
   private readonly harnessSwitch: SessionHarnessSwitchController;
+  private readonly transcripts: SessionTranscriptController;
 
   private readonly preamble: SessionPreamble;
   readonly leases: WorktreeLeaseManager;
@@ -245,6 +242,19 @@ export class SessionManager {
       setModel: (id, model) => this.setModel(id, model),
       resolveNativeGoal: (meta) => this.goals.resolveNativeGoal(meta),
       pushSessions: () => this.pushSessions(),
+      emit: (sessionId, event) => this.emit(sessionId, event),
+      log: (level, message) => this.deps.log(level, message)
+    });
+    this.transcripts = new SessionTranscriptController({
+      store: this.deps.store,
+      analytics: this.deps.analytics,
+      getSession: (id) => this.get(id),
+      getActive: (id) => this.active.get(id),
+      isControlled: (id) => this.controlled.has(id),
+      currentSeq: () => this.seq,
+      settings: () => this.settings(),
+      transcript: (id) => this.transcript(id),
+      resetStreamCheckpoints: (active) => this.stream.resetCheckpoints(active),
       emit: (sessionId, event) => this.emit(sessionId, event),
       log: (level, message) => this.deps.log(level, message)
     });
@@ -517,70 +527,8 @@ export class SessionManager {
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
   }
 
-  /** The only operation a runtime can request here is posting a suggestion in its own transcript. No
-   * GitHub credentials, GitHub reads or writes, or approval resolvers live on this transport. */
-  private readonly mergeGateway = new SessionEndpoints();
-
-  // A pending suggestion belongs to the session, not the adapter that posted it. Restore only
-  // on demand; ordinary turns and runtime starts never need to load the transcript for this.
-  private readonly pendingMerges = new WeakMap<SessionMeta, Map<string, MergeCard>>();
-  private readonly mergeReads = new WeakMap<ActiveSession, Promise<TranscriptItem[]>>();
-
-  private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff', connected = () => true): boolean | Promise<boolean> {
-    const meta = this.get(id);
-    const active = this.active.get(id);
-    // A bot asks for its jobs' merges itself, in its own conversation.
-    if (!meta || meta.bot || !active || active.tearingDown || active.sharedSkillTurn || this.controlled.has(id) ||
-        meta.archived || meta.config.permissionMode === 'plan') return false;
-    const settings = this.settings();
-    if (settings.mcpDisabledBuiltins?.includes('vocs-merge') || settings.mcpProjectState?.[meta.config.projectRoot]?.disabledBuiltin?.includes('vocs-merge')) return false;
-    const parsed = mergeSuggestion.safeParse(input);
-    if (!parsed.success) return false;
-    const request = parsed.data;
-    const pending = this.pendingMerges.get(meta);
-    if (!pending) {
-      const prefix = active.transcriptPrefixBytes;
-      const read = this.mergeReads.get(active) ?? this.deps.store.readTranscript(id);
-      this.mergeReads.set(active, read);
-      return read.then(items => {
-        if (this.active.get(id) !== active || this.get(id) !== meta || active.transcriptPrefixBytes !== prefix) return false;
-        if (!this.pendingMerges.has(meta)) {
-          const restored = new Map<string, MergeCard>();
-          for (const stored of items) {
-            // A dismissal or merge may have overtaken the read.
-            const item = active.liveItems.get(stored.id) ?? stored;
-            if (item.kind === 'info' && item.mergeRequest?.sessionId === id && !item.mergeRequest.outcome) restored.set(item.id, item.mergeRequest);
-          }
-          this.pendingMerges.set(meta, restored);
-        }
-        // Recheck ownership and switches, then check and insert without another await.
-        return connected() && this.postMergeRequest(id, request, source, connected);
-      }).catch(() => {
-        this.deps.log('warn', `[${id}] could not restore pending merge requests`);
-        return false;
-      }).finally(() => {
-        if (this.mergeReads.get(active) === read) this.mergeReads.delete(active);
-      });
-    }
-    for (const previous of pending.values()) {
-      if (previous.url === request.url && previous.head === request.head && previous.base === request.base) return true;
-    }
-    const cardId = shortId('merge_');
-    const mergeRequest = { ...request, sessionId: id, source };
-    pending.set(cardId, mergeRequest);
-    this.emit(id, { type: 'item.upsert', item: {
-      kind: 'info', level: 'info', id: cardId, ts: Date.now(), text: `Merge requested: ${request.url} — ${request.summary}`,
-      mergeRequest
-    } });
-    return true;
-  }
-
   resolveMergeCard(id: string, item: Extract<TranscriptItem, { kind: 'info' }>, outcome: 'merged' | 'dismissed', method?: GitMergeMethod): void {
-    if (!item.mergeRequest || item.mergeRequest.sessionId !== id || item.mergeRequest.outcome) throw new Error('This merge request is no longer pending.');
-    const meta = this.get(id);
-    if (meta) this.pendingMerges.get(meta)?.delete(item.id);
-    const resolved = outcome === 'merged' && method ? { ...item.mergeRequest, outcome, method } : { ...item.mergeRequest, outcome };
-    this.emit(id, { type: 'item.upsert', item: { ...item, text: `Merge request ${outcome}: ${item.mergeRequest.url}`, mergeRequest: resolved } });
+    this.transcripts.resolveMergeCard(id, item, outcome, method);
   }
 
   /** PRs this session itself referenced in its transcript (stat-cached per file revision). */
@@ -907,7 +855,7 @@ export class SessionManager {
           autoContinue: s.goalDefaults.autoContinue
         };
       }
-      this.pendingMerges.set(meta, new Map());
+      this.transcripts.initPendingMerges(meta);
       await this.deps.store.upsert(meta);
     } catch (error) {
       if (createdWorktree) await this.rollbackCreatedWorktree(id, createdWorktree);
@@ -1012,7 +960,7 @@ export class SessionManager {
     await this.stop(id);
     this.leases.release(id, 'delete');
     await this.cleanSessionTemp(id);
-    await this.preserveUserInputs(meta, await this.deps.store.readTranscript(id));
+    await this.transcripts.preserveUserInputs(meta, await this.deps.store.readTranscript(id));
     this.cancelPersist(id);
     this.gitState.cancel(id);
     this.titleAttempts.delete(id);
@@ -1169,7 +1117,7 @@ export class SessionManager {
       void this.cleanSessionTemp(id);
       this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
       this.pushSessions();
-      this.scheduleTranscriptCompaction(id, 'archive');
+      this.transcripts.scheduleCompaction(id, 'archive');
       void this.deps.store.pruneArchivedPiLogs?.(id, meta.harnessRef.piSessionFile).catch((e) =>
         this.deps.log('debug', `[${id}] archived pi log cleanup skipped: ${errorMessage(e)}`)
       );
@@ -1229,7 +1177,7 @@ export class SessionManager {
     const updated = await this.patch(id, { archived });
     if (archived) {
       await this.cleanupRoutines(id);
-      this.scheduleTranscriptCompaction(id, 'archive');
+      this.transcripts.scheduleCompaction(id, 'archive');
       void this.deps.store.pruneArchivedPiLogs?.(id, updated.harnessRef.piSessionFile).catch((e) =>
         this.deps.log('debug', `[${id}] archived pi log cleanup skipped: ${errorMessage(e)}`)
       );
@@ -1315,132 +1263,25 @@ export class SessionManager {
   }
 
   housekeepTranscript(id: string): Promise<TranscriptItem[]> {
-    return this.deps.store.readHousekeepTranscript(id);
+    return this.transcripts.housekeepTranscript(id);
   }
 
   /** The transcript plus the event-sequence floor its live overlay reflects. A reader that keeps
    *  the floor beside the snapshot and applies only later events can neither double the text the
    *  snapshot already has nor lose an event the snapshot missed. */
-  async transcriptSnapshot(id: string): Promise<{ items: TranscriptItem[]; seq: number }> {
-    if (!this.get(id)) throw new Error('Session not found');
-    const beforeActive = this.active.get(id);
-    const beforeSeq = this.seq;
-    const prefixBytes = beforeActive?.transcriptPrefixBytes;
-    const history = prefixBytes && { prefixBytes, ids: new Set<string>() };
-    const stored = await this.deps.store.readTranscript(id, history);
-    const active = this.active.get(id);
-    // A persisted answer still marked streaming is a checkpoint from a run that ended before it
-    // finished (a crash, or an older build); only the live copy can still be streaming.
-    const live = active?.liveItems;
-    const items = stored.map((i) => (i.kind === 'assistant' && i.streaming && !live?.has(i.id) ? { ...i, streaming: false } : i));
-    if (!active || active !== beforeActive || active.transcriptPrefixBytes !== prefixBytes) {
-      // No live overlay to vouch for the window, or the session was replaced mid-read: fall back
-      // to the counter from before the read, so every event during it is replayed rather than
-      // dropped. Replaying an item the snapshot already holds replaces it in place.
-      return { items, seq: beforeSeq };
-    }
-    // Overlay in-memory streaming state. The live item is copied, not aliased: a snapshot's items
-    // must stay frozen at `seq`, while later deltas keep mutating the live map in place. Copying
-    // it and reading the counter happen in one synchronous block, so everything at or before `seq`
-    // is in `items` and nothing after it is.
-    const firstUpserts = active.firstUpsertSeq;
-    if (!firstUpserts?.size) return { items, seq: this.seq };
-    // Preserve the disk order of history from before this runtime. For its live items, use
-    // first-upsert order even after a checkpoint lands; disk order reflects first write instead.
-    const ordered: TranscriptItem[] = [];
-    for (const item of items) {
-      const current = active.liveItems.get(item.id);
-      if (!current || history?.ids.has(item.id)) ordered.push(current ? { ...current } : item);
-    }
-    for (const id of firstUpserts.keys()) {
-      if (history?.ids.has(id)) continue;
-      const item = active.liveItems.get(id);
-      if (item) ordered.push({ ...item });
-    }
-    return { items: ordered, seq: this.seq };
+  transcriptSnapshot(id: string): Promise<{ items: TranscriptItem[]; seq: number }> {
+    return this.transcripts.transcriptSnapshot(id);
   }
 
   /**
    * Serves one transcript page via the disposable byte-offset index without reading or decoding
    * historical items outside the requested window, while preserving live overlay and `seq` floor.
    */
-  async transcriptPage(
+  transcriptPage(
     id: string,
     request: { start?: unknown; end?: unknown; limit?: unknown }
   ): Promise<TranscriptPage & { seq: number }> {
-    if (!this.get(id)) throw new Error('Session not found');
-    const beforeActive = this.active.get(id);
-    const beforeSeq = this.seq;
-    const prefixBytesPromise = beforeActive?.transcriptPrefixBytes;
-    const diskIndex = await this.deps.store.getTranscriptIndex(id);
-    const prefixBytes = prefixBytesPromise ? await prefixBytesPromise : undefined;
-    const prefixIds =
-      diskIndex && prefixBytes !== undefined
-        ? await this.deps.store.readTranscriptPrefixIds(id, diskIndex, prefixBytes)
-        : undefined;
-    const active = this.active.get(id);
-    const live = active?.liveItems;
-    const activeStable = !!active && active === beforeActive && active.transcriptPrefixBytes === prefixBytesPromise;
-    const firstUpserts = activeStable ? active.firstUpsertSeq : undefined;
-
-    if (!activeStable || !firstUpserts?.size) {
-      const seq = activeStable ? this.seq : beforeSeq;
-      if (!diskIndex || diskIndex.orderedIds.length === 0) return { items: [], start: 0, total: 0, seq };
-      const { start, end, total } = resolvePageBounds(diskIndex.orderedIds.length, request);
-      if (start >= end) return { items: [], start, total, seq };
-      const raw = await this.deps.store.readTranscriptSpans(id, diskIndex.spans.slice(start, end));
-      const settled = raw.map((item) => (item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item));
-      return { ...finalizeTranscriptPage(settled, start, total), seq };
-    }
-
-    // Build logical slot descriptors without reading disk items outside the requested window.
-    type Slot = { kind: 'disk'; span: ByteSpan } | { kind: 'live'; item: TranscriptItem };
-    const slots: Slot[] = [];
-    if (diskIndex) {
-      for (let i = 0; i < diskIndex.orderedIds.length; i++) {
-        const itemId = diskIndex.orderedIds[i];
-        const span = diskIndex.spans[i];
-        if (!itemId || !span) continue;
-        const current = active.liveItems.get(itemId);
-        if (!current) {
-          slots.push({ kind: 'disk', span });
-        } else if (prefixIds?.has(itemId)) {
-          slots.push({ kind: 'live', item: { ...current } });
-        }
-      }
-    }
-    for (const liveId of firstUpserts.keys()) {
-      if (prefixIds?.has(liveId)) continue;
-      const current = active.liveItems.get(liveId);
-      if (current) slots.push({ kind: 'live', item: { ...current } });
-    }
-    const seq = this.seq;
-    const { start, end, total } = resolvePageBounds(slots.length, request);
-    if (start >= end) return { items: [], start, total, seq };
-
-    const slice = slots.slice(start, end);
-    const diskPositions: number[] = [];
-    const diskSpans: ByteSpan[] = [];
-    for (let i = 0; i < slice.length; i++) {
-      const slot = slice[i];
-      if (slot?.kind === 'disk') {
-        diskPositions.push(i);
-        diskSpans.push(slot.span);
-      }
-    }
-    const loadedDisk = diskSpans.length ? await this.deps.store.readTranscriptSpans(id, diskSpans) : [];
-    const windowItems: TranscriptItem[] = [];
-    for (let i = 0; i < slice.length; i++) {
-      const slot = slice[i];
-      if (slot?.kind === 'live') windowItems[i] = slot.item;
-    }
-    for (let i = 0; i < diskPositions.length; i++) {
-      const pos = diskPositions[i];
-      const item = loadedDisk[i];
-      if (pos === undefined || !item) continue;
-      windowItems[pos] = item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item;
-    }
-    return { ...finalizeTranscriptPage(windowItems, start, total), seq };
+    return this.transcripts.transcriptPage(id, request);
   }
 
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
@@ -1495,7 +1336,7 @@ export class SessionManager {
             sharedGitnexus: this.deps.sharedGitnexus,
             gitnexusProxyPath: this.deps.gitnexusProxyPath,
             mergeServerPath: this.deps.mergeServerPath,
-            mergeEndpoint: () => this.mergeGateway.open(id, available, (input, connected) => this.postMergeRequest(id, input, 'tool', connected)),
+            mergeEndpoint: () => this.transcripts.openMergeEndpoint(id, available),
             memoryServerPath: this.deps.memoryServerPath,
             memoryUserData: this.deps.memoryUserData,
             memoryGateway: (sessionId) => available() ? this.deps.memoryGateway?.(sessionId) ?? null : null,
@@ -2267,7 +2108,7 @@ export class SessionManager {
       if (!active.adapter.rewindToUserMessage) throw new Error('This harness does not support editing past messages yet');
       // Validate and write before rewinding: a failed upload must not discard later turns.
       const files = input.files ? await retainMessageFiles(this.deps.store.sessionDir(id), input.files) : previous.files ?? [];
-      await this.preserveUserInputs(meta, items);
+      await this.transcripts.preserveUserInputs(meta, items);
       if (!(await active.adapter.rewindToUserMessage(userItemId))) throw new Error('This message can no longer be rewound');
       this.deps.log('info', `[${id}] rewound to message ${userItemId} for edit-and-resend; ${items.length - index - 1} later item(s) dropped from the transcript`);
       const revised: TranscriptItem = {
@@ -2284,8 +2125,7 @@ export class SessionManager {
       active.dirty.clear();
       this.stream.resetCheckpoints(active);
       active.lastAssistantText = '';
-      this.pendingMerges.delete(meta);
-      this.mergeReads.delete(active);
+      this.transcripts.resetMergeState(meta, active);
       const rewrite = this.deps.store.rewriteTranscript(id, [...items.slice(0, index), revised]);
       active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
       await rewrite;
@@ -2463,7 +2303,7 @@ export class SessionManager {
   private disposeRuntime(id: string, active: ActiveSession, status: 'idle' | 'stopped' | 'error' = 'stopped'): Promise<void> {
     // A late dispose from a retired runtime must never revoke its replacement's capability.
     if (this.active.get(id) === active) {
-      this.mergeGateway.revoke(id);
+      this.transcripts.revokeMergeGateway(id);
       this.deps.bots?.release(id);
       this.deps.revokeMemoryGateway?.(id);
     }
@@ -2539,7 +2379,7 @@ export class SessionManager {
       }
       this.pushSessions();
       if (!this.active.has(id) && !this.retiring.get(id)?.size) {
-        this.scheduleTranscriptCompaction(id, 'idle');
+        this.transcripts.scheduleCompaction(id, 'idle');
         void this.cleanSessionTemp(id, true);
       }
     }).finally(() => {
@@ -2772,33 +2612,8 @@ export class SessionManager {
     return this.compaction.compact(id);
   }
 
-  /** Recover first: the background startup scan may not have reached this transcript yet. */
-  private async preserveUserInputs(meta: SessionMeta, items: TranscriptItem[]): Promise<void> {
-    if (!items.some((item) => item.kind === 'user' && item.userInput?.sessionId === meta.id)) return;
-    this.deps.analytics.recordUserInputs(meta, items);
-    // A failed write leaves the recovery source intact so the operation can be retried.
-    await this.deps.analytics.flush(true);
-  }
-
   async clearTranscript(id: string): Promise<void> {
-    return this.withoutControlled(id, () => this.clearUncontrolled(id));
-  }
-
-  private async clearUncontrolled(id: string): Promise<void> {
-    const meta = this.get(id);
-    if (!meta) throw new Error('Session not found');
-    await this.preserveUserInputs(meta, await this.deps.store.readTranscript(id));
-    const active = this.active.get(id);
-    if (active) {
-      active.liveItems.clear();
-      active.firstUpsertSeq?.clear();
-      this.mergeReads.delete(active);
-      active.transcriptPrefixBytes = Promise.resolve(0);
-      this.stream.resetCheckpoints(active);
-    }
-    this.pendingMerges.delete(meta);
-    await this.deps.store.rewriteTranscript(id, []);
-    this.deps.log('info', `[${id}] transcript cleared`);
+    return this.withoutControlled(id, () => this.transcripts.clearUncontrolled(id));
   }
 
   async respondApproval(sessionId: string, requestId: string, decision: ApprovalDecision): Promise<void> {
@@ -2980,7 +2795,7 @@ export class SessionManager {
               // A harness that exited will never finish its streaming answer; save what it said.
               const flushed = this.stream.flushLive(sessionId, active, event.status === 'stopped').catch((e) => this.deps.log('warn', `[${sessionId}] live flush failed: ${errorMessage(e)}`));
               if (event.status === 'idle') {
-                void flushed.then(() => this.scheduleTranscriptCompaction(sessionId, 'idle'));
+                void flushed.then(() => this.transcripts.scheduleCompaction(sessionId, 'idle'));
               }
               if (event.status === 'stopped') {
                 this.dropHeld(sessionId);
@@ -2989,7 +2804,7 @@ export class SessionManager {
                 void this.disposeRuntime(sessionId, active).catch((e) => this.deps.log('warn', `[${sessionId}] dispose after harness stop failed: ${errorMessage(e)}`));
               }
             } else if (event.status === 'idle') {
-              this.scheduleTranscriptCompaction(sessionId, 'idle');
+              this.transcripts.scheduleCompaction(sessionId, 'idle');
             }
             this.schedulePersist(meta);
           }
@@ -3173,7 +2988,7 @@ export class SessionManager {
     if (handoff && !skipFollowup && turn.status === 'completed' && (meta.config.harness === 'cursor' || meta.config.harness === 'codex-exec')) {
       const request = handoffSuggestion(handoff);
       if (request) {
-        const posted = this.postMergeRequest(meta.id, request, 'handoff');
+        const posted = this.transcripts.postMergeRequest(meta.id, request, 'handoff');
         if (posted instanceof Promise) void posted.then(accepted => {
           if (!accepted) this.deps.log('warn', `[${meta.id}] merge handoff reply did not produce a card`);
         });
@@ -3352,81 +3167,12 @@ export class SessionManager {
     );
   }
 
-  async readToolOutputBlob(id: string, hash: string): Promise<{ content: string | null; bytes?: number }> {
-    if (!this.get(id)) throw new Error('Session not found');
-    const content = await this.deps.store.readToolOutputBlob(id, hash);
-    if (content === null) return { content: null };
-    return { content, bytes: Buffer.byteLength(content, 'utf8') };
+  readToolOutputBlob(id: string, hash: string): Promise<{ content: string | null; bytes?: number }> {
+    return this.transcripts.readToolOutputBlob(id, hash);
   }
 
-  private isQuiescentForCompaction(id: string, active: ActiveSession | undefined): boolean {
-    if (this.controlled.has(id)) return false;
-    const meta = this.get(id);
-    if (!meta) return false;
-    if (meta.status === 'running' || meta.status === 'starting' || meta.status === 'awaiting' || meta.queued) return false;
-    if (!active) return true;
-    if (
-      active.adapter.busy ||
-      active.turnPending ||
-      active.tearingDown ||
-      active.dirty.size > 0 ||
-      active.approvals.size > 0 ||
-      this.mergeReads.has(active)
-    ) {
-      return false;
-    }
-    for (const item of active.liveItems.values()) {
-      if ((item.kind === 'assistant' && item.streaming) || (item.kind === 'tool' && item.status === 'running') || (item.kind === 'approval' && !item.decision)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /**
-   * Triggers background transcript compaction only when the session is quiescent (never during an
-   * active streaming turn or controlled lease). When a mounted runtime is idle, first verifies
-   * compaction is actually needed before resetting its live-overlay prefix so ordinary turns never
-   * disturb `transcriptPrefixBytes` or in-flight merge-card lookups.
-   */
-  private scheduleTranscriptCompaction(id: string, reason: 'idle' | 'archive'): void {
-    if (typeof this.deps.store.compactTranscript !== 'function') return;
-    if (this.compactingTranscripts.has(id)) return;
-    const active = this.active.get(id);
-    if (!this.isQuiescentForCompaction(id, active)) return;
-
-    this.compactingTranscripts.add(id);
-    const run = async (): Promise<void> => {
-      if (active) {
-        if (typeof this.deps.store.needsTranscriptCompaction !== 'function') return;
-        const needed = await this.deps.store.needsTranscriptCompaction(id);
-        if (!needed) return;
-        // Re-verify quiescence after the async check; if anything became active, skip cleanly.
-        if (this.active.get(id) !== active || !this.isQuiescentForCompaction(id, active)) return;
-        active.liveItems.clear();
-        active.firstUpsertSeq?.clear();
-        active.itemRevisions?.clear();
-        active.persistedRevisions?.clear();
-        const task = this.deps.store.compactTranscript(id, { reason });
-        active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
-        await task;
-        return;
-      }
-      await this.deps.store.compactTranscript(id, { reason });
-    };
-    void run()
-      .catch((error) => this.deps.log('debug', `[${id}] transcript compaction skipped: ${errorMessage(error)}`))
-      .finally(() => {
-        this.compactingTranscripts.delete(id);
-      });
-  }
-
-  async exportMarkdown(id: string): Promise<string> {
-    const items = await this.transcript(id);
-    const hydrated = this.deps.store.hydrateTranscriptToolBlobs
-      ? await this.deps.store.hydrateTranscriptToolBlobs(id, items)
-      : items;
-    return exportSessionMarkdown(this.get(id), hydrated);
+  exportMarkdown(id: string): Promise<string> {
+    return this.transcripts.exportMarkdown(id);
   }
 
   async projectRootFor(cwd: string): Promise<string | null> {
