@@ -9,8 +9,7 @@
     "dist/**",
     "node_modules/**",
     "relay/public/**",
-    "tests/artifacts/**",
-    "resources/**"
+    "tests/artifacts/**"
   ],
   "rules": {
     "eqeqeq": ["error", "always"],
@@ -96,6 +95,12 @@
     },
     {
       "files": ["scripts/**/*.{mjs,mts,ts}"],
+      "rules": {
+        "import/no-default-export": "off"
+      }
+    },
+    {
+      "files": ["resources/pi/vocs-code-*.ts"],
       "rules": {
         "import/no-default-export": "off"
       }

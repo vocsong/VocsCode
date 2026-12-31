@@ -32,7 +32,7 @@ async function call(args) {
 for await (const line of createInterface({ input: process.stdin })) {
   let msg;
   try { msg = JSON.parse(line); } catch { continue; }
-  if (msg?.id == null) continue;
+  if ((msg?.id ?? null) === null) continue;
   const reply = { jsonrpc: '2.0', id: msg.id };
   if (msg.method === 'initialize') reply.result = { protocolVersion: msg.params?.protocolVersion ?? '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'vocs-merge', version: '1.0.0' } };
   else if (msg.method === 'ping') reply.result = {};

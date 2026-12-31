@@ -74,7 +74,7 @@ async function call(name, args) {
 for await (const line of createInterface({ input: process.stdin })) {
   let msg;
   try { msg = JSON.parse(line); } catch { continue; }
-  if (msg?.id == null) continue;
+  if ((msg?.id ?? null) === null) continue;
   const reply = { jsonrpc: '2.0', id: msg.id };
   const respond = () => process.stdout.write(JSON.stringify(reply) + '\n');
   if (msg.method === 'initialize') reply.result = { protocolVersion: msg.params?.protocolVersion ?? '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'vocs-bots', version: '1.0.0' } };

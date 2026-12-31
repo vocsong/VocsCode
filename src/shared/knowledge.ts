@@ -367,6 +367,10 @@ export function isPendingStatus(status: KnowledgeStatus): boolean {
   return status === 'draft' || status === 'proposed';
 }
 
+/**
+ * The label an agent sees beside a page. The one rule: resources/mcp/vocs-memory.mjs runs without the
+ * app and keeps a copy, which tests/knowledge-authority.test.ts holds to this one.
+ */
 export function authorityLabel(meta: Pick<KnowledgePageMeta, 'status' | 'review' | 'updatedBy' | 'verification'>): string {
   const rank = authorityOf(meta);
   if (rank <= 2) return 'human-reviewed';

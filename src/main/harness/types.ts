@@ -124,7 +124,7 @@ export interface HarnessFactory {
 }
 
 // Best-effort detection of obviously destructive shell commands; not exhaustive.
-// Verbatim copy kept in resources/pi/vocs-code-approvals.ts — keep the two in sync.
+// Verbatim copy kept in resources/pi/subagent-gate.ts; tests/resource-mirrors.test.ts compares the two.
 export const DANGEROUS_COMMAND_PATTERNS: RegExp[] = [
   // rm: recursive + force flags in any arrangement, including shell-quoted flags
   /\brm\s+(?=(?:(?:"[^"]*"|'[^']*'|-\S+)\s+)*(?:"-[a-z]*r[a-z]*"|'-[a-z]*r[a-z]*'|"--recursive"|'--recursive'|-[a-z]*r[a-z]*\b|--recursive\b))(?=(?:(?:"[^"]*"|'[^']*'|-\S+)\s+)*(?:"-[a-z]*f[a-z]*"|'-[a-z]*f[a-z]*'|"--force"|'--force'|-[a-z]*f[a-z]*\b|--force\b))/i,
