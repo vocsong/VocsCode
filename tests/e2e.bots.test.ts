@@ -319,7 +319,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       await shot(`effort-${theme}`);
     }
     await strip.getByText('desktop · Started just now').waitFor();
-    expect(await strip.locator('.bot-card-actions button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
+    // The card also has the switch for automatic reviews.
+    expect(await strip.locator('.bot-card-actions button').allTextContents()).toEqual((await card.getByRole('button').allTextContents()).filter((name) => name !== 'Review automatically'));
     await strip.getByRole('button', { name: 'Open session' }).focus();
     await win.keyboard.press('Enter');
     await win.getByTitle('Back to Desktop Dev').waitFor();
