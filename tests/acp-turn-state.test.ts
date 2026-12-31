@@ -21,6 +21,7 @@ import { ANTIGRAVITY_CANCEL_GRACE_MS, ANTIGRAVITY_PROMPT_QUIET_MS } from '../src
 import { antigravityPricing } from '../src/main/harness/antigravity';
 import { deferred } from '../src/main/util/async';
 import { chatInstructions } from '../src/main/bots/prompts';
+import { eventSequence } from './support/event-sequence';
 import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
@@ -831,6 +832,55 @@ describe('acp adapter', () => {
     expect(turnItems(h.items).at(-1)?.status).toBe('completed');
     expect(h.events.some((e) => e.type === 'usage')).toBe(true);
     expect(h.events.at(-1)).toEqual({ type: 'status', status: 'idle' });
+  });
+
+  it('orders rows around tool cards and leaves the turn open until the prompt is answered', async () => {
+    const h = makeHarness();
+    scriptBasics(h);
+    const answer = deferred<{ stopReason: string }>();
+    const update = (sessionUpdate: string, fields: AnyRecord) => h.agent.notify('session/update', { sessionId: 'sess-1', update: { sessionUpdate, ...fields } });
+    const chunk = (kind: 'thought' | 'message', text: string) => update(`agent_${kind}_chunk`, { content: { type: 'text', text } });
+    h.agent.on('session/prompt', () => {
+      chunk('thought', 'Hm');
+      chunk('message', 'Reading');
+      update('tool_call', { toolCallId: 't1', title: 'Read a.txt', kind: 'read', status: 'in_progress' });
+      update('tool_call_update', { toolCallId: 't1', status: 'completed' });
+      chunk('message', 'Do');
+      chunk('message', 'ne');
+      return answer.promise;
+    });
+    await h.adapter.start();
+    // Copies: this harness folds deltas into the items it was given.
+    const events: SessionEvent[] = [];
+    const { emit } = h.ctx;
+    h.ctx.emit = (event) => { events.push(structuredClone(event)); emit(event); };
+    await h.adapter.send({ text: 'read it' });
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'item.delta', textDelta: 'ne' }));
+    const beforeAnswer = [
+      'status running',
+      { id: 'a1', kind: 'assistant', ts: expect.any(Number), text: '', thinking: '', streaming: true },
+      { type: 'item.delta', id: 'a1', thinkingDelta: 'Hm' },
+      { type: 'item.delta', id: 'a1', textDelta: 'Reading' },
+      { id: 'a1', kind: 'assistant', ts: expect.any(Number), text: 'Reading', thinking: 'Hm', streaming: false },
+      'tool t1 running',
+      'tool t1 done',
+      { id: 'a2', kind: 'assistant', ts: expect.any(Number), text: '', thinking: '', streaming: true },
+      { type: 'item.delta', id: 'a2', textDelta: 'Do' },
+      { type: 'item.delta', id: 'a2', textDelta: 'ne' }
+    ];
+    // Everything the agent has to say has arrived; only its answer to the prompt ends the turn.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(eventSequence(events)).toEqual(beforeAnswer);
+    expect(h.adapter.busy).toBe(true);
+
+    answer.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+    expect(eventSequence(events)).toEqual([
+      ...beforeAnswer,
+      { id: 'a2', kind: 'assistant', ts: expect.any(Number), text: 'Done', thinking: '', streaming: false },
+      'turn completed',
+      'status idle'
+    ]);
   });
 
   it('records the token usage Antigravity reports on each prompt response and prices it', async () => {
