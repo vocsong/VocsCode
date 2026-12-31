@@ -136,6 +136,39 @@ describe('files nobody committed', () => {
   });
 });
 
+describe('a program that holds the folder', () => {
+  const held = () => Promise.reject(new Held('open', 'A program still has a file open in this worktree.'));
+  const names = 'A program still has its folder open. Still running: code, the terminal tab “PowerShell” in its session. Close what uses it';
+  const holds = (world: World, job: BotJob) => {
+    world.outlived.set(job.sessionIds[0]!, ['code']);
+    world.openTabs.set(job.sessionIds[0]!, ['PowerShell']);
+    world.endProcesses.mockImplementation(held);
+  };
+
+  it('is named while the app still tries, and the folder goes by itself once it is closed', async () => {
+    const { world, job, finish } = await ended(async () => undefined, null, { waits: { tidyMs: [1500] } });
+    holds(world, job);
+    expect(await finish()).toContain(`${names}. The app tries again by itself.`);
+    expect(card(world)).toMatchObject({ status: 'cleaning', text: `Cleaning up · ${names}. The app tries again by itself.` });
+    world.endProcesses.mockImplementation(() => Promise.resolve());
+    await eventually(() => expect(card(world)).toMatchObject({ status: 'done', text: 'Finished · cleaned up' }));
+    expect(await there(job.worktree!.path)).toBe(false);
+  });
+
+  it('is named when kept work is to be removed, and again after a restart, with everything still there', async () => {
+    const { world, job } = await ended(async (cwd, w) => { await commits(1)(cwd, w); await draft(cwd); }, { keep: true });
+    holds(world, job);
+    await world.service.jobAction(job.id, 'remove');
+    await eventually(() => expect(card(world)).toMatchObject({ status: 'needs-you', text: `${names}, then choose “Clean up again”.` }));
+    expect(await fs.readFile(path.join(job.worktree!.path, 'notes.md'), 'utf8')).toBe('draft\n');
+    // The app looks again by itself after a restart, by the same rule.
+    const again = await world.restart();
+    await eventually(() => expect(again.jobOf(TITLE).cleanup?.state).toBe('done'));
+    expect(again.endStarted).toHaveBeenCalledWith(job.sessionIds, expect.any(Function), expect.any(Function));
+    expect(again.service.snapshot().restore).toHaveLength(1);
+  });
+});
+
 describe('what the app settles by itself', () => {
   it('tries again a few times before it says anything, then asks once', async () => {
     const { world, finish, job } = await ended(async () => undefined, null);

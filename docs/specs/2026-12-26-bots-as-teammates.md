@@ -99,6 +99,7 @@ Defaults:
 | B-50 | `bots.json` is from a newer version, has a shape this one doesn't know, or can't be opened because of a lock or permissions; or the copy can't be used either | The app starts | As before there was a copy: the Bots tab says so, every change is refused, and neither file is touched |
 | B-51 | A Claude job that is done and has a commit | Choose **Review** on its card | You see first what it costs and where the code goes, and give your criteria, one per line; a list in the job's task is suggested. Then one fresh session looks for defects and broken rules (Standards) and, if there are criteria, a second one checks each of them (Spec). Each reads that commit in a copy of its own, can do nothing else and never sees the other's result. With your leave, what both found goes once, in one message, to the session that built it, and the result is rechecked: 2 rounds, 5 planned sessions and 9 at most, and past that only if you allow it. Other criteria for the same commit only bring Spec back. The card shows the result, the model that was reported, its family, and what the pull request still lacks. It is advice: merging works as before. Any other harness says why it is not reviewed. See [Native background review](2026-12-30-native-review.md) |
 | B-52 | A job has something running in the background | Choose **Stop**, which is there for as long as something of it runs, or ask its bot to stop it | From the click on, neither the app nor its bot sends it anything. Its sessions stop, then what they started ends, with its children. Nothing else does: not what you run in a terminal tab, not another session's work, not the same program started by you, not a browser or an editor the job opened. What would not end, can hold a window of yours, or can't be proven to be the job's, runs on and the card names it (**Still running**). If the app can't read what runs, it ends nothing more and the card says that. A turn that ends, an interrupted session and a usage limit end nothing. See [What Stop ends](#what-stop-ends) |
+| B-53 | A job is finished or dropped, or its kept work removed, while a browser, an editor or a terminal tab of its sessions is open | It is cleaned up, also after a restart | What is proven to be the job’s work ends, by the same rule as Stop. The rest stays open. If nothing holds the folder, it goes as usual. If something does, the folder stays whole and the card names what is still open. See [What cleaning up ends](#what-cleaning-up-ends) |
 | B-54 | A bot's chat or job at or over its context limit | Its turn ends, or a message waits for it | Older messages are summarised first, once, then the message goes out. No report or notification comes of it. Still over afterwards: one note, and no further try until it has grown |
 
 ### How large a conversation may grow
@@ -136,12 +137,25 @@ Known limits:
 - A program that opened and closed again between two looks was seen by nobody. What it left behind counts as the job's.
 - Between the last look and the end of a process lie some milliseconds. A process that ends just then and whose number goes to another at once can't be told apart.
 - What closes by itself when the command that opened it ends, such as a browser driven over a pipe, still does. So does what the agent takes down with itself when it is stopped, as before.
-- Dropping or finishing a job still cleans up its folder, and that ends everything its sessions left, as before.
 - Something that detached itself is left alone and named if you had a terminal tab open in the same session, or the job had opened a program with a window, unless it was seen under the harness before: the tab is in the same Job Object, so it could be yours.
 - So is something known only by the number of a parent that is gone, since that number may have been used again.
 - On macOS and Linux there is no Job Object. What detached itself before the app ever saw it, which looks every ten seconds and right before it stops the job, is not known to be the job's: it runs on, and the card can't name it.
 - Ending is by force on Windows. On macOS and Linux a process gets 1.5 seconds to end by itself first.
 - The agent's own processes are never listed as work of a job. They are told by who started them, not by their name, so another agent that a command of the job started is listed. A second process of the same agent, right under it, is taken for its own helper and is not. Stop ends it all the same.
+
+### What cleaning up ends
+
+The same as Stop, by the same code: `endStarted` is asked to end what the job left only once its sessions are stopped and nothing speaks against removing its folder. If the app can’t read what runs, it ends nothing and goes on.
+
+A program or tab that was left can hold the folder. Windows then refuses to move it aside, which comes before anything is deleted, so it stays whole. The app tries again after 10 seconds, 1 minute and 5 minutes, and once more when it starts. Meanwhile the card says "A program still has its folder open. Still running: code, the terminal tab “PowerShell” in its session. Close what uses it. The app tries again by itself." After the last try the job needs you, and the card ends with "then choose “Clean up again”".
+
+**A terminal tab whose shell stands in the folder** stays open. On Windows it holds the folder, so the card names the tab; close it, or change to another folder in it. On macOS and Linux nothing holds a folder: it goes, and the shell stays open in a folder that is no longer there.
+
+Known limits:
+
+- The card names all that the job’s sessions left open, not which of it holds the folder. A program or tab the app doesn’t know of, such as one you started elsewhere, isn’t named.
+- An editor that doesn’t hold the folder stays open with your unsaved text, but the file’s folder is gone: save it somewhere else.
+- Once the folder is gone, the card of the ended job doesn’t name what stayed open. The Processes panel does.
 
 ### When a job needs you
 
@@ -157,7 +171,7 @@ A job that has ended:
 | Something was added after you chose to remove the work | Yes | "Something was added after you chose to remove this. Choose again whether to keep or remove it." |
 | Files that were never committed | Yes, unless the bot or you said to keep them | "2 files were never committed: a, b. Choose whether to keep or remove them." |
 | Another session uses its folder, or its branch is open in another folder | No: the app cleans up once that is over. Yes if you had asked to remove the work, since what is there may have changed by then | "“My look” still uses its folder. It is cleaned up once that session is archived." / "… Archive that session, then choose “Clean up again”." |
-| A program has a file open; the folder keeps changing; the project, its folder or the drive can't be read; anything unforeseen | Only after the app tried again by itself after 10 seconds, 1 minute and 5 minutes | "A program still has app.exe open. Close that program, then choose “Clean up again”." |
+| A program has a file open; the folder keeps changing; the project, its folder or the drive can't be read; anything unforeseen | Only after the app tried again by itself after 10 seconds, 1 minute and 5 minutes | "A program still has app.exe open. Close that program, then choose “Clean up again”." What the job’s sessions left open is named: see [What cleaning up ends](#what-cleaning-up-ends) |
 | The folder doesn't respond | The same | "Its folder doesn’t respond. Restart Vocs Code to finish the clean-up." |
 | A merge or rebase is half done | Yes | "… Ask the bot to finish or cancel it." |
 | The work is to be removed, but the folder is locked; another copy of the project, another Git project or submodules lie inside; its uncommitted files are too big for a restore point | Yes, trying again changes nothing | What to unlock, move or delete |
@@ -220,12 +234,12 @@ Owner of every row: the lead. Live provider behaviour is the owner's acceptance 
 
 ## Test seams
 
-- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, B-49, B-51, B-52, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
+- **Service with the real `SessionManager`, `SessionStore` and Git repositories, and a scripted adapter** (B-01, B-04 to B-22, B-24, B-25, B-30, B-32 to B-45, B-49, B-51 to B-53, with a clock and signs of life the test sets). Catches state, ordering, recovery and cleanup mistakes. Misses real model behaviour. L0, L1, and L3 session completion because it touches the turn path.
 - **Dispatch gates** for Claude and Pi (B-03). Denied calls never execute.
 - **Gateway** (B-04, B-13, B-22): raw calls with another bot's job, a stale token, or during a check-in.
 - **Store** with injected write failures, damaged, newer and locked files with and without a usable copy (B-49, B-50), and v0.4 data.
 - **Leftovers** against a repository holding each kind of worktree (B-23).
-- **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life. The same for what Stop may end (B-52), for Windows and POSIX, and once with real processes on the system the tests run on.
+- **Process tracker** with made-up samples (B-34, B-35): what counts as a sign of life. The same for what Stop may end (B-52), for Windows and POSIX, and once with real processes on the system the tests run on. Cleaning up (B-53) runs once on Windows with real programs, a real terminal tab and real worktrees.
 - **Renderer** component tests, and one Electron suite that drives the real app and real Claude Code with a scripted model server (B-01 to B-03, B-05, B-07, B-11, B-12, B-14, B-15, B-21, B-23, B-25 to B-31, B-33, B-37, B-40 to B-42, B-46, B-47, B-49, B-51, B-52). L2. The same suite runs its first journey, B-37 and B-52 on an installed Pi. It is what catches a harness that behaves differently from the scripted adapter: Claude Code offering its own `/goal`, keeping the prompt a session began with, hiding MCP tools behind a search, and looking idle until a turn that started by itself says its first word; Pi saying nothing about a turn it was stopped in.
 
 ## Prior art

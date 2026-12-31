@@ -438,6 +438,20 @@ describe('process tracker', () => {
       expect(ended(), 'the tab is the user’s, though it is in the same session').toEqual([4001]);
     });
 
+    it('ends nothing if whoever stopped it says no once it is stopped, and names the tabs in which something runs', async () => {
+      source.table.push(proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe'), proc(7100, APP, T0 - 8_000, 'pwsh.exe'), proc(7101, 7100, T0 - 7_000, 'vim.exe'));
+      const t = tracker({ signal: deadly(), terminalRoots: () => [{ pid: 7100, sessionId: 's1', terminalId: 't1', title: 'My tab' }] });
+      t.claim(2000, { sessionId: 's1' });
+      const order: string[] = [];
+      await t.endStarted(['s1'], async () => { order.push('stopped'); await gone(2000)(); }, async () => { order.push('asked'); return false; });
+      expect(order).toEqual(['stopped', 'asked']);
+      await expect(t.endStarted(['s1'], async () => undefined, async () => { throw new Error('In use'); })).rejects.toThrow('In use');
+      expect(signals).toEqual([]);
+      await t.endStarted(['s1'], async () => undefined, async () => true);
+      expect(ended()).toEqual([2002]);
+      expect([t.openTabs('s1'), t.openTabs('s2')]).toEqual([['My tab'], []]);
+    });
+
     it('names what would not end, once with what is under it', async () => {
       source.table.push(proc(2000, APP, T0 - 30_000, 'claude.exe'), proc(2002, 2000, T0 - 20_000, 'node.exe'), proc(2003, 2002, T0 - 19_000, 'node.exe'), proc(2004, 2000, T0 - 18_000, 'node.exe'));
       source.commands.set(2002, 'node stubborn.js').set(2003, 'node worker.js').set(2004, 'node vite.js');

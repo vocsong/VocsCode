@@ -60,17 +60,18 @@ export interface BotsDeps {
   /** resources/mcp/vocs-bots.mjs */
   serverPath: string;
   trash?: (dir: string) => Promise<void>;
-  /** Ends what these sessions started and left running, such as a dev server. */
-  endProcesses?: (sessionIds: readonly string[]) => Promise<void>;
   /**
    * Stops these sessions one by one, then ends what they started and left running. Only what is proven to be theirs;
-   * `leftRunning` names the rest. False: what runs could not be read.
+   * `leftRunning` names the rest. False: what runs could not be read. `mayEnd` is asked once they are stopped: if it
+   * says no or throws, nothing is ended.
    */
-  endStarted?: (sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>) => Promise<boolean>;
+  endStarted?: (sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>, mayEnd?: () => Promise<boolean>) => Promise<boolean>;
   /** When a session's own commands last did something, 0 if never. `clear`: they can be seen, so otherwise they are quiet. Undefined if nothing can be told right now. */
   lastSign?: (sessionId: string) => { at: number; clear: boolean } | undefined;
   /** What a session left running, as of a look after `since`, whether or not its harness knows. What outlived a stop is named in any case, and alone with `Infinity`. */
   leftRunning?: (sessionId: string, since: number) => string[];
+  /** The titles of a session's terminal tabs in which something runs. */
+  openTabs?: (sessionId: string) => string[];
   /** Profiles of other copies of the app: their sessions use worktrees of the same repositories. */
   otherProfiles?: readonly string[];
   /** Directories held by active desktop `cwd` writer/read leases so Leftovers and bot cleanup treat them as in-use. */
