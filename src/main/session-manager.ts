@@ -174,9 +174,9 @@ export class SessionManager {
       advanceGoalContinuation: (meta, active) => this.goals.advanceContinuation(meta, active)
     });
     this.harnessSwitch = new SessionHarnessSwitchController({
-      store: this.deps.store,
-      analytics: this.deps.analytics,
-      routines: this.deps.routines,
+      get store() { return deps.store; },
+      get analytics() { return deps.analytics; },
+      get routines() { return deps.routines; },
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       activity: (id) => this.activity(id),
@@ -195,8 +195,8 @@ export class SessionManager {
       log: (level, message) => this.deps.log(level, message)
     });
     this.transcripts = new SessionTranscriptController({
-      store: this.deps.store,
-      analytics: this.deps.analytics,
+      get store() { return deps.store; },
+      get analytics() { return deps.analytics; },
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       isControlled: (id) => this.controlled.has(id),
@@ -208,7 +208,7 @@ export class SessionManager {
       log: (level, message) => this.deps.log(level, message)
     });
     this.controlled = new SessionControlledController({
-      store: this.deps.store,
+      get store() { return deps.store; },
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       hasRetiring: (id) => !!this.retiring.get(id)?.size,
@@ -229,14 +229,14 @@ export class SessionManager {
       emit: (sessionId, event) => this.emit(sessionId, event)
     });
     this.lifecycle = new SessionLifecycleController({
-      store: this.deps.store,
-      settingsStore: this.deps.settings,
-      analytics: this.deps.analytics,
-      routines: this.deps.routines,
-      diagnostics: this.deps.diagnostics,
-      recordRestorePoint: this.deps.recordRestorePoint,
-      getSecret: this.deps.getSecret,
-      hasKnowledgeDigest: !!this.deps.knowledgeDigest,
+      get store() { return deps.store; },
+      get settingsStore() { return deps.settings; },
+      get analytics() { return deps.analytics; },
+      get routines() { return deps.routines; },
+      get diagnostics() { return deps.diagnostics; },
+      get recordRestorePoint() { return deps.recordRestorePoint; },
+      get getSecret() { return deps.getSecret; },
+      hasKnowledgeDigest: () => !!this.deps.knowledgeDigest,
       leases: this.leases,
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
@@ -279,10 +279,10 @@ export class SessionManager {
       log: (level, message) => this.deps.log(level, message)
     });
     this.dispatch = new SessionDispatchController({
-      store: this.deps.store,
-      analytics: this.deps.analytics,
-      routines: this.deps.routines,
-      bots: this.deps.bots,
+      get store() { return deps.store; },
+      get analytics() { return deps.analytics; },
+      get routines() { return deps.routines; },
+      get bots() { return deps.bots; },
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       hasRetiring: (id) => !!this.retiring.get(id)?.size,
@@ -517,6 +517,10 @@ export class SessionManager {
   /** Appends a persistent info line to a session's transcript (renderer-visible, survives restart). */
   note(id: string, text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
+  }
+
+  private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff', connected = () => true): boolean | Promise<boolean> {
+    return this.transcripts.postMergeRequest(id, input, source, connected);
   }
 
   resolveMergeCard(id: string, item: Extract<TranscriptItem, { kind: 'info' }>, outcome: 'merged' | 'dismissed', method?: GitMergeMethod): void {
@@ -1835,7 +1839,7 @@ export class SessionManager {
     if (handoff && !skipFollowup && turn.status === 'completed' && (meta.config.harness === 'cursor' || meta.config.harness === 'codex-exec')) {
       const request = handoffSuggestion(handoff);
       if (request) {
-        const posted = this.transcripts.postMergeRequest(meta.id, request, 'handoff');
+        const posted = this.postMergeRequest(meta.id, request, 'handoff');
         if (posted instanceof Promise) void posted.then(accepted => {
           if (!accepted) this.deps.log('warn', `[${meta.id}] merge handoff reply did not produce a card`);
         });

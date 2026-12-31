@@ -66,7 +66,7 @@ export interface SessionLifecycleHost {
   diagnostics: SessionManagerDeps['diagnostics'];
   recordRestorePoint: SessionManagerDeps['recordRestorePoint'];
   getSecret: SessionManagerDeps['getSecret'];
-  hasKnowledgeDigest: boolean;
+  hasKnowledgeDigest(): boolean;
   leases: WorktreeLeaseManager;
   getSession(id: string): SessionMeta | undefined;
   getActive(id: string): ActiveSession | undefined;
@@ -411,7 +411,7 @@ export class SessionLifecycleController {
         queued: 0
       };
       seedSessionPreamble(meta);
-      if (this.host.hasKnowledgeDigest && bot?.role !== 'chat' && bot?.role !== 'review' && this.host.settings().knowledge?.prime !== false) {
+      if (this.host.hasKnowledgeDigest() && bot?.role !== 'chat' && bot?.role !== 'review' && this.host.settings().knowledge?.prime !== false) {
         await this.host.primeKnowledge(meta);
       }
       if (nativeGoal) {
@@ -641,7 +641,9 @@ export class SessionLifecycleController {
   async setPinOrder(ids: string[]): Promise<void> {
     let changed = false;
     for (let i = 0; i < ids.length; i++) {
-      const meta = this.host.getSession(ids[i]);
+      const id = ids[i];
+      if (!id) continue;
+      const meta = this.host.getSession(id);
       if (!meta || !meta.pinned) continue;
       // Small ordinals keep future pins (stamped with Date.now()) below the reordered section.
       const pinnedAt = i + 1;
