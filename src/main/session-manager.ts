@@ -1,7 +1,5 @@
 /** Owns sessions: transcripts, approvals, goals, worktrees, and resuming a session after a restart. */
-import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -14,7 +12,6 @@ import type {
   HarnessRef,
   ModelRef,
   PermissionMode,
-  SessionConfig,
   SessionEvent,
   SessionEventEnvelope,
   SessionMeta,
@@ -22,41 +19,38 @@ import type {
   UserInput
 } from '../shared/types';
 import { handoffSuggestion } from './merge-suggestion';
-import { branchNameFromText, branchSlug, normalizeBranchPrefix } from '../shared/branch-prefix';
 import { fastModeSupport } from '../shared/fast-mode';
 import { HARNESS_BY_ID, assertPermissionModeOffered, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
 import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/ongoing';
 import { validateQuestionResponse } from '../shared/question-response';
-import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../shared/shared-skills';
+import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported } from '../shared/shared-skills';
 import { createAdapter } from './harness/registry';
 import { ownedAdapter } from './process-context';
-import { renderForkContext } from './fork-context';
 import { promptWithFiles, retainMessageFiles } from './message-files';
 import { builtinServerIds, resolveForSession } from './mcp';
 import type { ApprovalDraft, HarnessContext } from './harness/types';
-import { createWorktree, gitDeleteBranch, gitRoot, gitWorktrees, removeWorktree, restoreWorktree, slugify, worktreeAddForBranch, worktreeInfo, type PrRef } from './git';
-import { cleanSessionTempDir, ensureSessionTempDir, sessionTempDir } from './session-env';
+import { gitRoot, type PrRef } from './git';
+import { ensureSessionTempDir, sessionTempDir } from './session-env';
 import { WorktreeLeaseConflictError, type WorktreeLeaseInfo, type WorktreeLeaseMode } from '../shared/worktree-leases';
-import { canonicalCwdKey, WorktreeLeaseManager } from './worktree-leases';
-import { forceDropWorktree } from './worktree-lifecycle';
+import { WorktreeLeaseManager } from './worktree-leases';
 import { isValidRunId, listSubagentRuns, readSubagentRun } from './subagents';
 import { subagentSupport, type AgentTypeInfo, type SubagentRun, type SubagentRunSummary } from '../shared/subagents';
-import { emptyUsage, enrichModelsFromProviders } from './models/static-models';
+import { enrichModelsFromProviders } from './models/static-models';
 import { applyModelOverrides } from '../shared/model-overrides';
 import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
 import type { TranscriptPage } from '../shared/transcript-page';
 import type { LimitedTurn } from '../shared/usage-limit';
-import { generateBranchName, generateSessionTitle, titleFromPrompt } from './session-title';
+import { generateSessionTitle, titleFromPrompt } from './session-title';
 import type { ParsedChatImport } from './chat-import';
-import { representsChatImport } from './chat-import-identity';
 import { SessionCompactionController } from './session-compaction';
 import { ControlledStartRefused, SessionControlledController } from './session-controlled';
 import { forkSession } from './session-fork';
 import { SessionGitStateController } from './session-git-state';
 import { SessionGoalController, type GoalAction, type GoalActionOpts } from './session-goal';
 import { SessionHarnessSwitchController } from './session-harness-switch';
-import { seedSessionPreamble, SessionPreamble } from './session-preamble';
+import { SessionLifecycleController } from './session-lifecycle';
+import { SessionPreamble } from './session-preamble';
 import { SessionStreamController } from './session-stream';
 import { SessionTranscriptController } from './session-transcript';
 import {
@@ -68,16 +62,14 @@ import {
   type ControlledTurnResult,
   type SessionActivity,
   type SessionManagerDeps,
-  type SessionSendSource
+  type SessionSendSource,
+  type SharedSkillResolver
 } from './session-types';
 import type { Routine } from '../shared/routines';
 import type { RoutineDelivery, RoutineSessionState } from './routines/scheduler';
 
 export { titleFromPrompt };
 export type { ControlledTurnResult, SessionActivity, SessionManagerDeps };
-
-/** How stale a session's `lastViewedAt` may get before viewing it again rewrites the stamp. */
-const VIEW_STAMP_REFRESH_MS = 5 * 60_000;
 
 /** An ordinary Stop gives a disposing adapter this long (above every adapter's own shutdown
  * deadline) before the session is released anyway; the disposal itself carries on regardless. */
@@ -113,12 +105,8 @@ interface SharedSkillAdmission {
 /** Title calls per session per run: one on the first message, one more if that one came back empty. */
 const MAX_TITLE_ATTEMPTS = 2;
 
-type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillReceipt; content: string }>;
-
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
-  /** Serialize imports so concurrent requests cannot publish the same source conversation twice. */
-  private importQueue: Promise<void> = Promise.resolve();
   /** No turn or second settings change may race a premium-speed transition. */
   private fastModeUpdates = new Set<string>();
   /** Hold turn admission while Antigravity acknowledges and persists a permission change. */
@@ -131,8 +119,6 @@ export class SessionManager {
   private unprovenDisposals = new Set<string>();
   /** Occupies ordinary admission even before an idle runtime has been started. */
   private sharedSkillAdmissions = new Map<string, { canceled: boolean }>();
-  /** Blocks turn admission and ordinary edits during the checked housekeeping commit. */
-  private housekeepArchives = new Set<string>();
   /** Last runtime created per session. An ordinary runtime is fenced only once a newer one exists. */
   private runtimeSeq = new Map<string, number>();
   /** Ordinary runtimes still disposing after Stop released their session. Controlled turns only:
@@ -162,6 +148,7 @@ export class SessionManager {
   private readonly harnessSwitch: SessionHarnessSwitchController;
   private readonly transcripts: SessionTranscriptController;
   private readonly controlled: SessionControlledController;
+  private readonly lifecycle: SessionLifecycleController;
 
   private readonly preamble: SessionPreamble;
   readonly leases: WorktreeLeaseManager;
@@ -260,7 +247,7 @@ export class SessionManager {
       assertNotControlled: (id) => this.assertNotControlled(id),
       hasConfigDispatch: (id) => this.configDispatches.has(id),
       isFastModeUpdating: (id) => this.fastModeUpdates.has(id),
-      createSessionWithId: (req, id, controlCreation, confineTo) => this.createWithId(req, id, controlCreation, confineTo),
+      createSessionWithId: (req, id, controlCreation, confineTo) => this.lifecycle.createWithId(req, id, controlCreation, confineTo),
       acquireTurnLease: (meta) => this.acquireTurnLease(meta),
       releaseLease: (id, reason) => this.leases.release(id, reason),
       ensureActive: (id) => this.ensureActive(id),
@@ -271,6 +258,56 @@ export class SessionManager {
       consumePreamble: (id) => this.preamble.consume(id),
       flushLive: (id, active, settle) => this.stream.flushLive(id, active, settle),
       emit: (sessionId, event) => this.emit(sessionId, event)
+    });
+    this.lifecycle = new SessionLifecycleController({
+      store: this.deps.store,
+      settingsStore: this.deps.settings,
+      analytics: this.deps.analytics,
+      routines: this.deps.routines,
+      diagnostics: this.deps.diagnostics,
+      recordRestorePoint: this.deps.recordRestorePoint,
+      getSecret: this.deps.getSecret,
+      hasKnowledgeDigest: !!this.deps.knowledgeDigest,
+      leases: this.leases,
+      getSession: (id) => this.get(id),
+      getActive: (id) => this.active.get(id),
+      hasActiveOrRetiring: (id) => this.active.has(id) || !!this.retiring.get(id)?.size,
+      activity: (id) => this.activity(id),
+      settings: () => this.settings(),
+      leaseOwnerGroup: (bot) => this.leaseOwnerGroup(bot),
+      assertNotBotOwned: (id) => this.assertNotBotOwned(id),
+      withoutControlled: (id, op) => this.withoutControlled(id, op),
+      hasConfigDispatch: (id) => this.configDispatches.has(id),
+      hasSharedSkillAdmission: (id) => this.sharedSkillAdmissions.has(id),
+      hasPersistTimer: (id) => this.persistTimers.has(id),
+      isFastModeUpdating: (id) => this.fastModeUpdates.has(id),
+      isAntigravityModeUpdating: (id) => this.antigravityModeUpdates.has(id),
+      isSwitchingHarness: (id) => this.harnessSwitch.isSwitching(id),
+      primeKnowledge: (meta) => this.preamble.primeKnowledge(meta),
+      harnessGoal: (harness) => this.goals.harnessGoal(harness),
+      kickoffGoalPrompt: (goal) => this.goals.kickoffPrompt(goal),
+      initPendingMerges: (meta) => this.transcripts.initPendingMerges(meta),
+      preserveUserInputs: (meta, items) => this.transcripts.preserveUserInputs(meta, items),
+      scheduleTranscriptCompaction: (id, reason) => this.transcripts.scheduleCompaction(id, reason),
+      cancelPersist: (id) => this.cancelPersist(id),
+      cancelGitState: (id) => this.gitState.cancel(id),
+      clearTitleState: (id) => {
+        this.titleAttempts.delete(id);
+        this.titleInFlight.delete(id);
+      },
+      clearUnprovenDisposal: (id) => {
+        this.unprovenDisposals.delete(id);
+      },
+      stop: (id) => this.stop(id),
+      dispatchSharedSkill: (id, text, resolve, expected, onRecorded) => this.dispatchSharedSkill(id, text, resolve, expected, onRecorded),
+      send: (id, input) => this.send(id, input),
+      sendAs: (id, input, source, originalText) => this.sendAs(id, input, source, originalText),
+      scheduleLlmTitle: (id, source) => this.scheduleLlmTitle(id, source),
+      recordDirectUserActivity: (meta, ts) => this.recordDirectUserActivity(meta, ts),
+      note: (id, text, level) => this.note(id, text, level),
+      pushSessions: () => this.pushSessions(),
+      emit: (sessionId, event) => this.emit(sessionId, event),
+      log: (level, message) => this.deps.log(level, message)
     });
   }
 
@@ -348,7 +385,7 @@ export class SessionManager {
       this.keptLeases.delete(id);
       this.releaseLeaseIfIdle(id, 'dispose');
       // A command that ran on can have held files in there open.
-      if (!this.active.has(id) && !this.retiring.get(id)?.size) void this.cleanSessionTemp(id, true);
+      if (!this.active.has(id) && !this.retiring.get(id)?.size) void this.lifecycle.cleanSessionTemp(id, true);
     };
   }
 
@@ -372,75 +409,6 @@ export class SessionManager {
     }
     if ((this.held.get(id)?.length ?? 0) > 0) return;
     this.dropLease(id, reason);
-  }
-
-  private async cleanSessionTemp(id: string, onlyIfInactive = false): Promise<void> {
-    try {
-      const removed = await cleanSessionTempDir(
-        this.deps.store.sessionDir(id),
-        onlyIfInactive ? () => !this.active.has(id) && !this.retiring.get(id)?.size : undefined
-      );
-      if (removed) {
-        this.deps.diagnostics?.emit({
-          level: 'info',
-          subsystem: 'worktree',
-          event: 'worktree.temp_cleaned',
-          sessionId: id,
-          ok: true
-        });
-      }
-    } catch (error) {
-      this.deps.log('warn', `[${id}] could not clean session temp dir: ${errorMessage(error)}`);
-      this.deps.diagnostics?.emit({
-        level: 'warn',
-        subsystem: 'worktree',
-        event: 'worktree.temp_clean_failed',
-        sessionId: id,
-        ok: false,
-        meta: { error: errorMessage(error) }
-      });
-    }
-  }
-
-  private async rollbackCreatedWorktree(
-    sessionId: string,
-    created: { projectRoot: string; path: string; branch: string; createdBranch: boolean }
-  ): Promise<void> {
-    const failures: string[] = [];
-    try {
-      await removeWorktree(created.projectRoot, created.path, { force: true });
-    } catch (error) {
-      failures.push(`removeWorktree: ${errorMessage(error)}`);
-    }
-    if (created.createdBranch) {
-      try {
-        const deleted = await gitDeleteBranch(created.projectRoot, created.branch, true);
-        if (!deleted.ok && deleted.error && !/not found/i.test(deleted.error)) {
-          failures.push(`deleteBranch: ${deleted.error}`);
-        }
-      } catch (error) {
-        failures.push(`deleteBranch: ${errorMessage(error)}`);
-      }
-    }
-    const ok = failures.length === 0;
-    if (!ok) {
-      this.deps.log('warn', `[${sessionId}] failed-create worktree rollback incomplete (${created.path}, ${created.branch}): ${failures.join('; ')}`);
-    } else {
-      this.deps.log('info', `[${sessionId}] rolled back newly created worktree ${created.path}${created.createdBranch ? ` and branch ${created.branch}` : ''}`);
-    }
-    this.deps.diagnostics?.emit({
-      level: ok ? 'info' : 'warn',
-      subsystem: 'worktree',
-      event: 'worktree.rollback',
-      sessionId,
-      ok,
-      meta: {
-        path: created.path,
-        branch: created.branch,
-        removedBranch: created.createdBranch,
-        ...(failures.length ? { error: failures.join('; ') } : {})
-      }
-    });
   }
 
   /** True when any live or retiring adapter process is using one of `harnesses`. */
@@ -569,85 +537,17 @@ export class SessionManager {
     await this.deps.store.flushTranscriptIndices?.();
   }
 
-  async importChats(chats: ParsedChatImport[], options: { repairOnly?: boolean } = {}): Promise<{ imported: SessionMeta[]; skipped: number }> {
-    const run = this.importQueue.then(async () => {
-      const imported: SessionMeta[] = [];
-      const roots = new Set<string>();
-      let skipped = 0;
-      const registerRoots = async (): Promise<void> => {
-        if (!roots.size) return;
-        const settings = this.settings();
-        const folders = [...new Set([...settings.folders, ...roots])];
-        const recentProjects = [...new Set([...roots, ...settings.recentProjects])].slice(0, 12);
-        if (!isDeepStrictEqual(folders, settings.folders) || !isDeepStrictEqual(recentProjects, settings.recentProjects)) {
-          await this.deps.settings.update({ folders, recentProjects });
-        }
-      };
-      try {
-        try {
-          for (const { candidate, items } of chats) {
-            const existing = this.deps.store.list().find((session) => representsChatImport(session, candidate));
-            if (existing) {
-              // A previous batch may have saved the session but failed to register its project.
-              if (existing.config?.projectRoot) roots.add(existing.config.projectRoot);
-              skipped++;
-              continue;
-            }
-            // Repair must never recreate a chat deleted since its preview was shown.
-            if (options.repairOnly) throw new Error('This conversation is no longer in Vocs Code. Scan again before repairing registration.');
-            const id = `import_${createHash('sha256').update(`${candidate.source}\0${candidate.sourceSessionId}`).digest('hex').slice(0, 32)}`;
-            const collision = this.deps.store.get(id);
-            if (collision) throw new Error('Imported session identifier is already in use');
-            const harness = candidate.source;
-            const model = this.settings().defaultModelByHarness[harness];
-            const meta: SessionMeta = {
-              id,
-              importedFrom: { source: candidate.source, sessionId: candidate.sourceSessionId },
-              title: candidate.title,
-              createdAt: candidate.createdAt,
-              updatedAt: candidate.updatedAt,
-              lastUserMessageAt: items.filter((item) => item.kind === 'user').at(-1)?.ts,
-              config: { harness, projectRoot: candidate.projectRoot, permissionMode: 'ask', useWorktree: false, model },
-              cwd: candidate.projectRoot,
-              status: 'idle',
-              queued: 0,
-              harnessRef: {},
-              usage: emptyUsage(),
-              activeModel: model
-            };
-            seedSessionPreamble(meta, 'import');
-            await this.deps.store.importSession(meta, items, renderForkContext(items, harness, harness));
-            imported.push(meta);
-            roots.add(meta.config.projectRoot);
-          }
-        } catch (error) {
-          try {
-            await registerRoots();
-          } catch (registrationError) {
-            // Preserve the original import error; a retry still repairs registration for committed rows.
-            this.deps.log('warn', `Imported project registration failed: ${errorMessage(registrationError)}`);
-          }
-          throw error;
-        }
-        await registerRoots();
-        return { imported, skipped };
-      } finally {
-        if (imported.length) this.pushSessions();
-      }
-    });
-    this.importQueue = run.then(() => undefined, () => undefined);
-    return run;
+  importChats(chats: ParsedChatImport[], options: { repairOnly?: boolean } = {}): Promise<{ imported: SessionMeta[]; skipped: number }> {
+    return this.lifecycle.importChats(chats, options);
   }
 
-  async create(req: CreateSessionRequest): Promise<SessionMeta> {
-    return this.createWithId(req, shortId('s_'));
+  create(req: CreateSessionRequest): Promise<SessionMeta> {
+    return this.lifecycle.create(req);
   }
 
   /** A bot's conversation, job session or review, which works in `reviewCopy`. It adds no folder to the sidebar and sends nothing yet. */
-  async createForBot(req: CreateSessionRequest, bot: BotSessionTag, reviewCopy?: string): Promise<SessionMeta> {
-    if (req.initialPrompt !== undefined || req.goal !== undefined) throw new Error('A bot session starts with a bot turn');
-    if ((bot.role === 'review') !== !!reviewCopy) throw new Error('A review needs its own copy');
-    return this.createWithId(req, shortId('s_'), undefined, undefined, undefined, bot, reviewCopy);
+  createForBot(req: CreateSessionRequest, bot: BotSessionTag, reviewCopy?: string): Promise<SessionMeta> {
+    return this.lifecycle.createForBot(req, bot, reviewCopy);
   }
 
   /** The bot decides when its sessions end; the generic session actions must not do it underneath. */
@@ -665,7 +565,7 @@ export class SessionManager {
   /** Stops a bot's session and files it away, or brings a conversation back. Its folder is the bot's to clean up. */
   async archiveForBot(id: string, archived = true): Promise<void> {
     if (!this.get(id)?.bot) throw new Error('Not a bot session');
-    await this.withoutControlled(id, () => this.archiveUncontrolled(id, archived, false, false));
+    await this.withoutControlled(id, () => this.lifecycle.archiveUncontrolled(id, archived, false, false));
   }
 
   /** Follows a bot's new name and, when `runsOn` is given, its new harness or model, which only an idle conversation can change. */
@@ -677,15 +577,15 @@ export class SessionManager {
     else if (runsOn) {
       await this.stop(id);
       const model = runsOn.model ?? this.settings().defaultModelByHarness[runsOn.harness];
-      await this.patchUncontrolled(id, { config: { ...meta.config, model }, activeModel: model });
+      await this.lifecycle.patchUncontrolled(id, { config: { ...meta.config, model }, activeModel: model });
     }
-    await this.patchUncontrolled(id, { title: next.name });
+    await this.lifecycle.patchUncontrolled(id, { title: next.name });
   }
 
   /** Removes a bot's conversation with its transcript. */
   async deleteForBot(id: string): Promise<void> {
     if (!this.get(id)?.bot) throw new Error('Not a bot session');
-    await this.deleteUncontrolled(id, false);
+    await this.lifecycle.deleteUncontrolled(id, false);
   }
 
   /** Posts a card the host authored, whether or not a runtime is up. */
@@ -696,17 +596,8 @@ export class SessionManager {
   }
 
   /** Desktop-owner entry point; reject invalid or stale selections before worktree/session effects. */
-  async createWithSharedSkill(req: CreateSessionRequest, resolve: SharedSkillResolver, expected?: string): Promise<SessionMeta> {
-    const text = req.initialPrompt ?? '';
-    const command = parseSharedSkillCommand(text);
-    if (!command) throw new Error('Use /skill <name> [task].');
-    if (!sharedSkillSupported(req.config.harness)) throw new Error('This harness does not support Shared skills.');
-    if (req.goal?.trim() || req.initialImages?.length || req.initialFiles?.length) {
-      throw new Error('A Shared skill first prompt cannot include attachments or a Goal.');
-    }
-    const { receipt } = await resolve(command.name);
-    if (expected && expected !== receipt.revision) throw new Error('The selected Shared skill revision changed. Select it again before sending.');
-    return this.createWithId(req, shortId('s_'), undefined, undefined, { text, resolve, revision: receipt.revision });
+  createWithSharedSkill(req: CreateSessionRequest, resolve: SharedSkillResolver, expected?: string): Promise<SessionMeta> {
+    return this.lifecycle.createWithSharedSkill(req, resolve, expected);
   }
 
   /** Host-only identity, allocated before worktree effects. The journal owns crash reconciliation;
@@ -716,214 +607,8 @@ export class SessionManager {
     return this.controlled.createControlled(req, operationId, confineTo);
   }
 
-  private async createWithId(
-    req: CreateSessionRequest, id: string, controlCreation?: SessionMeta['controlCreation'], confineTo?: string,
-    shared?: { text: string; resolve: SharedSkillResolver; revision: string }, bot?: BotSessionTag, reviewCopy?: string
-  ): Promise<SessionMeta> {
-    if (req.config.fastMode !== undefined && typeof req.config.fastMode !== 'boolean') throw new Error('Fast mode must be a boolean');
-    const settings = this.settings();
-    const { piRuntime, ...requestedConfig } = req.config;
-    const runtime = requestedConfig.harness === 'pi' && (piRuntime === 'sdk' || piRuntime === 'cli') ? piRuntime : undefined;
-    const sdk = runtime === 'sdk';
-    let cfg: SessionConfig = { ...requestedConfig, ...(runtime ? { piRuntime: runtime } : {}), fastMode: req.config.fastMode === true };
-    assertRunnableHarness(cfg.harness);
-    assertPermissionModeOffered(cfg.harness, cfg.permissionMode);
-    if (cfg.harness === 'antigravity') {
-      if (controlCreation || req.goal?.trim()) throw new Error('Antigravity sessions are driven by direct user prompts.');
-    }
-    if (cfg.fastMode) {
-      const support = fastModeSupport(cfg.harness, cfg.model ?? (sdk ? undefined : settings.defaultModelByHarness[cfg.harness]), settings.providers);
-      if (!support.supported || cfg.codexModelProvider) throw new Error(support.reason ?? 'Fast mode is not supported by this custom Codex provider.');
-    }
-    let cwd = reviewCopy ?? cfg.projectRoot;
-    let worktreeBranch: string | undefined;
-    let createdWorktree: { projectRoot: string; path: string; branch: string; createdBranch: boolean } | undefined;
-    let sharedWithSession: SessionMeta | undefined;
-    if (req.checkoutBranch) {
-      if (confineTo) throw new Error('Controlled creation cannot check out a branch');
-      // Reuse an existing worktree on the branch; otherwise create one for it.
-      if (!/^[\w][\w./-]*$/.test(req.checkoutBranch)) throw new Error('Invalid branch name');
-      const wts = await gitWorktrees(cfg.projectRoot);
-      const existing = wts.worktrees.find((w) => w.branch === req.checkoutBranch);
-      if (existing) {
-        const mode: WorktreeLeaseMode = cfg.permissionMode === 'plan' || bot?.role === 'chat' ? 'read' : 'write';
-        const conflict = await this.leases.checkConflict(existing.path, id, mode, this.leaseOwnerGroup(bot));
-        if (conflict) {
-          const canonical = await canonicalCwdKey(existing.path);
-          if (!req.overrideWriterLease) {
-            this.leases.recordPreflight('conflict', id, conflict, canonical);
-            throw new WorktreeLeaseConflictError(conflict);
-          }
-          this.leases.recordPreflight('override', id, conflict, canonical);
-        }
-        const existingKey = await canonicalCwdKey(existing.path);
-        for (const other of this.deps.store.list()) {
-          if (other.id === id || other.archived) continue;
-          if ((await canonicalCwdKey(other.cwd)) === existingKey) {
-            sharedWithSession = other;
-            break;
-          }
-        }
-        cwd = existing.path;
-        worktreeBranch = req.checkoutBranch;
-      } else {
-        const wt = await worktreeAddForBranch(cfg.projectRoot, req.checkoutBranch);
-        cwd = wt.path;
-        worktreeBranch = wt.branch;
-        createdWorktree = { projectRoot: cfg.projectRoot, path: wt.path, branch: wt.branch, createdBranch: false };
-      }
-    } else if (cfg.useWorktree) {
-      // A folder with no repository cannot host a worktree. The request loses its isolation rather
-      // than the session: the dialog disables the toggle, but a spawned agent's `use_worktree`
-      // can still ask for it on a plain folder.
-      if (await gitRoot(cfg.projectRoot)) {
-        // The request comes from the renderer or a spawned agent; a prefix git cannot take is refused
-        // here rather than surfacing as a `git worktree add` failure.
-        const branchPrefix = cfg.branchPrefix === undefined ? undefined : normalizeBranchPrefix(cfg.branchPrefix);
-        if (cfg.branchPrefix !== undefined && !branchPrefix) throw new Error(`Invalid branch prefix: ${cfg.branchPrefix}`);
-        if (branchPrefix) cfg = { ...cfg, branchPrefix };
-        // A leading `-` would reach `git worktree add` as an option, so the base is a plain ref name.
-        if (req.worktreeBase !== undefined && !/^[\w][\w./-]*$/.test(req.worktreeBase)) throw new Error('Invalid base branch');
-        // A name the dialog sent (typed, or suggested from the prompt) and a title the user wrote are
-        // used word for word; a first prompt names the branch by its intent, filler words dropped,
-        // rather than by its first characters.
-        const typed = req.worktreeName?.trim() || req.title?.trim();
-        const prompt = req.initialPrompt?.trim();
-        const name = typed ? branchSlug(typed) : prompt ? branchNameFromText(prompt) : slugify(id);
-        const wt = await createWorktree(cfg.projectRoot, name, { branchPrefix, startPoint: req.worktreeBase, confineTo });
-        cwd = wt.path;
-        worktreeBranch = wt.branch;
-        createdWorktree = { projectRoot: cfg.projectRoot, path: wt.path, branch: wt.branch, createdBranch: true };
-      } else {
-        cfg = { ...cfg, useWorktree: false };
-        this.deps.log('warn', `[${id}] worktree isolation skipped: ${cfg.projectRoot} is not a git repository`);
-      }
-    }
-    const s = this.settings();
-    const objective = req.goal?.trim() ?? '';
-    const chosenTitle = req.title?.trim();
-    let meta: SessionMeta;
-    try {
-      // A session created with a goal on a harness that owns `/goal` belongs to the harness: the
-      // objective is sent to it as a command and the app sets no goal state (see shared/goal-driver.ts).
-      const nativeGoal = objective ? await this.goals.harnessGoal(cfg.harness) : null;
-      // The objective names the session whoever runs the goal: on a harness without its own /goal the
-      // first message is the app's kickoff prompt, and a title cut from that boilerplate names nothing.
-      const titleSeed = req.initialPrompt ?? objective;
-      // Only a title the caller chose is the session's real name. A title derived here is a stand-in
-      // for one nobody has written yet, so flag it: the first message replaces it with a model's.
-      const title = chosenTitle || (titleSeed ? titleFromPrompt(titleSeed) : 'New session');
-      const model = cfg.model ?? (sdk ? undefined : s.defaultModelByHarness[cfg.harness]);
-      meta = {
-        id,
-        ...(controlCreation ? { controlCreation } : {}),
-        ...(bot ? { bot } : {}),
-        title,
-        titleIsPlaceholder: chosenTitle ? undefined : true,
-        titleIsAutomatic: !chosenTitle,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        config: { ...cfg, model },
-        cwd,
-        worktreeBranch,
-        status: 'idle',
-        harnessRef: {},
-        usage: emptyUsage(),
-        activeModel: model,
-        activeEffort: cfg.effort ?? undefined,
-        fastModeStatus: { state: cfg.fastMode ? 'requested' : 'off' },
-        queued: 0
-      };
-      seedSessionPreamble(meta);
-      if (this.deps.knowledgeDigest && bot?.role !== 'chat' && bot?.role !== 'review' && this.settings().knowledge?.prime !== false) await this.preamble.primeKnowledge(meta);
-      if (nativeGoal) {
-        meta.nativeGoal = nativeGoal;
-      } else if (objective) {
-        meta.goal = {
-          objective,
-          status: 'active',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-          iterations: 0,
-          maxIterations: s.goalDefaults.maxIterations,
-          autoContinue: s.goalDefaults.autoContinue
-        };
-      }
-      this.transcripts.initPendingMerges(meta);
-      await this.deps.store.upsert(meta);
-    } catch (error) {
-      if (createdWorktree) await this.rollbackCreatedWorktree(id, createdWorktree);
-      throw error;
-    }
-    this.deps.log('info', `[${id}] session created: harness=${cfg.harness} model=${describeModel(meta.activeModel)} permissions=${cfg.permissionMode} cwd=${cwd}${worktreeBranch ? ` worktree=${worktreeBranch}` : ''}${meta.goal ? ' goal=yes' : ''}${meta.nativeGoal ? ` native-goal=${meta.nativeGoal}` : ''}`);
-    if (sharedWithSession) {
-      this.deps.diagnostics?.emit({
-        level: 'info',
-        subsystem: 'worktree',
-        event: 'worktree.shared_checkout',
-        sessionId: id,
-        ok: true,
-        meta: { cwd, branch: worktreeBranch ?? null, otherSessionId: sharedWithSession.id }
-      });
-      if (!bot) {
-        this.note(id, `Sharing worktree ${cwd} with "${sharedWithSession.title}". Concurrent writes require confirmation.`, 'info');
-      }
-    }
-    this.deps.analytics.touchSession(meta);
-    if (!bot) {
-      const recent = [cfg.projectRoot, ...s.recentProjects.filter((p) => p !== cfg.projectRoot)].slice(0, 12);
-      // The folder keeps its sidebar entry even after its last session is archived or deleted.
-      const folders = s.folders.includes(cfg.projectRoot) ? s.folders : [...s.folders, cfg.projectRoot];
-      await this.deps.settings.update({ recentProjects: recent, folders });
-    }
-    if (shared) {
-      // Like a regular first prompt, Start returns the created session while its first turn starts.
-      // Reserve through the same admission path before exposing the session to the renderer.
-      let recorded = false;
-      void this.dispatchSharedSkill(id, shared.text, shared.resolve, shared.revision, () => { recorded = true; })
-        .catch((e) => {
-          // Keep the typed request available to copy back into Composer. This is neither a
-          // Shared skill receipt nor a second send, including after ambiguous transport errors.
-          if (!recorded && this.get(id) === meta) {
-            const ts = Date.now();
-            this.emit(id, { type: 'item.upsert', item: {
-              id: shortId('u_'), kind: 'user', ts, text: shared.text, userInput: measureUserInput(id, shared.text)
-            } });
-            this.recordDirectUserActivity(meta, ts);
-          }
-          this.emit(id, { type: 'error', message: errorMessage(e) });
-        });
-      this.pushSessions();
-      return meta;
-    }
-    this.pushSessions();
-    const promptText = req.initialPrompt?.trim() ?? '';
-    const initialImages = req.initialImages?.length ? req.initialImages : undefined;
-    const initialFiles = req.initialFiles?.length ? req.initialFiles : undefined;
-    const override = req.overrideWriterLease ? { overrideWriterLease: true } : {};
-    if (meta.nativeGoal) {
-      // A slash command has to open its message, so the objective rides along as its argument. The
-      // harness's own goal takes it from there — no kickoff prompt, no app-side continuation.
-      if (!chosenTitle) this.scheduleLlmTitle(id, { prompt: promptText || objective });
-      void this.sendAs(id, { text: `/${meta.nativeGoal} ${objective}`, ...override }, 'user', '').catch((e) => this.emit(id, { type: 'error', message: errorMessage(e) }));
-      if (promptText || initialImages || initialFiles) {
-        void this.send(id, { text: promptText, images: initialImages, files: initialFiles, ...override }).catch((e) => this.emit(id, { type: 'error', message: errorMessage(e) }));
-      }
-    } else if (promptText || initialImages || initialFiles) {
-      // A user-supplied title stands; otherwise the prompt-derived one is only a placeholder
-      // until the LLM title call lands.
-      if (!chosenTitle && promptText) this.scheduleLlmTitle(id, { prompt: promptText });
-      const prompt = meta.goal && promptText ? `${promptText}\n\nActive goal: ${meta.goal.objective}` : promptText;
-      void this.sendAs(id, { text: prompt, images: initialImages, files: initialFiles, ...override }, 'user', promptText).catch((e) => this.emit(id, { type: 'error', message: errorMessage(e) }));
-    } else if (meta.goal) {
-      void this.sendAs(id, { text: this.goals.kickoffPrompt(meta.goal), ...override }, 'goal').catch((e) => this.emit(id, { type: 'error', message: errorMessage(e) }));
-    }
-    return meta;
-  }
-
-  async delete(id: string, removeWt = false): Promise<void> {
-    this.assertNotBotOwned(id);
-    if (await this.deleteOne(id, removeWt)) this.pushSessions();
+  delete(id: string, removeWt = false): Promise<void> {
+    return this.lifecycle.delete(id, removeWt);
   }
 
   /**
@@ -931,77 +616,12 @@ export class SessionManager {
    * whole session list with it. The list is pushed once, at the end, so the renderer sees a single
    * departure and picks one replacement selection instead of hopping through the doomed rows.
    */
-  async deleteMany(ids: string[]): Promise<number> {
-    let removed = 0;
-    for (const id of ids) {
-      if (this.get(id)?.bot) continue;
-      const removeWt = !!this.get(id)?.worktreeBranch;
-      if (await this.deleteOne(id, removeWt)) removed++;
-    }
-    if (removed) this.pushSessions();
-    return removed;
+  deleteMany(ids: string[]): Promise<number> {
+    return this.lifecycle.deleteMany(ids);
   }
 
-  /** The delete itself, without the list push; resolves false when the id is already gone. */
-  private async deleteOne(id: string, removeWt: boolean): Promise<boolean> {
-    return this.withoutControlled(id, () => this.deleteUncontrolled(id, removeWt));
-  }
-
-  private async deleteUncontrolled(id: string, removeWt: boolean): Promise<boolean> {
-    const meta = this.get(id);
-    if (!meta) return false;
-    const t0 = Date.now();
-    await this.stop(id);
-    this.leases.release(id, 'delete');
-    await this.cleanSessionTemp(id);
-    await this.transcripts.preserveUserInputs(meta, await this.deps.store.readTranscript(id));
-    this.cancelPersist(id);
-    this.gitState.cancel(id);
-    this.titleAttempts.delete(id);
-    this.titleInFlight.delete(id);
-    this.unprovenDisposals.delete(id);
-    const tStop = Date.now();
-    if (meta.worktreeBranch && removeWt) {
-      try {
-        await forceDropWorktree({
-          projectRoot: meta.config.projectRoot,
-          wtPath: meta.cwd,
-          branch: meta.worktreeBranch,
-          label: meta.title,
-          sessionId: id,
-          recordRestorePoint: this.deps.recordRestorePoint,
-          diagnostics: this.deps.diagnostics,
-          log: this.deps.log
-        });
-      } catch (e) {
-        this.deps.log('warn', `[${id}] worktree removal failed: ${errorMessage(e)}`);
-      }
-    }
-    const tWorktree = Date.now();
-    await this.deps.store.remove(id);
-    await this.cleanupRoutines(id);
-    const tStore = Date.now();
-    this.deps.log('info', `[${id}] session deleted (${meta.config.harness}, "${meta.title.slice(0, 60)}")${meta.worktreeBranch ? `; worktree ${meta.worktreeBranch} ${removeWt ? 'removed' : 'kept'}` : ''}`);
-    if (tStore - t0 >= 1000) this.deps.log('warn', `slow session delete ${id}: stop ${tStop - t0}ms, worktree ${tWorktree - tStop}ms, store ${tStore - tWorktree}ms`);
-    return true;
-  }
-
-  async patch(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
-    return this.withoutControlled(id, () => this.patchUncontrolled(id, patch));
-  }
-
-  private async patchUncontrolled(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
-    if ('controlCreation' in patch || 'bot' in patch) throw new Error('Session ownership is host-owned');
-    const meta = this.get(id);
-    if (!meta) throw new Error('Session not found');
-    if (patch.config && patch.config.harness !== meta.config.harness) throw new Error('Use Switch harness to change a session’s harness.');
-    if (patch.config && patch.config.piRuntime !== meta.config.piRuntime) throw new Error('Pi runtime cannot be changed after session creation');
-    // A rename is the user naming the session: no title model may overwrite it afterwards.
-    const named = patch.title !== undefined ? { titleIsPlaceholder: undefined, titleIsAutomatic: false } : {};
-    Object.assign(meta, patch, named, { updatedAt: Date.now() });
-    await this.deps.store.upsert(meta);
-    this.pushSessions();
-    return meta;
+  patch(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
+    return this.lifecycle.patch(id, patch);
   }
 
   /**
@@ -1009,182 +629,41 @@ export class SessionManager {
    * Pin state must not bump updatedAt: the unpinned section orders by it, and pinning or
    * reordering pins must not reshuffle the rest of the list.
    */
-  async setPinned(id: string, pinned: boolean): Promise<SessionMeta> {
-    this.assertNotHousekeeping(id);
-    const meta = this.get(id);
-    if (!meta) throw new Error('Session not found');
-    if (pinned) {
-      meta.pinned = true;
-      meta.pinnedAt = Date.now();
-    } else {
-      meta.pinned = undefined;
-      delete meta.pinnedAt;
-    }
-    await this.deps.store.upsert(meta);
-    this.pushSessions();
-    return meta;
+  setPinned(id: string, pinned: boolean): Promise<SessionMeta> {
+    return this.lifecycle.setPinned(id, pinned);
   }
 
   /**
    * The session counted as viewed: clears "done · not viewed" and stamps the view for the activity
    * tray's Recent list. Like pinning, it must not bump updatedAt — viewing must not reorder rows.
    */
-  async markViewed(id: string): Promise<SessionMeta> {
-    const meta = this.get(id);
-    if (!meta) throw new Error('Session not found');
-    // Every return to the window re-views what is on screen. With no mark to clear and a fresh
-    // stamp, Recent's order would not change: skip rewriting the index and broadcasting the list.
-    if (meta.unseenAt === undefined && meta.lastViewedAt !== undefined && Date.now() - meta.lastViewedAt < VIEW_STAMP_REFRESH_MS) return meta;
-    const before = { unseenAt: meta.unseenAt, unseenFailed: meta.unseenFailed, lastViewedAt: meta.lastViewedAt };
-    delete meta.unseenAt;
-    delete meta.unseenFailed;
-    meta.lastViewedAt = Date.now();
-    try {
-      await this.deps.store.upsert(meta);
-    } catch (e) {
-      // Disk still has the mark; keep memory agreeing with it so the next view retries.
-      Object.assign(meta, before);
-      throw e;
-    }
-    this.pushSessions();
-    return meta;
+  markViewed(id: string): Promise<SessionMeta> {
+    return this.lifecycle.markViewed(id);
   }
 
   /** Persists a pinned-section drag reorder: ids in display order get ascending pin stamps. */
-  async setPinOrder(ids: string[]): Promise<void> {
-    let changed = false;
-    for (let i = 0; i < ids.length; i++) {
-      const meta = this.get(ids[i]);
-      if (!meta || !meta.pinned) continue;
-      // Small ordinals keep future pins (stamped with Date.now()) below the reordered section.
-      const pinnedAt = i + 1;
-      if (meta.pinnedAt === pinnedAt) continue;
-      meta.pinnedAt = pinnedAt;
-      await this.deps.store.upsert(meta);
-      changed = true;
-    }
-    if (changed) this.pushSessions();
+  setPinOrder(ids: string[]): Promise<void> {
+    return this.lifecycle.setPinOrder(ids);
   }
 
   /** Housekeeping must not stop a harness or acknowledge an unproven workspace writer. */
   canHousekeep(id: string): boolean {
-    return !this.housekeepArchives.has(id) && this.housekeepIdle(id);
-  }
-
-  private housekeepIdle(id: string): boolean {
-    const meta = this.get(id);
-    if (!meta || meta.bot || meta.archived || meta.pinned || hasOngoingWork(meta) || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
-        this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) || this.harnessSwitch.isSwitching(id)) return false;
-    const activity = this.activity(id);
-    return !activity.active && activity.quiescent;
+    return this.lifecycle.canHousekeep(id);
   }
 
   assertNotHousekeeping(id: string): void {
-    if (this.housekeepArchives.has(id)) throw new Error('This session is being archived by Housekeep.');
+    this.lifecycle.assertNotHousekeeping(id);
   }
 
   /** A reservation covers the async verification and removal. This path never uses legacy worktree
    * fallback cleanup. `prepare` returns whether it verified a worktree removal. */
-  async archiveForHousekeep(id: string, prepare: (assertIdle: () => void) => Promise<boolean>): Promise<boolean> {
-    const assertIdle = () => {
-      if (!this.housekeepIdle(id)) throw new Error('Session is no longer idle or eligible.');
-    };
-    this.assertNotHousekeeping(id);
-    assertIdle();
-    this.housekeepArchives.add(id);
-    try {
-      const removed = await prepare(assertIdle);
-      assertIdle();
-      const meta = this.get(id)!;
-      const before = { archived: meta.archived, updatedAt: meta.updatedAt };
-      // Keep the same object: other session bookkeeping can have a reference to the live row.
-      Object.assign(meta, { archived: true, updatedAt: Date.now() });
-      try {
-        await this.deps.store.upsert(meta);
-      } catch (error) {
-        // upsert sets the in-memory row before writing the index. Restore the visible state on failure.
-        Object.assign(meta, before);
-        throw new Error(removed ? 'Worktree removed; the session archive could not be saved. Its branch is retained.' : 'The session archive could not be saved.', { cause: error });
-      }
-      await this.cleanupRoutines(id);
-      this.leases.release(id, 'housekeep');
-      void this.cleanSessionTemp(id);
-      this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
-      this.pushSessions();
-      this.transcripts.scheduleCompaction(id, 'archive');
-      void this.deps.store.pruneArchivedPiLogs?.(id, meta.harnessRef.piSessionFile).catch((e) =>
-        this.deps.log('debug', `[${id}] archived pi log cleanup skipped: ${errorMessage(e)}`)
-      );
-      return removed;
-    } finally {
-      this.housekeepArchives.delete(id);
-    }
+  archiveForHousekeep(id: string, prepare: (assertIdle: () => void) => Promise<boolean>): Promise<boolean> {
+    return this.lifecycle.archiveForHousekeep(id, prepare);
   }
 
   /** Archives a session; with `removeWt` it also deletes the worktree (the branch is kept so unarchive can restore it). */
-  async setArchived(id: string, archived: boolean, removeWt = false, forceWt = false): Promise<SessionMeta> {
-    this.assertNotBotOwned(id);
-    return this.withoutControlled(id, () => this.archiveUncontrolled(id, archived, removeWt, forceWt));
-  }
-
-  private async archiveUncontrolled(id: string, archived: boolean, removeWt: boolean, forceWt: boolean): Promise<SessionMeta> {
-    const meta = this.get(id);
-    if (!meta) throw new Error('Session not found');
-    if (archived) {
-      // An archived session leaves the sidebar, so nothing of it may keep running: stop the harness
-      // (and everything it spawned) whether or not the worktree is being removed. Unarchiving starts
-      // it again on the next send.
-      await this.stop(id);
-      this.leases.release(id, 'archive');
-      await this.cleanSessionTemp(id);
-      if (removeWt && meta.worktreeBranch) {
-        // Non-force by default: a worktree with uncommitted changes is refused (WorktreeDirtyError);
-        // the renderer confirms discarding and retries with forceWorktree, which preserves a 30-day
-        // Git restore point before force-removing.
-        if (forceWt) {
-          await forceDropWorktree({
-            projectRoot: meta.config.projectRoot,
-            wtPath: meta.cwd,
-            branch: meta.worktreeBranch,
-            label: meta.title,
-            sessionId: id,
-            recordRestorePoint: this.deps.recordRestorePoint,
-            diagnostics: this.deps.diagnostics,
-            log: this.deps.log
-          });
-        } else {
-          await removeWorktree(meta.config.projectRoot, meta.cwd, { force: false });
-        }
-      }
-    }
-    if (!archived && meta.worktreeBranch) {
-      // The worktree may have been removed while archived; recreate it so the session can start again.
-      try {
-        await restoreWorktree(meta.config.projectRoot, meta.cwd, meta.worktreeBranch);
-      } catch (e) {
-        this.deps.log('warn', `[${id}] worktree restore failed: ${errorMessage(e)}`);
-      }
-    }
-    this.deps.log('info', `[${id}] session ${archived ? 'archived' : 'unarchived'}${archived && removeWt && meta.worktreeBranch ? ` (worktree removed${forceWt ? ', forced' : ''})` : ''}`);
-    // Retry while still archived so a stale routine cannot fire during a successful cleanup.
-    if (!archived && meta.archived) await this.cleanupRoutines(id);
-    const updated = await this.patch(id, { archived });
-    if (archived) {
-      await this.cleanupRoutines(id);
-      this.transcripts.scheduleCompaction(id, 'archive');
-      void this.deps.store.pruneArchivedPiLogs?.(id, updated.harnessRef.piSessionFile).catch((e) =>
-        this.deps.log('debug', `[${id}] archived pi log cleanup skipped: ${errorMessage(e)}`)
-      );
-    }
-    return updated;
-  }
-
-  private async cleanupRoutines(id: string): Promise<void> {
-    try { await this.deps.routines?.removeForSession(id); }
-    catch (error) {
-      // Deleted and archived sessions remain ineligible even if routine storage is unavailable.
-      this.deps.log('warn', `[${id}] could not remove routines: ${errorMessage(error)}`);
-    }
+  setArchived(id: string, archived: boolean, removeWt = false, forceWt = false): Promise<SessionMeta> {
+    return this.lifecycle.setArchived(id, archived, removeWt, forceWt);
   }
 
   /**
@@ -1540,7 +1019,7 @@ export class SessionManager {
     const original = identity(session);
     const assertIdle = () => {
       const active = this.active.get(id);
-      if (this.get(id) !== session || identity(session) !== original || this.housekeepArchives.has(id) ||
+      if (this.get(id) !== session || identity(session) !== original || this.lifecycle.isHousekeeping(id) ||
           session.archived || session.controlCreation || session.goal?.status === 'active' || session.nativeGoal ||
           active?.pendingGoalKickoff || active?.goalContinuationTimer || active?.deferredGoalContinuation || active?.sharedSkillTurn ||
           hasOngoingWork(session) || this.antigravityModeUpdates.has(id) || this.fastModeUpdates.has(id) ||
@@ -1658,7 +1137,7 @@ export class SessionManager {
     if (meta.status === 'awaiting' || active?.approvals.size || meta.goal?.status === 'active' || meta.nativeGoal ||
         meta.controlCreation || this.controlled.has(id) || active?.pendingGoalKickoff || active?.goalContinuationTimer || active?.deferredGoalContinuation ||
         active?.sharedSkillTurn || this.sharedSkillAdmissions.has(id) || active?.compactionInFlight || active?.tearingDown || active?.uncertain ||
-        this.housekeepArchives.has(id) || this.harnessSwitch.isSwitching(id) || this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) ||
+        this.lifecycle.isHousekeeping(id) || this.harnessSwitch.isSwitching(id) || this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) ||
         this.retiring.has(id) || this.unprovenDisposals.has(id) || (this.configDispatches.get(id) ?? 0) > ownDispatches) return 'blocked';
     if (!active) return 'stopped';
     // A message being let through now doesn't wait for the ones behind it.
@@ -2185,7 +1664,7 @@ export class SessionManager {
       this.pushSessions();
       if (!this.active.has(id) && !this.retiring.get(id)?.size) {
         this.transcripts.scheduleCompaction(id, 'idle');
-        void this.cleanSessionTemp(id, true);
+        void this.lifecycle.cleanSessionTemp(id, true);
       }
     }).finally(() => {
       active.disposal = null;
@@ -2881,9 +2360,8 @@ export class SessionManager {
    * Relocates a session to another directory (worktree switch). A running harness is stopped;
    * provider resume state is tied to the old directory, so it is dropped (the app transcript stays).
    */
-  async moveTo(id: string, cwd: string): Promise<SessionMeta> {
-    this.assertNotBotOwned(id);
-    return this.withoutControlled(id, () => this.moveUncontrolled(id, cwd));
+  moveTo(id: string, cwd: string): Promise<SessionMeta> {
+    return this.lifecycle.moveTo(id, cwd);
   }
 
   /**
@@ -2900,49 +2378,13 @@ export class SessionManager {
     return this.harnessSwitch.discardPendingHandoff(id);
   }
 
-  private async moveUncontrolled(id: string, cwd: string): Promise<SessionMeta> {
-    const meta = this.get(id);
-    if (!meta) throw new Error('Session not found');
-    if (!path.isAbsolute(cwd)) throw new Error('Worktree path must be absolute');
-    if (path.resolve(meta.cwd) === path.resolve(cwd)) return meta;
-    const wasRunning = !!this.active.get(id);
-    if (wasRunning) await this.stop(id);
-    this.leases.release(id, 'move');
-    this.deps.log('info', `[${id}] session moved ${meta.cwd} → ${cwd}${wasRunning ? ' (harness was running; provider resume state dropped)' : ''}`);
-    meta.cwd = cwd;
-    const info = await worktreeInfo(cwd).catch(() => null);
-    const managedBase = meta.config.projectRoot
-      ? path.join(path.resolve(meta.config.projectRoot), '.vocs-code', 'worktrees') + path.sep
-      : null;
-    const managed = !!managedBase && cwd.startsWith(managedBase);
-    meta.worktreeBranch = managed ? info?.branch : undefined;
-    // Keep `nativeHistory` (stored in the session dir, cwd-independent); drop provider session ids.
-    const ref = { ...meta.harnessRef };
-    delete ref.claudeSessionId;
-    delete ref.codexThreadId;
-    delete ref.piSessionFile;
-    delete ref.acpSessionId;
-    delete ref.forkOnResume;
-    meta.harnessRef = ref;
-    await this.deps.store.upsert(meta);
-    this.pushSessions();
-    this.emit(id, {
-      type: 'item.upsert',
-      item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'info', text: `Session moved to ${cwd}${wasRunning ? ' — the harness restarts on the next message.' : '.'}` }
-    });
-    return meta;
-  }
-
   /**
    * A worktree branch name for what the first prompt asks for. The background model that titles
    * sessions names it when one is usable (the utility model, else the model chosen for the
    * session); otherwise, or when it fails, the prompt's own words with the filler dropped.
    */
-  async suggestBranchName(prompt: string, model?: ModelRef): Promise<{ name: string; source: 'model' | 'prompt' }> {
-    const text = prompt.trim().slice(0, 4000);
-    if (!text) return { name: '', source: 'prompt' };
-    const named = await generateBranchName(text, this.settings().providers, this.deps.getSecret, this.settings().utilityModel ?? model, this.deps.log);
-    return named ? { name: named, source: 'model' } : { name: branchNameFromText(text), source: 'prompt' };
+  suggestBranchName(prompt: string, model?: ModelRef): Promise<{ name: string; source: 'model' | 'prompt' }> {
+    return this.lifecycle.suggestBranchName(prompt, model);
   }
 
   async fork(id: string, harness?: HarnessId): Promise<SessionMeta | null> {
