@@ -5,8 +5,7 @@ import { gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { newId, type BotContext, type NewEvent } from './context';
 import type { BotLimits } from './limits';
-import { shorten } from './jobs';
-import { answerText, updateText } from './prompts';
+import { answerText, shorten, updateText } from './prompts';
 import type { BotEvent, BotState } from './store';
 import { listWorktrees, worktreeKey } from './worktrees';
 
