@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { AppSettings, HarnessAvailability, HarnessId } from '../shared/types';
 import { HARNESSES } from '../shared/harness-meta';
 import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGIN_HARNESS, VOCS_HARNESS_INSTALL_URL, type CliLoginHarnessId, type HarnessLoginResult, type HarnessSetupStatus } from '../shared/harness-setup';
-import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, which, type RuntimeResolver } from './runtime';
+import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, warmWhich, which, type RuntimeResolver } from './runtime';
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
 import { freehandLaunch } from './harness/freehand';
 import { VOCS_HARNESS_ENV_KEYS } from './harness/vocs-harness';
@@ -73,6 +73,7 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
     try { createRequire(path.join(runtime.runtimePaths.appRoot, 'package.json')).resolve(sdk); }
     catch { sdkAvailable = false; }
   }
+  await Promise.all(['node', 'npm', 'git'].map((tool) => warmWhich(tool)));
   const node = which('node');
   const npm = which('npm');
   const git = which('git');
