@@ -51,6 +51,7 @@ import { generateBranchName, generateSessionTitle, titleFromPrompt } from './ses
 import type { ParsedChatImport } from './chat-import';
 import { representsChatImport } from './chat-import-identity';
 import { SessionCompactionController } from './session-compaction';
+import { ControlledStartRefused, SessionControlledController } from './session-controlled';
 import { forkSession } from './session-fork';
 import { SessionGitStateController } from './session-git-state';
 import { SessionGoalController, type GoalAction, type GoalActionOpts } from './session-goal';
@@ -64,7 +65,6 @@ import {
   isPlaceholderTitle,
   measureUserInput,
   type ActiveSession,
-  type ControlledTurn,
   type ControlledTurnResult,
   type SessionActivity,
   type SessionManagerDeps,
@@ -82,9 +82,6 @@ const VIEW_STAMP_REFRESH_MS = 5 * 60_000;
 /** An ordinary Stop gives a disposing adapter this long (above every adapter's own shutdown
  * deadline) before the session is released anyway; the disposal itself carries on regardless. */
 const ORDINARY_DISPOSE_WAIT_MS = 20_000;
-
-/** A controlled turn's authorization was withdrawn before its runtime started: not a harness fault. */
-class ControlledStartRefused extends Error {}
 
 const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Shared skill turn.';
 
@@ -120,11 +117,6 @@ type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillRecei
 
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
-  /** Reserved synchronously, including preparation and the terminal persistence barrier. */
-  private controlled = new Map<string, ControlledTurn>();
-  private controlledCreations = new Map<string, { hash: string; promise: Promise<SessionMeta> }>();
-  /** A controlled runtime is never reused: late events cannot become another operation's reply. */
-  private fencedRuntimes = new WeakSet<ActiveSession>();
   /** Serialize imports so concurrent requests cannot publish the same source conversation twice. */
   private importQueue: Promise<void> = Promise.resolve();
   /** No turn or second settings change may race a premium-speed transition. */
@@ -169,6 +161,7 @@ export class SessionManager {
   private readonly stream: SessionStreamController;
   private readonly harnessSwitch: SessionHarnessSwitchController;
   private readonly transcripts: SessionTranscriptController;
+  private readonly controlled: SessionControlledController;
 
   private readonly preamble: SessionPreamble;
   readonly leases: WorktreeLeaseManager;
@@ -217,7 +210,7 @@ export class SessionManager {
       isViewing: (id) => this.deps.isViewing?.(id) ?? false,
       isQuiet: (meta, turn) => this.isQuiet(meta, turn),
       appendTranscript: (sessionId, item) => this.appendTranscript(sessionId, item),
-      writeTranscriptItem: (sessionId, item) => this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)),
+      writeTranscriptItem: (sessionId, item) => this.controlled.trackWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)),
       publish: (sessionId, event) => this.publish(sessionId, event),
       schedulePersist: (meta) => this.schedulePersist(meta),
       pushSessions: () => this.pushSessions(),
@@ -257,6 +250,27 @@ export class SessionManager {
       resetStreamCheckpoints: (active) => this.stream.resetCheckpoints(active),
       emit: (sessionId, event) => this.emit(sessionId, event),
       log: (level, message) => this.deps.log(level, message)
+    });
+    this.controlled = new SessionControlledController({
+      store: this.deps.store,
+      getSession: (id) => this.get(id),
+      getActive: (id) => this.active.get(id),
+      hasRetiring: (id) => !!this.retiring.get(id)?.size,
+      activity: (id) => this.activity(id),
+      assertNotControlled: (id) => this.assertNotControlled(id),
+      hasConfigDispatch: (id) => this.configDispatches.has(id),
+      isFastModeUpdating: (id) => this.fastModeUpdates.has(id),
+      createSessionWithId: (req, id, controlCreation, confineTo) => this.createWithId(req, id, controlCreation, confineTo),
+      acquireTurnLease: (meta) => this.acquireTurnLease(meta),
+      releaseLease: (id, reason) => this.leases.release(id, reason),
+      ensureActive: (id) => this.ensureActive(id),
+      disposeRuntime: (id, active, status) => this.disposeRuntime(id, active, status),
+      cancelApprovals: (id, active, note) => this.cancelApprovals(id, active, note),
+      cancelPersist: (id) => this.cancelPersist(id),
+      preparePreamble: (id, input) => this.preamble.prepare(id, input),
+      consumePreamble: (id) => this.preamble.consume(id),
+      flushLive: (id, active, settle) => this.stream.flushLive(id, active, settle),
+      emit: (sessionId, event) => this.emit(sessionId, event)
     });
   }
 
@@ -506,7 +520,7 @@ export class SessionManager {
       setTimeout(() => {
         this.persistTimers.delete(meta.id);
         // Fire-and-forget: a failed index write must not become an unhandled rejection.
-        if (this.deps.store.get(meta.id)) this.trackControlledWrite(meta.id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `meta persist failed: ${errorMessage(e)}`));
+        if (this.deps.store.get(meta.id)) this.controlled.trackWrite(meta.id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `meta persist failed: ${errorMessage(e)}`));
       }, 300)
     );
   }
@@ -698,28 +712,8 @@ export class SessionManager {
   /** Host-only identity, allocated before worktree effects. The journal owns crash reconciliation;
    * an absent session after a crash is not permission to replay an uncertain creation. A worktree is
    * created only with every write confined to `confineTo`, the enrolled project. */
-  async createControlled(req: CreateSessionRequest, operationId: string, confineTo: string): Promise<SessionMeta> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(operationId)) throw new Error('Invalid control operation ID');
-    if (req.initialPrompt !== undefined || req.initialImages !== undefined || req.initialFiles !== undefined || req.goal !== undefined) throw new Error('Controlled creation cannot dispatch initial input or goals');
-    operationId = operationId.toLowerCase();
-    const id = `s_control_${operationId.replaceAll('-', '')}`;
-    const request = structuredClone(req);
-    const canonical = JSON.stringify(request, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
-    const requestHash = createHash('sha256').update(canonical).digest('hex');
-    const pending = this.controlledCreations.get(id);
-    if (pending && pending.hash !== requestHash) throw new Error('Control creation payload conflicts with this operation');
-    const existing = this.get(id);
-    if (existing) {
-      if (existing.controlCreation?.operationId !== operationId || existing.controlCreation.requestHash !== requestHash) throw new Error('Control creation identity conflicts with an existing session');
-      await this.deps.store.upsert(existing);
-      return existing;
-    }
-    if (pending) return pending.promise;
-    const promise = Promise.resolve().then(() => this.createWithId(request, id, { operationId, requestHash }, confineTo));
-    // Keep a failed attempt too: it may have created a worktree before the session write failed.
-    this.controlledCreations.set(id, { hash: requestHash, promise });
-    return promise;
+  createControlled(req: CreateSessionRequest, operationId: string, confineTo: string): Promise<SessionMeta> {
+    return this.controlled.createControlled(req, operationId, confineTo);
   }
 
   private async createWithId(
@@ -1419,7 +1413,7 @@ export class SessionManager {
     this.runtimeSeq.set(id, seq);
     // A runtime keeps recording its own events and writes while it disposes (its interrupted turn,
     // final usage, history), and is fenced only once a newer runtime supersedes it.
-    const current = () => this.runtimeSeq.get(id) === seq && !this.fencedRuntimes.has(active);
+    const current = () => this.runtimeSeq.get(id) === seq && !this.controlled.isFenced(active);
     const live = () => current() && !active.tearingDown;
     const ctx = this.buildContext(meta, id, current, () => active);
     // Every adapter call runs as this session, so whatever the harness spawns (its CLI, MCP servers,
@@ -1457,8 +1451,7 @@ export class SessionManager {
       checkpointTimer: null
     };
     this.active.set(id, active);
-    const controlled = this.controlled.get(id);
-    if (controlled) controlled.runtime = active;
+    this.controlled.attachRuntime(id, active);
     this.gitState.cancel(id);
     meta.status = 'starting';
     meta.statusDetail = `Starting ${HARNESS_BY_ID[meta.config.harness].name}…`;
@@ -1472,10 +1465,7 @@ export class SessionManager {
       if (!live()) throw new Error('Session stopped before its runtime could start.');
       active.startupDispatched = true;
       // A controlled turn's grant can be revoked or narrowed while the runtime is being prepared.
-      const turn = this.controlled.get(id);
-      if (turn?.runtime === active) {
-        try { turn.startAllowed(); } catch (error) { throw new ControlledStartRefused(errorMessage(error)); }
-      }
+      this.controlled.assertStartAllowed(id, active);
       await adapter.start();
     };
     active.starting = start()
@@ -1642,202 +1632,17 @@ export class SessionManager {
   /** Internal desktop boundary, not a generic IPC method. Each admission gets a fresh runtime:
    * the normalized protocol has a running transition and terminal turn item, not a provider turn
    * ID on every delta. Reusing an earlier runtime would misattribute its late terminal events. */
-  async runControlled(id: string, input: { text: string }, control: { operationId: string; inputId: string; beforeStart: () => Promise<void>; startAllowed: () => void; beforeDispatch: () => Promise<void> }): Promise<ControlledTurnResult> {
-    this.assertNotControlled(id);
-    const meta = this.get(id);
-    if (!meta) throw new Error('Session not found');
-    if (meta.config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
-    assertRunnableHarness(meta.config.harness);
-    if (!input.text.trim() || /^\s*\//.test(input.text)) throw new Error('Controlled input must be a nonempty text turn, not a harness command');
-    if (!control.operationId || !/^[A-Za-z0-9_-]+$/.test(control.inputId)) throw new Error('Invalid control identity');
-    const previous = this.active.get(id);
-    const activity = this.activity(id);
-    if (meta.archived || meta.goal?.status === 'active' || meta.nativeGoal || previous?.goalContinuationTimer || previous?.pendingGoalKickoff ||
-        this.configDispatches.has(id) || this.fastModeUpdates.has(id) || previous?.starting || activity.turn || activity.tools || activity.nativeChildren ||
-        activity.approvals || activity.queued || activity.tearingDown || activity.uncertain || previous?.adapter.workspaceWriterState?.() === 'active' ||
-        meta.status === 'starting' || meta.status === 'awaiting' || meta.status === 'running' && !activity.compacting) {
-      throw new Error('Session is busy or its activity is unproven');
-    }
-    const lease: ControlledTurn = {
-      operationId: control.operationId, inputId: control.inputId, runtimeId: shortId('runtime_'),
-      dispatched: false, started: false, canceled: false, uncertain: false, outputIds: new Set(),
-      ended: deferred<void>(), writes: new Set(), writeFailed: false, startAllowed: control.startAllowed,
-    };
-    // This reservation precedes the very first await; ordinary send/steer/queue cannot slip in.
-    this.controlled.set(id, lease);
-    // The configuration a runtime would start with. The reservation refuses desktop edits; this
-    // also catches any other path, so the authorization below stays about what actually starts.
-    const authorized = (m: SessionMeta | undefined) => m && JSON.stringify([m.cwd, m.config.projectRoot, m.config.harness, m.config.permissionMode]);
-    const reserved = authorized(meta);
-    // True only between start authorization and runtime construction: the window startAllowed guards.
-    let startAuthorized = false;
-    const assertCurrent = () => {
-      if (lease.canceled || this.controlled.get(id) !== lease) throw new Error('Controlled turn was canceled before dispatch');
-      if (lease.uncertain) throw new Error('Controlled runtime activity is unproven');
-      if (lease.runtime && (this.active.get(id) !== lease.runtime || lease.runtime.tearingDown || lease.runtime.uncertain)) throw new Error('Controlled runtime is no longer current');
-      if (authorized(this.get(id)) !== reserved) throw new Error('Controlled session configuration changed');
-      if (startAuthorized) lease.startAllowed();
-    };
-    try {
-      if (previous?.compactionInFlight) await previous.compactionInFlight;
-      assertCurrent();
-      if (previous) {
-        this.fencedRuntimes.add(previous);
-        await this.disposeRuntime(id, previous, 'idle');
-        if (this.retiring.get(id)?.size || this.activity(id).uncertain) throw new Error('Previous runtime disposal is unproven');
-      }
-      assertCurrent();
-      const existingItems = await this.deps.store.readTranscript(id);
-      if (existingItems.some((item) => item.id === control.inputId)) throw new Error('Controlled input identity is already present');
-      // Authorize the reserved configuration last before a runtime is constructed. Starting one can
-      // spawn CLI and MCP processes, so the dispatch check below cannot be the first gate; the
-      // synchronous check repeats immediately before the adapter starts (see ensureActive).
-      await control.beforeStart();
-      startAuthorized = true;
-      assertCurrent();
-      await this.acquireTurnLease(meta);
-      const active = await this.ensureActive(id).finally(() => { startAuthorized = false; });
-      assertCurrent();
-      if (active.compactionInFlight) await active.compactionInFlight;
-      assertCurrent();
-      if (active.adapter.busy || active.turnPending || active.approvals.size || meta.queued || this.get(id)?.goal?.status === 'active' ||
-          [...active.nativeChildren.values()].some((child) => child.running) || active.adapter.workspaceWriterState?.() === 'unknown') throw new Error('Controlled runtime is not idle');
-      const prepared = await this.preamble.prepare(id, { text: input.text, transcriptItemId: control.inputId });
-      assertCurrent();
-      this.emit(id, { type: 'item.upsert', item: { id: control.inputId, kind: 'user', ts: Date.now(), text: input.text } });
-      await this.controlledBarrier(id, lease);
-      let accepted = Promise.resolve();
-      const dispatch = async () => {
-        assertCurrent();
-        // Nothing asynchronous belongs between this grant/intent recheck and adapter dispatch.
-        await control.beforeDispatch();
-        assertCurrent();
-        if (active.adapter.busy || active.turnPending || active.approvals.size || meta.queued ||
-            [...active.nativeChildren.values()].some((child) => child.running) || active.adapter.workspaceWriterState?.() === 'unknown') throw new Error('Controlled runtime became busy before dispatch');
-        lease.dispatched = true;
-        active.turnPending = Symbol();
-        try {
-          accepted = Promise.resolve(active.adapter.send(prepared)).catch(() => {
-            if (this.controlled.get(id) !== lease) return;
-            lease.uncertain = true;
-            this.endControlled(lease, 'unknown');
-          });
-        } catch {
-          lease.uncertain = true;
-          this.endControlled(lease, 'unknown');
-        }
-      };
-      await dispatch();
-      // Acceptance is deliberately not completion. Only this runtime's normalized events end it.
-      await lease.ended.promise;
-      // Some adapters save provider history after emitting their terminal event. Do not fence those
-      // writes on the normal completion path; an explicit Stop still need not await a hung send.
-      if (lease.turnId && !lease.canceled) await accepted;
-      await this.preamble.consume(id);
-      const state = this.activity(id);
-      // Missing writer tracking cannot certify the absence of child work. This is evidence about
-      // an ordinary turn, not adapter certification or proof of tests mentioned in assistant prose.
-      if (active.adapter.workspaceWriterState?.() !== 'quiescent' || state.nativeChildren || state.tools || state.approvals || meta.queued || state.uncertain) lease.uncertain = true;
-      this.fencedRuntimes.add(active);
-      await this.disposeRuntime(id, active, 'idle');
-      if (this.retiring.get(id)?.size) lease.uncertain = true;
-      await this.stream.flushLive(id, active, true);
-      await this.controlledBarrier(id, lease);
-      return {
-        outcome: lease.uncertain ? 'unknown' : lease.terminal ?? 'unknown',
-        inputId: lease.inputId, runtimeId: lease.runtimeId, ...(lease.turnId ? { turnId: lease.turnId } : {}), outputIds: [...lease.outputIds],
-      };
-    } finally {
-      this.leases.release(id, 'controlled_end');
-      if (lease.runtime) {
-        this.fencedRuntimes.add(lease.runtime);
-        if (this.active.get(id) === lease.runtime) await this.disposeRuntime(id, lease.runtime, 'idle');
-      }
-      if (this.controlled.get(id) === lease) this.controlled.delete(id);
-    }
+  runControlled(
+    id: string,
+    input: { text: string },
+    control: { operationId: string; inputId: string; beforeStart: () => Promise<void>; startAllowed: () => void; beforeDispatch: () => Promise<void> }
+  ): Promise<ControlledTurnResult> {
+    return this.controlled.runControlled(id, input, control);
   }
 
   /** Never interrupts a later desktop turn, even while this operation's result is being saved. */
-  async interruptControlled(id: string, operationId: string): Promise<void> {
-    const lease = this.controlled.get(id);
-    if (!lease || lease.operationId !== operationId || lease.terminal) throw new Error('Controlled operation is no longer active');
-    const active = lease.runtime;
-    if (active && this.active.get(id) !== active) throw new Error('Controlled runtime is no longer current');
-    lease.canceled = true;
-    if (!lease.dispatched || !active) return;
-    this.cancelApprovals(id, active, 'Interrupted');
-    try {
-      await active.adapter.interrupt();
-    } finally {
-      // An interrupt ACK without a normalized terminal event proves no terminal disposition.
-      if (!lease.terminal) { lease.uncertain = true; this.endControlled(lease, 'unknown'); }
-    }
-  }
-
-  private endControlled(lease: ControlledTurn, outcome: ControlledTurnResult['outcome']): void {
-    if (lease.terminal) return;
-    lease.terminal = outcome;
-    lease.ended.resolve();
-  }
-
-  private observeControlled(id: string, runtime: ActiveSession, event: SessionEvent): void {
-    const lease = this.controlled.get(id);
-    if (!lease || lease.runtime !== runtime) return;
-    if (!lease.dispatched) {
-      if (event.type === 'status' && event.status === 'running' || event.type === 'subagent.run' ||
-          event.type === 'item.upsert' && ['assistant', 'tool', 'turn'].includes(event.item.kind)) lease.uncertain = true;
-      return;
-    }
-    if (event.type === 'status' && event.status === 'running') {
-      if (lease.terminal) lease.uncertain = true;
-      lease.started = true;
-    }
-    if (event.type === 'item.upsert') {
-      const item = event.item;
-      if (item.kind === 'turn') {
-        if (!lease.started || lease.turnId && lease.turnId !== item.id) lease.uncertain = true;
-        lease.turnId ??= item.id;
-        this.endControlled(lease, item.status === 'completed' ? 'succeeded' : item.status);
-      } else if (item.kind !== 'user') {
-        lease.outputIds.add(item.id);
-        // A delegation tool without a matching run lifecycle is untracked, even if its tool card
-        // says done. Its parent turn ending says nothing about that child.
-        if (item.kind === 'tool' && (item.hint === 'agent' || item.runId) && (!item.runId || !runtime.nativeChildren.has(item.runId))) lease.uncertain = true;
-      } else if (item.id !== lease.inputId) lease.uncertain = true;
-    }
-    if (event.type === 'subagent' && !runtime.nativeChildren.has(event.completion.agentId)) lease.uncertain = true;
-    if (event.type === 'subagent.run') {
-      const previous = runtime.nativeChildren.get(event.run.runId);
-      if (!['running', 'completed', 'error', 'stopped', 'interrupted'].includes(event.run.status) ||
-          event.run.status !== 'running' && (!previous || previous.startedAt !== event.run.startedAt)) lease.uncertain = true;
-    }
-    if (event.type === 'status' && (event.status === 'stopped' || event.status === 'error') || event.type === 'error' && event.fatal) {
-      lease.uncertain = true;
-      this.endControlled(lease, 'unknown');
-    }
-  }
-
-  /** Keep rejection evidence even though ordinary UI appends intentionally log and recover. */
-  private trackControlledWrite(id: string, write: Promise<void>): Promise<void> {
-    const lease = this.controlled.get(id);
-    if (lease) {
-      const observed = write.then(() => undefined, () => { lease.writeFailed = true; });
-      lease.writes.add(observed);
-      void observed.then(() => lease.writes.delete(observed));
-    }
-    return write;
-  }
-
-  private async controlledBarrier(id: string, lease: ControlledTurn): Promise<void> {
-    this.cancelPersist(id);
-    const meta = this.get(id);
-    if (!meta) throw new Error('Controlled session disappeared');
-    while (lease.writes.size) await Promise.all([...lease.writes]);
-    if (lease.writeFailed) throw new Error('Controlled turn persistence failed');
-    await this.trackControlledWrite(id, this.deps.store.commitTranscript(id, [...(lease.runtime?.liveItems.values() ?? [])]));
-    await this.trackControlledWrite(id, this.deps.store.upsert(meta));
-    while (lease.writes.size) await Promise.all([...lease.writes]);
-    if (lease.writeFailed) throw new Error('Controlled turn persistence failed');
+  interruptControlled(id: string, operationId: string): Promise<void> {
+    return this.controlled.interruptControlled(id, operationId);
   }
 
   routineState(id: string, source: 'routine' | 'bot' = 'routine'): RoutineSessionState {
@@ -2375,7 +2180,7 @@ export class SessionManager {
           meta.statusDetail = undefined;
         }
         meta.queued = 0;
-        await this.trackControlledWrite(id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `[${id}] meta persist on stop failed: ${errorMessage(e)}`));
+        await this.controlled.trackWrite(id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `[${id}] meta persist on stop failed: ${errorMessage(e)}`));
       }
       this.pushSessions();
       if (!this.active.has(id) && !this.retiring.get(id)?.size) {
@@ -2420,8 +2225,7 @@ export class SessionManager {
     return this.withConfigDispatch(id, async () => {
       // An explicit Stop acknowledges earlier failed disposals when nothing is still retiring.
       if (!this.retiring.get(id)?.size) this.unprovenDisposals.delete(id);
-      const controlled = this.controlled.get(id);
-      if (controlled) controlled.canceled = true;
+      this.controlled.cancel(id);
       this.dropHeld(id);
       await this.stopOrdinary(id);
     });
@@ -2430,12 +2234,7 @@ export class SessionManager {
   private async stopOrdinary(id: string): Promise<void> {
     const skill = this.sharedSkillAdmissions.get(id);
     if (skill) skill.canceled = true;
-    const controlled = this.controlled.get(id);
-    if (controlled) {
-      controlled.canceled = true;
-      controlled.uncertain = true;
-      this.endControlled(controlled, 'unknown');
-    }
+    this.controlled.cancelAndAbort(id);
     const active = this.active.get(id);
     if (!active) return;
     this.deps.log('info', `[${id}] stopping ${active.adapter.id}${active.adapter.busy ? ' (turn in progress)' : ''}`);
@@ -2447,7 +2246,7 @@ export class SessionManager {
     // A session that goes idle lets the next message through, which would start a new harness now. Bots keep
     // what never reached them, and hear of it when the app is back.
     this.held.clear();
-    const ids = [...new Set([...this.active.keys(), ...this.controlled.keys(), ...this.sharedSkillAdmissions.keys()])];
+    const ids = [...new Set([...this.active.keys(), ...this.controlled.ids(), ...this.sharedSkillAdmissions.keys()])];
     if (ids.length) this.deps.log('info', `stopping ${ids.length} running session(s)`);
     const results = await Promise.allSettled(ids.map((id) => this.stopOrdinary(id)));
 
@@ -2663,7 +2462,7 @@ export class SessionManager {
 
   /** Central event sink: persists transcript, updates meta, forwards to renderer, drives goals. */
   private emit(sessionId: string, event: SessionEvent, runtime?: ActiveSession): void {
-    if (runtime) this.observeControlled(sessionId, runtime, event);
+    if (runtime) this.controlled.observe(sessionId, runtime, event);
     // Harness-reported catalogs gain only known provider metadata, then pass through user corrections.
     if (event.type === 'models') {
       const live = this.active.get(sessionId);
@@ -2916,8 +2715,7 @@ export class SessionManager {
    *  count against, which is what makes a snapshot plus a live stream reconcilable for a remote
    *  client. */
   private publish(sessionId: string, event: SessionEvent, persistUpsert = false): void {
-    const lease = this.controlled.get(sessionId);
-    const control = lease?.dispatched ? { operationId: lease.operationId, inputId: lease.inputId, runtimeId: lease.runtimeId, ...(lease.turnId ? { turnId: lease.turnId } : {}) } : undefined;
+    const control = this.controlled.envelopeControl(sessionId);
     const env: SessionEventEnvelope = { sessionId, event, ts: Date.now(), seq: ++this.seq, ...(control ? { control } : {}) };
     if (event.type === 'item.upsert') {
       const { item } = event;
@@ -2948,7 +2746,7 @@ export class SessionManager {
 
   /** Transcript appends must never reject into the void; log a warning instead. */
   private appendTranscript(sessionId: string, item: TranscriptItem, active?: ActiveSession, rev?: number): void {
-    const raw = this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item));
+    const raw = this.controlled.trackWrite(sessionId, this.deps.store.appendTranscript(sessionId, item));
     let flightEntry: { rev: number; promise: Promise<void> } | undefined;
     if (active && rev !== undefined) {
       const inFlight = (active.inFlightWrites ??= new Map());
