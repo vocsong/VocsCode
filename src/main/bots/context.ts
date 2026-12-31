@@ -140,7 +140,7 @@ export class BotContext {
   }
 
   /** The one session that follow-ups go to. Undefined if it is gone, and then no other takes its place. */
-  builderOf(job: BotJob): SessionMeta | undefined {
+  builderOf(job: Pick<BotJob, 'builderSessionId'>): SessionMeta | undefined {
     const meta = job.builderSessionId ? this.deps.sessions.get(job.builderSessionId) : undefined;
     return meta?.archived ? undefined : meta;
   }

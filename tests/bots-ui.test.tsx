@@ -452,7 +452,7 @@ describe('cards', () => {
   it('B-05: a working job says since when, opens its session, and can be stopped', async () => {
     render(<JobCard job={job()} />);
     expect(screen.getByRole('article').textContent).toMatch(/Working.*app · Started 3m ago/);
-    expect(buttons()).toEqual(['Open session', 'Stop', 'Merge when ready', 'Drop']);
+    expect(buttons()).toEqual(['Open session', 'Stop', 'Review automatically', 'Merge when ready', 'Drop']);
     answers['bots:job'] = () => ({ message: 'Stopped' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop' })); });
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
@@ -528,7 +528,7 @@ describe('cards', () => {
     expect(text()).toContain('PR 12 · asks you when its checks pass');
     // Once it asks you, its card has the answer.
     rerender(<JobCard job={job({ pr: { ...pr, checks: 'passed' }, mergeRequest: { ...mergeRequest, cardId: 'merge_1' } })} />);
-    expect(buttons()).toEqual(['Open session', 'PR 12', 'Review', 'Drop']);
+    expect(buttons()).toEqual(['Open session', 'PR 12', 'Review', 'Review automatically', 'Drop']);
 
     // A bot that merges by itself, unless this job was told to ask. A plain folder has nothing to merge.
     act(() => world({ bots: [bot({ merge: 'auto' })] }, quiet));
@@ -928,7 +928,9 @@ describe('the jobs above a bot’s composer', () => {
       const { unmount } = render(<><OngoingActivityStrip session={chat} /><JobCard job={job(over)} /></>);
       const [strip, card] = [screen.getByTestId('ongoing-job'), screen.getByTestId('bot-job')];
       expect(offers(strip)).toEqual(expected);
-      expect(offers(card)).toEqual(expected);
+      // Only the card has room for what is set once.
+      expect(offers(card).filter((name) => name !== 'Review automatically')).toEqual(expected);
+      expect(offers(card).includes('Review automatically')).toBe(!over.ended);
       expect(strip.querySelector('.bot-card-detail')?.textContent).toBe(card.querySelector('.bot-card-detail')?.textContent);
       unmount();
     }
@@ -1279,7 +1281,7 @@ describe('a usage limit', () => {
     expect(screen.getByTestId('bot-row').dataset.status).toBe('idle');
     expect(screen.getByTestId('ongoing-jobs').dataset.needs).toBeUndefined();
     const card = screen.getByTestId('bot-job');
-    expect(buttons(card)).toEqual(['Open session', 'Continue now', 'Don’t continue', 'Merge when ready', 'Drop']);
+    expect(buttons(card)).toEqual(['Open session', 'Review automatically', 'Continue now', 'Don’t continue', 'Merge when ready', 'Drop']);
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Continue now' })); });
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Don’t continue' })); });
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'continue' }, { id: 'job_aaaaaa', action: 'hold' }]);

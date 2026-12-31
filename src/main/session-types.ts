@@ -107,9 +107,9 @@ export interface SessionBots {
   contextLimit?(meta: SessionMeta): AutoCompactionThreshold | 'app';
   /** Its account waits for a usage limit to reset. */
   outOfUsage?(meta: SessionMeta): boolean;
-  /** Changes when the owner edits what those say, so the conversation's next turn starts a runtime that knows. */
+  /** Changes when the owner edits what those say, or whether the app reviews a job, so the conversation's next turn starts a runtime that knows. */
   revision(meta: SessionMeta): string;
-  /** The conversation's own tools, bound to the runtime that is starting. */
+  /** The conversation's own tools, bound to the runtime that is starting. For the builder of a job the app reviews: the one that hands over its commit. */
   tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]>;
   /** That runtime is going away: its tools stop answering. */
   release(sessionId: string): void;

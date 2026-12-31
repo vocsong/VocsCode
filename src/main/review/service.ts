@@ -2,10 +2,11 @@
  * Reviews of a job, from the user's click to the result: which commit, which session, how often, and what comes of
  * it. A review is advice. It never merges or pushes, and it is no permission for either.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { botProjects, MAX_AUTO_TURNS, MAX_CHECK_FAILURES, type Bot, type BotJob } from '../../shared/bots';
 import { AXIS_WORDS, axesOf, BASE_LIMITS, criteriaIn, criteriaOf, criterionId, INDEPENDENCE_WORDS, isAnswered, isLiveReview, canReview, REVIEW_AXES, REVIEW_LIMITS, sameCriteria, STATUS_WORDS, type BaseCheck, type DeliveryScope, type JobReview, type ReviewAxis, type ReviewAttempt, type ReviewCandidate, type ReviewFinding, type ReviewOperation, type ReviewQuote, type ReviewState } from '../../shared/review';
-import type { SessionEvent, SessionMeta } from '../../shared/types';
+import type { AutoChange, AutoQuote, AutoView } from '../../shared/review-auto';
+import type { SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
 import { WorktreeLeaseConflictError } from '../../shared/worktree-leases';
 import { harnessShort } from '../../shared/session-title';
 import { Lanes, UNKNOWN_BUILDER, type BotContext, type NewEvent } from '../bots/context';
@@ -17,7 +18,9 @@ import type { ReviewContext } from '../harness/types';
 import { redactSecrets } from '../log';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
+import { AutoReviews, type RoleJob, routeDigest } from './auto';
 import { checkBase, freshTip, movedBefore, runsOnEdit, type BaseResult, type Now } from './base';
+import { startsReviewer } from './own-review';
 import { answersOf, keepsChecks, packetMark, repairPacket, seenRepair } from './repair';
 import { fileOf, type Report } from './report';
 import { independence, resolveRoleSession } from './roles';
@@ -33,6 +36,8 @@ export interface ReviewJobs {
   isOpenToMessages(job: BotJob): boolean;
   /** It has its place among the jobs that work at once, or there is one free. */
   hasRoom(job: BotJob): boolean;
+  /** Somebody stopped it, or one of its sessions, and nothing began since. */
+  isStopped(id: string): boolean;
   /** Counts one more automatic step. False once the job has used them up. */
   takeAutoTurn(id: string): Promise<boolean>;
   /** `now`: never kept for later, and not sent if this names a reason at the last moment. Throws `AtWork` if it can't go at once. */
@@ -43,7 +48,9 @@ export interface ReviewJobs {
 /** What stands for one axis. `attempt`: its review, perhaps of an earlier commit that `why` says still counts. */
 interface Standing { axis: ReviewAxis; attempt?: ReviewAttempt; why?: string }
 /** What the user agreed to with a start. */
-interface Allowed { repair: boolean; sendsTo: string; route: string; criteria: string[] }
+interface Allowed { repair: boolean; sendsTo: string; route: string; /** Absent: the user never confirmed any. */ criteria?: string[]; /** By a switch. It never goes past a limit. */ auto?: boolean }
+/** A commit its builder called ready. Kept in memory only: after a restart nothing of it goes on by itself. */
+interface HandedOver { head: string; stops: number; over?: boolean; note?: string }
 type SentFinding = ReviewFinding & { axis: ReviewAxis };
 
 /** What a merge has to wait for, or what the user has to decide first. Neither: the review is no reason against it. */
@@ -62,10 +69,11 @@ const RESTARTED = 'Vocs Code closed during this review. Start it again if you st
 const NO_CRITERIA = 'No criteria were given to check it against.';
 export const TARGET_MOVED = 'The branch this is to land on has moved since the job left it. input/target.patch shows what changed there that matters here, and source/ does not have it yet. Judge the commit as it will be together with that.';
 const DONE_BEFORE = 'This commit has been reviewed already.';
+const OWN_REVIEW = 'Its builder started a review of its own, so the app’s reviews of this job are paused. That way nothing is paid for twice.';
+const UNCONFIRMED = 'You have confirmed no criteria for this job, so Spec did not run. A list in its task is only a suggestion until you do.';
 const isConclusive = (attempt: ReviewAttempt | undefined): boolean => attempt?.status === 'passed' || attempt?.status === 'changes';
 const allUsed = (limit: number, left: number): string => (left ? `Only ${left} of the ${limit} review sessions of this job ${left === 1 ? 'is' : 'are'} left.` : `All ${limit} review sessions of this job are used.`);
 const withCriteria = (brief: string, criteria: readonly string[]): string => `${brief}\n\n# Acceptance criteria\n\nSet by the user. They count where the task says something else.\n\n${criteria.map((text, at) => `- ${criterionId(at)}: ${text}`).join('\n')}\n`;
-const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 const short = (sha: string): string => sha.slice(0, 8);
 /** The last answer of the same axis from an earlier round. Under other criteria than now, an answer of Spec is only history. */
 function earlierOf({ attempts, candidates }: Pick<ReviewState, 'attempts' | 'candidates'>, { scopeId, axis, round, candidateId }: ReviewAttempt): ReviewAttempt | undefined {
@@ -97,6 +105,11 @@ export class ReviewService {
   private readonly lost = new Set<string>();
   /** Answers about moved targets. They are about commits, which never change. */
   private readonly moves = new Map<string, Promise<BaseResult>>();
+  readonly auto: AutoReviews;
+  /** The last commit each job handed over. */
+  private readonly handed = new Map<string, HandedOver>();
+  /** Tool calls that were already seen to start a reviewer. */
+  private readonly ownReviews = new Set<string>();
   private timer?: NodeJS.Timeout | undefined;
   private closed = false;
 
@@ -109,6 +122,7 @@ export class ReviewService {
     this.store = new ReviewStore(ctx.deps.userData, ctx.deps.log);
     this.copies = new ReviewCopies(ctx.deps.userData);
     this.runner = new ReviewRunner(ctx, this.copies, () => this.closed);
+    this.auto = new AutoReviews(ctx, this.store, (job, bot) => this.role(job, bot), (job) => this.builderRole(job));
   }
 
   private warn(what: string) { return (error: unknown) => this.ctx.deps.log('warn', `reviews: ${what}: ${errorMessage(error)}`); }
@@ -137,7 +151,18 @@ export class ReviewService {
   /** A review or its repair is still to go on by itself, so nobody has to carry the job on. */
   isActive(jobId: string): boolean {
     const scope = this.scopeOf(jobId);
-    return !!scope && (this.attemptsOf(scope.id).some(isLiveReview) || this.isPending(this.packetOf(scope.id)) || !!this.repairDue(scope));
+    return this.waitsForStart(jobId) || !!scope && (this.attemptsOf(scope.id).some(isLiveReview) || this.isPending(this.packetOf(scope.id)) || !!this.repairDue(scope));
+  }
+
+  private waitsForStart(jobId: string): boolean { const handed = this.handed.get(jobId); return !!handed && !handed.over; }
+
+  /** Why the switch no longer allows what it once allowed. What the user started themselves needs none. */
+  private forbids(scope: DeliveryScope, repair = false): string | undefined {
+    if (!scope.auto) return undefined;
+    const job = this.ctx.findJob(scope.jobId);
+    if (!job) return 'The job is gone.';
+    const { mode, why } = this.auto.of(job);
+    return mode === 'off' || repair && mode !== 'repair' ? `Automatic ${mode === 'off' ? 'reviews are' : 'repair is'} off. ${why ?? ''}`.trim() : undefined;
   }
 
   private briefOf(scope: DeliveryScope, attempt: ReviewAttempt): DeliveryScope['briefs'][number] | undefined { const revision = this.candidate(attempt)?.brief; return scope.briefs.find((brief) => brief.revision === revision); }
@@ -161,7 +186,7 @@ export class ReviewService {
   /** The reviews whose findings still have to go to the builder, in one packet: once all of them are over and, unless the user wants it sooner, have given an answer. */
   private repairDue(scope: DeliveryScope): ReviewAttempt[] | undefined {
     const last = this.attemptsOf(scope.id).at(-1);
-    if (!scope.repair || this.packetOf(scope.id) || !last || last.round >= REVIEW_LIMITS.rounds) return undefined;
+    if (!scope.repair || this.forbids(scope, true) || this.packetOf(scope.id) || !last || last.round >= REVIEW_LIMITS.rounds) return undefined;
     const now = this.standing(scope).flatMap(({ attempt }) => attempt ?? []);
     if (now.some(isLiveReview) || (!scope.partial && !now.every(isAnswered))) return undefined;
     const answered = now.filter(isAnswered);
@@ -259,6 +284,7 @@ export class ReviewService {
   /** Forgets reviews of jobs that are no longer listed. */
   async prune(): Promise<void> {
     if (this.store.problem) return;
+    await this.auto.forget(({ scope, key }) => scope === 'job' && !this.ctx.findJob(key) || scope === 'bot' && !this.ctx.state.bots.some(({ id }) => id === key));
     const old = this.store.current.scopes.filter((scope) => !this.ctx.findJob(scope.jobId) && this.ctx.now() - scope.updatedAt > KEEP_MS);
     await this.store.forget(old.map(({ id }) => id));
   }
@@ -285,10 +311,26 @@ export class ReviewService {
   }
 
   /** What the reviewer runs on, with what the harness's own settings add for jobs, and who gets the code. Or why it can't run. */
-  private async role(job: BotJob, bot: Bot, axis: ReviewAxis = 'standards'): Promise<Reviewer> {
+  private async role(job: RoleJob, bot: Bot, axis: ReviewAxis = 'standards'): Promise<Reviewer> {
     const settings = this.ctx.deps.settings();
     const builder = this.ctx.builderOf(job);
     return reviewerOn(settings, resolveRoleSession(axis, job, bot, settings), { who: 'This job', roots: [builder?.cwd ?? job.projectRoot, job.projectRoot], piRuntime: builder?.config.piRuntime });
+  }
+
+  /** The way what a repair needs would go: the builder's session keeps the model it was opened with. */
+  private async builderRole(job: BotJob): Promise<Reviewer | undefined> {
+    const config = this.ctx.builderOf(job)?.config;
+    if (!config || !canReview(config.harness)) return undefined;
+    const { model: _chosen, ...bot } = this.ctx.bot(job.botId);
+    const { jobHarness: _asked, ...own } = job;
+    return this.role(own, { ...bot, harness: config.harness, ...(config.model ? { model: config.model } : {}) });
+  }
+
+  /** Why an automatic repair would go another way than the user agreed to. */
+  private async strays(job: BotJob, scope: DeliveryScope): Promise<string | undefined> {
+    if (!scope.auto) return undefined;
+    const role = await this.builderRole(job);
+    return role && (role.held?.replace(' Not reviewed.', ' Nothing was sent.') ?? this.auto.unlike(job, { harness: role.harness, sendsTo: role.goesTo.name, route: routeDigest(role.goesTo.route) }, true));
   }
 
   /** What a click on Review would do right now. */
@@ -308,7 +350,7 @@ export class ReviewService {
     const known = scope?.briefs.at(-1)?.criteria;
     const suggested = known ? [] : criteriaIn(job.brief);
     const { goesTo } = role;
-    const route = digest(goesTo.route);
+    const route = routeDigest(goesTo.route);
     const quote: ReviewQuote = { jobId, harness: role.harness, ...askedOf(role), sendsTo: goesTo.name, agreement: '', round: answered ? answered.round + 1 : 1, used, sessions: { planned: Math.max(0, REVIEW_LIMITS.planned - used), most: left }, standards: true, criteria: known ?? suggested, ...(suggested.length ? { suggested: true } : {}), repairable: false };
     const held = (reason: string) => ({ route, quote: { ...quote, held: reason } });
     if (this.store.problem) return held(this.store.problem);
@@ -351,7 +393,7 @@ export class ReviewService {
       if (state.changed.length) return held(`Commit these first, or they would be left out: ${state.changed.slice(0, 5).join(', ')}${state.changed.length > 5 ? ` and ${state.changed.length - 5} more` : ''}.`);
       if (!target) return held('Git can’t find the branch this is to land on.');
       if (await isAncestor(job.projectRoot, head, target.sha)) return held('There is no commit to review yet.');
-      const agreement = digest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, route, quote.round, attempts.length, role.piRuntime, again]));
+      const agreement = routeDigest(JSON.stringify([head, target.name, quote.harness, quote.model, quote.effort, quote.sendsTo, route, quote.round, attempts.length, role.piRuntime, again]));
       return { route, quote: { ...quote, head, agreement, target: target.name, ...(axesOf(quote, quote.criteria).length ? {} : { held: DONE_BEFORE, revisable: true }) } };
     } catch (error) {
       if (error instanceof ReviewHeld) return held(error.message);
@@ -376,8 +418,167 @@ export class ReviewService {
       if (axes.length > quote.sessions.most && !more) throw new Error(allUsed(this.limitOf(this.scopeOf(jobId)), quote.sessions.most));
       const waits = !!this.run;
       await this.enqueue(this.ctx.job(jobId), head, { round: quote.round, by: 'you', stops, axes, allowed: { repair, sendsTo: quote.sendsTo, route, criteria: wanted } });
+      const handed = this.handed.get(jobId);
+      if (handed && !handed.over) this.handed.set(jobId, { ...handed, over: true });
       return waits ? 'It starts once the other review is done' : 'Review started';
     });
+  }
+
+  // ---- by itself ------------------------------------------------------------------------------
+
+  /**
+   * The builder says that this commit is ready, and that is all it can say. Whether anything comes of it was decided by
+   * the user before. Its turn still runs, so the review begins once that is over.
+   */
+  handOver(sessionId: string, commit: string): Promise<string> {
+    const job = this.ctx.state.jobs.find((entry) => entry.builderSessionId === sessionId && !entry.ended);
+    if (!job || this.ctx.builderOf(job)?.id !== sessionId) return Promise.reject(new Error('Only the session that builds a job can hand over its commit.'));
+    const stops = this.stops.get(job.id) ?? 0;
+    return this.lanes.run(job.id, async () => {
+      const allowed = () => {
+        const { mode, why } = this.auto.of(job);
+        if (mode === 'off') throw new Error(`Nothing was handed over, because automatic reviews are off. ${why ?? ''} Report as usual.`);
+        if ((this.stops.get(job.id) ?? 0) !== stops || this.jobs.isStopped(job.id) || this.ctx.findJob(job.id)?.ended !== undefined) throw new Error('Nothing was handed over, because the job was stopped.');
+      };
+      allowed();
+      const head = await this.headOf(job);
+      if (!head.startsWith(commit.toLowerCase())) throw new Error(`Nothing was handed over: ${short(commit)} is not the commit this job’s branch is at. Commit your work, then hand over that commit.`);
+      const scope = this.scopeOf(job.id);
+      if (this.isPending(this.packetOf(scope?.id ?? ''))) return 'This commit answers the findings, so the app rechecks it by itself once your turn is over.';
+      if (this.handed.get(job.id)?.head === head || this.store.current.candidates.some((entry) => entry.scopeId === scope?.id && entry.head === head)) return 'This commit was handed over already. It is not reviewed a second time.';
+      const state = await checkoutState(job.worktree?.path ?? '');
+      if (!state.changed || state.midOperation || state.changed.length) throw new Error(`Nothing was handed over: ${state.changed?.length ? `these are not committed yet: ${state.changed.slice(0, 5).join(', ')}` : 'Git can’t tell whether everything is committed'}.`);
+      const target = await projectBase(job.projectRoot, job.pr?.base);
+      if (!target || await isAncestor(job.projectRoot, head, target.sha)) throw new Error('Nothing was handed over: there is no change to review.');
+      allowed();
+      this.handed.set(job.id, { head, stops });
+      this.ctx.deps.changed();
+      this.soon();
+      return `Commit ${short(head)} is handed over. End your turn with your report now. The app reviews it after that, and you hear from it only if something has to be repaired.`;
+    });
+  }
+
+  /** Starts the review of a commit that was handed over, or says why there is none. */
+  private async takeOver(jobId: string): Promise<void> {
+    const handed = this.handed.get(jobId);
+    const job = this.ctx.findJob(jobId);
+    if (!handed || handed.over) return;
+    const over = async (note?: string) => {
+      if (this.handed.get(jobId) !== handed) return;
+      this.handed.set(jobId, { ...handed, over: true, ...(note ? { note } : {}) });
+      this.ctx.deps.changed();
+      if (job && !job.ended && note) await this.tell({ botId: job.botId, jobId, key: `review:${jobId}`, title: `${jobId} · ${job.title}`, text: `The job handed over commit ${short(handed.head)}, and Vocs Code did not review it by itself. ${note} Its card shows this too. Start no other review for it unless the user asks.` });
+    };
+    if (!job || job.ended || handed.stops !== (this.stops.get(jobId) ?? 0)) { this.handed.delete(jobId); return; }
+    const off = () => { const { mode, why } = this.auto.of(job); return mode === 'off' ? `Automatic reviews are off. ${why ?? ''}`.trim() : undefined; };
+    if (off()) { await over(off()); return; }
+    // Whatever the user or the job still has to do goes first, and so do other jobs.
+    const ready = () => this.jobs.isQuiet(job) && this.jobs.hasRoom(job) && !this.limits.blocksJob(job);
+    if (!ready()) return;
+    const no = this.revoked(job)?.replace('nothing was sent', 'it was not reviewed') ?? (this.jobs.isOpenToMessages(job) ? undefined : 'The job waits for you.');
+    if (no) { await over(no); return; }
+    const { quote, route } = await this.assess(jobId);
+    if (quote.held && !ready() || this.attemptsOf(this.scopeOf(jobId)?.id ?? '').some(isLiveReview)) return;
+    if (quote.held && !quote.revisable) { await over(quote.held); return; }
+    if (quote.head !== handed.head) { await over('The job has a newer commit by now, which was not handed over.'); return; }
+    const unlike = this.auto.unlike(job, { harness: quote.harness, sendsTo: quote.sendsTo, route });
+    if (unlike) { await over(unlike); return; }
+    const { mode, criteria } = this.auto.of(job);
+    const brief = this.scopeOf(jobId)?.briefs.at(-1);
+    // Only the user's own words, whichever they confirmed last.
+    const confirmed = criteria && (!brief?.criteria || criteria.at > brief.at) ? criteria.list : brief?.criteria;
+    const axes = axesOf(quote, confirmed ?? []);
+    if (!axes.length) { await over(); return; }
+    if (axes.length > quote.sessions.most) { await over(`${allUsed(this.limitOf(this.scopeOf(jobId)), quote.sessions.most)} Press Review to allow more.`); return; }
+    try {
+      await this.enqueue(job, handed.head, { round: quote.round, by: 'app', stops: handed.stops, axes, left: confirmed?.length ? [] : [{ axis: 'spec', why: UNCONFIRMED }], allowed: { auto: true, repair: mode === 'repair', sendsTo: quote.sendsTo, route, ...(confirmed ? { criteria: confirmed } : {}) } });
+      await over();
+    } catch (error) {
+      if (!(error instanceof ReviewHeld)) throw error;
+      await over(error.message);
+    }
+  }
+
+  autoQuote(scope: 'project' | 'job', key: string): Promise<AutoQuote> { return this.auto.quote(scope, key); }
+
+  autoView(): AutoView | undefined {
+    return this.auto.view((job, { shown, mode }) => {
+      const handed = this.handed.get(job.id);
+      const scope = this.scopeOf(job.id);
+      const asked = scope?.auto ? this.attemptsOf(scope.id).findLast(({ settings }) => settings)?.settings : undefined;
+      const names = shown.filter(({ harness }) => harness === asked?.harness).map(({ model }) => model ? `${model.provider}/${model.model}` : 'the harness’s own default');
+      const model = asked?.asked.model ? `${asked.asked.model.provider}/${asked.asked.model.model}` : undefined;
+      const note = handed?.note ?? (mode !== 'off' && model && names.length && !names.includes(model) ? `Its last review ran on ${model}. When you switched this on, it was ${[...new Set(names)].join(' or ')}.` : undefined);
+      return { ...(note ? { note } : {}), ...(handed && !handed.over ? { waiting: true } : {}) };
+    });
+  }
+
+  /** Whether the app reviews this job, and what its builder is told of that. */
+  owns(job: BotJob): 'review' | 'repair' | undefined {
+    const { mode } = this.auto.of(job);
+    const bot = this.ctx.state.bots.find(({ id }) => id === job.botId);
+    const harness = this.ctx.builderOf(job)?.config.harness ?? job.jobHarness ?? bot?.harness;
+    return mode === 'off' || !harness || !canReview(harness) ? undefined : mode;
+  }
+
+  /** The user sets a switch. What it takes away is taken away at once, also from what waits or is on its way. */
+  async setAuto(change: AutoChange, why?: string): Promise<void> {
+    const saving = this.auto.change(change, why);
+    const [saved] = await Promise.allSettled([saving, this.enforce()]);
+    if (saved.status === 'rejected') throw saved.reason;
+    // A yes that was saved can have been narrowed by nothing, but a commit in waiting may have to look again.
+    this.ctx.deps.changed();
+    this.soon();
+  }
+
+  /** Ends what the switches no longer allow. */
+  private async enforce(): Promise<void> {
+    const ids = new Set([...this.handed.keys(), ...this.store.current.scopes.flatMap(({ auto, jobId }) => auto ? [jobId] : [])]);
+    await Promise.all([...ids].map(async (jobId) => {
+      const job = this.ctx.findJob(jobId);
+      const scope = this.scopeOf(jobId);
+      if (!job || job.ended) return;
+      const { mode, why } = this.auto.of(job);
+      if (mode === 'off' && (this.waitsForStart(jobId) || scope?.auto)) await this.stop(jobId, why);
+      else if (scope?.auto && scope.repair && mode !== 'repair') {
+        this.sending.get(jobId)?.abort();
+        await this.allowRepair(jobId, false);
+      }
+    }));
+  }
+
+  /** The user stops the review of a job. None starts by itself after that, until they switch it on again. */
+  async stopByUser(jobId: string): Promise<string> {
+    const on = this.auto.of(this.ctx.job(jobId)).mode !== 'off';
+    const off = on ? this.setAuto({ scope: 'job', key: jobId, mode: 'off' }, 'You stopped its review, so none starts by itself.') : undefined;
+    const [said] = await Promise.all([this.stop(jobId), off]);
+    return on ? 'Review stopped. This job is no longer reviewed by itself.' : said;
+  }
+
+  /** The user decides about the findings of this job. No by hand also narrows its switch. */
+  async repairByUser(jobId: string, allow: boolean): Promise<string> {
+    const narrowed = !allow && this.auto.of(this.ctx.job(jobId)).mode === 'repair' ? this.setAuto({ scope: 'job', key: jobId, mode: 'review' }) : undefined;
+    const [said] = await Promise.all([this.allowRepair(jobId, allow), narrowed]);
+    return said;
+  }
+
+  /** The user stopped one of the job's sessions. What they started by hand goes on, and nothing else. */
+  builderStopped(jobId: string): void {
+    if (this.waitsForStart(jobId) || this.scopeOf(jobId)?.auto && this.isActive(jobId)) void this.stop(jobId, 'The job was stopped.').catch(this.warn(`${jobId} stop`));
+  }
+
+  /** A tool call of one of the job's own sessions. Says it once if that begins a review beside the app's. */
+  saw(jobId: string, sessionId: string, item: Extract<TranscriptItem, { kind: 'tool' }>): void {
+    const id = `${sessionId}:${item.id}`;
+    const job = this.ctx.findJob(jobId);
+    if (!job || job.ended || this.ownReviews.has(id) || !startsReviewer(item)) return;
+    this.ownReviews.add(id);
+    const on = this.auto.of(job).mode !== 'off';
+    if (!on && !this.isActive(jobId)) return;
+    const paused = on ? this.setAuto({ scope: 'job', key: jobId, mode: 'off' }, OWN_REVIEW) : undefined;
+    void Promise.all([this.stop(jobId, OWN_REVIEW), paused]).catch(this.warn(`${jobId} pause`));
+    const chat = this.ctx.state.bots.find(({ id: bot }) => bot === job.botId)?.chatSessionId;
+    if (chat && this.ctx.deps.sessions.get(chat)) this.ctx.deps.sessions.note(chat, `“${job.title}”: ${OWN_REVIEW} You can switch them on again on the job’s card.`, 'warn');
   }
 
   /** Saves everything a review is bound to, before anything of it runs. */
@@ -397,16 +598,20 @@ export class ReviewService {
     await this.update((draft) => {
       const now = this.ctx.findJob(job.id);
       if (!now || now.ended || (this.stops.get(job.id) ?? 0) !== stops) throw new ReviewHeld('It was stopped before it began.');
+      if ((allowed ? allowed.auto : before?.auto) && this.auto.of(now).mode === 'off') throw new ReviewHeld('Automatic reviews were switched off before it began.');
+      // Taken away meanwhile, it must not wait in here for the next yes.
+      if (allowed?.auto) allowed = { ...allowed, repair: allowed.repair && this.auto.of(now).mode === 'repair' };
       if (base && draft.attempts.some((entry) => isLiveReview(entry) && entry.scopeId === before?.id)) throw new ReviewHeld('Another review of it has just begun.');
       let scope = draft.scopes.find((entry) => entry.jobId === job.id);
-      if (!scope) draft.scopes.push(scope = { v: 1, id: newId('scope'), botId: job.botId, jobId: job.id, jobTitle: job.title, projectRoot: job.projectRoot, target: target.name, builderSessionId, generation: 1, repair: allowed?.repair === true, ...(allowed ? { sendsTo: allowed.sendsTo, route: allowed.route } : {}), briefs: [{ revision: 1, text: job.brief, at, ...(allowed ? { criteria: allowed.criteria } : {}) }], createdAt: at, updatedAt: at });
+      if (!scope) draft.scopes.push(scope = { v: 1, id: newId('scope'), botId: job.botId, jobId: job.id, jobTitle: job.title, projectRoot: job.projectRoot, target: target.name, builderSessionId, generation: 1, repair: allowed?.repair === true, ...(allowed ? { sendsTo: allowed.sendsTo, route: allowed.route } : {}), ...(allowed?.auto ? { auto: true } : {}), briefs: [{ revision: 1, text: job.brief, at, ...(allowed?.criteria ? { criteria: allowed.criteria } : {}) }], createdAt: at, updatedAt: at });
       else {
         if (allowed) {
           if (allowed.repair !== scope.repair) scope.generation++;
-          const { criteria, ...rest } = allowed;
+          const { criteria, auto, ...rest } = allowed;
           Object.assign(scope, rest);
+          if (auto) scope.auto = true; else delete scope.auto;
           const last = scope.briefs.at(-1);
-          if (last && sameCriteria(last.criteria ?? [], criteria)) last.criteria = criteria;
+          if (!criteria) { /* Nobody was asked, so what is known stays. */ } else if (last && sameCriteria(last.criteria ?? [], criteria)) last.criteria = criteria;
           else scope.briefs.push({ revision: (last?.revision ?? 0) + 1, text: last?.text ?? job.brief, at, criteria });
         }
         delete scope.partial;
@@ -416,7 +621,7 @@ export class ReviewService {
       const { revision: brief, criteria = [] } = scope.briefs.at(-1) ?? { revision: 1 };
       const over = this.used(draft.attempts.filter((entry) => entry.scopeId === scopeId)) + axes.length - this.limitOf(scope);
       if (over > 0) {
-        if (!allowed) throw new ReviewHeld(allUsed(this.limitOf(scope), axes.length - over));
+        if (!allowed || allowed.auto) throw new ReviewHeld(allUsed(this.limitOf(scope), axes.length - over));
         scope.granted = (scope.granted ?? 0) + over;
       }
       let candidate = draft.candidates.find((entry) => entry.scopeId === scopeId && entry.head === head && entry.target.sha === target.sha && entry.shown === true && entry.mergeBase === mergeBase && entry.brief === brief && entry.rulesDigest === rulesDigest);
@@ -447,18 +652,22 @@ export class ReviewService {
 
   /** Something changed that a review may have waited for. */
   soon(wait = this.ctx.waits.settleMs): void {
-    if (this.timer || this.closed || this.store.problem || !this.store.current.scopes.length) return;
+    if (this.timer || this.closed || this.store.problem || !this.store.current.scopes.length && !this.handed.size) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.lanes.run('look', () => this.look()).catch(this.warn('next step')).then(() => {
         // Some of what it waits for is only a matter of time and changes nothing the app hears of.
-        if (this.store.current.scopes.some(({ jobId }) => this.isActive(jobId))) this.soon(this.ctx.waits.settleMs * 4);
+        if ([...this.handed.keys(), ...this.store.current.scopes.map(({ jobId }) => jobId)].some((jobId) => this.isActive(jobId))) this.soon(this.ctx.waits.settleMs * 4);
       });
     }, wait);
     this.timer.unref?.();
   }
 
   private async look(): Promise<void> {
+    for (const jobId of [...this.handed.keys()]) {
+      if (this.closed) return;
+      if (this.waitsForStart(jobId)) await this.lanes.run(jobId, () => this.takeOver(jobId)).catch(this.warn(`${jobId} automatic review`));
+    }
     for (const scope of this.store.current.scopes) {
       if (this.closed) return;
       const job = this.ctx.findJob(scope.jobId);
@@ -473,7 +682,8 @@ export class ReviewService {
     });
     const next = this.store.current.attempts.find((attempt) => {
       const job = attempt.status === 'queued' ? this.jobOfAttempt(attempt) : undefined;
-      return !!job && this.admitted.get(attempt.id) === (this.stops.get(job.id) ?? 0) && this.jobs.isQuiet(job) && this.jobs.hasRoom(job) && !this.limits.blocksJob(job);
+      const scope = job && this.scopeOf(job.id);
+      return !!job && !!scope && !this.forbids(scope) && this.admitted.get(attempt.id) === (this.stops.get(job.id) ?? 0) && this.jobs.isQuiet(job) && this.jobs.hasRoom(job) && !this.limits.blocksJob(job);
     });
     const job = next && this.jobOfAttempt(next);
     if (!next || !job || this.elsewhere()) return;
@@ -524,7 +734,9 @@ export class ReviewService {
       const role = await this.role(job, bot, attempt.axis);
       if (role.held || !canReview(role.harness)) throw new ReviewHeld(role.held ?? 'This harness can’t be reviewed on.');
       const { goesTo } = role;
-      if (digest(goesTo.route) !== scope.route) throw new ReviewHeld(`The code would now go to ${goesTo.name}${goesTo.name === scope.sendsTo ? ' at another address' : ''}, not to ${scope.sendsTo ?? 'whom you were shown'}. Start it again if that is all right.`);
+      const unlike = scope.auto ? this.auto.unlike(job, { harness: role.harness, sendsTo: goesTo.name, route: routeDigest(goesTo.route) }) : undefined;
+      if (unlike) throw new ReviewHeld(unlike);
+      if (routeDigest(goesTo.route) !== scope.route) throw new ReviewHeld(`The code would now go to ${goesTo.name}${goesTo.name === scope.sendsTo ? ' at another address' : ''}, not to ${scope.sendsTo ?? 'whom you were shown'}. Start it again if that is all right.`);
       const matters = await movedBefore(job.projectRoot, candidate, candidate.target.sha);
       const there = matters ? matters.length ? matters : undefined : [];
       if (!run.cut) copy = await this.copies.make({
@@ -587,9 +799,11 @@ export class ReviewService {
     const job = this.ctx.findJob(scope.jobId);
     if (job && !job.ended) await this.lookAtHead(job);
     const head = this.candidate(attempt)?.head;
+    const auto = !!this.scopeOf(scope.jobId)?.auto;
+    // The user watches what they started. Nobody may be watching this one, so its bot carries on from the result.
     if (job && !job.ended && head) await this.tell({
-      botId: job.botId, jobId: job.id, key: `review:${job.id}`, title: `${job.id} · ${job.title}`, quiet: true,
-      text: `The user had Vocs Code review commit ${short(head)}. Result: ${this.outcome(scope)}. ${INDEPENDENCE_WORDS[independence(builderModel, model)]}, advice only. Vocs Code handles what follows from it, so start no other review or repair for it unless the user asks.${this.nextStep(scope)}`
+      botId: job.botId, jobId: job.id, key: `review:${job.id}`, title: `${job.id} · ${job.title}`, ...(!auto || this.isActive(job.id) || run.cut?.status === 'stopped' ? { quiet: true } : {}),
+      text: `${auto ? `Vocs Code reviewed commit ${short(head)} by itself, as the user switched on.` : `The user had Vocs Code review commit ${short(head)}.`} Result: ${this.outcome(scope)}. ${INDEPENDENCE_WORDS[independence(builderModel, model)]}, advice only. Vocs Code handles what follows from it, so start no other review or repair for it unless the user asks.${this.nextStep(scope)}`
     });
   }
 
@@ -697,6 +911,8 @@ export class ReviewService {
       if (redone + redo.length > BASE_LIMITS.redone) return { ask: `${moved} The app has already had ${redone} done again by itself. Press Review on the job’s card for another one.` };
       const free = this.limitOf(scope) - this.used(this.attemptsOf(scope.id));
       if (redo.length > free) return { ask: `${moved} ${allUsed(this.limitOf(scope), free)}` };
+      const off = this.forbids(scope);
+      if (off) return { ask: `${moved} ${off} So it is not done again by itself.` };
       if (this.outOfTurns(job)) return { ask: `${moved} The job has used up its automatic turns, so it is not done again by itself.` };
       const axes = redo.map(({ axis }) => axis);
       const left = now.flatMap(({ axis, attempt, why }) => (axes.includes(axis) ? [] : [{ axis, why: why ?? `Not done again: ${looked.find((entry) => entry.axis === axis)?.move.reason ?? 'it was not asked for'}.`, ...(attempt ? { attemptId: attempt.id } : {}) }]));
@@ -791,7 +1007,7 @@ export class ReviewService {
     const attemptIds = due.map(({ id }) => id);
     const findings = this.toSend(attemptIds);
     const operation: ReviewOperation = { v: 1, id: newId('op'), scopeId: scope.id, attemptId: findings[0]?.attemptId ?? attemptIds[0] ?? '', attemptIds, action: 'send-repair', generation: scope.generation, head: candidate.head, state: 'intent', at: this.ctx.now() };
-    const why = (changed ? undefined : UNSURE) ?? this.revoked(job) ?? (this.outOfTurns(job) ? 'The job has used up its automatic turns, so nothing was sent. Write to the bot to go on.' : undefined) ?? (this.jobs.isOpenToMessages(job) ? undefined : 'The job waits for you, so nothing was sent.') ?? (await this.lookAtHead(job) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.');
+    const why = (changed ? undefined : UNSURE) ?? this.revoked(job) ?? (this.outOfTurns(job) ? 'The job has used up its automatic turns, so nothing was sent. Write to the bot to go on.' : undefined) ?? (this.jobs.isOpenToMessages(job) ? undefined : 'The job waits for you, so nothing was sent.') ?? (await this.lookAtHead(job) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.') ?? await this.strays(job, scope);
     if (why) { await this.update((draft) => { draft.operations.push({ ...operation, state: 'held', detail: why, settledAt: operation.at }); }); return; }
     if (signal.aborted) return;
     const text = repairPacket({ id: operation.id, head: candidate.head, brief: scope.briefs.at(-1)?.text ?? job.brief, criteria: scope.briefs.at(-1)?.criteria ?? [], findings, uncommitted: changed ?? [] });
@@ -799,11 +1015,13 @@ export class ReviewService {
     // Asked right before it goes: everything may have changed while that was saved.
     const against = async (): Promise<string | undefined> => {
       const [now, allowed] = [this.ctx.findJob(job.id), this.scopeOf(job.id)];
-      if (this.closed || signal.aborted || !now || now.ended || !allowed?.repair || allowed.generation !== operation.generation || !this.isPending(this.packetOf(scope.id))) return TAKEN_BACK;
+      if (this.closed || signal.aborted || !now || now.ended || !allowed?.repair || this.forbids(allowed, true) || allowed.generation !== operation.generation || !this.isPending(this.packetOf(scope.id))) return TAKEN_BACK;
       // Named in the packet, so it is written again if they changed.
       const current = (await checkoutState(now.worktree?.path ?? '')).changed;
       if (!current) return UNSURE;
       if (JSON.stringify(current) !== JSON.stringify(changed)) throw new AtWork();
+      const strays = await this.strays(now, allowed);
+      if (strays) return strays;
       return this.revoked(now) ?? (await this.lookAtHead(now) === candidate.head ? undefined : 'The job has newer commits than the reviewed one, so nothing was sent.');
     };
     try {
@@ -869,7 +1087,8 @@ export class ReviewService {
         if (answer) finding.answer = answer;
       }
     });
-    if (open && goes && !why && this.scopeOf(job.id)?.repair) await this.enqueue(job, head, { round: REVIEW_LIMITS.rounds, by: 'app', stops, axes, left });
+    const still = this.scopeOf(job.id);
+    if (open && goes && !why && still?.repair && !this.forbids(still, true)) await this.enqueue(job, head, { round: REVIEW_LIMITS.rounds, by: 'app', stops, axes, left });
   }
 
   /**
@@ -902,10 +1121,14 @@ export class ReviewService {
     this.stops.set(jobId, (this.stops.get(jobId) ?? 0) + 1);
     this.sending.get(jobId)?.abort();
     if (this.run?.jobId === jobId) cutRun(this.run, { status: 'stopped', detail });
+    // Kept as over, so the same commit is not taken for a new one.
+    const handed = this.handed.get(jobId);
+    const waited = this.waitsForStart(jobId);
+    if (handed && waited) this.handed.set(jobId, { ...handed, over: true, note: detail });
     // One that is just being saved counts as well.
     await this.store.flush();
     const scope = this.scopeOf(jobId);
-    if (!scope || !this.isActive(jobId)) return 'There is no review to stop';
+    if (!scope || !this.isActive(jobId) && !(scope.auto && scope.repair)) return waited ? 'Review stopped' : 'There is no review to stop';
     const running = this.run?.jobId === jobId ? this.run.attemptId : undefined;
     await this.update((draft) => {
       const at = this.ctx.now();
@@ -929,7 +1152,11 @@ export class ReviewService {
     // Asked for once all are over, it goes with what there is.
     const partial = on && !this.attemptsOf(scope.id).some(isLiveReview);
     await this.update((draft) => {
-      for (const entry of draft.scopes) if (entry.id === scope.id) Object.assign(entry, { repair: on, partial, generation: entry.generation + 1, updatedAt: this.ctx.now() });
+      for (const entry of draft.scopes) if (entry.id === scope.id) {
+        Object.assign(entry, { repair: on, partial, generation: entry.generation + 1, updatedAt: this.ctx.now() });
+        // The user's own word from here on.
+        if (on) delete entry.auto;
+      }
       if (on && packet) draft.operations = draft.operations.filter(({ id }) => id !== packet.id);
       if (!on) for (const operation of draft.operations) if (operation.id === packet?.id && operation.state === 'intent') Object.assign(operation, { state: 'held', detail: 'You turned repair off before it was sent.', settledAt: this.ctx.now() });
     });
@@ -938,7 +1165,12 @@ export class ReviewService {
   }
 
   /** Someone stopped the reviewer's own session. */
-  halted(sessionId: string): void { if (this.run?.sessionId === sessionId && !this.run.over) cutRun(this.run, { status: 'stopped', detail: 'You stopped it.' }); }
+  halted(sessionId: string): void {
+    const { run } = this;
+    if (run?.sessionId !== sessionId || run.over) return;
+    cutRun(run, { status: 'stopped', detail: 'You stopped it.' });
+    if (this.scopeOf(run.jobId)?.auto) void this.stopByUser(run.jobId).catch(this.warn(`${run.jobId} stop`));
+  }
 
   /** A bot that is deleted takes its jobs along, and with them their reviews. */
   async forgetBot(botId: string): Promise<void> {
@@ -947,5 +1179,6 @@ export class ReviewService {
     const gone = this.store.current.scopes.filter((scope) => scope.botId === botId);
     if (this.run && gone.some(({ jobId }) => jobId === this.run?.jobId)) cutRun(this.run, { status: 'stopped', detail: 'Its bot was deleted.' });
     await this.store.forget(gone.map(({ id }) => id));
+    await this.auto.forget(({ scope, key }) => scope === 'bot' && key === botId || scope === 'job' && !this.ctx.findJob(key));
   }
 }

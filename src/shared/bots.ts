@@ -6,6 +6,7 @@ import { background, backgroundLine, idleLine, inTurn, lastActivity, leftLine, l
 import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits';
 import type { JobReview } from './review';
 import type { OwnReview } from './own-review';
+import type { AutoView } from './review-auto';
 import type { AutoCompactionThreshold, EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
@@ -282,6 +283,8 @@ export interface BotsSnapshot {
   ownReviews?: OwnReview[];
   /** Why no job can be reviewed: the saved reviews can't be read. */
   reviewProblem?: string;
+  /** Which jobs are reviewed without a click. Absent as long as nothing was ever switched. */
+  autoReviews?: AutoView;
   recaps?: JobRecap[];
   bots: Bot[];
   jobs: BotJob[];

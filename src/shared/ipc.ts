@@ -6,6 +6,7 @@ import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './h
 import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, LeftoverScan } from './bots';
 import type { ReviewAction, ReviewQuote } from './review';
 import type { OwnQuote, OwnRequest, OwnRunner, OwnWhat } from './own-review';
+import type { AutoChange, AutoQuote } from './review-auto';
 import type { JobVerification } from './verification';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
@@ -269,6 +270,10 @@ export interface IpcContract {
   'bots:ownReview': [OwnRequest, { message: string }];
   /** `look`: compares what was reviewed in this session with what is there now. */
   'bots:ownReviewAction': [{ id: string; action: 'stop' | 'hide' | 'look' }, { message: string }];
+  /** What automatic reviews of a project's jobs, or of one job, would mean. Changes and starts nothing. */
+  'bots:autoQuote': [{ scope: 'project' | 'job'; key: string }, AutoQuote];
+  /** Sets one switch. Only the user's own window can. */
+  'bots:auto': [AutoChange, { message: string }];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
   /** What each project's own rules say about draft pull requests. Only a proposal: the setting is the user's. */

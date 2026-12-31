@@ -13,6 +13,7 @@ import { openBot, useBots } from '../../store/bots';
 import { modelCatalogKey } from '../../store/types';
 import { ModelPicker } from '../ModelPicker';
 import { askConfirm, Button, Field, Modal, Spinner } from '../ui';
+import { AutoReviews } from './AutoReview';
 import './bots.css';
 
 const HOURS = Array.from({ length: 25 }, (_, hour) => hour);
@@ -174,6 +175,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           {canInvoke('app:pickFolder') && <Button variant="ghost" size="sm" icon="plus" style={{ alignSelf: 'flex-start' }} onClick={() => void addProject()}>Add project</Button>}
         </div>
         <PullRequests settings={settings} roots={projects === 'all' ? settings.folders : projects} />
+        <AutoReviews roots={projects === 'all' ? settings.folders : projects} {...(bot ? { bot } : {})} />
         <div className="field">
           <span className="field-label">Harness</span>
           <div className="segmented" role="group" aria-label="Harness" style={{ alignSelf: 'flex-start' }}>

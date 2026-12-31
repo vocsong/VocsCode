@@ -48,3 +48,17 @@ it('lets only a well-formed request for a review of one’s own through', async 
   expect(await call('bots:ownReview', good)).toEqual({ message: 'Review started' });
   expect(own.request).toHaveBeenCalledExactlyOnceWith(good);
 });
+
+it('sets a switch only for a well-formed change, and gives a bot’s no agreement of its own', async () => {
+  const bots = { start: vi.fn(async () => undefined), autoReviewQuote: vi.fn(async () => ({ held: 'x' })), setAutoReview: vi.fn(async () => 'ok') };
+  const handlers = new Map<string, (request: unknown) => Promise<unknown>>();
+  registerBotHandlers({ deps: { bots: bots as unknown as BotService }, handle: (channel: string, run: (request: unknown) => Promise<unknown>) => { handlers.set(channel, run); } } as unknown as Context);
+  const call = (channel: string, request: unknown) => handlers.get(channel)!(request);
+  const good = { scope: 'job', key: 'job_1', mode: 'repair', agreement: 'b'.repeat(64), criteria: ['It adds'] };
+  for (const request of [undefined, {}, { scope: 'bot', key: 'dev' }, { scope: 'job', key: '../job' }, { scope: 'job', key: 'job_1', mode: 'review' }]) await expect(call('bots:autoQuote', request)).rejects.toThrow();
+  for (const request of [undefined, { ...good, mode: 'always' }, { ...good, scope: 'team' }, { ...good, agreement: 'yes' }, { ...good, key: '../job' }, { ...good, sessions: 20 }, { ...good, criteria: [''] }, { ...good, scope: 'project' }, { scope: 'bot', key: 'dev', mode: 'review', agreement: good.agreement }]) await expect(call('bots:auto', request)).rejects.toThrow();
+  expect(bots.autoReviewQuote).not.toHaveBeenCalled();
+  expect(bots.setAutoReview).not.toHaveBeenCalled();
+  expect(await call('bots:auto', good)).toEqual({ message: 'ok' });
+  expect(bots.setAutoReview).toHaveBeenCalledExactlyOnceWith(good);
+});
