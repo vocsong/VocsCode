@@ -76,7 +76,7 @@ class GitHub {
     }
     else if (method === 'GET' && endpoint === '/releases/10/assets') {
       const page = Number(url.searchParams.get('page'));
-      result = this.assets.slice((page - 1) * 100, page * 100).map(({ bytes, ...asset }) => asset);
+      result = this.assets.slice((page - 1) * 100, page * 100).map(({ bytes: _bytes, ...asset }) => asset);
     } else if (method === 'GET' && /^\/releases\/assets\/\d+$/.test(endpoint)) {
       expect(new Headers(init?.headers).get('Accept')).toBe('application/octet-stream');
       if (this.streamFailure) throw new Error('interrupted download');

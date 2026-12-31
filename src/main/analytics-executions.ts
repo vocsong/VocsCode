@@ -816,7 +816,7 @@ function replayContext(ctx: ExecutionContext, turn: TurnRecord | undefined): Exe
 }
 
 function stripKind<T extends object>(line: T & { k?: string }): T {
-  const { k, ...rest } = line;
+  const { k: _k, ...rest } = line;
   return rest as T;
 }
 
