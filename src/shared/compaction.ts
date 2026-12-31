@@ -5,7 +5,10 @@ export const AUTO_COMPACTION_PRESETS: readonly { value: AutoCompactionThreshold;
   { value: '75%', label: '75% of context window' },
   { value: '90%', label: '90% of context window' },
   { value: '100k', label: '100k tokens' },
+  { value: '150k', label: '150k tokens' },
+  { value: '200k', label: '200k tokens' },
   { value: '250k', label: '250k tokens' },
+  { value: '300k', label: '300k tokens' },
   { value: '500k', label: '500k tokens' },
   { value: '750k', label: '750k tokens' },
   { value: '1m', label: '1M tokens' }
@@ -14,7 +17,10 @@ export const AUTO_COMPACTION_PRESETS: readonly { value: AutoCompactionThreshold;
 const AUTO_COMPACTION_VALUES = new Set<string>(AUTO_COMPACTION_PRESETS.map((p) => p.value));
 const ABSOLUTE_THRESHOLDS: Partial<Record<AutoCompactionThreshold, number>> = {
   '100k': 100_000,
+  '150k': 150_000,
+  '200k': 200_000,
   '250k': 250_000,
+  '300k': 300_000,
   '500k': 500_000,
   '750k': 750_000,
   '1m': 1_000_000

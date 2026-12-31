@@ -11,11 +11,12 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 `tests/ci-workflow.test.ts`.
 
 - A `develop` PR that changes only documents runs just the PR text and documentation link checks; the
-  required check still reports pass or fail. The [scope script](../scripts/document-only-scope.mjs)
+  required checks still report pass or fail. The [scope script](../scripts/document-only-scope.mjs)
   holds the list: `README.md`, `CHANGELOG.md` and `docs/**/*.md`, except documents another check reads
   and agent instructions. Anything else in the diff runs the full PR tier. When a test or script
   starts to read a document, take that document off the list. Every job reads the scope itself, so
-  nothing waits for that answer; the required check fails if a job stopped early on any other PR.
+  nothing waits for that answer; `typecheck · test · build (ubuntu)` fails if a job stopped early on
+  any other PR.
 - A `develop` PR that changes bot code, or a file the bots E2E test depends on, runs
   `tests/e2e.bots.test.ts` on Windows before merge, in **Windows bots E2E (offline)**. The
   [scope script](../scripts/bots-e2e-scope.mjs) finds those files from the imports and runs the test
@@ -46,6 +47,18 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 - Assert user-visible outcomes and production boundaries, not just helper results or internals.
 - An assertion that runs only inside `.catch()` is invalid: unexpected success could skip it.
 - Where duplication, retries, or partial writes are risks, check exact terminal states and counts.
+
+## Unused code
+
+`npm run lint` runs [`scripts/unused-code.mjs`](../scripts/unused-code.mjs): `knip` looks for exports, types,
+files and dependencies nothing uses, and only a finding that is not in
+`scripts/unused-code.json` fails.
+
+- The list holds names, not files, so moving code doesn't change it. After removing unused code, run
+  `node scripts/unused-code.mjs --update`. To keep something unused, add its name by hand and say why in the PR.
+- A file that is loaded by path or by name goes under `entry` in `knip.jsonc`, not on the list.
+- Code that only a test uses counts as used, and so does an export its own file uses. CSS is not checked.
+- The owner declined `oxfmt` and `@vitest/coverage-v8` when approving `knip` (issue #857).
 
 ## Playbook verification tools
 
@@ -139,6 +152,14 @@ Opt-in runs:
   Windows, the package dir can be a local install (`node_modules/.bin/pi.cmd`) or the app's own
   `npm install -g --prefix` install (`<appRuntimeDir>/pi-sdk/<version>/node_modules/@earendil-works/pi-coding-agent`,
   shim at `<prefix>/pi.cmd`). `e2e.pi-tools` still uses Pi 0.85.1 to check CLI wrappers and arguments.
+- **Reviewer on Pi (no Electron, no credit):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/review-pi-escape.test.ts`.
+  A scripted model tries to leave the review copy through the real Pi 1.8.0, SDK and CLI, with a profile that adds a tool,
+  a skill, context, a server and extensions. Set `VOCS_CODE_PI_PACKAGE_DIR` to try another CLI version. Without either it is skipped;
+  `tests/review-pi-gate.test.ts` checks the gate, the launch and what holds a review without Pi. The same variables add
+  the real Pi to `tests/review-pi-service.test.ts` (a whole review of a Pi job) and `tests/review-pi-repair.test.ts` (what
+  confirms a repair); `VOCS_CODE_RECORD_PI=1` then also saves `tests/fixtures/review/pi-repair.json` again. Tried with
+  CLI 0.85.1, 1.8.0 and 1.12.0. Another version runs only if Pi confirms the gate at start; 0.74.0 refuses to start and is sent nothing.
 - **Pi SDK child checks (no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-runtime.test.ts tests/pi-sdk-worker.test.ts tests/pi-background-parity.integration.test.ts`.
   These cover Fast request fields, trust on reload, direct and nested native MCP resource approvals,

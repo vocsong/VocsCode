@@ -2,7 +2,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Bot, BotJob, BotsSnapshot, JobRecap } from '../src/shared/bots';
+import type { BotDecision, Bot, BotJob, BotsSnapshot, JobRecap } from '../src/shared/bots';
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { VerificationView } from '../src/shared/verification';
 
@@ -24,6 +24,7 @@ import { SessionControls } from '../src/renderer/src/components/SessionControls'
 import { Sidebar, sidebarNavModel, sidebarNavStart } from '../src/renderer/src/components/Sidebar';
 import { BotDialogs } from '../src/renderer/src/components/bots/BotDialogs';
 import { JobCard, JobCardById, SuggestionCard } from '../src/renderer/src/components/bots/BotCards';
+import { BotDecisions } from '../src/renderer/src/components/bots/BotDecisions';
 import { JobRecapList } from '../src/renderer/src/components/bots/JobRecapList';
 import { Item } from '../src/renderer/src/components/transcript/Groups';
 import { MergeRequestCard } from '../src/renderer/src/components/transcript/MergeRequestCard';
@@ -54,7 +55,7 @@ const settings = { folders: ['C:/work/app', 'C:/work/site'], recentProjects: [],
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
   useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [], layout: singlePaneLayout() } as never);
-  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], recaps: [], reviews: undefined, problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
+  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], decisions: undefined, restore: [], recaps: [], reviews: undefined, problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
 }
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
 const layout = (name: string) => within(screen.getByRole('group', { name: 'Session list layout' })).getByRole('button', { name });
@@ -63,6 +64,7 @@ const confirm = (name: string) => fireEvent.click(screen.getByRole('button', { n
 beforeEach(() => {
   invoke.mockClear();
   for (const key of Object.keys(answers)) delete answers[key];
+  answers['bots:draftRules'] = () => [];
   answers['settings:update'] = (patch) => { useStore.setState({ settings: { ...useStore.getState().settings!, ...patch } }); };
   answers['bots:open'] = () => ({ sessionId: 's_chat' });
   answers['sessions:transcript'] = () => [];
@@ -253,6 +255,20 @@ describe('a bot’s jobs in the sidebar', () => {
       act(() => { useBots.setState({ jobs: [{ ...one, live: {} }] }); });
       says('deciding', 'With the bot', 'app · The bot decides what comes next');
     } finally { vi.useRealTimers(); }
+  });
+
+  it('B-64: says that the bot holds a job and why, below what goes on, and never counts it as waiting for the user', () => {
+    const held = job({ id: 'job_held', title: 'Held', createdAt: 95, sessionIds: ['s_new2'], hold: { why: 'waits until the split has landed', at: 1 }, live: { next: 'bot' } });
+    const free = job({ id: 'job_free', title: 'Free', createdAt: 60, sessionIds: ['s_new2'], live: { next: 'you' } });
+    const recaps = [{ sessionId: 's_chat', rows: [{ jobId: 'job_held', title: 'Held', text: 'Put on hold', state: 'on-hold' as const }] }];
+    crew({ jobs: [held, free], recaps });
+    render(<><Sidebar /><OngoingActivityStrip session={chat} /><JobCard job={held} /></>);
+    const rows = screen.getAllByTestId('ongoing-job');
+    expect(rows.map((row) => [row.querySelector('.ongoing-desc')?.textContent, row.querySelector('.bot-pill')?.textContent])).toEqual([['Free', 'Waits for you'], ['Held', 'On hold']]);
+    expect(rows[1]!.querySelector('.bot-job-latest')?.textContent).toBe('On hold by the bot: waits until the split has landed');
+    expect(screen.getByTestId('ongoing-jobs').dataset.needs).toBeUndefined();
+    expect(screen.getByTestId('bot-job').textContent).toContain('On hold by the bot: waits until the split has landed');
+    expect(summarize(useBots.getState().bots[0]!, [held], useStore.getState().sessions).needs).toBe(0);
   });
 
   it('opens the session its card opens and selects that row, and the bot still opens its chat', async () => {
@@ -451,7 +467,7 @@ describe('cards', () => {
   it('B-05: a working job says since when, opens its session, and can be stopped', async () => {
     render(<JobCard job={job()} />);
     expect(screen.getByRole('article').textContent).toMatch(/Working.*app · Started 3m ago/);
-    expect(buttons()).toEqual(['Open session', 'Stop', 'Merge when ready', 'Drop']);
+    expect(buttons()).toEqual(['Open session', 'Stop', 'Review automatically', 'Merge when ready', 'Drop']);
     answers['bots:job'] = () => ({ message: 'Stopped' });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop' })); });
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'stop' }]);
@@ -527,7 +543,7 @@ describe('cards', () => {
     expect(text()).toContain('PR 12 · asks you when its checks pass');
     // Once it asks you, its card has the answer.
     rerender(<JobCard job={job({ pr: { ...pr, checks: 'passed' }, mergeRequest: { ...mergeRequest, cardId: 'merge_1' } })} />);
-    expect(buttons()).toEqual(['Open session', 'PR 12', 'Review', 'Drop']);
+    expect(buttons()).toEqual(['Open session', 'PR 12', 'Review', 'Review automatically', 'Drop']);
 
     // A bot that merges by itself, unless this job was told to ask. A plain folder has nothing to merge.
     act(() => world({ bots: [bot({ merge: 'auto' })] }, quiet));
@@ -579,6 +595,24 @@ describe('cards', () => {
     expect(await screen.findByText(/already changed in the folder stays as it is/)).toBeTruthy();
     expect(screen.queryByText(/restore point/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
+
+  it('B-55: says how the local branch fared after a merge, with a button only when it could not be updated', async () => {
+    const ended = { ended: { outcome: 'landed' as const, summary: 'x', at: 1 }, cleanup: { state: 'done' as const, at: 1 } };
+    const names = () => screen.getAllByRole('button').map((button) => button.textContent);
+    const { rerender } = render(<JobCard job={job({ ...ended, sync: { branch: 'develop', state: 'done' } })} />);
+    expect(screen.getByTestId('bot-sync').textContent).toBe('Merged. Your local develop is up to date.');
+    expect(names()).not.toContain('Update now');
+    rerender(<JobCard job={job({ ...ended, sync: { branch: 'develop', state: 'held' } })} />);
+    expect(screen.getByTestId('bot-sync').textContent).toContain('when you close Vocs Code');
+    expect(names()).not.toContain('Update now');
+    rerender(<JobCard job={job({ ...ended, sync: { branch: 'develop', state: 'failed', reason: 'you have changes in src/x.ts' } })} />);
+    expect(screen.getByTestId('bot-sync').textContent).toBe('Merged. Your local develop was not updated: you have changes in src/x.ts.');
+    expect(screen.getByRole('article').getAttribute('data-status'), 'it asks for nothing').toBe('done');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Update now' })); });
+    expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'sync' }]);
+    rerender(<JobCard job={job(ended)} />);
+    expect(screen.queryByTestId('bot-sync')).toBeNull();
   });
 
   it('B-21: a suggestion takes one of three answers, then shows which', async () => {
@@ -654,6 +688,18 @@ describe('a review on a job’s card', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     await act(async () => { confirm('Start review'); });
     expect(calls('bots:review').at(-1)).toMatchObject({ repair: true });
+  });
+
+  it('N06: says on which tip a review was made and that it still counts, and why a reviewer would look again', async () => {
+    const base = 'Reviewed on main bbbbbbbb. Still valid on cccccccc: no shared files.';
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 9, rounds: [{ ...round, status: 'passed', findings: [] }], axes: [{ axis: 'standards', id: 'rev_1', base }, NONE] }] }, [chat, free]);
+    answers['bots:reviewQuote'] = () => ({ ...quote, again: ['Standards has only seen the earlier commit dddddddd.'] });
+    show();
+    expect(screen.getByTestId('review-base').textContent).toBe(base);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); });
+    expect(screen.getByTestId('review-again').textContent).toContain('only seen the earlier commit');
+    await act(async () => { confirm('Cancel'); });
+    expect(calls('bots:review')).toEqual([]);
   });
 
   it('N16: shows why a job can’t be reviewed, and starts nothing', async () => {
@@ -915,7 +961,9 @@ describe('the jobs above a bot’s composer', () => {
       const { unmount } = render(<><OngoingActivityStrip session={chat} /><JobCard job={job(over)} /></>);
       const [strip, card] = [screen.getByTestId('ongoing-job'), screen.getByTestId('bot-job')];
       expect(offers(strip)).toEqual(expected);
-      expect(offers(card)).toEqual(expected);
+      // Only the card has room for what is set once.
+      expect(offers(card).filter((name) => name !== 'Review automatically')).toEqual(expected);
+      expect(offers(card).includes('Review automatically')).toBe(!over.ended);
       expect(strip.querySelector('.bot-card-detail')?.textContent).toBe(card.querySelector('.bot-card-detail')?.textContent);
       unmount();
     }
@@ -1067,6 +1115,34 @@ describe('making and changing a bot', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('B-55: updates the local branch after a merge unless told not to, and says how', async () => {
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog');
+    const choice = field(dialog, /After a merge/) as HTMLSelectElement;
+    expect(choice.selectedOptions[0]!.textContent).toBe('Update my local branch (default)');
+    expect(dialog.textContent).toContain('After a merge, that branch is brought up to date, never over your own changes.');
+    answers['bots:update'] = () => bot();
+    fireEvent.change(choice, { target: { value: 'leave' } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /^Save/ })); });
+    expect(calls('bots:update')).toMatchObject([{ profile: { afterMerge: 'leave' } }]);
+  });
+
+  it('N11: proposes the draft rule of a project with its source, and keeps it only once it is chosen', async () => {
+    useStore.setState({ settings: { ...settings, folders: ['C:/work/app', 'C:/work/site'] } });
+    answers['bots:draftRules'] = () => [{ root: 'C:/work/app', file: 'AGENTS.md', says: 'Keep the PR a draft while proof is missing.' }];
+    render(<BotDialogs />);
+    act(() => editBot());
+    const list = await screen.findByTestId('bot-pull-requests');
+    await waitFor(() => expect(list.textContent).toContain('AGENTS.md says: “Keep the PR a draft while proof is missing.”'));
+    expect(within(list).getAllByRole('combobox').map((box) => (box as HTMLSelectElement).value)).toEqual(['', '']);
+    expect(calls('settings:update')).toEqual([]);
+    await act(async () => { fireEvent.click(within(list).getByRole('button', { name: 'Use drafts' })); });
+    expect(calls('settings:update')).toEqual([{ folderSessionDefaults: { 'C:/work/app': { pullRequests: 'draft' } } }]);
+    await act(async () => { fireEvent.change(within(list).getByLabelText('app'), { target: { value: '' } }); });
+    expect(calls('settings:update').at(-1)).toEqual({ folderSessionDefaults: { 'C:/work/app': {} } });
+  });
+
   describe('adding a project from the dialog', () => {
     const open = async (id?: string) => {
       render(<BotDialogs />);
@@ -1128,6 +1204,31 @@ describe('making and changing a bot', () => {
     act(() => editBot('dev'));
     const dialog = await screen.findByRole('dialog', { name: 'Desktop Dev settings' });
     expect(dialog.textContent).toContain('For its chat and its jobs. A job gets another level only if you ask for it.');
+  });
+
+  it('B-54: shows the default context limits to a new bot and to one saved without any, and saves a choice', async () => {
+    const limits = (dialog: HTMLElement) => ['Context limit, chat', 'Context limit, jobs'].map((label) => field(dialog, new RegExp(`^${label}`)) as HTMLSelectElement);
+    const { unmount } = render(<BotDialogs />);
+    act(() => editBot());
+    const fresh = await screen.findByRole('dialog', { name: 'New bot' });
+    expect(limits(fresh).map(({ value, selectedOptions }) => [value, selectedOptions[0]?.text])).toEqual([['250k', '250k tokens (default)'], ['300k', '300k tokens (default)']]);
+    expect([...limits(fresh)[0]!.options].map(({ value }) => value)).toEqual(['100k', '150k', '200k', '250k', '300k', '500k', '50%', '75%', '90%', 'app']);
+    fireEvent.change(field(fresh, 'Name'), { target: { value: 'Keeper' } });
+    fireEvent.change(limits(fresh)[1]!, { target: { value: 'app' } });
+    answers['bots:create'] = (profile) => bot(profile);
+    await act(async () => { fireEvent.click(within(fresh).getByRole('button', { name: 'Create bot' })); });
+    expect(calls('bots:create')).toMatchObject([{ name: 'Keeper', jobContextLimit: 'app' }]);
+    unmount();
+
+    world({ bots: [bot({ jobContextLimit: '150k' })] });
+    render(<BotDialogs />);
+    act(() => editBot('dev'));
+    const dialog = await screen.findByRole('dialog', { name: 'Desktop Dev settings' });
+    expect(limits(dialog).map(({ value }) => value)).toEqual(['250k', '150k']);
+    fireEvent.change(limits(dialog)[0]!, { target: { value: '100k' } });
+    answers['bots:update'] = ({ profile }) => profile;
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })); });
+    expect((calls('bots:update') as [{ profile: Bot }])[0].profile).toMatchObject({ contextLimit: '100k', jobContextLimit: '150k' });
   });
 
   it('leaves out an effort the chosen model does not have', async () => {
@@ -1226,7 +1327,7 @@ describe('a usage limit', () => {
     expect(screen.getByTestId('bot-row').dataset.status).toBe('idle');
     expect(screen.getByTestId('ongoing-jobs').dataset.needs).toBeUndefined();
     const card = screen.getByTestId('bot-job');
-    expect(buttons(card)).toEqual(['Open session', 'Continue now', 'Don’t continue', 'Merge when ready', 'Drop']);
+    expect(buttons(card)).toEqual(['Open session', 'Review automatically', 'Continue now', 'Don’t continue', 'Merge when ready', 'Drop']);
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Continue now' })); });
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Don’t continue' })); });
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'continue' }, { id: 'job_aaaaaa', action: 'hold' }]);
@@ -1320,5 +1421,57 @@ describe('an ended job that keeps its work', () => {
     await act(async () => { confirm('Remove work'); });
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'remove', agreed: ['seen'] }]);
     expect(useStore.getState().toasts.at(-1)?.text).toBe('Removed. What it had is kept for 30 days.');
+  });
+});
+
+describe('what waits for you, above the message box', () => {
+  const pr = { url: 'https://github.com/o/r/pull/7', number: 7, state: 'open' as const, head: 'a'.repeat(40), base: 'main', checks: 'passed' as const, merge: 'ready' as const };
+  const asked = (over: Partial<BotDecision> = {}): BotDecision => ({
+    id: 'dec_aaaaaa', botId: 'dev', question: 'Fix the cache?', why: 'It is slow.', recommended: 0, state: 'open', at: 1,
+    options: [{ label: 'Fix it now', does: 'Starts a fix today.', starts: { projectRoot: 'C:/work/app', title: 'Fix the cache' }, effort: 'high' }, { label: 'Leave it', does: 'Nothing happens.' }], ...over
+  });
+  const merging = job({ id: 'job_bbbbbb', title: 'Ship it', pr, sessionIds: ['s_ship'], mergeRequest: { head: pr.head, base: 'main', summary: 'Ready.', at: 2, cardId: 'i_merge', reason: 'It asks.' } });
+
+  it('shows questions, merges and questions of jobs together, with the buttons there and only there', async () => {
+    answers['git:mergePreview'] = () => ({ head: pr.head, base: 'main', branch: 'x', drafts: { SQUASH: { title: 'T', body: '' } } });
+    world({ decisions: [asked(), asked({ id: 'dec_other', botId: 'other' }), asked({ id: 'dec_old', state: 'answered' })], jobs: [job(), merging] }, [chat, { ...work, status: 'awaiting', updatedAt: 3 }]);
+    const card = (extra: object) => ({ id: 'i_merge', kind: 'info', level: 'info', ts: 1, text: 'x', ...extra }) as TranscriptItem;
+    const request = { sessionId: 's_chat', source: 'tool' as const, url: pr.url, head: pr.head, base: 'main', summary: 'Ready.', reason: 'It asks.' };
+    await act(async () => { render(<>{[card({ mergeRequest: request }), card({ id: 'i_dec', botDecision: 'dec_aaaaaa' })].map((item) => <Item key={item.id} item={item} sessionId="s_chat" canEdit showThinking onImageExpand={() => undefined} />)}<BotDecisions session={chat} /></>); });
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('3 decisions wait for you');
+    const place = within(screen.getByTestId('bot-decisions'));
+    expect(place.getAllByRole('listitem').map((row) => row.getAttribute('data-testid'))).toEqual(['bot-decision', 'bot-decision-merge', 'bot-decision-job']);
+    expect(screen.getAllByRole('button', { name: 'Confirm squash and merge' })).toHaveLength(1);
+    expect(place.getByRole('button', { name: 'Confirm squash and merge' })).toBeTruthy();
+    expect(screen.getByTestId('bot-decision-card').textContent).toContain('Answer it above the message box.');
+    expect(summarize(bot(), [job(), merging], [chat, { ...work, status: 'awaiting' }], useBots.getState().decisions)).toMatchObject({ needs: 3, line: 'Needs you: Fix the cache?' });
+    await act(async () => { fireEvent.click(place.getByRole('button', { name: 'Open session' })); });
+    expect(useStore.getState().activeId).toBe('s_job');
+  });
+
+  it('says in full what a choice does and allows, and sends it with one click', async () => {
+    world({ decisions: [asked()] });
+    render(<BotDecisions session={chat} />);
+    const choice = screen.getByRole('button', { name: 'Fix it now Recommended', description: /Starts a fix today\..*Starts a job in app: “Fix the cache”, at high effort/ });
+    await act(async () => { fireEvent.click(choice); });
+    expect(calls('bots:decision')).toEqual([{ id: 'dec_aaaaaa', answer: { chosen: [0] } }]);
+    expect((choice as HTMLButtonElement).disabled, 'locked until it is saved').toBe(true);
+    act(() => useBots.setState({ decisions: [asked({ state: 'answered', answer: { chosen: [0] } })] }));
+    expect(screen.queryByTestId('bot-decisions')).toBeNull();
+  });
+
+  it('takes own words, several choices, and a dismissal', async () => {
+    world({ decisions: [asked({ many: true }), asked({ id: 'dec_bbbbbb', question: 'And this?', at: 2 })] });
+    render(<BotDecisions session={chat} />);
+    const [first, second] = screen.getAllByTestId('bot-decision').map((row) => within(row));
+    expect((first!.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    for (const name of ['Leave it', /Fix it now/]) fireEvent.click(first!.getByRole('checkbox', { name }));
+    await act(async () => { fireEvent.click(first!.getByRole('button', { name: 'Send' })); });
+    fireEvent.change(second!.getByRole('textbox', { name: 'Other answer' }), { target: { value: ' Next week ' } });
+    await act(async () => { fireEvent.click(second!.getByRole('button', { name: 'Send' })); });
+    expect(calls('bots:decision')).toEqual([{ id: 'dec_aaaaaa', answer: { chosen: [0, 1] } }, { id: 'dec_bbbbbb', answer: { chosen: [], words: 'Next week' } }]);
+    act(() => useBots.setState({ decisions: [asked({ id: 'dec_cccccc' })] }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Dismiss' })); });
+    expect(calls('bots:decision').at(-1)).toEqual({ id: 'dec_cccccc' });
   });
 });

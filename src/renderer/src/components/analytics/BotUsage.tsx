@@ -1,5 +1,6 @@
+import { OWN_REVIEWS } from '@shared/own-review';
 import { useState } from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
+import type { AnalyticsSummary } from '@shared/types';
 import { fmtCost, harnessShort } from '../../format';
 import { useBots } from '../../store/bots';
 import { Button } from '../ui';
@@ -26,7 +27,7 @@ function reported(rows: Rows, key: 'tokens' | 'costUsd') {
 export function BotUsage({ rows, onBack }: { rows: Rows; onBack: () => void }) {
   const bots = useBots((s) => s.bots);
   const names = new Map(bots.map((bot) => [bot.id, bot.name]));
-  const name = (id: string) => names.get(id) ?? `Bot ${id.slice(-8)}`;
+  const name = (id: string) => names.get(id) ?? (id === OWN_REVIEWS ? 'Your own reviews' : `Bot ${id.slice(-8)}`);
   const [filters, setFilters] = useState(all);
   const keys = Object.keys(all) as (keyof typeof all)[];
   const filtered = rows.filter((row) => keys.every((key) => !filters[key] || filters[key] === row[key]));

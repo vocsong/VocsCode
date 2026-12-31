@@ -56,7 +56,6 @@ export interface DesktopBridge {
   notify(title: string, body: string): Promise<void>;
   toggleFullScreen(): void;
   reload(): void;
-  toggleDevTools(): void;
   /** Returns the resulting zoom factor, or null when there is no window. */
   zoom(direction: 'in' | 'out' | 'reset'): number | null;
   edit(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'selectAll'): void;

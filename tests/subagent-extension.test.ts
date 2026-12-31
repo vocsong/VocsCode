@@ -8,7 +8,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtempSync, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVocsCodeSubagents, type SubagentDeps } from '../resources/pi/vocs-code-subagents';
 import { GRANT_EVENT, PLAN_REASON } from '../resources/pi/subagent-gate';
@@ -16,8 +16,9 @@ import { parseRunFile } from '../src/shared/subagents';
 import { deferred } from '../src/main/util/async';
 import { memoryServerDef, vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import { annotatedTools, stubPiMcpBridge, type StubbedBridge } from './support/pi-mcp-stub';
+import { createTempDirs } from './support/temp-dir';
 
-const tempDirs: string[] = [];
+const tempDir = createTempDirs('vocs-subagent-ext-');
 const envKeys = ['VOCS_CODE_MODE_FILE', 'VOCS_CODE_PERMISSION_MODE', 'VOCS_CODE_SUBAGENT_DIR', 'VOCS_CODE_SUBAGENT_COMPLETION_MS', 'VOCS_CODE_PI_NONCE', 'VOCS_CODE_PROJECT_ROOT', 'PI_CODING_AGENT_DIR'] as const;
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -29,19 +30,17 @@ beforeEach(() => {
   // sets Vocs Code's variables, and it sets them to a temp directory.
   for (const key of ['VOCS_CODE_SUBAGENT_DIR', 'VOCS_CODE_PROJECT_ROOT', 'VOCS_CODE_MODE_FILE'] as const) delete process.env[key];
 });
-afterEach(async () => {
+afterEach(() => {
   for (const key of envKeys) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
   }
-  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
-async function tempDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-subagent-ext-'));
-  tempDirs.push(dir);
-  return dir;
-}
+/** Once every step that waits for no timer, file or test has been taken. Nothing here has any files to wait for. */
+const stepsDone = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+/** A run that is over, or a message to the parent that goes out a moment later. */
+const announces = ({ kind }: Record<string, unknown>) => kind === 'end' || kind === 'wakeup';
 
 class FakeBus {
   private handlers = new Map<string, ((payload: unknown) => void)[]>();
@@ -89,9 +88,7 @@ function harness(options: HarnessOptions = {}) {
   process.env.VOCS_CODE_SUBAGENT_COMPLETION_MS = '5';
   // Point at an empty agent dir so the suite never reads the developer's own pi-subagents
   // settings (a real `maxConcurrent` there would silently change the caps under test).
-  const agentDir = mkdtempSync(path.join(os.tmpdir(), 'vocs-subagent-agent-'));
-  tempDirs.push(agentDir);
-  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.PI_CODING_AGENT_DIR = tempDir();
 
   const tools = new Map<string, Record<string, any>>();
   const commands = new Map<string, Record<string, any>>();
@@ -236,7 +233,7 @@ describe('registration', () => {
   });
 
   it('advertises project agent files after session_start and reports readiness', async () => {
-    const dir = await tempDir();
+    const dir = tempDir();
     process.env.PI_CODING_AGENT_DIR = path.join(dir, 'agentdir');
     await fs.mkdir(path.join(dir, 'repo', '.pi', 'agents'), { recursive: true });
     await fs.writeFile(path.join(dir, 'repo', '.pi', 'agents', 'verifier.md'), '---\nname: verifier\ndescription: Runs the verification bar\n---\nVerify things.', 'utf8');
@@ -250,7 +247,7 @@ describe('registration', () => {
 
 describe('foreground runs', () => {
   it('runs a child, reports usage, returns its output and writes the run record', async () => {
-    const dir = await tempDir();
+    const dir = tempDir();
     process.env.VOCS_CODE_SUBAGENT_DIR = path.join(dir, 'subagents');
     const h = harness();
     await createVocsCodeSubagents(h.pi as never, h.deps);
@@ -329,7 +326,7 @@ describe('foreground runs', () => {
 
 describe('model and effort controls', () => {
   it('overrides the child model and effort without changing the parent and persists the configuration', async () => {
-    const dir = await tempDir();
+    const dir = tempDir();
     const h = harness();
     process.env.VOCS_CODE_SUBAGENT_DIR = dir;
     h.parentCtx.thinkingLevel = 'high';
@@ -350,7 +347,7 @@ describe('model and effort controls', () => {
   });
 
   it('uses an agent pin by default but lets an explicit model override it', async () => {
-    const dir = await tempDir();
+    const dir = tempDir();
     await fs.mkdir(path.join(dir, '.pi', 'agents'), { recursive: true });
     await fs.writeFile(path.join(dir, '.pi', 'agents', 'reviewer.md'), '---\nname: reviewer\nmodel: pinned/reasoner\nmcp: false\n---\nReview.');
     const h = harness({ cwd: dir });
@@ -422,7 +419,7 @@ describe('model and effort controls', () => {
   });
 
   it('publishes effective configuration after delayed creation even while the first child prompt is pending', async () => {
-    const dir = await tempDir();
+    const dir = tempDir();
     const entered = deferred<void>(), created = deferred<void>();
     const h = harness({ childDriver: neverFinishes });
     process.env.VOCS_CODE_SUBAGENT_DIR = dir;
@@ -473,7 +470,7 @@ describe('caps', () => {
   });
 
   it('follows the configured maxConcurrent rather than a fixed cap', async () => {
-    const dir = await tempDir();
+    const dir = tempDir();
     await fs.writeFile(path.join(dir, 'subagents.json'), JSON.stringify({ maxConcurrent: 3 }), 'utf8');
     const h = harness({ childDriver: neverFinishes });
     process.env.PI_CODING_AGENT_DIR = dir;
@@ -484,7 +481,7 @@ describe('caps', () => {
   });
 
   it('caps foreground runs at maxConcurrentForeground when it is set', async () => {
-    const dir = await tempDir();
+    const dir = tempDir();
     await fs.writeFile(path.join(dir, 'subagents.json'), JSON.stringify({ maxConcurrent: 20, maxConcurrentForeground: 2 }), 'utf8');
     const h = harness({ childDriver: neverFinishes });
     process.env.PI_CODING_AGENT_DIR = dir;
@@ -631,12 +628,14 @@ describe('background runs and lifecycle', () => {
   });
 
   it('steers a running run and refuses a finished one', async () => {
-    const h = harness({ childDriver: async () => new Promise<void>((resolve) => setTimeout(resolve, 30)) });
+    const work = deferred<void>();
+    const h = harness({ childDriver: () => work.promise });
     await createVocsCodeSubagents(h.pi as never, h.deps);
     const started = (await h.tools.get('subagent')!.execute('call_1', { ...subagentCall, background: true }, undefined, undefined, h.parentCtx)) as { details: Record<string, unknown> };
     await vi.waitFor(() => expect(h.children).toHaveLength(1));
     await h.tools.get('subagent_steer')!.execute('call_2', { runId: started.details.runId as string, message: 'x' }, undefined, undefined, h.parentCtx);
     expect(h.children[0]!.steers).toEqual(['x']);
+    work.resolve();
     await vi.waitFor(() => expect(h.children[0]!.disposed).toBe(true));
     await expect(h.tools.get('subagent_steer')!.execute('call_3', { runId: started.details.runId as string, message: 'x' }, undefined, undefined, h.parentCtx)).rejects.toThrow(/not running/);
   });
@@ -684,7 +683,7 @@ describe('background runs and lifecycle', () => {
       await expect(gateB).resolves.toMatchObject({ block: true });
       let aSettled = false;
       void gateA.then(() => { aSettled = true; });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await stepsDone();
       expect(aSettled).toBe(false);
       answers[0]!('Deny');
       await expect(gateA).resolves.toMatchObject({ block: true });
@@ -755,9 +754,11 @@ describe('background runs and lifecycle', () => {
     const h = harness({ childDriver: () => work.promise });
     await createVocsCodeSubagents(h.pi as never, h.deps);
     await h.tools.get('subagent')!.execute('call_1', { ...subagentCall, background: true }, undefined, undefined, h.parentCtx);
-    h.children[0].dispose = () => disposed.promise;
-    work.resolve(); await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(eventsOf(h).filter((event) => event.kind === 'end')).toHaveLength(0);
+    const dispose = vi.fn(() => disposed.promise);
+    h.children[0].dispose = dispose;
+    work.resolve(); await vi.waitFor(() => expect(dispose).toHaveBeenCalled());
+    await stepsDone();
+    expect(eventsOf(h).filter((event) => announces(event))).toEqual([]);
     expect(h.sent).toHaveLength(0);
     disposed.resolve(); await vi.waitFor(() => expect(eventsOf(h).filter((event) => event.kind === 'end')).toHaveLength(1));
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
@@ -769,12 +770,13 @@ describe('background runs and lifecycle', () => {
     await createVocsCodeSubagents(h.pi as never, h.deps);
     await h.tools.get('subagent')!.execute('call_1', { ...subagentCall, background: true }, undefined, undefined, h.parentCtx);
     const finished = vi.fn(); const shutdown = h.fire('session_shutdown', { reason: 'quit' }).then(finished);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(h.children[0].aborted).toBe(true); expect(finished).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.children[0].aborted).toBe(true));
+    await stepsDone(); expect(finished).not.toHaveBeenCalled();
     expect(h.children[0].disposed).toBe(false); expect(eventsOf(h).filter((event) => event.kind === 'end')).toHaveLength(0);
     work.resolve(); await shutdown;
     expect(eventsOf(h).filter((event) => event.kind === 'end')).toMatchObject([{ status: 'interrupted' }]);
-    await new Promise((resolve) => setTimeout(resolve, 20)); expect(h.sent).toHaveLength(0);
+    // Nor is one on its way.
+    expect(eventsOf(h).filter((event) => event.kind === 'wakeup')).toEqual([]); expect(h.sent).toHaveLength(0);
   });
 
   it('retains a running child on rejected disposal instead of fabricating a terminal notification', async () => {
@@ -782,8 +784,9 @@ describe('background runs and lifecycle', () => {
     await createVocsCodeSubagents(h.pi as never, h.deps);
     const started = await h.tools.get('subagent')!.execute('call_1', { ...subagentCall, background: true }, undefined, undefined, h.parentCtx);
     h.children[0].dispose = () => { throw new Error('child disposal failed'); };
-    work.resolve(); await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(eventsOf(h).filter((event) => event.kind === 'end')).toHaveLength(0);
+    work.resolve(); await vi.waitFor(() => expect(eventsOf(h).some((event) => event.kind === 'uncertain')).toBe(true));
+    await stepsDone();
+    expect(eventsOf(h).filter((event) => announces(event))).toEqual([]);
     const result = await h.tools.get('subagent_result')!.execute('result', { runId: started.details.runId });
     expect(result.details.status).toBe('running'); expect(h.sent).toHaveLength(0);
     await expect(h.fire('session_shutdown', { reason: 'quit' })).rejects.toThrow('child disposal failed');
@@ -797,7 +800,7 @@ describe('background runs and lifecycle', () => {
     const starting = h.tools.get('subagent')!.execute('call_1', { ...subagentCall, background: true }, undefined, undefined, h.parentCtx);
     await vi.waitFor(() => expect(eventsOf(h).filter((event) => event.kind === 'start')).toHaveLength(1));
     const finished = vi.fn(); const shutdown = h.fire('session_shutdown', { reason: 'quit' }).then(finished);
-    await new Promise((resolve) => setTimeout(resolve, 20)); expect(finished).not.toHaveBeenCalled();
+    await stepsDone(); expect(finished).not.toHaveBeenCalled();
     created.resolve(); await starting; await shutdown;
     expect(h.children[0].prompts).toEqual([]); expect(h.children[0].disposed).toBe(true);
     expect(eventsOf(h).filter((event) => event.kind === 'end')).toMatchObject([{ status: 'interrupted' }]);

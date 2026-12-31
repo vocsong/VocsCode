@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CONTROL_HARNESSES, type ControlOwnerState, type ControlScope } from '../../../shared/control';
-import { HARNESS_BY_ID, PERMISSION_MODE_LABELS } from '../../../shared/harness-meta';
-import type { PermissionMode } from '../../../shared/types';
+import { CONTROL_HARNESSES, type ControlOwnerState, type ControlScope } from '@shared/control';
+import { HARNESS_BY_ID, PERMISSION_MODE_LABELS } from '@shared/harness-meta';
+import type { PermissionMode } from '@shared/types';
 import { invoke } from '../api';
 import { Button, Field } from './ui';
 

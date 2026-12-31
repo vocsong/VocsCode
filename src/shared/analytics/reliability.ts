@@ -6,6 +6,7 @@
 import { buildIncidents, countIncident, emptyIncidentCounts, mean, percentile, type Incident, type IncidentCounts } from './incidents';
 import { EXECUTION_RETENTION, isExecution, type ExecutionRecord, type TurnRecord } from './records';
 import { OUTCOME_CLASSIFIER_VERSION, type ErrorCategory, type ErrorSource, type LogicalOperation, type OutcomeClass, type PhysicalTool } from './taxonomy';
+import { byCodeUnit } from '../compare';
 
 export type SampleConfidence = 'insufficient' | 'very_low' | 'low' | 'ok';
 
@@ -669,8 +670,8 @@ export function reliabilityReport(all: ExecutionRecord[], allTurns: TurnRecord[]
     .map(({ sessionSet, harnessSet, modelSet, ...s }) => ({
       ...s,
       sessions: sessionSet.size,
-      harnesses: [...harnessSet].sort(),
-      models: [...modelSet].sort()
+      harnesses: [...harnessSet].sort(byCodeUnit),
+      models: [...modelSet].sort(byCodeUnit)
     }))
     .sort((a, b) => b.count - a.count || b.lastSeen - a.lastSeen || a.signature.localeCompare(b.signature))
     .slice(0, opts.signatureLimit ?? 50);
@@ -764,7 +765,7 @@ export function reliabilityReport(all: ExecutionRecord[], allTurns: TurnRecord[]
 }
 
 /** A report over nothing, for stubs and loading states. */
-export function emptyReliabilityReport(now = Date.now(), rangeDays = 30): ReliabilityReport {
+export function emptyReliabilityReport(now: number, rangeDays = 30): ReliabilityReport {
   return reliabilityReport([], [], { now, rangeDays, retention: EXECUTION_RETENTION });
 }
 

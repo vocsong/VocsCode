@@ -1,5 +1,5 @@
 /** Job updates from before something the user wrote: one folded line in the chat, a row for each job behind it. */
-import type { JobRecap } from '../../../../shared/bots';
+import type { JobRecap } from '@shared/bots';
 import { Icon } from '../ui';
 import { JOB_LABELS, JobMark } from './BotCards';
 import './bots.css';

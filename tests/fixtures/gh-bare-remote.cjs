@@ -51,6 +51,8 @@ if (command === 'pr create') {
   const wanted = (option('--state') ?? 'open').toUpperCase();
   const head = option('--head');
   print(state.prs.filter((pr) => (wanted === 'ALL' || pr.state === wanted) && (!head || pr.headRefName === head)).map(view).reverse());
+} else if (command === 'pr checks') {
+  fail(`no required checks reported on the '${find(args[2])?.headRefName}' branch`);
 } else if (command === 'issue list') {
   print(state.issues);
 } else if (command === 'auth status') {

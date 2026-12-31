@@ -13,7 +13,7 @@ import { TurnUsageTracker } from '../util/turn-usage';
 import type { HarnessAdapter, HarnessContext } from './types';
 import { reportHarnessCommands } from './commands';
 import { codexSkillCommands, codexSkillInvocation, readCodexSkills, type CodexSkill } from './codex-skills';
-import { fastModePricing } from './native/fast-mode-pricing';
+import { fastModePricing } from './fast-mode-pricing';
 import { CODEX_STATIC_MODELS, estimateCostUsd, findPricing, modelsForProvider } from '../models/static-models';
 
 function sandboxFor(mode: PermissionMode): SandboxMode {

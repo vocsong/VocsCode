@@ -9,6 +9,7 @@ import { promises as fs, readdirSync, readFileSync, statSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionStore } from '../src/main/store';
 import { writeProjectMcp, readProjectMcp } from '../src/main/mcp/file';
+import { createClaudeAgent, setClaudeAgentModel } from '../src/main/claude-agents';
 import { installAgentOverride, installPiSubagentsReportUsage } from '../src/main/pi-agents';
 import { PiConfigStore } from '../src/main/pi-config';
 import type { McpServerDef, SessionMeta, TranscriptItem } from '../src/shared/types';
@@ -149,6 +150,72 @@ describe('other whole-file rewrites of user data', () => {
   });
 });
 
+describe('Claude agent definitions in the project', () => {
+  const definition = ['---', '# written by hand', 'name: Explore', 'description: Searches the repo', 'model: old-model', '---', '', 'You search the repo.', ''].join('\r\n');
+  const changed = definition.replace('old-model', 'new-model');
+  async function claudeDefinition(): Promise<{ root: string; dir: string; file: string }> {
+    const root = await tempDir();
+    const dir = path.join(root, '.claude', 'agents');
+    const file = path.join(dir, 'Explore.md');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(file, definition, 'utf8');
+    return { root, dir, file };
+  }
+
+  it('a failed model change keeps the whole Claude definition and says so, and the next one lands', async () => {
+    const { root, dir, file } = await claudeDefinition();
+    await injectDiskFull();
+    expect(await setClaudeAgentModel(root, 'Explore', 'new-model')).toEqual({ ok: false, error: 'injected disk full' });
+    expect(await fs.readFile(file, 'utf8')).toBe(definition);
+    expect(await setClaudeAgentModel(root, 'Explore', 'new-model')).toEqual({ ok: true });
+    expect(await fs.readFile(file, 'utf8')).toBe(changed);
+    expect(await fs.readdir(dir)).toEqual(['Explore.md']);
+  });
+
+  it('a failed new Claude definition leaves no file, so the same name can be created again', async () => {
+    const root = await tempDir();
+    const draft = { name: 'reviewer', description: 'Reviews a diff', prompt: 'You review.' };
+    await injectDiskFull();
+    expect(await createClaudeAgent(root, draft)).toEqual({ ok: false, error: 'injected disk full' });
+    expect(await fs.readdir(path.join(root, '.claude', 'agents'))).toEqual([]);
+    expect((await createClaudeAgent(root, draft)).ok).toBe(true);
+  });
+
+  it('a read-only Claude definition is not replaced', async () => {
+    const { root, file } = await claudeDefinition();
+    await fs.chmod(file, 0o444);
+    try {
+      expect((await setClaudeAgentModel(root, 'Explore', 'new-model')).ok).toBe(false);
+      expect(await fs.readFile(file, 'utf8')).toBe(definition);
+    } finally {
+      await fs.chmod(file, 0o644);
+    }
+  });
+
+  // Making a file link needs a special right on Windows; CI runs these on Ubuntu.
+  it.skipIf(process.platform === 'win32')('a linked Claude definition stays a link, and its target gets the change and keeps its permissions', async () => {
+    const { root, file } = await claudeDefinition();
+    const target = path.join(await tempDir(), 'shared.md');
+    await fs.rename(file, target);
+    await fs.chmod(target, 0o600);
+    await fs.symlink(target, file);
+    expect(await setClaudeAgentModel(root, 'Explore', 'new-model')).toEqual({ ok: true });
+    expect(await fs.readlink(file)).toBe(target);
+    expect(await fs.readFile(target, 'utf8')).toBe(changed);
+    expect((await fs.stat(target)).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === 'win32')('a new Claude definition does not replace a link whose target is missing', async () => {
+    const { root, file } = await claudeDefinition();
+    const target = path.join(root, 'gone.md');
+    await fs.rm(file);
+    await fs.symlink(target, file);
+    const result = await createClaudeAgent(root, { name: 'Explore', description: 'd', prompt: 'p' }, [], { override: true });
+    expect(result).toEqual({ ok: false, error: 'Explore.md is a link to a file that does not exist.' });
+    expect(await fs.readlink(file)).toBe(target);
+  });
+});
+
 /**
  * Raw whole-file writes left in `src/main`, each reviewed. A crash between truncate and write
  * loses the old contents, so anything holding user data goes through `writeText`/`writeJson`
@@ -157,10 +224,9 @@ describe('other whole-file rewrites of user data', () => {
 const RAW_WRITE_ALLOWLIST: Record<string, { count: number; why: string }> = {
   'agent-files.ts': { count: 5, why: 'project agent files and .gitignore lines; follow-up candidate for writeText' },
   'agents/pi-runtime.ts': { count: 3, why: 'Vox Bot launch files regenerated on every start' },
-  'claude-agents.ts': { count: 2, why: 'Claude agent files in the project; follow-up candidate for writeText' },
+  'review/files.ts': { count: 1, why: 'pointer to the project’s objects in a temporary repository: made once in a new folder, removed after the review' },
   'review/snapshot.ts': { count: 2, why: 'review copy of a commit: made once in a new folder, checked by hash, never rewritten' },
   'dictation/local.ts': { count: 1, why: 'install marker in a staging dir that is renamed into place' },
-  'handlers/app.ts': { count: 1, why: 'export to a path the user picked in a save dialog' },
   'handlers/sessions.ts': { count: 1, why: 'Markdown export to a path the user picked in a save dialog' },
   'harness-setup.ts': { count: 1, why: 'generated install script, rewritten before each run' },
   'harness/acp.ts': { count: 1, why: 'the agent\'s own fs/write_text_file request, written as asked' },

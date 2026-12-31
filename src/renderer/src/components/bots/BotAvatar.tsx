@@ -1,4 +1,4 @@
-import type { Bot } from '../../../../shared/bots';
+import type { Bot } from '@shared/bots';
 import './bots.css';
 
 const graphemes = new Intl.Segmenter();

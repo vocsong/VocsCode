@@ -4,6 +4,7 @@ import { parseQuestionPayload, QUESTION_MARKER, QUESTION_RESPONSE_LIMIT, QUESTIO
 import { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../../../resources/pi/vocs-code-fast-mode';
 import { PI_MODELS_SYNC_COMMAND, PI_MODELS_SYNC_MARKER } from '../../../resources/pi/vocs-code-models';
 import { SUBAGENT_CONTROL_COMMAND, SUBAGENT_CONTROL_MARKER, type SubagentControlKind } from '../../../resources/pi/subagent-control';
+import { REVIEW_CALL_MARKER } from '../../../resources/pi/review-gate';
 import { CONTEXT_TRACE_MARKER, parseContextTrace } from '../../../resources/pi/context-trace';
 import { JsonlContextTraceStore, type ContextTraceStore } from '../context-engine/trace-store';
 import { isEffortLevel } from '../../shared/harness-meta';
@@ -13,9 +14,11 @@ import type { EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, Tran
 import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { findContextWindow, modelsForProvider } from '../models/static-models';
 import { LineSplitter, deferred, errorMessage, shortId, truncate, withTimeout, type Deferred } from '../util/async';
+import { AssistantRow } from './assistant-row';
 import { reportHarnessCommands } from './commands';
 import { OPTIONS_ALLOW_DENY } from './permissions';
 import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode, writePiSupplementalModels } from './pi-launch';
+import { assertReviewModel } from './pi-review';
 import { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo, piThinkingLevel, type PiModel } from './pi-models';
 import { piSdkStartupError } from '../pi/sdk-runtime';
 import { PI_SUBAGENT_MARKER, PiSubagentTracker, SUBAGENT_TOOLS } from './pi-subagents';
@@ -25,7 +28,7 @@ import { shutdownChild, spawnTool } from './spawn';
 import { formatToolTitle } from './tool-presentation';
 import type { HarnessAdapter, HarnessContext } from './types';
 
-export { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo };
+export { listPiModels, PI_ENV_KEYS, piModelToInfo };
 
 export const PI_APPROVAL_MARKER = 'VCODE_APPROVAL::';
 const PI_BLOCK_MARKER = 'VCODE_TOOL_BLOCKED::';
@@ -42,7 +45,7 @@ export class PiAdapter implements HarnessAdapter {
   private child: ChildProcess | null = null;
   private pending = new Map<string, Deferred<unknown>>();
   private _busy = false;
-  private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
+  private readonly assistant: AssistantRow;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private declinedTools = new Set<string>();
   private readonly builderWatches = new Map<string, OngoingItem>();
@@ -63,6 +66,8 @@ export class PiAdapter implements HarnessAdapter {
   /** Set only while the running Pi SDK process was launched with metadata context tracing. */
   private contextTrace: ContextTraceStore | undefined;
   private extensionCapabilities = new Set<string>();
+  /** Calls of a reviewer that its gate let through. */
+  private readonly gated = new Set<string>();
   /** Desktop Stop/Steer requests awaiting the subagents extension's receipt, by request id. */
   private readonly subagentControls = new Map<string, { runId: string; kind: SubagentControlKind; ack: Deferred<void> }>();
   private readonly modelSyncs = new Map<string, Deferred<void>>();
@@ -88,6 +93,7 @@ export class PiAdapter implements HarnessAdapter {
   private stopping = false;
 
   constructor(private readonly ctx: HarnessContext) {
+    this.assistant = new AssistantRow(ctx);
     this.usage = new PiUsageAndFastMode(ctx.session().usage, {
       emit: (event) => this.ctx.emit(event),
       updateMeta: (patch) => this.ctx.updateMeta(patch),
@@ -115,6 +121,7 @@ export class PiAdapter implements HarnessAdapter {
   private async startRuntime(): Promise<void> {
     this.extensionNonce = randomUUID();
     this.extensionCapabilities.clear();
+    this.gated.clear();
     this.extensionFailure = null;
     this.exited = false;
     this.transportError = null;
@@ -204,6 +211,7 @@ export class PiAdapter implements HarnessAdapter {
       this.throwTransportError();
       // session_start notifications are emitted before get_state is handled in RPC mode.
       this.assertExtensionsReady();
+      if (this.ctx.review) await assertReviewModel(this.ctx.review, meta.config.model, state.model);
       if (state.sessionFile) this.ctx.updateRef({ piSessionFile: state.sessionFile });
       if (state.model) {
         this.activeModelContextWindow = typeof state.model.contextWindow === 'number' && Number.isFinite(state.model.contextWindow) && state.model.contextWindow > 0 ? state.model.contextWindow : undefined;
@@ -222,6 +230,7 @@ export class PiAdapter implements HarnessAdapter {
       if (checkFolder && await checkMissingPiSessionDir(meta.cwd)) {
         throw new Error(`Pi could not start: session folder is missing or not a directory: ${meta.cwd}. Restore the folder or use an existing worktree.`);
       }
+      if (this.ctx.review && !this.extensionCapabilities.has('review') && errorMessage(error).startsWith('pi exited')) throw new Error('Pi did not start with a reviewer’s limits. This version may be too old for them; update Pi. Nothing was sent.');
       throw error;
     }
     ready = true;
@@ -232,13 +241,15 @@ export class PiAdapter implements HarnessAdapter {
 
   private assertExtensionsReady(): void {
     // A bot's conversation is launched without subagents: it delegates through its own jobs.
-    const required = ['approvals', 'tools', ...(this.ctx.conversationOnly ? [] : ['subagents'])];
+    // A review has the gate and nothing else.
+    const required = this.ctx.review ? ['review'] : ['approvals', 'tools', ...(this.ctx.conversationOnly ? [] : ['subagents'])];
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {
       const detail = this.extensionFailure
         ? (this.runtimeMode === 'cli' ? this.extensionFailure : 'A required extension failed.')
         : `Missing readiness: ${missing.join(', ')}.`;
+      if (this.ctx.review) throw new Error(`Pi did not confirm the reviewer’s limits. ${this.extensionFailure ?? detail} Nothing was sent.`);
       throw new Error(`Incompatible Pi runtime: Vocs Code requires working approvals and tool compatibility extensions. ${detail} Check the Pi profile and installation in Settings → Harnesses; no prompt was sent.`);
     }
   }
@@ -346,8 +357,7 @@ export class PiAdapter implements HarnessAdapter {
         const msg = ev.message as { role?: string; provider?: string; model?: string };
         if (msg?.role === 'assistant') {
           this.usage.onAssistantStart(msg.provider, msg.model);
-          this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true, model: msg.model };
-          this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
+          this.assistant.open(msg.model);
         }
         return;
       }
@@ -361,13 +371,9 @@ export class PiAdapter implements HarnessAdapter {
         // text/thinking deltas may create a bubble; an empty one would be filled with the whole
         // message by message_end and repeat text already shown before the tool call.
         if (ame.type === 'text_delta' && ame.delta) {
-          const a = this.ensureAssistant();
-          a.text += ame.delta;
-          this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: ame.delta });
+          this.assistant.appendText(ame.delta);
         } else if (ame.type === 'thinking_delta' && ame.delta) {
-          const a = this.ensureAssistant();
-          a.thinking = (a.thinking ?? '') + ame.delta;
-          this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: ame.delta });
+          this.assistant.appendThinking(ame.delta);
         } else if (ame.type === 'toolcall_end' && ame.toolCall) {
           this.startTool(ame.toolCall.id, ame.toolCall.name, ame.toolCall.arguments);
         }
@@ -387,17 +393,14 @@ export class PiAdapter implements HarnessAdapter {
           this.lastStopReason = msg.stopReason ?? null;
           this.lastErrorMessage = msg.errorMessage ?? null;
         }
-        if (msg?.role === 'assistant' && this.currentAssistant) {
-          const a = this.currentAssistant;
+        const a = this.assistant.current;
+        if (msg?.role === 'assistant' && a) {
           const content = Array.isArray(msg.content) ? msg.content : [];
           const text = content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
           const thinking = content.filter((c) => c.type === 'thinking').map((c) => c.thinking ?? '').join('\n');
           a.text = text || a.text;
           a.thinking = thinking || a.thinking;
-          a.streaming = false;
-          a.model = msg.model ?? a.model;
-          this.ctx.emit({ type: 'item.upsert', item: { ...a } });
-          this.currentAssistant = null;
+          this.assistant.settle(msg.model);
         }
         return;
       }
@@ -422,6 +425,7 @@ export class PiAdapter implements HarnessAdapter {
       case 'tool_execution_end': {
         const e = ev as { toolCallId: string; toolName: string; result?: { content?: { type: string; text?: string }[]; details?: Record<string, unknown> }; isError: boolean };
         const item = this.toolItems.get(e.toolCallId);
+        if (this.ctx.review && !e.isError && !this.gated.has(e.toolCallId)) { this.stopReview(); return; }
         if (!item || item.status !== 'running') return;
         const declined = this.declinedTools.delete(e.toolCallId);
         const text = (e.result?.content ?? []).map((c) => (c.type === 'text' ? c.text ?? '' : '[image]')).join('\n');
@@ -486,12 +490,9 @@ export class PiAdapter implements HarnessAdapter {
     }
   }
 
-  private ensureAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
-    if (!this.currentAssistant) {
-      this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true };
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-    }
-    return this.currentAssistant;
+  private stopReview(): void {
+    this.ctx.emit({ type: 'error', message: 'The review was stopped: Pi ran a tool without asking the app first.', fatal: true });
+    void this.dispose();
   }
 
   private startTool(id: string, name: string, args: Record<string, unknown>): void {
@@ -503,11 +504,7 @@ export class PiAdapter implements HarnessAdapter {
     this.toolItems.set(id, item);
     this.ctx.emit({ type: 'item.upsert', item });
     // Close the current text bubble so later text appears after the tool card.
-    if (this.currentAssistant && this.currentAssistant.text) {
-      this.currentAssistant.streaming = false;
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-      this.currentAssistant = null;
-    }
+    if (this.assistant.current?.text) this.assistant.settle();
   }
 
   private handleSubagentEvent(raw: string): void {
@@ -523,7 +520,8 @@ export class PiAdapter implements HarnessAdapter {
       }
     };
     // A dialog emitted by the retiring run must not wedge cancellation or acquire a new grant.
-    if ((this.steeringInterrupt || this.pendingSteers > 0) && ['select', 'confirm', 'input', 'editor'].includes(req.method)) {
+    // A reviewer asks nobody: its gate decides, and nothing else is loaded that could.
+    if ((this.ctx.review || this.steeringInterrupt || this.pendingSteers > 0) && ['select', 'confirm', 'input', 'editor'].includes(req.method)) {
       respond({ cancelled: true });
       return;
     }
@@ -656,7 +654,7 @@ export class PiAdapter implements HarnessAdapter {
       return true;
     }
     // Trace markers are ours only while tracing is on; otherwise the notice is handled as before.
-    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, PI_MODELS_SYNC_MARKER, SUBAGENT_CONTROL_MARKER,
+    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, PI_MODELS_SYNC_MARKER, SUBAGENT_CONTROL_MARKER, REVIEW_CALL_MARKER,
       ...(this.contextTrace ? [CONTEXT_TRACE_MARKER] : [])].find((prefix) => message.startsWith(prefix));
     if (!marker) return false;
     try {
@@ -671,9 +669,11 @@ export class PiAdapter implements HarnessAdapter {
           if (payload.ok === true) control.ack.resolve();
           else if (payload.ok === false) control.ack.reject(new Error(typeof payload.error === 'string' && payload.error ? payload.error : 'The subagent did not accept the control.'));
         }
+      } else if (marker === REVIEW_CALL_MARKER) {
+        if (typeof payload.toolCallId === 'string') this.gated.add(payload.toolCallId);
       } else if (marker === PI_FAST_MODE_MARKER) {
         this.usage.handleFastModeNotification(payload);
-      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
+      } else if (marker === PI_READY_MARKER && (payload.capability === 'review' || payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
         if (payload.ready === false) this.extensionCapabilities.delete(payload.capability);
         else this.extensionCapabilities.add(payload.capability);
       } else if (marker === PI_EXTENSION_ERROR_MARKER) {
@@ -719,11 +719,7 @@ export class PiAdapter implements HarnessAdapter {
     // turnStartedAt was reset (or before a start was seen) carries no duration at all, since
     // measuring from 0 would report an epoch-long wall time.
     const wallMs = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : undefined;
-    if (this.currentAssistant) {
-      this.currentAssistant.streaming = false;
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-      this.currentAssistant = null;
-    }
+    this.assistant.settle();
     try {
       const stats = await withTimeout(
         this.request<{ tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }; cost?: number; contextUsage?: { tokens?: number; contextWindow?: number } | null; sessionFile?: string }>('get_session_stats'),

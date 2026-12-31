@@ -1,21 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
-import type { GitMergeMethod, GitMergePreview, MergeCard } from '../../../../shared/types';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '@shared/github-pull-request';
+import type { GitMergeMethod, GitMergePreview, MergeCard } from '@shared/types';
 import { invoke } from '../../api';
 import { useCanInvoke } from '../../capabilities';
 import { toastError, useStore } from '../../store';
-import { openJobPullRequest } from '../../store/bots';
+import { openJobPullRequest, useWaitsAbove } from '../../store/bots';
 import { Button, Spinner } from '../ui';
 
 /** A nonblocking handoff. Only GitHub supplies the commit text; agent prose is plain text. */
-export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: string; itemId: string; request: MergeCard }) {
+export function MergeRequestCard({ sessionId, itemId, request, inTranscript = false }: { sessionId: string; itemId: string; request: MergeCard; inTranscript?: boolean }) {
   const { url, head, base, outcome } = request;
   const link = parseGitHubPullRequestUrl(url);
   const desktop = useCanInvoke('git:mergeCard');
   const session = useStore(s => s.sessions.find(row => row.id === sessionId));
   const openHere = useStore(s => s.openPullRequestLink);
   const review = () => { if (session?.bot?.role === 'chat') void openJobPullRequest(url).catch(toastError); else openHere(sessionId, url); };
-  const active = desktop && session && !session.archived && session.config.permissionMode !== 'plan' &&
+  // A bot's open merge has its buttons above the message box, and nowhere twice.
+  const above = useWaitsAbove(session, itemId) && inTranscript;
+  const active = !above && desktop && session && !session.archived && session.config.permissionMode !== 'plan' &&
     request.sessionId === sessionId && !outcome && link?.url === url;
   const [preview, setPreview] = useState<GitMergePreview>();
   const [method, setMethod] = useState<GitMergeMethod>('SQUASH');
@@ -75,6 +77,7 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
       <span className="approval-desc">Why you: {request.reason}</span>
     </div>
     <div className="mono small">{preview && <bdi>{preview.branch} · </bdi>}{head.slice(0, 8)} → <strong><bdi>{base}</bdi></strong></div>
+    {above && !outcome && <span className="approval-desc">Decide on it above the message box.</span>}
     {active && <>
       {preview?.drafts.SQUASH && preview.drafts.MERGE && (
         <label className="field field-inline" style={{ margin: 0, flex: 'none' }}>

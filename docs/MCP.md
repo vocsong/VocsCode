@@ -43,13 +43,13 @@ tool's import dialog understands. The cost is that it is nominally Claude's file
   `approvalPolicy: 'never'`. Making them callable means auto-approving MCP tool calls in a harness
   with no approval UI, which is a permission decision for the user, not a default.
 
-Dialects: `src/main/mcp/effective.ts`. Native client: `src/main/harness/native/mcp-tools.ts`.
+Dialects: `src/main/mcp/effective.ts`.
 Pi bridge: `resources/pi/vocs-code-mcp.ts`. Codex suppression of app-owned names:
 `src/main/harness/codex-mcp-config.ts`.
 
 ### Bot tools
 
-`vocs-bots` gives a Claude or Pi bot's conversation its own tools (jobs, merging, memory, follow-ups, suggestions). Only that
+`vocs-bots` gives a Claude or Pi bot's conversation its own tools (jobs, merging, memory, follow-ups, suggestions, questions on cards). Only that
 conversation gets it, and it gets no other server. The stdio process relays to a loopback endpoint bound to the running
 conversation; the app checks each call against the bot, its projects and who started the turn. It has no switch in the MCP page.
 Job sessions keep the project's ordinary servers, without `vocs-merge`.
@@ -81,7 +81,7 @@ switched off per repo.
 Resolution and the per-harness secret channel: `src/main/mcp/effective.ts`, `tests/mcp.test.ts`.
 
 **Tool calls.** Gating and the read-only allowlist for the app's own servers:
-`src/shared/builtin-tools.ts`, `tests/native-mcp.test.ts`, `tests/pi-mcp-builtin-trust.test.ts`.
+`src/shared/builtin-tools.ts`, `tests/permission-tiers.test.ts`, `tests/pi-mcp-builtin-trust.test.ts`.
 
 **Memory gateway.** See [Local Knowledge and Memory](INTELLIGENCE.md).
 

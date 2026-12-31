@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 import { LIMIT_GAP, LIMIT_MARGIN, LIMIT_RETRIES } from '../src/shared/bot-limits';
 import { isPaused, jobDetail, jobStatus, type BotJob } from '../src/shared/bots';
-import { closeWorlds, eventually, makeWorld, withJob, type World } from './support/bots';
+import type { BotState } from '../src/main/bots/store';
+import { closeWorlds, eventually, holdSaves, makeWorld, withJob, type World } from './support/bots';
 
 afterEach(async () => {
   await closeWorlds();
@@ -508,6 +509,9 @@ describe('the user during a pause', () => {
     await eventually(() => expect(world.state().events.some(({ owed }) => owed)).toBe(true));
     past(world, HOUR);
     world = await world.restart();
+    await later(world, () => expect(world.jobTurns).toHaveLength(1));
+    // The clock stands still until its report is on file: here a second passes in 15 ms, and saving takes longer than that.
+    await eventually(() => expect(world.state().events.some(({ text }) => text.includes('Done.'))).toBe(true));
     await later(world, () => expect(world.chatTurns).toHaveLength(1));
     expect(world.jobTurns).toHaveLength(1);
     for (const part of ['How is it going?', 'Done.']) expect(world.chatTurns[0]!.split(part)).toHaveLength(2);
@@ -646,6 +650,50 @@ describe('what never goes on by itself', () => {
     await paused(world, 'Fix it');
     await world.manager.stop(shown(world, 'Fix it').sessionIds[0]!);
     past(world, HOUR);
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+  });
+
+  it('a job whose session was stopped by hand, also before that is saved, until the user writes', async () => {
+    const world = await makeWorld();
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    await eventually(() => expect(Object.keys(shown(world, 'Fix it').seenTurns)).toHaveLength(1));
+    const [session = ''] = shown(world, 'Fix it').sessionIds;
+    const save = holdSaves(world, (draft) => !!draft.jobs[0]?.stopped);
+    await world.manager.stop(session);
+    await save.reached;
+    past(world, HOUR);
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+    save.release();
+    await eventually(() => expect(world.state().jobs[0]).toMatchObject({ stopped: true }));
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+    world.job = ({ say }) => say('Done.');
+    await world.manager.send(session, { text: 'Go on.' });
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+  });
+
+  it.each(['its session', 'the job'])('a job where saving that you stopped %s failed, and you are told', async (what) => {
+    const world = await makeWorld({ waits: { retryMs: 1500 } });
+    world.job = () => { throw limit(world, HOUR); };
+    await withJob(world, 'Fix it');
+    await paused(world, 'Fix it');
+    const { id, sessionIds: [session = ''] } = shown(world, 'Fix it');
+    const { store } = world.service['deps'];
+    vi.spyOn(store, 'update').mockRejectedValueOnce(new Error('EBUSY'));
+    if (what === 'the job') await expect(world.service.jobAction(id, 'stop')).rejects.toThrow(/stopped, but that could not be saved: EBUSY/);
+    else {
+      await world.manager.stop(session);
+      await vi.waitFor(async () => expect(JSON.stringify(await world.items(session))).toContain('could not be saved: EBUSY'));
+    }
+    past(world, HOUR);
+    await takeTurns(world);
+    expect(world.jobTurns).toHaveLength(1);
+    // It is tried again by itself.
+    await eventually(() => { expect(world.state().jobs[0]).toMatchObject({ stopped: true }); expect(world.state().jobs[0]?.paused).toBeUndefined(); });
     await takeTurns(world);
     expect(world.jobTurns).toHaveLength(1);
   });
@@ -858,6 +906,118 @@ describe('what never goes on by itself', () => {
     await eventually(() => expect(answer).toMatchObject({ ok: false, text: expect.stringMatching(/still working|stopped it partway/) as string }));
     await aWhile();
     expect(world.github.merge).not.toHaveBeenCalled();
+  });
+});
+
+/** Stops this job on a disk that is busy just then, so that the stop is not on file yet. */
+async function stopUnsaved(world: World, id: string): Promise<void> {
+  const { store } = world.service['deps'];
+  const update = store.update.bind(store);
+  let failed = false;
+  vi.spyOn(store, 'update').mockImplementation(async (change) => {
+    if (!failed) {
+      const draft = structuredClone(store.current) as BotState;
+      change(draft);
+      if (draft.jobs.some((job) => job.id === id && job.stopped)) {
+        failed = true;
+        throw new Error('EBUSY');
+      }
+    }
+    return update(change);
+  });
+  await expect(world.service.jobAction(id, 'stop')).rejects.toThrow(/stopped, but that could not be saved: EBUSY/);
+}
+
+describe('a stop that could not be saved at once', () => {
+  const RETRY = 1000;
+  const waiting = (world: World) => world.service['jobs']['unsavedStops'].size;
+  /** Until the stop is on file, and longer than it takes to be tried again. */
+  const pastRetry = async (world: World) => {
+    await new Promise((resolve) => setTimeout(resolve, RETRY + 100));
+    await eventually(() => expect(waiting(world)).toBe(0));
+    await world.service['deps'].store.flush();
+  };
+  /** A job that has reported, and whose bot has heard of it. */
+  const reported = async (retryMs = RETRY) => {
+    const world = await makeWorld({ waits: { retryMs } });
+    const made = await withJob(world, 'Fix it');
+    await eventually(() => expect(world.chatTurns.some((text) => text.includes('finished a turn'))).toBe(true));
+    await eventually(() => expect(world.state().events).toHaveLength(0));
+    return { world, ...made };
+  };
+
+  it('does not take back that the user lets the job merge after it', async () => {
+    const { world, job } = await reported();
+    await stopUnsaved(world, job.id);
+    await world.service.jobAction(job.id, 'merge');
+    await pastRetry(world);
+    expect(world.state().jobs[0]).toMatchObject({ stopped: true, mayMerge: true });
+  });
+
+  it('does not take back that the user tells its bot to merge it after it', async () => {
+    const { world, chat, job } = await reported();
+    world.openPr(job, { checks: 'running' });
+    const answers: string[] = [];
+    world.chat = async ({ text, call }) => { if (text.endsWith('Merge it')) answers.push((await call('request_merge', { job: job.id, summary: 'Fixes it' })).text); };
+    await stopUnsaved(world, job.id);
+    await world.manager.send(chat, { text: 'Merge it' });
+    await eventually(() => expect(answers).toHaveLength(1));
+    await pastRetry(world);
+    expect(world.state().jobs[0]).toMatchObject({ stopped: true, mayMerge: true });
+  });
+
+  it('does not take back that the user has the job try again after it', async () => {
+    const world = await makeWorld({ waits: { retryMs: RETRY } });
+    const { botId } = await withJob(world, 'First');
+    world.jobRefuses = () => 'Signed out.';
+    const { id } = await world.service['jobs'].start(botId, { projectRoot: world.repo, title: 'Second', brief: 'Do the second' });
+    await eventually(() => expect(shown(world, 'Second').attention?.text).toContain('Signed out.'));
+    delete world.jobRefuses;
+    await stopUnsaved(world, id);
+    await world.service.jobAction(id, 'start');
+    await eventually(() => expect(world.jobTurns.at(-1)).toContain('Do the second'));
+    await pastRetry(world);
+    expect(shown(world, 'Second').attention).toBeUndefined();
+    expect(shown(world, 'Second').stopped).toBeUndefined();
+  });
+
+  it('does not call for the user while a session they added after it is at work', async () => {
+    const { world, chat, job } = await reported();
+    const work = Promise.withResolvers<void>();
+    world.job = async ({ say }) => { await work.promise; say('Reviewed.'); };
+    world.chat = async ({ text, call }) => { if (text.endsWith('Get it reviewed')) expect(await call('add_session', { job: job.id, brief: 'Review it' })).toMatchObject({ ok: true }); };
+    await stopUnsaved(world, job.id);
+    await world.manager.send(chat, { text: 'Get it reviewed' });
+    await eventually(() => expect(world.jobTurns.at(-1)).toContain('Review it'));
+    await pastRetry(world);
+    const now = { status: status(world, 'Fix it'), attention: shown(world, 'Fix it').attention };
+    work.resolve();
+    expect(now).toEqual({ status: 'working', attention: undefined });
+  });
+
+  it.each(['through its bot', 'in its own session'])('goes on when the user writes to it %s before that', async (where) => {
+    const { world, chat, job } = await reported(60_000);
+    world.chat = async ({ text, call }) => { if (text.endsWith('Go on')) await call('message_job', { job: job.id, text: 'Go on' }); };
+    await stopUnsaved(world, job.id);
+    await eventually(() => expect(waiting(world)).toBe(1));
+    await world.manager.send(where === 'through its bot' ? chat : job.sessionIds[0]!, { text: 'Go on' });
+    await eventually(() => expect(world.jobTurns).toHaveLength(2));
+    expect(world.jobTurns[1]).toContain('Go on');
+    await eventually(() => { expect(waiting(world)).toBe(0); expect(world.state().jobs[0]?.stopped).toBeUndefined(); expect(world.state().jobs[0]?.halted).toBeUndefined(); });
+  });
+
+  it.each([['when it is tried again', RETRY], ['on closing', 60_000]])('is forgotten %s if its job is gone', async (when, retryMs) => {
+    const { world, botId, job } = await reported(retryMs);
+    await stopUnsaved(world, job.id);
+    await world.service.jobAction(job.id, 'drop');
+    await world.service.remove(botId);
+    expect(world.state().jobs).toEqual([]);
+    if (when === 'on closing') {
+      expect(waiting(world)).toBe(1);
+      let closing: Promise<void> | undefined;
+      expect(() => { closing = world.service.close(); }).not.toThrow();
+      await closing;
+    } else await pastRetry(world);
   });
 });
 

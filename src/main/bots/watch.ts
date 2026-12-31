@@ -257,7 +257,7 @@ export class JobWatch {
     this.idle.set(job.id, since);
     if (now - since < STALL.idleMs) return;
     const left = this.left(job);
-    this.unlessAtIt(job, (current) => this.isIdle(current, this.ctx.sessionsOf(current)), () => this.stall(job, 'idle', '', `Nothing has happened in it for ${span(now - since)}, and ${left.length ? `all that still runs is what it left behind: ${named(left)}` : 'nothing of it runs'}. It has no open pull request, and you have done nothing with its last report.`));
+    this.unlessAtIt(job, (current) => this.isIdle(current, this.ctx.sessionsOf(current)), () => this.stall(job, 'idle', '', `Nothing has happened in it for ${span(now - since)}, and ${left.length ? `all that still runs is what it left behind: ${named(left)}` : 'nothing of it runs'}. ${job.hold ? `You put it on hold: ${job.hold.why}. If that is over, message it. If not, leave it on hold.` : 'It has no open pull request, and you have done nothing with its last report.'}`));
   }
 
   /** Processes say more than events: a build that prints nothing still works. */

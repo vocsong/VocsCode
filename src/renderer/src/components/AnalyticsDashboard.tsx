@@ -4,7 +4,7 @@
  * live while the view is open.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AnalyticsSummary } from '../../../shared/types';
+import type { AnalyticsSummary } from '@shared/types';
 import { canInvoke, invoke, on } from '../api';
 import { relTime } from '../format';
 import { useStore } from '../store';

@@ -199,6 +199,8 @@ const MODELLED_KEYS = new Set([
   'related', 'supersedes', 'superseded_by', 'contradicts', 'created_at', 'updated_at', 'updated_by', 'evidence_count',
   'review_state', 'reviewed_by', 'reviewed_at', 'review_note'
 ]);
+/** Mirrors KNOWLEDGE_VERIFICATION_METHODS in src/shared/knowledge.ts: any other method verifies nothing. */
+const VERIFICATION_METHODS = ['human-review', 'commit', 'test', 'source-check'];
 /** Recorded verification belongs to the claim it checked; it does not survive a different claim. */
 const VERIFICATION_KEYS = ['verified_by', 'verified_at', 'verified_actor', 'verified_revision', 'verified_note'];
 
@@ -247,6 +249,8 @@ function anchorsOf(raw) {
   return out;
 }
 
+const trimmed = (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
+
 /* ───────────────────────────── wiki access ─────────────────────────────── */
 
 function toPage(text, abs, complete = false) {
@@ -277,13 +281,13 @@ function toPage(text, abs, complete = false) {
     supersededBy: typeof raw.superseded_by === 'string' ? raw.superseded_by : undefined,
     createdAt: typeof raw.created_at === 'string' ? raw.created_at : undefined,
     updatedAt: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
-    updatedBy: typeof raw.updated_by === 'string' ? raw.updated_by : undefined,
-    reviewState: typeof raw.review_state === 'string' ? raw.review_state : undefined,
+    updatedBy: trimmed(raw.updated_by),
+    reviewState: trimmed(raw.review_state),
     reviewedBy: typeof raw.reviewed_by === 'string' ? raw.reviewed_by : undefined,
     reviewedAt: typeof raw.reviewed_at === 'string' ? raw.reviewed_at : undefined,
     reviewNote: typeof raw.review_note === 'string' ? raw.review_note : undefined,
     evidenceCount: evidence,
-    verified: typeof raw.verified_by === 'string' && typeof raw.verified_at === 'string',
+    verified: VERIFICATION_METHODS.includes(trimmed(raw.verified_by)) && !!trimmed(raw.verified_at),
     extra: extraOf(raw),
     body: complete ? parsed.body : parsed.body.slice(0, MAX_BODY_CHARS),
     abs
@@ -354,8 +358,13 @@ export function servable(page) {
   return page.status === 'current' || page.status === 'uncertain';
 }
 
+/**
+ * Mirrors authorityOf and authorityLabel in src/shared/knowledge.ts, held together by
+ * tests/knowledge-authority.test.ts. Only `human` counts here: `human:<name>` protects a page from
+ * an agent's rewrite (isHumanAuthored) without saying it was reviewed.
+ */
 function authorityOf(page) {
-  if (isHumanAuthored(page)) return 2;
+  if (page.reviewState === 'reviewed' || page.updatedBy === 'human') return 2;
   if (page.status === 'current') return 3;
   if (page.status === 'uncertain' || page.status === 'deprecated') return 4;
   return 5;

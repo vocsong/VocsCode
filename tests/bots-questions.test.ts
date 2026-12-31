@@ -12,13 +12,13 @@ it.each([
   const world = await makeWorld();
   const { job } = await withJob(world, 'Change visibility', { harness });
   const chat = world.chatStarts[0];
-  expect(chat).toContain(`In an interactive turn, you must call ${tool}`);
+  expect(chat).toContain(`In a turn the user wrote, call ${tool} if your next step depends on the answer`);
   expect(chat).not.toContain('prefer the question picker');
-  expect(chat).toContain('On background updates, defer the question until the user returns');
+  expect(chat).toContain('for anything that can wait, call ask_decision');
   expect(chat).not.toContain(other);
-  expect(chat).toContain('one question per call');
-  expect(chat).toContain('Wait for the answer');
-  expect(chat).toContain('Skip is not consent');
+  expect(chat).toContain('One question per card');
+  expect(chat).toContain('wait for the answer');
+  expect(chat).toContain('Dismissed or skipped is not consent');
   expect(chat).toContain('question from a job');
   expect(chat).toContain('review all your open jobs');
   expect(chat).toContain('request_merge only for a verified PR');
@@ -41,19 +41,19 @@ it.each([
   expect(chat).toContain('never guess or override the scheduler');
   if (harness === 'antigravity') {
     expect(chat).toContain('native ask_question tool with one question per card');
-    expect(chat).toContain('Only if the tool is unavailable, ask one question in text');
+    expect(chat).toContain('Only if ask_question is unavailable, ask one plain question in text');
     expect(chat).toContain('A skipped or cancelled card is not an answer');
     expect(chat).toContain('only delivers direct user turns');
     expect(chat).toContain('never substitute commands');
     expect(chat).not.toMatch(/ask_user|AskUserQuestion|show the question card/);
   } else {
-    expect(chat).toContain(`must call ${harness === 'pi' ? 'ask_user' : 'AskUserQuestion'}`);
+    expect(chat).toContain(`call ${harness === 'pi' ? 'ask_user' : 'AskUserQuestion'} if`);
     expect(chat).not.toContain(harness === 'pi' ? 'AskUserQuestion' : 'ask_user');
     expect(chat).not.toContain('ask_question');
-    expect(chat).toContain('On background updates, defer the question');
+    expect(chat).toContain('call ask_decision');
   }
   expect(chat).not.toContain('Ask questions in text');
-  expect(chat).toContain('required written request');
+  expect(chat).toContain('An answer is never a merge approval');
   expect(world.service.instructions(world.sessionOf(job))).not.toMatch(/ask_user|AskUserQuestion|ask_question/);
 });
 
@@ -64,13 +64,10 @@ it('instructs the bot to distinguish status from blockers and keep permissions o
   const chat = world.chatStarts[0];
   expect(chat).toContain('Answer status requests plainly');
   expect(chat).toContain('no card');
-  expect(chat).toContain('name the blocker');
-  expect(chat).toContain('already open');
-  expect(chat).toContain('tool is unavailable');
-  expect(chat).toContain('Never ask during a check-in');
-  expect(chat).toContain('not authorization');
-  expect(chat).toContain('written request');
+  expect(chat).toContain('if something waits on a card, name it');
+  expect(chat).toContain('Don’t repeat a card in your text');
+  expect(chat).toContain('also in updates and check-ins');
+  expect(chat).toContain('never replaces a merge card, a permission prompt or a setting');
   expect(chat).toContain('start_job, schedule or delete_routine');
-  expect(chat).toContain('write the level they want in chat');
-  expect(chat).toContain('For authorization, including effort changes, the permission rules below take precedence');
+  expect(chat).toContain('ask with a card that names the level');
 });

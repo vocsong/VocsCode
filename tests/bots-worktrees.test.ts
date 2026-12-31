@@ -1,7 +1,6 @@
 /** Job cleanup and leftovers against real repositories: what counts as landed, and what is never lost. */
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Leftovers } from '../src/main/bots/leftovers';
@@ -10,6 +9,7 @@ import {
   checkoutState, deleteBranch, dropRestorePoint, LandedChanges, listWorktrees, projectBase, removeCheckout, restoreBranch, saveRestorePoint
 } from '../src/main/bots/worktrees';
 import type { BotRestorePoint } from '../src/shared/bots';
+import { createTempDirs } from './support/temp-dir';
 
 /** Something that happens the moment Git has moved a worktree, once. */
 const { moved, commands } = vi.hoisted(() => ({
@@ -35,6 +35,7 @@ vi.mock('../src/main/git/exec', async (original) => {
   };
 });
 
+const tempDir = createTempDirs('vocs-bots-wt-');
 let base: string;
 let root: string;
 
@@ -60,7 +61,7 @@ async function worktree(name: string): Promise<string> {
 }
 
 beforeEach(async () => {
-  base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-wt-')));
+  base = tempDir();
   root = path.join(base, 'repo');
   await fs.mkdir(root);
   git(root, 'init', '-q', '-b', 'main');
@@ -71,10 +72,17 @@ beforeEach(async () => {
   git(root, 'commit', '-qm', 'Start');
 });
 
-afterEach(async () => {
+afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
-  await fs.rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
+
+/** Puts the clock that watches for a removal that stands still in the hands of the test: it moves only with `vi.advanceTimersByTime`. */
+const holdClock = () => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }); };
+/** How long a removal in the tests may stand still. */
+const STUCK_MS = 3000;
+/** The disk does not answer, and so much time goes by that whoever waits gives up. */
+const standStill = () => { vi.advanceTimersByTime(STUCK_MS); };
 
 describe('what counts as landed', () => {
   it('tells apart two versions that differ only in their spaces', async () => {
@@ -299,10 +307,21 @@ describe('removing a checkout', () => {
 it.runIf(process.platform === 'win32')('waits a moment for a folder a stopping process still holds', async () => {
   const dir = await worktree('letting-go');
   const { spawn } = await import('node:child_process');
-  const child = spawn(process.execPath, ['-e', 'console.log("up"); setTimeout(() => {}, 700)'], { cwd: dir });
+  const child = spawn(process.execPath, ['-e', 'console.log("up"); setInterval(() => {}, 1000)'], { cwd: dir });
   await new Promise((resolve) => child.stdout.once('data', resolve));
-  await removeCheckout(root, dir, { head: head(dir) });
-  expect(await there(dir)).toBe(false);
+  const stopped = new Promise((resolve) => child.once('exit', resolve));
+  let moves = 0;
+  // It stops once Windows has refused to move its folder.
+  commands.before = async (args) => { if (args[1] === 'move' && ++moves === 2) { child.kill(); await stopped; } };
+  try {
+    await removeCheckout(root, dir, { head: head(dir) });
+    expect(moves).toBeGreaterThan(1);
+    expect(await there(dir)).toBe(false);
+  } finally {
+    commands.before = undefined;
+    child.kill();
+    await stopped;
+  }
 });
 
 describe('a removal that is watched', () => {
@@ -311,11 +330,12 @@ describe('a removal that is watched', () => {
   it('may take as long as it needs while each Git command ends', async () => {
     const dir = await worktree('slow');
     const sha = head(dir);
-    commands.before = () => new Promise((resolve) => setTimeout(resolve, 500));
+    holdClock();
+    let took = 0;
+    commands.before = async () => { took += 500; vi.advanceTimersByTime(500); };
     const steps = new Steps(1800);
-    const from = Date.now();
     await steps.watch(() => removeCheckout(root, dir, { head: sha, signal: steps.signal, progress: steps.moved }));
-    expect(Date.now() - from, 'longer than it may stand still').toBeGreaterThan(1800);
+    expect(took, 'longer than it may stand still').toBeGreaterThan(1800);
     expect(await there(dir)).toBe(false);
   });
 
@@ -392,11 +412,12 @@ describe('leftovers', () => {
     const { rm, unlink } = fs;
     let free: () => void = () => undefined;
     const until = new Promise<void>((resolve) => { free = resolve; });
+    holdClock();
     const isIn = (target: unknown) => String(target).split(path.sep).includes('stuck');
-    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => { if (isIn(target)) await until; return rm(target, options); });
-    vi.spyOn(fs, 'unlink').mockImplementation(async (target) => { if (isIn(target)) await until; return unlink(target); });
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => { if (isIn(target)) { standStill(); await until; } return rm(target, options); });
+    vi.spyOn(fs, 'unlink').mockImplementation(async (target) => { if (isIn(target)) { standStill(); await until; } return unlink(target); });
     try {
-      const spare = leftovers({ stuckMs: 3000 });
+      const spare = leftovers({ stuckMs: STUCK_MS });
       const { id, items } = await spare.scan(root);
       const pick = [stuck, fine].map((place) => items.find((item) => item.path === place)!.id);
       const results = await spare.remove(id, pick);
@@ -412,24 +433,29 @@ describe('leftovers', () => {
   it('keeps what it saved when it is given up after the folder is gone', async () => {
     const dir = await worktree('gone');
     await write(dir, 'draft.md', 'never added\n');
-    const spare = leftovers({ stuckMs: 3000 });
+    const spare = leftovers({ stuckMs: STUCK_MS });
     const { id, items } = await spare.scan(root);
     const { access } = fs;
     let free: () => void = () => undefined;
     const until = new Promise<void>((resolve) => { free = resolve; });
     let held = false;
+    holdClock();
+    const watch = vi.spyOn(Steps.prototype, 'watch');
+    let givenUp: Steps | undefined;
     vi.spyOn(fs, 'access').mockImplementation(async (target, mode) => {
-      if (String(target).includes('.vocs-removing-') && !await there(String(target))) { held = true; await until; }
+      if (String(target).includes('.vocs-removing-') && !await there(String(target))) { held = true; standStill(); await until; }
       return access(target, mode);
     });
     try {
       expect(await spare.remove(id, [items.find((item) => item.path === dir)!.id])).toMatchObject([{ ok: false, detail: expect.stringContaining('It got stuck') }]);
       expect(held).toBe(true);
+      givenUp = watch.mock.contexts[0] as Steps;
     } finally {
       free();
       vi.restoreAllMocks();
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // It gets to its end all the same, once the disk answers.
+    await givenUp!.settled();
     expect(kept).toHaveLength(1);
     expect(git(root, 'show', `${kept[0]!.ref}:draft.md`)).toBe('never added');
   });
@@ -444,12 +470,15 @@ describe('leftovers', () => {
     let free: () => void = () => undefined;
     const until = new Promise<void>((resolve) => { free = resolve; });
     const started: string[] = [];
+    let hangs = true;
+    holdClock();
+    const watch = vi.spyOn(Steps.prototype, 'watch');
     vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
-      if (String(target).includes('.vocs-removing-')) { started.push(path.basename(String(target))); await until; }
+      if (String(target).includes('.vocs-removing-')) { started.push(path.basename(String(target))); if (hangs) standStill(); await until; }
       return unlink(target);
     });
     const go = async () => {
-      const spare = leftovers({ stuckMs: 3000 });
+      const spare = leftovers({ stuckMs: STUCK_MS });
       const { id, items } = await spare.scan(root);
       return (await spare.remove(id, [items.find((item) => item.branch === 'job/links')!.id]))[0]!;
     };
@@ -457,8 +486,9 @@ describe('leftovers', () => {
       expect(await go()).toMatchObject({ ok: false, detail: expect.stringContaining('It got stuck') });
       expect(await go()).toMatchObject({ ok: false, detail: expect.stringContaining('has not let go of it yet') });
       expect(started).toEqual(['one']);
+      hangs = false;
       free();
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await Promise.all((watch.mock.contexts as Steps[]).map((steps) => steps.settled()));
       expect(started, 'the one given up starts nothing more').toEqual(['one']);
       expect(await go()).toMatchObject({ ok: true });
     } finally {
@@ -483,16 +513,19 @@ describe('leftovers', () => {
     let free: () => void = () => undefined;
     const until = new Promise<void>((resolve) => { free = resolve; });
     const order: string[] = [];
+    let hangs = false;
     vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
       const inside = String(target).split(path.sep).at(-2);
       if (inside === 'fails') { order.push('failed'); throw Object.assign(new Error('EPERM'), { code: 'EPERM', path: String(target) }); }
-      if (inside === 'hangs') { await until; order.push('let go'); }
+      if (inside === 'hangs') { hangs = true; await until; order.push('let go'); }
       return unlink(target);
     });
     try {
       const removal = removeCheckout(root, dir, { head: head(dir) }).catch((error: unknown) => { order.push('returned'); return error; });
-      await vi.waitFor(() => expect(order).toContain('failed'), { timeout: 15_000 });
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await vi.waitFor(() => { expect(order).toContain('failed'); expect(hangs).toBe(true); }, { timeout: 15_000 });
+      // If it did not wait for the other one, nothing would keep it from returning now.
+      await new Promise((resolve) => { setImmediate(resolve); });
+      expect(order).toEqual(['failed']);
       free();
       expect(await removal).toMatchObject({ message: expect.stringContaining('It was only partly removed') });
       expect(order).toEqual(['failed', 'let go', 'returned']);

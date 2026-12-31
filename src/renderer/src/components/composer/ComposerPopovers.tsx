@@ -1,6 +1,6 @@
 /** Autocomplete popovers for @file mentions and /slash commands in the Composer. */
 import React from 'react';
-import type { SlashEntry } from '../../../../shared/harness-commands';
+import type { SlashEntry } from '@shared/harness-commands';
 import { Icon } from '../ui';
 
 export interface MentionState {

@@ -10,6 +10,7 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { byCodeUnit } from '../shared/compare';
 import { AGENT_TOOL_NAMES, isValidAgentName, parseAgentFile, serializeAgentFile, type AgentFileFields, type ParsedAgentFile } from '../shared/agent-files';
 import type { AgentTemplate, ProjectAgent, ProjectAgentInfo } from '../shared/agent-info';
 
@@ -60,7 +61,7 @@ export async function listProjectAgents(projectRoot: string, templateDir?: strin
   const ignored = ignoreFile?.split('\n').some((line) => line.trim() === AGENT_IGNORE_PATTERN) ?? false;
   const inRepo = (await git(projectRoot, ['rev-parse', '--is-inside-work-tree'])).stdout.trim() === 'true';
   const agents: ProjectAgent[] = [];
-  for (const entry of entries.sort()) {
+  for (const entry of entries.sort(byCodeUnit)) {
     if (!entry.toLowerCase().endsWith('.md')) continue;
     const file = path.join(dir, entry);
     let parsed: ParsedAgentFile | null = null;
@@ -89,7 +90,7 @@ export async function readTemplates(templateDir: string | undefined): Promise<Ag
     return [];
   }
   const templates: AgentTemplate[] = [];
-  for (const entry of entries.sort()) {
+  for (const entry of entries.sort(byCodeUnit)) {
     if (!entry.toLowerCase().endsWith('.md')) continue;
     const file = path.join(templateDir, entry);
     try {

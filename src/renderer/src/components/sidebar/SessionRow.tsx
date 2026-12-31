@@ -1,9 +1,9 @@
 /** Individual sidebar session row with inline rename, pin/drag, context menu, and status picker. */
 import { memo, useRef, useState } from 'react';
-import type { FolderStyle, SessionMeta } from '../../../../shared/types';
-import { hasLiveWork, sessionActivityBadge } from '../../../../shared/ongoing';
-import { modelRefName } from '../../../../shared/model-names';
-import { sessionTitleText } from '../../../../shared/session-title';
+import type { FolderStyle, SessionMeta } from '@shared/types';
+import { hasLiveWork, sessionActivityBadge } from '@shared/ongoing';
+import { modelRefName } from '@shared/model-names';
+import { sessionTitleText } from '@shared/session-title';
 import { invoke } from '../../api';
 import { basename, relTime } from '../../format';
 import { archiveSession } from '../../sessionActions';

@@ -1,16 +1,18 @@
 /** Git plumbing facade behind the Changes/Branches panels, worktrees, and GitHub /pr & /merge flows. */
-export { gh, gitCommonDir, gitFolderBranch, gitRoot, setGitDiagnostics, setGitLog, withRepoGitMutex } from './git/exec';
+export { gh, gitFolderBranch, gitRoot, setGitDiagnostics, setGitLog } from './git/exec';
 export { gitCommit, gitDiff, gitRangeEvidence, gitRevertFile, gitStageAll, gitSummary } from './git/working-tree';
 export { gitCreateGitHubRepo, gitGithubIdentity, gitInit, gitPush, gitSetIdentity, gitSetRemote, gitSetupStatus, isRemoteUrl } from './git/setup';
 export {
   branchGitState,
-  findSessionPrs,
   gitCreatePr,
   gitIssueComments,
   gitIssues,
   gitMergedHeads,
   gitMergePr,
   gitPrFacts,
+  gitRetest,
+  gitTestedBase,
+  gitTestedChecks,
   gitPrMap,
   gitPullRequest,
   gitPullRequestComments,
@@ -35,13 +37,11 @@ export {
   restoreWorktree,
   slugify,
   worktreeAddForBranch,
-  WorktreeDirtyError,
-  worktreeInfo
+  WorktreeDirtyError
 } from './git/worktrees';
 export {
   gitBranches,
   gitBranchesOverview,
-  gitCheckout,
   gitDeleteBranch,
   gitFetchPrune,
   gitPruneWorktrees,

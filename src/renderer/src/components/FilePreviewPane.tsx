@@ -1,9 +1,9 @@
 /** The right-panel file drawer. Opening a file never takes space from the conversation layout. */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { diffLines } from 'diff';
-import { imageMimeType, type WorkspaceImage } from '../../../shared/image-files';
-import { FILE_PREVIEW_MAX_BYTES } from '../../../shared/ipc';
-import type { SessionMeta } from '../../../shared/types';
+import { imageMimeType, type WorkspaceImage } from '@shared/image-files';
+import { FILE_PREVIEW_MAX_BYTES } from '@shared/ipc';
+import type { SessionMeta } from '@shared/types';
 import { canInvoke, invoke, invokeErrorMessage, isMac, modKey } from '../api';
 import { showInFolder } from '../file-open';
 import { installMarkdownHandlers, renderMarkdown } from '../markdown';

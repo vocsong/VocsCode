@@ -3,8 +3,8 @@
  * into a harness up to date on explicit Recheck and in the background once `modelsUpdatedAt` goes
  * stale, without ever failing harness discovery or spamming unauthenticated endpoints.
  */
-import { isClaudeCapableProvider, isCodexBuiltinProvider, isOpenAiWireProvider } from '../../shared/providers';
 import type { HarnessId, ModelInfo, ProviderConfig } from '../../shared/types';
+import { HARNESS_RUNTIME } from '../harness/registry';
 import { errorMessage, withTimeout } from '../util/async';
 import { assertProviderEndpoint, fetchProviderModels, resolveProviderApiKey } from './providers';
 
@@ -14,25 +14,8 @@ const LOCAL_REFRESH_TIMEOUT_MS = 2_000;
 
 /** Providers whose models or metadata are merged into `harness` during catalog discovery. */
 export function providersForHarness(harness: HarnessId, providers: readonly ProviderConfig[]): ProviderConfig[] {
-  const enabled = providers.filter((p) => p.enabled);
-  switch (harness) {
-    case 'native':
-      return [];
-    case 'codex':
-      return enabled.filter((p) => !!p.baseUrl && !isCodexBuiltinProvider(p.id) && isOpenAiWireProvider(p));
-    case 'claude':
-      return enabled.filter((p) => isClaudeCapableProvider(p));
-    case 'pi':
-      // Pi enriches reasoning efforts from OpenRouter and supplements enabled providers it already lists.
-      return enabled.filter((p) => p.kind === 'openrouter' || p.id === 'opencode-go' || p.id === 'deepseek' || p.id === 'openai' || p.id === 'anthropic');
-    case 'codex-exec':
-    case 'cursor':
-    case 'acp':
-    case 'freehand':
-    case 'vocs-harness':
-    case 'antigravity':
-      return [];
-  }
+  const { usesProvider } = HARNESS_RUNTIME[harness];
+  return providers.filter((p) => p.enabled && usesProvider(p));
 }
 
 export function isProviderCatalogStale(

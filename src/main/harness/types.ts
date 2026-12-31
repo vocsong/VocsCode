@@ -95,13 +95,14 @@ export interface HarnessAdapter {
   setFastMode?(enabled: boolean): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   /** False means the adapter accepted the request but had too little context to reduce. */
-  compact?(): Promise<boolean | void>;
+  compact?(options?: {
+    /** The app asked for it by itself: report no turn and no running or idle for it, because whoever waits for this session's turns would take it for one. */
+    quiet?: boolean;
+  }): Promise<boolean | void>;
   /**
-   * Engines that compact on their own: the app hands over the token window instead of asking for a
-   * compaction. Presence of this method opts the adapter out of app-requested automatic compaction,
-   * because such an engine can only be reached between turns — the one moment it has nothing to
-   * compact — while it reduces context from inside a turn by itself. `undefined` restores the
-   * engine's own default, so a threshold the user clears leaves no trace.
+   * Engines that also compact inside a turn: the app hands over the size at which they should, so
+   * that one long turn stays within it too. Between turns the app still checks for itself.
+   * `undefined` restores the engine's own default, so a threshold the user clears leaves no trace.
    */
   setAutoCompactionWindow?(tokens: number | undefined): Promise<void>;
   /** Restores context to immediately before a persisted user message. Only supported by adapters with durable checkpoints. */
@@ -123,7 +124,7 @@ export interface HarnessFactory {
 }
 
 // Best-effort detection of obviously destructive shell commands; not exhaustive.
-// Verbatim copy kept in resources/pi/vocs-code-approvals.ts — keep the two in sync.
+// Verbatim copy kept in resources/pi/subagent-gate.ts; tests/resource-mirrors.test.ts compares the two.
 export const DANGEROUS_COMMAND_PATTERNS: RegExp[] = [
   // rm: recursive + force flags in any arrangement, including shell-quoted flags
   /\brm\s+(?=(?:(?:"[^"]*"|'[^']*'|-\S+)\s+)*(?:"-[a-z]*r[a-z]*"|'-[a-z]*r[a-z]*'|"--recursive"|'--recursive'|-[a-z]*r[a-z]*\b|--recursive\b))(?=(?:(?:"[^"]*"|'[^']*'|-\S+)\s+)*(?:"-[a-z]*f[a-z]*"|'-[a-z]*f[a-z]*'|"--force"|'--force'|-[a-z]*f[a-z]*\b|--force\b))/i,

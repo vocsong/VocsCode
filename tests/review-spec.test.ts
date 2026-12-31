@@ -271,6 +271,8 @@ describe('the Spec reviewer', () => {
     await aWhile(50);
     save.release();
     await stopped;
+    // The stop doesn't wait for the packet to be settled. Then a moment more, so one that goes late is still seen.
+    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('held'));
     await aWhile();
     expect(seen).toMatchObject({ reviews: { length: 2 }, packets: [] });
     expect(reviewOf(world)?.repairing?.state).toBe('held');
@@ -288,6 +290,8 @@ describe('the Spec reviewer', () => {
     await aWhile(50);
     save.release();
     await stopped;
+    // The stop doesn't wait for the packet to be settled. Then a moment more, so one that goes late is still seen.
+    await eventually(() => expect(reviewOf(world)?.repairing?.state).toBe('held'));
     await aWhile();
     expect(seen).toMatchObject({ reviews: { length: 2 }, packets: [] });
     expect(reviewOf(world)?.repairing?.state).toBe('held');

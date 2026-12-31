@@ -1,9 +1,7 @@
 /** Renders a unified diff with per-file revert and commit actions. */
 import { useMemo, useState } from 'react';
-import { parseUnifiedDiff, type DiffFile } from '../../../shared/diff-parse';
+import { parseUnifiedDiff, type DiffFile } from '@shared/diff-parse';
 import { askConfirm, Icon } from './ui';
-
-export { parseUnifiedDiff };
 
 export function DiffView({ diff, compact, onRevert }: { diff: string; compact?: boolean; onRevert?: (path: string) => void }) {
   const files = useMemo(() => parseUnifiedDiff(diff), [diff]);

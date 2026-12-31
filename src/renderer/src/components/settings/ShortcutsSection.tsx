@@ -1,7 +1,7 @@
 /** Settings → Shortcuts: custom bindings for common functions, plus a read-only reference of the fixed ones. */
 import React, { useState } from 'react';
-import { BUILTIN_SHORTCUT_GROUPS, SHORTCUT_COMMANDS, accelFromEvent, formatAccelerator, isReservedAccel, shortcutCommandInfo, type ShortcutCommand } from '../../../../shared/shortcuts';
-import type { AppSettings } from '../../../../shared/types';
+import { BUILTIN_SHORTCUT_GROUPS, SHORTCUT_COMMANDS, accelFromEvent, formatAccelerator, isReservedAccel, shortcutCommandInfo, type ShortcutCommand } from '@shared/shortcuts';
+import type { AppSettings } from '@shared/types';
 import { invoke, isMac } from '../../api';
 import { SettingsGroup } from '../SettingsPrimitives';
 import { Button, Icon, Kbd } from '../ui';

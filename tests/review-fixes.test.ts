@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { gateAction, isOutsideWorkspace } from '../src/main/harness/permissions';
-import { globToRegExp } from '../src/main/harness/native/tools';
+import { gateAction, isOutsideWorkspace, requiresPathApproval } from '../src/main/harness/permissions';
 import { parseUnifiedDiff } from '../src/shared/diff-parse';
 import { DANGEROUS_COMMAND_PATTERNS, isDangerousCommand } from '../src/main/harness/types';
 import { pickSessionModels } from '../src/renderer/src/models';
@@ -194,14 +194,22 @@ describe('permission gate hardening', () => {
     expect(isOutsideWorkspace(cwd, process.platform === 'win32' ? 'C:\\Windows\\x.txt' : '/etc/passwd', path)).toBe(true);
     expect(isOutsideWorkspace(cwd, undefined, path)).toBe(false);
   });
-});
-
-describe('glob trailing **', () => {
-  it('matches everything below a directory', () => {
-    const re = globToRegExp('src/**');
-    expect(re.test('src/a.ts')).toBe(true);
-    expect(re.test('src/x/y/z.tsx')).toBe(true);
-    expect(re.test('lib/a.ts')).toBe(false);
+  it('asks for paths that leave through a link, for dangling links and for paths it cannot read', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'path-approval-'));
+    try {
+      const [cwd, outside] = [path.join(base, 'project'), path.join(base, 'outside')];
+      for (const dir of [cwd, outside]) fs.mkdirSync(dir);
+      const link = process.platform === 'win32' ? 'junction' : 'dir';
+      fs.symlinkSync(outside, path.join(cwd, 'linked'), link);
+      fs.symlinkSync(path.join(base, 'missing'), path.join(cwd, 'dangling'), link);
+      await expect(requiresPathApproval(cwd, 'new/deep/file')).resolves.toBe(false);
+      await expect(requiresPathApproval(cwd, 'linked/new/deep/file')).resolves.toBe(true);
+      await expect(requiresPathApproval(cwd, 'dangling/new/deep/file')).resolves.toBe(true);
+      const lstat = vi.spyOn(fs.promises, 'lstat').mockRejectedValueOnce(Object.assign(new Error('access denied'), { code: 'EACCES' }));
+      try {
+        await expect(requiresPathApproval(cwd, 'blocked')).resolves.toBe(true);
+      } finally { lstat.mockRestore(); }
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 });
 

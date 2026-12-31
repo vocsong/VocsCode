@@ -5,7 +5,7 @@
  * steps appear as a compact banner on top of the Git tab, so the guide is not lost at `git init`.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import type { GitSetupStatus, SessionMeta } from '../../../shared/types';
+import type { GitSetupStatus, SessionMeta } from '@shared/types';
 import { invoke, platform } from '../api';
 import { useStore } from '../store';
 import * as host from '../terminal/actions';

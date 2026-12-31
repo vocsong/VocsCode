@@ -326,8 +326,58 @@ export async function gitRoot(cwd: string): Promise<string | null> {
   });
 }
 
-/** Reads HEAD in this exact folder, including unborn branches and linked worktrees. */
-export async function gitFolderBranch(cwd: string): Promise<{ branch?: string; detached?: boolean }> {
+type FolderHead = { branch?: string; detached?: boolean };
+/** Git's answer for each folder, and the HEAD file it was given for. */
+const folderHeads = new Map<string, { head: string; answer: FolderHead }>();
+
+/**
+ * The HEAD file Git reads for this folder, as its path and content. Null when no folder above it is
+ * a repository; undefined when only Git can say (an unreadable, linked or reftable HEAD, a bare one).
+ */
+async function readFolderHead(cwd: string): Promise<string | null | undefined> {
+  if (process.env.GIT_DIR) return undefined;
+  const missing = (error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  };
+  try {
+    for (let dir = await fs.realpath(cwd); ; dir = path.dirname(dir)) {
+      const dotGit = path.join(dir, '.git');
+      const found = await fs.stat(dotGit).catch(missing);
+      if (found) {
+        const link = found.isDirectory() ? undefined : /^gitdir: (.+?)[\r\n]*$/.exec(await fs.readFile(dotGit, 'utf8'))?.[1];
+        if (!found.isDirectory() && !link) return undefined;
+        const file = path.join(link ? path.resolve(dir, link) : dotGit, 'HEAD');
+        // An old-style HEAD is a link to the branch's file, so its content doesn't name the branch.
+        if (!(await fs.lstat(file)).isFile()) return undefined;
+        const content = await fs.readFile(file, 'utf8');
+        return content.trim() && !content.includes('refs/heads/.invalid') ? `${file}\n${content}` : undefined;
+      }
+      if (await fs.stat(path.join(dir, 'HEAD')).catch(missing)) return undefined;
+      if (path.dirname(dir) === dir) return null;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The branch checked out in this exact folder, including unborn branches and linked worktrees. The
+ * sidebar asks every few seconds, so Git is started only when HEAD isn't the one it last answered for.
+ */
+export async function gitFolderBranch(cwd: string): Promise<FolderHead> {
+  const head = await readFolderHead(cwd);
+  if (head === null) return {};
+  const known = folderHeads.get(cwd);
+  if (head && known?.head === head) return { ...known.answer };
+  const answer = await askFolderBranch(cwd);
+  // A checkout while Git ran could pair its answer with the other HEAD.
+  if (head && answer.branch && (await readFolderHead(cwd)) === head) folderHeads.set(cwd, { head, answer });
+  else folderHeads.delete(cwd);
+  return { ...answer };
+}
+
+async function askFolderBranch(cwd: string): Promise<FolderHead> {
   const branch = await git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
   if (branch.code === 0 && branch.stdout.trim()) return { branch: branch.stdout.trim() };
   const head = await git(cwd, ['rev-parse', '--verify', '--short', 'HEAD']);

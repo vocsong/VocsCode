@@ -74,12 +74,31 @@ describe('a sign-in in Claude Code’s own settings files, which a reviewer does
     }
     return claudeFileSettings(sources, path.join(dir, 'project'), { CLAUDE_CONFIG_DIR: path.join(dir, 'home') });
   }
-  it.each([[{ apiKeyHelper: 'x' }, 'apiKeyHelper'], [{ env: { ANTHROPIC_AUTH_TOKEN: 'secret-value' } }, 'ANTHROPIC_AUTH_TOKEN'], [{ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, 'CLAUDE_CODE_USE_BEDROCK'], [{ awsAuthRefresh: 'x' }, 'awsAuthRefresh']])('holds the review and names it: %j', async (settings, name) => {
+  it.each([[{ apiKeyHelper: 'x' }, 'apiKeyHelper'], [{ env: { ANTHROPIC_AUTH_TOKEN: 'secret-value' } }, 'ANTHROPIC_AUTH_TOKEN'], [{ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, 'CLAUDE_CODE_USE_BEDROCK'], [{ awsAuthRefresh: 'x' }, 'awsAuthRefresh'], [{ proxyAuthHelper: 'secret-value' }, 'proxyAuthHelper']])('holds the review and names it: %j', async (settings, name) => {
     for (const file of ['home/settings.json', 'project/.claude/settings.json', 'project/.claude/settings.local.json']) {
       const { held } = await ask({ [file]: settings });
       expect(held).toContain(name);
       expect(held).not.toContain('secret-value');
     }
+  });
+  it.each(['ANTHROPIC_BASE_URL', 'https_proxy', 'ALL_PROXY', 'NODE_EXTRA_CA_CERTS', 'USE_BUILTIN_RIPGREP', 'RIPGREP_CONFIG_PATH'])('holds it for %s in .claude.json, which Claude Code always reads', async (name) => {
+    for (const file of ['home/.claude.json', 'home/.config.json']) {
+      const { held } = await ask({ [file]: { env: { [name]: 'secret-value' } } }, []);
+      expect(held).toContain(name);
+      expect(held).toContain(path.basename(file));
+      expect(held).not.toContain('secret-value');
+    }
+    expect((await ask({ 'home/.claude.json': '{' }, [])).held).toMatch(/can’t be read/);
+    expect(await ask({ 'home/.claude.json': { env: { FOO: '1' }, model: 'x', mcpServers: {} } }, [])).toEqual({});
+  });
+  it('holds it for a variable that takes the code somewhere the app can’t name', async () => {
+    const ask = (env: NodeJS.ProcessEnv) => claudeFileSettings([], '', { CLAUDE_CONFIG_DIR: path.join(os.tmpdir(), 'vocs-no-such-folder'), ...env });
+    for (const env of [{ CLAUDE_CODE_USE_BEDROCK: '1' }, { ANTHROPIC_CUSTOM_HEADERS: 'secret-value' }, { ANTHROPIC_UNIX_SOCKET: 'secret-value' }, { NODE_EXTRA_CA_CERTS: 'secret-value' }, { HTTPS_PROXY: 'socks5://secret-value' }]) {
+      const { held } = await ask(env);
+      expect(held).toContain(Object.keys(env)[0]);
+      expect(held).not.toContain('secret-value');
+    }
+    expect(await ask({ CLAUDE_CODE_USE_BEDROCK: '0', HTTPS_PROXY: 'http://proxy.example.invalid' })).toEqual({});
   });
   it('is no concern where jobs don’t load that file either', async () => {
     expect(await ask({ 'project/.claude/settings.json': { apiKeyHelper: 'x' } }, ['user'])).toEqual({});
@@ -101,7 +120,13 @@ describe('what an administrator’s settings run in every session', () => {
     vi.resetModules();
     expect(await answer(async () => { throw new Error('locked'); })).toContain('can’t be read');
     vi.resetModules();
-    expect(await answer(async () => ({ effective: {} }))).toBeUndefined();
+    expect(await answer(async () => ({ effective: { env: { DISABLE_TELEMETRY: '1' }, model: 'opus' } }))).toBeUndefined();
+    for (const effective of [{ env: { HTTPS_PROXY: 'secret-value' } }, { apiKeyHelper: 'secret-value' }, { proxyAuthHelper: 'secret-value' }, { policyHelper: { path: 'secret-value' } }]) {
+      vi.resetModules();
+      const held = await answer(async () => ({ effective }));
+      expect(held).toMatch(/HTTPS_PROXY|apiKeyHelper|proxyAuthHelper|policyHelper/);
+      expect(held).not.toContain('secret-value');
+    }
   });
 });
 
@@ -112,6 +137,11 @@ describe('who gets the code', () => {
     expect(sendsTo(provider({}), model, {})).toEqual({ name: 'Gateway (gateway.example.invalid)', route: 'https://gateway.example.invalid/v1' });
     expect(sendsTo(provider({ baseUrl: '' }), model, {}).name).toBe('Anthropic');
     expect(sendsTo({ providers: [] } as unknown as AppSettings, undefined, { ANTHROPIC_BASE_URL: 'https://proxy.example.invalid' }).name).toBe('proxy.example.invalid');
+    // A proxy is named without the password in it, and is part of what is agreed to.
+    const proxied = sendsTo(provider({}), model, { https_proxy: 'http://me:secret@proxy.example.invalid:8080' });
+    expect(proxied.name).toBe('Gateway (gateway.example.invalid) through the proxy proxy.example.invalid:8080');
+    expect(proxied.route).not.toBe('https://gateway.example.invalid/v1');
+    expect(sendsTo(provider({}), model, { HTTPS_PROXY: 'http://proxy.example.invalid', NO_PROXY: '.example.invalid' }).name).toBe('Gateway (gateway.example.invalid)');
   });
 });
 

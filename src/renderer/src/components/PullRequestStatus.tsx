@@ -1,5 +1,5 @@
-import { parseGitHubPullRequestUrl } from '../../../shared/github-pull-request';
-import type { SessionMeta } from '../../../shared/types';
+import { parseGitHubPullRequestUrl } from '@shared/github-pull-request';
+import type { SessionMeta } from '@shared/types';
 import { invoke } from '../api';
 import { toastError } from '../store';
 import { Button, Icon } from './ui';

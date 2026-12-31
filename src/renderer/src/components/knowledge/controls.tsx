@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { IntelligenceView } from '../../../../shared/intelligence';
+import type { IntelligenceView } from '@shared/intelligence';
 import { Button, Spinner } from '../ui';
 
 export const LOCAL_REFLECTION_NOTE = 'After completed turns, Local can save a short lesson or outcome on this device. Capture makes no model calls.';

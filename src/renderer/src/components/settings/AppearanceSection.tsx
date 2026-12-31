@@ -1,8 +1,8 @@
 /** Settings → Appearance: interface mode, color theme/palette, and typography. */
 import { useEffect, useState } from 'react';
-import { DEFAULT_PALETTE, GROUP_LABELS, GROUP_ORDER, PALETTES, THEME_MODES, findPalette, resolveScheme, swatchFor, type PaletteId, type ThemeMode } from '../../../../shared/themes';
-import type { AppSettings } from '../../../../shared/types';
-import { UI_MODES, type UiModeId } from '../../../../shared/ui-modes';
+import { DEFAULT_PALETTE, GROUP_LABELS, GROUP_ORDER, PALETTES, THEME_MODES, findPalette, resolveScheme, swatchFor, type PaletteId, type ThemeMode } from '@shared/themes';
+import type { AppSettings } from '@shared/types';
+import { UI_MODES, type UiModeId } from '@shared/ui-modes';
 import { darkQuery, systemPrefersDark } from '../../theme';
 import { SettingsGroup } from '../SettingsPrimitives';
 import { TypographySettings } from '../TypographySettings';

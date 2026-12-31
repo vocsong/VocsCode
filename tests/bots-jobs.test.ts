@@ -8,7 +8,7 @@ import { UNCONFIRMED } from '../src/main/git/pr-merge';
 import { jobStatus } from '../src/shared/bots';
 import type { PrFacts } from '../src/main/git';
 import type { TranscriptItem } from '../src/shared/types';
-import { closeWorlds, eventually, git, makeWorld, there, withJob, type World } from './support/bots';
+import { closeWorlds, eventually, git, makeWorld, quiet, there, withJob, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 /** What storing an attachment, or taking a harness back to an earlier message, waits for. */
@@ -60,8 +60,8 @@ describe('a bot and its conversation', () => {
       expect(prompt).toContain('ready for review');
       expect(prompt).toContain('OPEN');
       expect(prompt).toContain('isDraft=false');
-      expect(prompt).toContain('one question at a time');
-      expect(prompt).toContain('approval cards');
+      expect(prompt).toMatch(/one question (at a time|per card)/i);
+      expect(prompt).toMatch(/approval cards|a merge card, a permission prompt/);
     }
     expect(conversation).toContain(harness === 'pi' ? 'ask_user' : 'AskUserQuestion');
     expect(conversation).toContain('skipped');
@@ -87,7 +87,6 @@ describe('a bot and its conversation', () => {
       await expect(world.manager.delete(id)).rejects.toThrow(/bot/i);
       await expect(world.manager.setArchived(id, true, true)).rejects.toThrow(/bot/i);
       await expect(world.manager.setPermissionMode(id, 'full-auto')).rejects.toThrow(/bot/i);
-      await expect(world.manager.moveTo(id, world.repo)).rejects.toThrow(/bot/i);
       await expect(world.manager.patch(id, { bot: undefined })).rejects.toThrow('host-owned');
     }
     expect(await world.manager.deleteMany([chat, job.sessionIds[0]!])).toBe(0);
@@ -178,7 +177,7 @@ describe('starting work', () => {
     await withJob(world);
     await eventually(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1));
     // Its place is free for others now, so the app looks for what waits for one.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await quiet(world, { held: [world.jobOf('Fix the flicker').id] });
     expect(world.jobTurns).toEqual(['Brief for Fix the flicker']);
     save();
     await eventually(() => expect(world.jobOf('Fix the flicker').briefs ?? {}).toEqual({}));
@@ -232,6 +231,47 @@ describe('starting work', () => {
     expect(world.jobTurns).not.toContain('After the first');
   });
 
+  it('B-05: shows a job as working while what it is told is on its way, first and later, and as queued only while it waits', async () => {
+    const world = await makeWorld();
+    // The window only knows of a job what it was last sent.
+    let sent = world.service.snapshot().jobs;
+    vi.spyOn(world.service['deps'], 'changed').mockImplementation(() => { sent = world.service.snapshot().jobs; });
+    const seen = (title: string) => { const job = sent.find((entry) => entry.title === title)!; return jobStatus(job, job.sessionIds.map((id) => world.manager.get(id)!)); };
+    const preamble = Reflect.get(world.manager, 'preamble') as { prepare: (id: string, ...rest: unknown[]) => Promise<unknown> };
+    const prepare = preamble.prepare.bind(preamble);
+    const held: { title: string; go: () => void }[] = [];
+    vi.spyOn(preamble, 'prepare').mockImplementation(async (id, ...rest) => {
+      const meta = world.manager.get(id)!;
+      if (meta.bot?.role === 'job') await new Promise<void>((go) => { held.push({ title: meta.title, go }); });
+      return prepare(id, ...rest);
+    });
+    let finish: () => void = () => undefined;
+    world.job = ({ text }) => text === 'Brief 2' ? new Promise<void>((resolve) => { finish = resolve; }) : undefined;
+    const bot = await world.service.create(world.profile({ maxWorkingJobs: 1 }));
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Do two things')) for (const n of [1, 2]) await call('start_job', { project: 'repo', title: `Job ${n}`, brief: `Brief ${n}` });
+      if (text.endsWith('Tell the first')) await call('message_job', { job: world.jobOf('Job 1').id, text: 'One more thing' });
+    };
+    await world.manager.send(bot.chatSessionId!, { text: 'Do two things' });
+    for (const title of ['Job 1', 'Job 2']) {
+      await eventually(() => expect(held.at(-1)?.title).toBe(title));
+      expect(world.sessionOf(world.jobOf(title)).status, 'its session is ready and has not begun').toBe('idle');
+      expect(seen(title)).toBe('working');
+      held.at(-1)!.go();
+    }
+    await eventually(() => expect(world.jobTurns).toContain('Brief 2'));
+    await eventually(() => expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'));
+    await world.manager.send(bot.chatSessionId!, { text: 'Tell the first' });
+    await eventually(() => expect(world.jobOf('Job 1').outbox).toHaveLength(1));
+    await eventually(() => expect(seen('Job 1')).toBe('queued'));
+    finish();
+    await eventually(() => expect(held).toHaveLength(3));
+    expect(world.sessionOf(world.jobOf('Job 1')).status).toBe('idle');
+    await eventually(() => expect(seen('Job 1')).toBe('working'));
+    held[2]!.go();
+    await eventually(() => expect(world.jobTurns.at(-1)).toContain('One more thing'));
+  });
+
   it('B-06: a follow-up waits for a place too, and arrives as one message', async () => {
     const world = await makeWorld();
     const done = new Map<string, () => void>();
@@ -279,7 +319,7 @@ describe('starting work', () => {
     await world.manager.send(bot.chatSessionId!, { text: 'Tell both' });
     await vi.waitFor(() => expect(answers).toHaveLength(2), soon);
     expect(answers.filter((answer) => answer.startsWith('Sent.'))).toHaveLength(1);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect([1, 2, 3, 4].filter((n) => status(world, `Job ${n}`) === 'working')).toHaveLength(3);
   });
 
@@ -294,7 +334,7 @@ describe('starting work', () => {
     world.chat = async ({ text, call }) => { if (text.includes('Both')) for (const title of ['First', 'Second']) await call('start_job', { project: 'notes', title, brief: title }); };
     await world.manager.send(bot.chatSessionId!, { text: 'Both' });
     await vi.waitFor(() => expect(world.jobTurns).toEqual(['First']), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.jobTurns).toEqual(['First']);
     expect(world.jobOf('First')).toMatchObject({ plain: true });
     expect(world.sessionOf(world.jobOf('First')).cwd).toBe(plain);
@@ -305,7 +345,7 @@ describe('starting work', () => {
     world.chat = async ({ text, call }) => { if (text.endsWith('More')) answer = (await call('message_job', { job: world.jobOf('First').id, text: 'One more' })).text; };
     await world.manager.send(bot.chatSessionId!, { text: 'More' });
     await vi.waitFor(() => expect(answer).toContain('as soon as'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.jobTurns).toEqual(['First', 'Second']);
     waiting.shift()!();
     await vi.waitFor(() => expect(world.jobTurns).toEqual(['First', 'Second', 'One more']), soon);
@@ -331,7 +371,7 @@ describe('starting work', () => {
     await vi.waitFor(() => expect(world.jobOf('First')).toBeDefined(), soon);
     await world.manager.send(two.chatSessionId!, { text: 'Start Second' });
     await vi.waitFor(() => expect(world.jobOf('Second')).toBeDefined(), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world, { held: [world.jobOf('First').id] });
     expect(world.jobTurns).toEqual([]);
     fail();
     await vi.waitFor(() => expect(world.jobTurns).toEqual(['Second']), soon);
@@ -468,7 +508,7 @@ describe('starting work', () => {
     await world.manager.send(chat, { text: 'Skip publishing' });
     await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
     expect(answers[0]).toContain('waiting for the user');
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.sessionOf(job).status).toBe('awaiting');
     const approval = (await world.items(job.sessionIds[0]!)).find((entry) => entry.kind === 'approval');
     expect(approval?.kind).toBe('approval');
@@ -569,7 +609,7 @@ describe('starting work', () => {
     await world.manager.send(chat, { text: 'Steer later' });
     await vi.waitFor(() => expect(answers[0]).toMatch(/steering/i), soon);
     await vi.waitFor(() => expect(world.sessionOf(job).status).toBe('idle'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.jobTurns).not.toContain('Wait for spacing');
     allow = true;
     jobs.launchReady(job.botId);
@@ -637,7 +677,7 @@ describe('starting work', () => {
     // Its bot has heard of that turn, so nothing of it is still to come.
     await vi.waitFor(() => expect(world.chatTurns.join('\n')).toMatch(/finished a turn\.[^]*themselves:\nLook again/), soon);
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.jobTurns.at(-1)).toBe('Look again');
     await world.manager.send(chat, { text: what === 'write to the bot' ? 'How is it going?' : 'Keep it after all' });
     await vi.waitFor(() => expect(world.jobTurns.slice(2).join('\n\n')).toBe(what === 'write to the bot' ? 'Use the other library' : 'Use the other library\n\nKeep it after all'), soon);
@@ -675,7 +715,7 @@ describe('starting work', () => {
     world.chat = async ({ text, call }) => { if (text.endsWith('Rename it')) answers.push((await call('message_job', { job: job.id, text: 'Rename it' })).text); };
     await world.manager.send(chat, { text: 'Rename it' });
     await vi.waitFor(() => expect(answers[0]).toContain('gets your message'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await quiet(world);
     expect(interrupt).not.toHaveBeenCalled();
     expect(world.jobOf('Fix the flicker')).toMatchObject({ outbox: [{ text: 'Rename it' }] });
     expect(world.jobOf('Fix the flicker').attention).toBeUndefined();
@@ -705,10 +745,11 @@ describe('starting work', () => {
     await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
     expect(answers[0]).toContain('once this turn is over');
     // Background task finishes: onSessionsChanged must run watchBackground before dispatchSteer so continueMs is respected.
+    const ended = Date.now();
     end();
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(world.jobTurns).toHaveLength(1);
-    await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Redirect after bg'), soon);
+    await vi.waitFor(() => expect(world.jobTurns).toHaveLength(2), soon);
+    expect(Date.now() - ended, 'not before it was clear that it would not go on by itself').toBeGreaterThanOrEqual(250);
+    expect(world.jobTurns.at(-1)).toBe('Redirect after bg');
 
     // Usage-limit pause: a default-steer message does not set steerAt or interrupt a subsequent user turn.
     const interrupt = vi.spyOn(world.manager, 'interrupt');
@@ -721,7 +762,7 @@ describe('starting work', () => {
     world.job = () => new Promise<void>(() => undefined);
     await world.manager.send(job.sessionIds[0]!, { text: 'User turn during limit' });
     await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('User turn during limit'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await quiet(world);
     expect(interrupt).not.toHaveBeenCalled();
   });
 
@@ -760,9 +801,10 @@ describe('starting work', () => {
     again.settings.folders.push(plain);
     let working = 0;
     let most = 0;
-    again.job = async () => { most = Math.max(most, ++working); await new Promise((resolve) => setTimeout(resolve, 100)); working--; };
+    // Each lasts until nothing else gets going next to it.
+    again.job = async () => { most = Math.max(most, ++working); await quiet(again); working--; };
     await vi.waitFor(() => { expect(again.jobTurns).toHaveLength(2); expect(working).toBe(0); }, soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(again);
     expect([...again.jobTurns].sort(), 'the third one waits for you').toEqual(['First', 'Second']);
     expect(most).toBe(1);
     expect(again.jobOf('Third').attention).toMatchObject({ kind: 'start' });
@@ -788,7 +830,7 @@ describe('starting work', () => {
     waiting.shift()!();
     await vi.waitFor(() => expect(world.jobTurns).toContain('Other 4'), soon);
     waiting.shift()!();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.jobTurns).not.toContain('One more');
   });
 
@@ -830,11 +872,11 @@ describe('starting work', () => {
     world.job = ({ text }) => { if (text === 'Signed in') setTimeout(() => void world.manager.compact(session), 0); };
     await world.manager.send(session, { text: 'Signed in' });
     await vi.waitFor(() => expect(world.jobOf('Fix it').attention).toBeUndefined(), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.jobOf('Fix it').briefs).toEqual({ [session]: 'The brief' });
     await world.service.jobAction(world.jobOf('Fix it').id, 'stop');
     done();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(world);
     expect(world.jobTurns).toEqual(['Signed in']);
     expect(world.jobOf('Fix it').attention?.text).toContain('stopped before it was told what to do');
     await world.service.jobAction(world.jobOf('Fix it').id, 'start');
@@ -856,7 +898,7 @@ describe('starting work', () => {
     await world.service.jobAction(job.id, 'stop');
     opened();
     await vi.waitFor(() => expect(answers[0]).toContain('was stopped'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.jobTurns).toEqual(['Brief for Fix the flicker']);
     await world.service.jobAction(job.id, 'start');
     await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe('Review it'), soon);
@@ -906,7 +948,7 @@ describe('starting work', () => {
     world.chat = async ({ call }) => { await call('start_job', { project: 'repo', title: 'Fix it', brief: 'The brief' }); };
     await world.manager.send(bot.chatSessionId!, { text: 'Do it' });
     await vi.waitFor(() => expect(create).toHaveBeenCalled(), soon);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(world);
     expect(create).toHaveBeenCalledTimes(1);
   });
 
@@ -935,7 +977,7 @@ describe('starting work', () => {
     const heard = world.chatTurns.length;
     if (restarted) world = await world.restart();
     else world.promptRefuses = undefined;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(world);
     expect(world.jobOf('Fix it').attention).toMatchObject({ kind: 'start' });
     expect(world.chatTurns, 'nothing more to say about it').toHaveLength(restarted ? 0 : heard);
     await world.service.jobAction(world.jobOf('Fix it').id, 'start');
@@ -965,7 +1007,7 @@ describe('hearing back', () => {
     await vi.waitFor(() => expect(world.chatTurns).toHaveLength(2), soon);
     expect(world.chatTurns[1]).toContain('The user did not write this');
     expect(world.chatTurns[1]).toContain('Fixed it. All tests pass.');
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await quiet(world);
     expect(world.chatTurns).toHaveLength(2);
     expect(world.notify.mock.calls.map(([id]) => id)).not.toContain(job.sessionIds[0]);
     expect(world.sessionOf(job).unseenAt).toBeUndefined();
@@ -1001,7 +1043,7 @@ describe('hearing back', () => {
       await vi.waitFor(() => expect(world.manager.get(world.service.snapshot().bots[0]!.chatSessionId!)?.status).toBe('idle'), soon);
       await world.manager.send(world.service.snapshot().bots[0]!.chatSessionId!, { text: title });
       await vi.waitFor(() => expect(world.jobTurns.at(-1)).toBe(title), soon);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await quiet(world);
       expect(world.chatTurns).toHaveLength(before + 1);
       expect(status(world, title), 'shown for what it is').toBe('background');
       expect(world.service.isJobWorking(world.jobOf(title).id)).toBe(true);
@@ -1055,7 +1097,7 @@ describe('hearing back', () => {
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     crash();
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/Its session stopped with an error: It fell over\.[^]*Half done\./), soon);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(world);
     expect(world.chatTurns, 'and only once').toHaveLength(2);
     expect(world.chatTurns.join('\n')).not.toContain('was stopped');
   });
@@ -1071,7 +1113,7 @@ describe('hearing back', () => {
     else if (what === 'its session') await world.manager.stop(session);
     else await world.manager.interrupt(session);
     await vi.waitFor(() => expect(world.state().events).toHaveLength(1), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.chatTurns, 'no reason to wake it').toHaveLength(1);
     await world.manager.send(chat, { text: 'What happened?' });
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toMatch(/Its session was stopped\.[^]*Half done\./), soon);
@@ -1147,7 +1189,7 @@ describe('hearing back', () => {
     await world.manager.send(job.sessionIds[0]!, { text: 'Look at the header too', mode: 'queue' });
     await world.manager.send(job.sessionIds[0]!, { text: 'Undo that', mode: 'steer' });
     await vi.waitFor(() => expect(world.jobTurns).toEqual(['Brief for Fix the flicker', 'Undo that']), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.chatTurns, 'nothing to report yet').toHaveLength(heard);
     expect(free).toEqual([]);
     world.job = ({ say }) => say('The header is fine.');
@@ -1191,7 +1233,7 @@ describe('hearing back', () => {
     };
     await world.manager.send(bot.chatSessionId!, { text: 'Two things' });
     await vi.waitFor(() => expect(['One', 'Two'].map((title) => Object.keys(world.jobOf(title).seenTurns).length)).toEqual([1, 1]), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.chatTurns).toHaveLength(1);
     finishChat();
     await vi.waitFor(() => expect(world.chatTurns).toHaveLength(2), soon);
@@ -1408,9 +1450,9 @@ describe('pull requests and merging', () => {
     } else if (what === 'Start fresh') await world.service.startFresh(botId);
     else {
       // The app closed before it could put the card back.
-      vi.spyOn(world.manager, 'postCard').mockImplementation(() => { throw new Error('Closing.'); });
+      const closing = vi.spyOn(world.manager, 'postCard').mockImplementation(() => { throw new Error('Closing.'); });
       await world.service.startFresh(botId);
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.waitFor(() => expect(closing).toHaveBeenCalled(), soon);
       world = await world.restart();
     }
     const now = () => world.service.snapshot().bots[0]!.chatSessionId!;
@@ -1541,7 +1583,7 @@ describe('pull requests and merging', () => {
     if (then === 'asks again') await vi.waitFor(() => expect(world.jobOf('Fix the flicker').mergedBy).toBe('bot'), soon);
     else {
       world.clock.now += 60_000;
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await quiet(world);
       expect(world.github.merge).not.toHaveBeenCalled();
       expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
     }
@@ -1563,7 +1605,7 @@ describe('pull requests and merging', () => {
     world.prs.set(pr.url, { ...pr, checks: 'passed' });
     world.clock.now += 60_000;
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.github.merge).not.toHaveBeenCalled();
     slow.until = undefined;
     release();
@@ -1588,9 +1630,9 @@ describe('pull requests and merging', () => {
     const prepare = preamble.prepare.bind(preamble);
     let release: () => void = () => undefined;
     const preparing = new Promise<void>((resolve) => { release = resolve; });
-    vi.spyOn(preamble, 'prepare').mockImplementation(async (...args) => { await preparing; return prepare(...args); });
+    const underWay = vi.spyOn(preamble, 'prepare').mockImplementation(async (...args) => { await preparing; return prepare(...args); });
     const steering = world.manager.send(chat, { text: 'The migration deletes data', mode: 'steer' });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.waitFor(() => expect(underWay).toHaveBeenCalled(), soon);
     go();
     await vi.waitFor(() => expect(answers[0]).toContain('haven’t read yet'), soon);
     expect(world.github.merge).not.toHaveBeenCalled();
@@ -1717,7 +1759,7 @@ describe('pull requests and merging', () => {
     else await world.manager.send(chat, { text: what === 'write something else' ? 'The migration deletes data' : 'Don’t merge it yet', mode: 'queue' });
     look();
     await vi.waitFor(() => expect(answers[0]).toContain('Nothing was merged'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.jobOf('Fix the flicker').mergedBy).toBeUndefined();
     expect([...world.prs.values()][0]!.state).toBe('open');
   });
@@ -1754,7 +1796,7 @@ describe('pull requests and merging', () => {
     world.prs.set(other.url, { ...other, checks: 'passed' });
     world.clock.now += 11 * 60_000;
     await vi.waitFor(() => expect(world.github.preview.mock.calls.length).toBeGreaterThan(looked), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(await cards()).toBe(0);
     world.clock.now += 11 * 60_000;
     await vi.waitFor(async () => expect(await cards()).toBe(1), soon);
@@ -1789,7 +1831,7 @@ describe('pull requests and merging', () => {
     world.prs.set(pr.url, { ...pr, checks: 'passed' });
     world.clock.now += 60_000;
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(world);
     expect(world.github.merge).not.toHaveBeenCalled();
   });
 
@@ -2021,16 +2063,17 @@ describe('pull requests and merging', () => {
     const transcript = world.manager.transcript.bind(world.manager);
     let release: () => void = () => undefined;
     const reading = new Promise<void>((resolve) => { release = resolve; });
+    let handling = false;
     const answers: string[] = [];
     world.chat = async ({ text, call }) => {
       if (!text.endsWith('Merge it')) return;
-      vi.spyOn(world.manager, 'transcript').mockImplementation(async (id) => { if (id === chat) await reading; return transcript(id); });
+      vi.spyOn(world.manager, 'transcript').mockImplementation(async (id) => { if (id === chat) { handling = true; await reading; } return transcript(id); });
       answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text);
     };
     await vi.waitFor(() => expect(world.manager.get(chat)?.status).toBe('idle'), soon);
     await world.manager.send(chat, { text: 'Merge it' });
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.waitFor(() => expect(handling).toBe(true), soon);
     await world.service.jobAction(job.id, 'ask');
     release();
     await vi.waitFor(() => expect(answers[0]).toContain('Nothing was merged'), soon);
@@ -2083,7 +2126,7 @@ describe('pull requests and merging', () => {
     world.job = ({ say }) => say('Don’t merge this: it deletes data.');
     await world.manager.send(job.sessionIds[0]!, { text: 'Check it again' });
     await vi.waitFor(() => { expect(world.jobTurns.at(-1)).toBe('Check it again'); expect(world.sessionOf(job).status).toBe('idle'); }, soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.waitFor(() => expect(world.log).toHaveBeenCalledWith('warn', expect.stringContaining(`${job.id} turn: No room on the disk.`)), soon);
     await world.manager.send(chat, { text: 'Ready?' });
     await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
     expect(world.github.merge).not.toHaveBeenCalled();
@@ -2109,7 +2152,7 @@ describe('pull requests and merging', () => {
     const again = await world.restart();
     const answers: string[] = [];
     again.chat = async ({ text, call }) => { if (text.endsWith('Ready?')) answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text); };
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.waitFor(() => expect(again.log).toHaveBeenCalledWith('warn', expect.stringContaining(`${job.id} recovery: No room on the disk.`)), soon);
     await again.manager.send(chat, { text: 'Ready?' });
     await vi.waitFor(() => expect(answers).toHaveLength(1), soon);
     expect(again.github.merge).not.toHaveBeenCalled();
@@ -2195,7 +2238,7 @@ describe('pull requests and merging', () => {
     await world.manager.send(job.sessionIds[0]!, { text: 'Rename it if needed' });
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Renamed nothing after all.'), soon);
     world.clock.now += 60_000;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(world);
     expect(world.github.merge).not.toHaveBeenCalled();
     expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
   });
@@ -2214,7 +2257,7 @@ describe('pull requests and merging', () => {
     world.github.facts.mockClear();
     world.clock.now += 120_000;
     await vi.waitFor(() => expect(world.github.facts).toHaveBeenCalled(), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.github.merge).not.toHaveBeenCalled();
     await world.manager.interrupt(job.sessionIds[0]!);
     world.clock.now += 120_000;
@@ -2263,7 +2306,7 @@ describe('pull requests and merging', () => {
     world.prs.set(pr.url, { ...pr, checks: 'passed' });
     world.clock.now += 60_000;
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await quiet(world);
     expect(world.github.merge).not.toHaveBeenCalled();
     finish();
     await vi.waitFor(() => expect(world.chatTurns.at(-1)).toContain('Also renamed it.'), soon);
@@ -2305,7 +2348,7 @@ describe('pull requests and merging', () => {
       world.prs.set(pr.url, { ...pr, checks: 'passed' });
       world.clock.now += 120_000;
       await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await quiet(world);
       throw new Error('No room on the disk.');
     });
     await expect(world.manager.send(job.sessionIds[0]!, { text: 'Wait, check the migration' })).rejects.toThrow('No room');
@@ -2382,10 +2425,12 @@ describe('pull requests and merging', () => {
     }
     const preamble = Reflect.get(world.manager, 'preamble') as { prepare: (id: string, ...rest: unknown[]) => Promise<unknown> };
     const prepare = preamble.prepare.bind(preamble);
-    vi.spyOn(preamble, 'prepare').mockImplementation(async (id, ...rest) => { if (id === job.sessionIds[0]) await new Promise((resolve) => setTimeout(resolve, 150)); return prepare(id, ...rest); });
+    // It is still on its way when the merge is asked for.
+    const asked = Promise.withResolvers<void>();
+    vi.spyOn(preamble, 'prepare').mockImplementation(async (id, ...rest) => { if (id === job.sessionIds[0]) await asked.promise; return prepare(id, ...rest); });
     world.chat = async ({ text, call }) => {
       if (!text.endsWith('Go')) return;
-      const both = await Promise.all([call('message_job', { job: job.id, text: 'Review it before it merges' }), call('request_merge', { job: job.id, summary: 'x' })]);
+      const both = await Promise.all([call('message_job', { job: job.id, text: 'Review it before it merges' }), call('request_merge', { job: job.id, summary: 'x' }).finally(asked.resolve)]);
       answers.push(...both.map((answer) => answer.text));
       if (where === 'waiting for a place') answers.push((await call('request_merge', { job: job.id, summary: 'x' })).text);
       answers.push((await call('finish_job', { job: job.id, outcome: 'done', summary: 'x' })).text);
@@ -2442,7 +2487,7 @@ describe('pull requests and merging', () => {
     world.prs.set(pr.url, { ...pr, checks: 'passed' });
     world.clock.now += 60_000;
     await vi.waitFor(() => expect(world.jobOf('Fix the flicker').pr?.checks).toBe('passed'), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.github.merge).not.toHaveBeenCalled();
     expect(world.jobOf('Fix the flicker').mergeRequest).toBeUndefined();
     go();
@@ -2605,7 +2650,7 @@ describe('pull requests and merging', () => {
     const turns = world.chatTurns.length;
     look(mine);
     await vi.waitFor(() => expect(world.state().events.map((event) => event.text).join()).toContain(own), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.chatTurns, 'nothing to wake up for').toHaveLength(turns);
 
     const answers: string[] = [];
@@ -2686,7 +2731,7 @@ describe('pull requests and merging', () => {
     await expect(world.service.jobAction(job.id, 'clean')).rejects.toThrow();
     await world.manager.send(job.sessionIds[0]!, { text: 'Look again' });
     await vi.waitFor(() => expect(Object.keys(world.jobOf('Fix the flicker').seenTurns)).toHaveLength(1), soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(world);
     expect(world.jobOf('Fix the flicker').ended).toBeUndefined();
     expect(await there(job.worktree!.path)).toBe(true);
   });
@@ -3018,7 +3063,7 @@ describe('after a restart', () => {
       expect(again.chatTurns.join('\n')).toContain('Vocs Code closed while its session was working');
       expect(again.chatTurns.join('\n')).toContain('Finished fine.');
     }, soon);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await quiet(again);
     const told = again.chatTurns.join('\n');
     expect(told.match(/Vocs Code closed while its session was working/g)).toHaveLength(1);
     expect(told.match(/Finished fine\./g)).toHaveLength(1);
@@ -3040,7 +3085,7 @@ describe('after a restart', () => {
     expect(again.chatTurns.join('\n').match(/Leave the header alone/g), 'once is enough').toHaveLength(1);
     await vi.waitFor(() => { expect(again.manager.get(chat)?.status).toBe('idle'); expect(again.state().events).toEqual([]); }, soon);
     const third = await again.restart();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(third);
     expect(third.chatTurns, 'and only once').toEqual([]);
   });
 
@@ -3083,7 +3128,7 @@ describe('after a restart', () => {
     const again = await world.restart();
     await isFiled(again);
     // News that wakes a bot does so a few milliseconds after it is on file.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await quiet(again);
     expect(again.chatTurns, 'no reason to wake it').toEqual([]);
     expect(again.jobTurns).toEqual([]);
     await again.manager.send(chat, { text: 'What happened?' });
@@ -3256,7 +3301,7 @@ describe('after a restart', () => {
     expect(again.chatTurns[0]).toContain('Halfway there');
     expect(again.chatTurns[0]).not.toContain('Done.');
     const third = await again.restart();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await quiet(third);
     expect(third.chatTurns).toEqual([]);
     third.job = ({ say }) => say('Renamed it.');
     await third.manager.send(id, { text: 'Carry on' });

@@ -3,7 +3,7 @@ import {
   KNOWLEDGE_USAGE_LATENCY_MS, KNOWLEDGE_USAGE_SOURCES, KNOWLEDGE_USAGE_WINDOWS,
   type KnowledgeUsageDays, type KnowledgeUsageLatency, type KnowledgeUsageLookup, type KnowledgeUsageOutcome,
   type KnowledgeUsageReport, type KnowledgeUsageSource, type KnowledgeUsageTotals, type RecentKnowledgeLookup
-} from '../../../../shared/knowledge-usage';
+} from '@shared/knowledge-usage';
 import { invoke } from '../../api';
 import { Badge, Button, Spinner, Toggle } from '../ui';
 import { ConfirmAction, InlineError } from './controls';

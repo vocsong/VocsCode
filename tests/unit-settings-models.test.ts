@@ -2,14 +2,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { codexModelToInfo } from '../src/main/harness/codex-app-server';
-import { openaiStep } from '../src/main/harness/native/drivers';
 import { piModelToInfo } from '../src/main/harness/pi';
 import { fetchProviderModels } from '../src/main/models/providers';
 import { estimateCostUsd, findContextWindow, findPricing } from '../src/main/models/static-models';
 import { defaultSettings, normalizeSettings } from '../src/main/settings';
 import { HARNESSES } from '../src/shared/harness-meta';
 import { applyModelOverrides, modelOverrideKey, parseModelOverrideKey, pruneModelOverrides } from '../src/shared/model-overrides';
-import type { AppSettings, EffortLevel, ModelInfo, ProviderConfig } from '../src/shared/types';
+import type { AppSettings, ModelInfo, ProviderConfig } from '../src/shared/types';
 
 /** Starts an HTTP server that answers every request via respond(); resolves once it is listening. */
 function listenOnce(respond: (req: IncomingMessage, res: ServerResponse, body?: string) => void): Promise<{ url: string; close: () => Promise<void> }> {
@@ -45,7 +44,7 @@ describe('settings normalization', () => {
   it('keeps well-formed per-folder new-session defaults and drops malformed ones', () => {
     expect(defaultSettings().folderSessionDefaults).toEqual({});
     const stored = {
-      'G:/a': { harness: 'claude', permissionMode: 'plan', effort: 'high', useWorktree: true, branchPrefix: 'feat/', acpAgent: 'dsh', modelByHarness: { claude: { provider: 'anthropic', model: 'claude-opus-5' } } },
+      'G:/a': { harness: 'claude', permissionMode: 'plan', effort: 'high', useWorktree: true, branchPrefix: 'feat/', acpAgent: 'dsh', pullRequests: 'draft', modelByHarness: { claude: { provider: 'anthropic', model: 'claude-opus-5' } } },
       'G:/b': { harness: 'nope', permissionMode: 'yolo', effort: 'ultra', useWorktree: 'yes', branchPrefix: 'bad..prefix', acpAgent: '  ' },
       'G:/c': 'not an object'
     };
@@ -58,6 +57,7 @@ describe('settings normalization', () => {
         useWorktree: true,
         branchPrefix: 'feat',
         acpAgent: 'dsh',
+        pullRequests: 'draft',
         modelByHarness: { claude: { provider: 'anthropic', model: 'claude-opus-5' } }
       }
     });
@@ -214,156 +214,6 @@ describe('OpenRouter reasoning effort', () => {
     } finally {
       await server.close();
     }
-  });
-
-  async function sendOpenRouterStep(model: string, effort: EffortLevel, supportedEfforts: EffortLevel[]): Promise<Record<string, unknown>> {
-    let body: Record<string, unknown> = {};
-    const server = await listenOnce((_req, res, raw) => {
-      body = JSON.parse(raw ?? '{}') as Record<string, unknown>;
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      const chunk = (delta: Record<string, unknown>, finish: string | null) => `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 0, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-      res.write(chunk({ content: 'hi' }, null));
-      res.write(chunk({}, 'stop'));
-      res.write('data: [DONE]\n\n');
-      res.end();
-    });
-    try {
-      const provider: ProviderConfig = {
-        id: 'openrouter',
-        kind: 'openrouter',
-        name: 'OpenRouter',
-        baseUrl: server.url,
-        hasApiKey: true,
-        models: [{ id: model, provider: 'openrouter', displayName: model, supportedEfforts }],
-        enabled: true
-      };
-      await openaiStep({
-        provider,
-        apiKey: 'sk-test',
-        model,
-        system: '',
-        history: [],
-        tools: [],
-        effort,
-        signal: AbortSignal.timeout(5_000),
-        onText: () => undefined,
-        onReasoning: () => undefined
-      });
-      return body;
-    } finally {
-      await server.close();
-    }
-  }
-
-  it('forwards max to an OpenRouter DeepSeek model instead of clamping it to high', async () => {
-    const body = await sendOpenRouterStep('deepseek/deepseek-v4.1-flash', 'max', ['max', 'high', 'low']);
-    expect(body.reasoning_effort).toBe('max');
-  });
-
-  it('omits reasoning_effort for an OpenRouter model that does not advertise it', async () => {
-    const body = await sendOpenRouterStep('vendor/plain-chat', 'high', []);
-    expect(body.reasoning_effort).toBeUndefined();
-  });
-});
-
-describe('DeepSeek reasoning effort', () => {
-  /** Captures the reasoning_effort the native loop puts on the wire for one DeepSeek step. */
-  async function sendDeepSeekStep(effort: EffortLevel): Promise<Record<string, unknown>> {
-    const model = 'deepseek-flash';
-    let body: Record<string, unknown> = {};
-    const server = await listenOnce((_req, res, raw) => {
-      body = JSON.parse(raw ?? '{}') as Record<string, unknown>;
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      const chunk = (delta: Record<string, unknown>, finish: string | null) => `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 0, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-      res.write(chunk({ content: 'hi' }, null));
-      res.write(chunk({}, 'stop'));
-      res.write('data: [DONE]\n\n');
-      res.end();
-    });
-    try {
-      const provider: ProviderConfig = { id: 'deepseek', kind: 'deepseek', name: 'DeepSeek', baseUrl: server.url, hasApiKey: true, models: [], enabled: true };
-      await openaiStep({
-        provider,
-        apiKey: 'sk-test',
-        model,
-        system: '',
-        history: [],
-        tools: [],
-        effort,
-        signal: AbortSignal.timeout(5_000),
-        onText: () => undefined,
-        onReasoning: () => undefined
-      });
-      return body;
-    } finally {
-      await server.close();
-    }
-  }
-
-  it('forwards max to DeepSeek instead of folding it into high', async () => {
-    // DeepSeek serves three tiers — low/high/max, the scalar efforts 50/75/100 — so folding max
-    // into high made the top tier unreachable from the app.
-    expect((await sendDeepSeekStep('max')).reasoning_effort).toBe('max');
-  });
-
-  it('folds only the levels DeepSeek has no tier for', async () => {
-    expect((await sendDeepSeekStep('minimal')).reasoning_effort).toBe('low');
-    expect((await sendDeepSeekStep('xhigh')).reasoning_effort).toBe('high');
-    expect((await sendDeepSeekStep('high')).reasoning_effort).toBe('high');
-    expect((await sendDeepSeekStep('low')).reasoning_effort).toBe('low');
-  });
-});
-
-describe('OpenCode Go session headers', () => {
-  /** Captures the headers the OpenAI client actually put on the wire for one step. */
-  async function stepHeaders(over: Partial<ProviderConfig>, sessionId?: string): Promise<IncomingMessage['headers']> {
-    let headers: IncomingMessage['headers'] = {};
-    const server = await listenOnce((req, res) => {
-      headers = req.headers;
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      const chunk = (delta: Record<string, unknown>, finish: string | null) =>
-        `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 0, model: 'kimi-k2.6', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-      res.write(chunk({ content: 'hi' }, null));
-      res.write(chunk({}, 'stop'));
-      res.write('data: [DONE]\n\n');
-      res.end();
-    });
-    try {
-      const provider: ProviderConfig = { id: 'opencode-go', kind: 'opencode-go', name: 'OpenCode Go', baseUrl: server.url, hasApiKey: true, models: [], enabled: true, ...over };
-      await openaiStep({
-        provider,
-        apiKey: 'sk-test',
-        model: 'kimi-k2.6',
-        system: '',
-        history: [],
-        tools: [],
-        signal: AbortSignal.timeout(5_000),
-        sessionId,
-        onText: () => undefined,
-        onReasoning: () => undefined
-      });
-      return headers;
-    } finally {
-      await server.close();
-    }
-  }
-
-  it('identifies the client and the conversation, which OpenCode Go routes and caches by', async () => {
-    const headers = await stepHeaders({}, 'sess-42');
-    expect(headers['x-opencode-session']).toBe('sess-42');
-    expect(headers['x-opencode-client']).toBe('vocs-code');
-  });
-
-  it('drops the session header instead of sending an empty one', async () => {
-    const headers = await stepHeaders({});
-    expect(headers['x-opencode-session']).toBeUndefined();
-    expect(headers['x-opencode-client']).toBe('vocs-code');
-  });
-
-  it('leaves every other provider on exactly the headers it configured', async () => {
-    const headers = await stepHeaders({ id: 'openrouter', kind: 'openrouter' }, 'sess-42');
-    expect(headers['x-opencode-session']).toBeUndefined();
-    expect(headers['x-opencode-client']).toBeUndefined();
   });
 });
 

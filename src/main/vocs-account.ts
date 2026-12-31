@@ -11,7 +11,7 @@ import { createNativeMcpOAuth, DEVICE_ID, DEVICE_MAX_LIFETIME_MS, DEVICE_REFRESH
 import type { VocsHubBroker } from './vocs-hub';
 import { VOCS_DEVICE_CLIENT_ID, VOCS_REALMS, VOCS_STAGING, type RealmConfig, type VocsAccountVault } from './vocs-account-config';
 
-export { VOCS_DEVICE_CLIENT_ID, VOCS_REALMS, VOCS_STAGING, type VocsAccountVault };
+export { VOCS_REALMS, VOCS_STAGING, type VocsAccountVault };
 /** Main-process choice only: the renderer can never pick an issuer. Production unless a
  *  developer launches with `VOCS_CODE_ACCOUNT_REALM=staging`. */
 export function vocsAccountRealm(env: NodeJS.ProcessEnv = process.env): VocsAccountRealm {
@@ -73,6 +73,8 @@ function notSent(error: unknown): boolean {
   return false;
 }
 interface Options {
+  /** Called after every change of what `get` returns, except the Hub's own (see `VocsHubOptions`). */
+  changed?: () => void;
   /** Defaults to production. Chosen by main (see `vocsAccountRealm`), never by the renderer. */
   realm?: VocsAccountRealm;
   openExternal(url: string): Promise<void>;
@@ -154,7 +156,7 @@ export function createVocsAccount(options: Options) {
   let generation = 0;
   let active: AbortController | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
-  const update = (patch: Partial<VocsAccountState>) => { state = { ...state, ...patch, revision: state.revision + 1 }; };
+  const update = (patch: Partial<VocsAccountState>) => { state = { ...state, ...patch, revision: state.revision + 1 }; options.changed?.(); };
   /** Forgets everything in memory. The vault is left alone: quitting keeps a kept sign-in. */
   function clear(error?: string) {
     generation++;
@@ -163,6 +165,7 @@ export function createVocsAccount(options: Options) {
     session = undefined;
     clearTimeout(expiry); expiry = undefined;
     state = { ...base(), revision: state.revision + 1, ...(error ? { error } : {}) };
+    options.changed?.();
   }
   function parseRecord(raw: string | undefined): VaultRecord | undefined {
     if (!raw) return undefined;

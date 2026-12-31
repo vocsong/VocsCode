@@ -28,9 +28,9 @@ Prefer to run from source? See [Run from source](docs/INSTALL.md#run-from-source
 ### Work that doesn't get lost
 
 - **Threads grouped by project**, each in its own git worktree if you want. Sessions resume after a restart, whichever agent they ran on.
-- **Review before you keep it.** The Changes panel diffs every file with per-file revert and commit. Brand-new folders get a guided git setup, all the way to publishing on GitHub.
+- **Review before you keep it.** The Changes panel diffs every file with per-file revert and commit, and **Review this change…** has a fresh read-only session look it over. Brand-new folders get a guided git setup, all the way to publishing on GitHub.
 - **Side-by-side sessions.** Split the workspace into panes, preview files and images next to the conversation, and edit text in a drawer beside the Files panel.
-- **Bots that own the follow-through.** Give a bot an area of work and talk to it. It opens the sessions and worktrees a request needs, tells you when something is ready, asks before it merges, and cleans up when the work lands. Claude Code and Pi.
+- **Bots that own the follow-through.** Give a bot an area of work and talk to it. It opens the sessions and worktrees a request needs, tells you when something is ready, asks before it merges, and cleans up when the work lands. Then it brings your local branch up to date, never over your own changes. Claude Code and Pi.
 - **`/goal` loops** with an iteration guard, and **`/housekeep`** to archive finished sessions in one reviewed batch.
 - **Nothing left running.** The Processes panel lists every agent CLI, dev server and shell the app started, grouped by session, with CPU and memory, and ends leftovers in one click.
 
@@ -96,7 +96,7 @@ Before opening a PR, read [AGENTS.md](AGENTS.md) and the [verification guide](do
 | [Local Knowledge and Memory](docs/INTELLIGENCE.md) and [project knowledge](docs/MEMORY.md) | Memory, the project wiki and its review rules |
 | [Shared Skills](docs/SHARED-SKILLS.md) and [Subagents](docs/SUBAGENTS.md) | Reusable skills and subagent definitions |
 | [Vox Bot](docs/VESTA.md) | The in-app assistant and its capability allowlist |
-| [Tool reliability](docs/TOOL-RELIABILITY.md) | Harness and tool analytics, native file safeguards |
+| [Tool reliability](docs/TOOL-RELIABILITY.md) | Harness and tool analytics |
 | [Architecture](docs/ARCHITECTURE.md) | Source layout, harness matrix, permission mapping, security model |
 | [Testing](docs/TESTING.md), [conventions](docs/CONVENTIONS.md) and [releasing](docs/RELEASING.md) | How changes are verified, written and shipped |
 | [Operations](docs/OPERATIONS.md) | Log locations and environment variables |

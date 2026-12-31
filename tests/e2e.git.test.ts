@@ -375,7 +375,8 @@ describe.runIf(enabled)('git panel PR details', () => {
     if (uiMode === 'zen') {
       const panel = win.locator('aside.panel');
       if (await panel.getAttribute('data-pinned') !== null) await win.getByRole('button', { name: 'Unpin side panel' }).click();
-      await win.getByText('Hello', { exact: true }).click();
+      // Its left end: the drawer slides out over the middle until something outside it is pressed.
+      await win.getByText('Hello', { exact: true }).click({ position: { x: 20, y: 8 } });
       await expect.poll(async () => (await panel.boundingBox())?.width ?? Infinity).toBeLessThan(100);
     } else {
       const closePanel = win.getByRole('button', { name: 'Close panel' });

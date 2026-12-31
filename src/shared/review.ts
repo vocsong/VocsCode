@@ -4,6 +4,7 @@
  */
 import type { BotJob } from './bots';
 import type { EffortLevel, HarnessId, ModelRef } from './harness-types';
+import type { OwnFacts } from './own-review';
 
 /** What a session of a job is for. A bot's own `role` text is something else. */
 export type SessionRole = 'builder' | ReviewAxis;
@@ -11,14 +12,19 @@ export type SessionRole = 'builder' | ReviewAxis;
 export const REVIEW_AXES = ['standards', 'spec'] as const;
 export type ReviewAxis = (typeof REVIEW_AXES)[number];
 /** `harness`: a preference in the harness's own settings file. */
-export type SettingSource = 'call' | 'job' | 'bot' | 'app' | 'harness' | 'none';
+export type SettingSource = 'call' | 'session' | 'job' | 'bot' | 'app' | 'harness' | 'none';
 export type ModelFamily = 'claude' | 'gpt' | 'gemini' | 'grok' | 'deepseek' | 'qwen' | 'glm' | 'kimi' | 'mistral' | 'llama' | 'minimax' | 'unknown';
 export type ReviewIndependence = 'same' | 'different' | 'unknown';
 
 /** Per job: 5 sessions are planned, and past 9 each start needs the user's word. New commits and new criteria reset neither. */
 export const REVIEW_LIMITS = { rounds: 2, planned: 5, sessions: 9 } as const;
+/** What the app does by itself when the target branch moves, before it asks: reviews done again for a job, and moves it goes along with. */
+export const BASE_LIMITS = { redone: 2, moves: 3 } as const;
 export const CRITERIA_LIMITS = { count: 30, length: 1_000 } as const;
-export const REVIEW_HARNESS: HarnessId = 'claude';
+/** The harnesses the app can keep a reviewer inside its copy on. `src/main/review/harnesses.ts` says how for each. */
+export const REVIEW_HARNESSES = ['claude', 'pi'] as const satisfies readonly HarnessId[];
+export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
+export const canReview = (harness: HarnessId): harness is ReviewHarness => (REVIEW_HARNESSES as readonly HarnessId[]).includes(harness);
 
 /** What the user allowed for one job, and what its reviews are measured against. Holds the builder too, since an older app version drops that from the bots' own file. */
 export interface DeliveryScope {
@@ -42,8 +48,14 @@ export interface DeliveryScope {
   briefs: { revision: number; text: string; at: number; criteria?: string[] }[];
   /** Sessions the user allowed beyond the limit. */
   granted?: number;
+  /** What is allowed comes from a switch, not from a start of the user's own. Every step then asks that switch again. */
+  auto?: boolean;
   /** The user wants the findings sent although one of the reviews gave no answer. */
   partial?: boolean;
+  /** GitHub was last asked to test this commit again together with this tip of the target. Saved before it is asked, so it is asked once. */
+  refreshed?: { head: string; base: string; at: number };
+  /** The user asked for it outside a bot's job. Only in the file of those reviews. */
+  own?: OwnFacts;
   createdAt: number;
   updatedAt: number;
 }
@@ -56,10 +68,12 @@ export interface ReviewCandidate {
   head: string;
   /** Tip of the target branch at that time, and where the job left it. */
   target: { name: string; sha: string };
+  /** Its reviewers get what changed on the target up to that tip and matters here. */
+  shown?: boolean;
   mergeBase: string;
   patchId: string;
   brief: number;
-  /** Of the rules as they are on the merge base. */
+  /** Of the rules as they are on the target's tip. */
   rulesDigest: string;
   by: 'you' | 'app';
   at: number;
@@ -91,8 +105,8 @@ export interface ReviewAttempt {
   candidateId: string;
   axis: ReviewAxis;
   round: number;
-  /** `criteria`: the user changed the criteria, on the same round. */
-  why: 'first' | 'recheck' | 'replacement' | 'criteria';
+  /** `criteria`: the user changed the criteria, on the same round. `base`: the target branch moved in a way that matters, also on the same round. */
+  why: 'first' | 'recheck' | 'replacement' | 'criteria' | 'base';
   generation: number;
   sessionId?: string;
   settings?: ReviewSettings;
@@ -172,6 +186,30 @@ export interface ReviewOperation {
   settledAt?: number;
 }
 
+/** Whether what was found for one candidate still holds at `head`, once it lands on `to`. Made before a merge, each time the target moved. */
+export interface BaseCheck {
+  v: 1;
+  id: string;
+  scopeId: string;
+  candidateId: string;
+  head: string;
+  from: { name: string; sha: string };
+  to: string;
+  /** The revision of the task that counted then. */
+  brief: number;
+  /** What moved there and matters to the change. */
+  files: string[];
+  /** The reviews that have to be done again. None: it survives. */
+  redo: ReviewAxis[];
+  /** Why, in a few words. */
+  reason: string;
+  /** They can't be merged as they are. */
+  conflict?: boolean;
+  /** The job has commits of its own since, so this is no question of the target any more. */
+  newer?: boolean;
+  at: number;
+}
+
 export interface ReviewState {
   version: 1;
   scopes: DeliveryScope[];
@@ -179,6 +217,10 @@ export interface ReviewState {
   attempts: ReviewAttempt[];
   findings: ReviewFinding[];
   operations: ReviewOperation[];
+  /** Absent in a file from before there were any. */
+  baseChecks?: BaseCheck[];
+  /** The switches of `review-auto.ts`, as they were saved. Only `src/main/review/auto.ts` reads them. */
+  auto?: unknown;
 }
 
 /** What the user can do about a job's review. `start` names the commit they were shown. */
@@ -208,6 +250,8 @@ export interface ReviewQuote {
   /** Those the job has, or `suggested` ones taken from its task. */
   criteria: string[];
   suggested?: boolean;
+  /** Why a reviewer that passed before would look again. */
+  again?: string[];
   /** The criteria Spec has judged this commit by. */
   judged?: string[];
   /** It is only held because nothing is left to check: other criteria can still be. */
@@ -262,12 +306,14 @@ export interface JobReview {
   used: number;
   most: number;
   rounds: JobReviewRound[];
-  /** What stands for each axis now. `id`: its review. `why`: it was left out for this commit. Neither one's result ever speaks for the other. */
-  axes: { axis: ReviewAxis; id?: string; why?: string }[];
+  /** What stands for each axis now. `id`: its review. `why`: it was left out for this commit. `base`: what a moved target branch means for it. Neither one's result ever speaks for the other. */
+  axes: { axis: ReviewAxis; id?: string; why?: string; base?: string }[];
   /** The findings are with the builder, or could not be sent. */
   repairing?: { state: 'waiting' | 'sent' | 'held' | 'answered'; detail?: string };
   /** The builder's commits since are not part of any review. */
   outdated?: boolean;
+  /** The commit it still counts for although it is not the reviewed one: only the target branch was taken in. */
+  covers?: string;
 }
 
 export const STATUS_WORDS: Record<ReviewStatus, string> = {
@@ -293,9 +339,9 @@ export function missingForPullRequest(job: Pick<BotJob, 'pr' | 'plain'>, review:
   const { pr } = job;
   const open = pr?.state === 'open';
   return [
-    ...(overallStatus(review) === 'passed' && !review.outdated ? [] : ['A clean review of the latest commit, as advice: it holds nothing back']),
+    ...(overallStatus(review) === 'passed' && !review.outdated && !currentRounds(review).some(({ unverifiable }) => unverifiable) ? [] : ['A clean review of the latest commit, as advice: it holds nothing back']),
     ...(open ? [] : ['An open pull request']),
-    ...(open && pr.head !== last.head ? ['The reviewed commit in the pull request'] : []),
+    ...(open && pr.head !== last.head && pr.head !== review.covers ? ['The reviewed commit in the pull request'] : []),
     ...(open && pr.checks !== 'passed' ? [pr.checks === 'failed' ? 'Passing checks (they failed)' : pr.checks === 'running' ? 'Checks, which are still running' : 'Checks'] : []),
     'Independent verification, where the project asks for it: a reviewer only reads',
     ...(mergesItself ? [] : ['Your merge decision'])

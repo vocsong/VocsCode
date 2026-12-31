@@ -1,13 +1,14 @@
 /** A job's reviews on its card: what one costs before it starts, what came of it, and what the pull request still lacks. */
 import { useState, type ReactNode } from 'react';
-import { mergesItself, type BotJob, type BotJobStatus } from '../../../../shared/bots';
-import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
-import { modelRefName } from '../../../../shared/model-names';
-import { AXIS_WORDS, axesOf, criteriaOf, currentRounds, INDEPENDENCE_WORDS, isAnswered, isLiveReview, missingForPullRequest, overallStatus, REVIEW_LIMITS, STATUS_WORDS, type JobReview, type JobReviewRound, type ReviewQuote } from '../../../../shared/review';
+import { mergesItself, type BotJob, type BotJobStatus } from '@shared/bots';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { modelRefName } from '@shared/model-names';
+import { AXIS_WORDS, axesOf, criteriaOf, currentRounds, INDEPENDENCE_WORDS, isAnswered, isLiveReview, missingForPullRequest, overallStatus, REVIEW_LIMITS, STATUS_WORDS, type JobReview, type JobReviewRound, type ReviewQuote } from '@shared/review';
 import { invoke } from '../../api';
 import { toastError, useStore } from '../../store';
 import { useBots } from '../../store/bots';
 import { askConfirm, Button, Field, Icon, Spinner } from '../ui';
+import { useAutoReview } from './AutoReview';
 
 const NOT_NOW: readonly BotJobStatus[] = ['queued', 'working', 'background', 'paused', 'cleaning'];
 const CLASS_WORDS = { defect: 'Defect', criterion: 'Broken rule', suspicion: 'Suspicion', taste: 'Taste', 'missing-proof': 'Proof missing', policy: 'Policy question' } as const;
@@ -33,11 +34,12 @@ function Costs({ quote, onRepair, onCriteria }: { quote: ReviewQuote; onRepair: 
         <li>{axes.length === 0
           ? <b>Nothing is left to check on this commit. Change the criteria to have Spec look again.</b>
           : <><b>{many(axes.length, 'extra session')}</b> now: {axes.includes('standards') && 'Standards looks for defects and broken project rules'}{axes.length > 1 && ', then '}{axes.includes('spec') && 'Spec checks your criteria'}.{axes.length > 1 && ' Neither sees what the other found.'}{!quote.standards && ' Standards has reviewed this commit already.'}</>}</li>
+        {quote.again?.map((why) => <li key={why} data-testid="review-again">{why}</li>)}
         <li>At most {REVIEW_LIMITS.planned} sessions are planned for a job, a recheck after a repair included, and {REVIEW_LIMITS.sessions} is the limit. {quote.used} used so far.</li>
         {over > 0 && <li className="review-warns" data-testid="review-over"><b>This goes past the limit.</b> Starting it allows {over} more for this job, this once.</li>}
         <li>{harness}, {quote.model ? modelRefName(quote.model) : `${harness}’s own default model`}{quote.effort && `, ${quote.effort} effort`}, as for the job. It counts toward your subscription or API bill; how much isn’t known beforehand.</li>
         <li>The commit’s files and the job’s task go to {quote.sendsTo}.</li>
-        <li>It is advice. Merging works as before.</li>
+        <li>It is advice and no permission to merge. While it runs, nothing of this job is merged.</li>
       </ul>
       {quote.repairable && <label className="review-repair"><input type="checkbox" onChange={(e) => onRepair(e.target.checked)} /><span>Let the builder repair what is found, once and all together, and recheck it. This also uses the builder’s session.</span></label>}
     </div>
@@ -63,13 +65,14 @@ function Finding({ axis, finding: { ref, classification, fails, impact, location
   );
 }
 
-function Round({ round, earlier }: { round: JobReviewRound; earlier: boolean }) {
+/** `about`: what was reviewed, where that is no commit. */
+export function Round({ round, earlier, about }: { round: JobReviewRound; earlier: boolean; about?: string | undefined }) {
   const { settings, findings } = round;
   const live = isLiveReview(round);
   const body = (
     <>
       <div>{[
-        `Commit ${short(round.head)}`,
+        about ?? `Commit ${short(round.head)}`,
         settings && (live ? 'Fresh session' : `Fresh session · ${INDEPENDENCE_WORDS[round.independence ?? 'unknown']}`), 'Read-only'
       ].filter(Boolean).join(' · ')}</div>
       {settings && <div data-testid="review-model">{HARNESS_BY_ID[settings.harness].name} · {settings.reported?.model ?? (live ? 'model not reported yet' : 'model not reported')}{settings.asked.effort && ` · ${settings.asked.effort} effort asked`}</div>}
@@ -115,12 +118,13 @@ function Shown({ job, review, busy, open, act }: { job: BotJob; review: JobRevie
           <Icon name="chevronRight" size={12} />
         </summary>
         {review.outdated && !live && <div className="review-warns">The job has newer commits. This result is about an older one.</div>}
-        {review.axes.map(({ axis, id, why }) => {
+        {review.axes.map(({ axis, id, why, base }) => {
           const round = now.find((entry) => entry.id === id);
           return (
             <section key={axis} className="review-axis" data-testid={`review-${axis}`} data-status={round?.status ?? 'none'} aria-label={AXIS_WORDS[axis]}>
               <div className="review-axis-head"><b>{AXIS_WORDS[axis]}</b>: {round ? STATUS_WORDS[round.status] : 'Not reviewed'}</div>
               {why && <div>{why}</div>}
+              {base && <div data-testid="review-base">{base}</div>}
               {round && <Round round={round} earlier={false} />}
             </section>
           );
@@ -147,6 +151,7 @@ export function useReview(job: BotJob, status: BotJobStatus, busy: boolean, open
   const asks = useStore((s) => !!job.attention || s.sessions.some(({ id, status: at }) => at === 'awaiting' && job.sessionIds.includes(id)));
   const [held, setHeld] = useState<string>();
   const going = !!review?.rounds.some(isLiveReview) || review?.repairing?.state === 'waiting' || review?.repairing?.state === 'sent';
+  const auto = useAutoReview(job, busy, open, run);
   const ask = (anchor: HTMLElement) => run(async () => {
     setHeld(undefined);
     const quote = await invoke('bots:reviewQuote', { id: job.id });
@@ -159,10 +164,14 @@ export function useReview(job: BotJob, status: BotJobStatus, busy: boolean, open
     return (await invoke('bots:review', { id: job.id, action: 'start', head: quote.head, agreement: quote.agreement, repair, criteria, ...(needs > quote.sessions.most ? { more: true } : {}) })).message;
   });
   return {
-    button: !job.ended && !job.plain && job.sessionIds.length > 0 && !going && !asks && !NOT_NOW.includes(status)
-      && <Button size="sm" disabled={busy} title="Shows what it costs first" onClick={(e) => void ask(e.currentTarget)}>Review</Button>,
+    button: <>
+      {!job.ended && !job.plain && job.sessionIds.length > 0 && !going && !asks && !NOT_NOW.includes(status)
+        && <Button size="sm" disabled={busy} title="Shows what it costs first" onClick={(e) => void ask(e.currentTarget)}>Review</Button>}
+      {auto.button}
+    </>,
     panel: <>
       {held && !going && !job.ended && <div className="review-held" role="status" data-testid="review-held">{held}</div>}
+      {auto.line}
       {review && <Shown job={job} review={review} busy={busy} open={open} act={(action) => void run(async () => (await invoke('bots:review', { id: job.id, action })).message)} />}
     </>
   };

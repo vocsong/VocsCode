@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { resolveNotificationBanners } from '@shared/notification-banners';
-import { NOTIFICATION_SOUND_EVENTS, SOUND_CHOICES, resolveNotificationSounds, type NotificationSound, type NotificationSoundEvent } from '../../../../shared/notification-sounds';
-import type { AppSettings } from '../../../../shared/types';
+import { NOTIFICATION_SOUND_EVENTS, SOUND_CHOICES, resolveNotificationSounds, type NotificationSound, type NotificationSoundEvent } from '@shared/notification-sounds';
+import type { AppSettings } from '@shared/types';
 import { microphoneError } from '../../dictation';
 import { loadMicrophoneDeviceId, saveMicrophoneDeviceId } from '../../microphone-preference';
 import { playNotificationSound } from '../../notification-sounds';

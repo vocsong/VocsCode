@@ -344,7 +344,15 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
 
     // The loopback provider leaves the SDK stream open while the CLI starts and completes a turn.
     await openSession(cli);
+    const beforeCli = requests.length;
     await send(cliFirst);
+    // Both sessions write in one folder, so the app holds the second message until the user confirms it.
+    const conflict = win.getByRole('dialog').filter({ hasText: 'Another session is writing here' });
+    await conflict.getByText(project, { exact: true }).waitFor({ timeout: 10_000 });
+    expect(await conflict.locator('strong').innerText()).toBe((await state(sdk))?.title);
+    expect(await transcript(cli)).toEqual([]);
+    expect(requests).toHaveLength(beforeCli);
+    await conflict.getByRole('button', { name: 'Run anyway', exact: true }).click();
     await assertTurns(cli, ['completed']);
     await win.getByText('authenticated fixture reply', { exact: true }).waitFor();
     expect(lastUserMessages('cli').at(-1)).toContain(cliFirst);

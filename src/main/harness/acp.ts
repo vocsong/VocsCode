@@ -27,6 +27,7 @@ import { FreehandMcp } from './freehand-mcp';
 import { AcpOngoingTracker } from './acp-ongoing';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, antigravityPricing, connectAcp, isAntigravityAuthRequired } from './antigravity';
 import { estimateCostUsd } from '../models/static-models';
+import { AssistantRow } from './assistant-row';
 import { reportHarnessCommands } from './commands';
 import { requiresPathApproval } from './permissions';
 import { asHarness } from '../process-context';
@@ -34,8 +35,6 @@ import { shutdownChild, spawnTool } from './spawn';
 import { isDangerousCommand, type HarnessAdapter, type HarnessContext } from './types';
 import { VOCS_HARNESS_AGENT, VOCS_HARNESS_MODES, isPlainVocsHarnessCommand, isVocsHarnessReadOnlyMcp, vocsHarnessMcpTool, vocsHarnessPlan } from './vocs-harness';
 import { decodeVocsHarnessModel } from './vocs-harness-models';
-
-export { acpHarnessCommands };
 
 // The ACP prompt result is the only proof of completion. Recover a quiet Antigravity
 // stream as failed, not completed, and allow an explicit interrupt even without prose.
@@ -62,7 +61,7 @@ export class AcpAdapter implements HarnessAdapter {
   private prompt: ActivePrompt | null = null;
   private pendingPermissions = 0;
   private queue: UserInput[] = [];
-  private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
+  private readonly assistant: AssistantRow;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private configOptions: ConfigOptionLike[] = [];
   private caps: Record<string, unknown> = {};
@@ -94,6 +93,7 @@ export class AcpAdapter implements HarnessAdapter {
   private readonly ongoing: AcpOngoingTracker;
 
   constructor(private readonly ctx: HarnessContext, readonly id: 'acp' | 'antigravity' | 'freehand' | 'vocs-harness' = 'acp') {
+    this.assistant = new AssistantRow(ctx);
     this.usage = new TurnUsageTracker(ctx.session().usage);
     if (id === 'vocs-harness') this.compact = () => this.compactVocsHarness();
     this.ongoing = new AcpOngoingTracker({
@@ -170,7 +170,7 @@ export class AcpAdapter implements HarnessAdapter {
             ...(this.id === 'vocs-harness' ? { session: { notices: {}, compaction: {} } } : {})
           },
           clientInfo: { name: 'vocs-code', title: 'Vocs Code', version: '0.1.0' }
-        } as unknown as acp.InitializeRequest),
+        }),
         120_000,
         `${preset.name} initialize`
       );
@@ -349,8 +349,7 @@ export class AcpAdapter implements HarnessAdapter {
       // ACP reads intentionally retain the adapter-wide read policy: an absolute path is allowed
       // even when it is outside the session workspace. Writes and commands still go through the
       // permission gate; callers should only use ACP with an agent they trust.
-      readTextFile: async (params: acp.ReadTextFileRequest) => {
-        const p = params as { path: string; line?: number | null; limit?: number | null };
+      readTextFile: async (p: acp.ReadTextFileRequest) => {
         const abs = path.isAbsolute(p.path) ? p.path : path.join(cwd(), p.path);
         let content = await fs.readFile(abs, 'utf8');
         if (p.line || p.limit) {
@@ -360,8 +359,7 @@ export class AcpAdapter implements HarnessAdapter {
         }
         return { content };
       },
-      writeTextFile: async (params: acp.WriteTextFileRequest) => {
-        const p = params as { path: string; content: string };
+      writeTextFile: async (p: acp.WriteTextFileRequest) => {
         const abs = path.isAbsolute(p.path) ? p.path : path.join(cwd(), p.path);
         const mode = this.ctx.permissionMode();
         if (this.ctx.conversationOnly || mode === 'plan') throw new Error('Plan mode: writes are disabled');
@@ -389,12 +387,12 @@ export class AcpAdapter implements HarnessAdapter {
         await fs.writeFile(abs, p.content, 'utf8');
         return {};
       }
-    } as unknown as acp.Client;
+    };
   }
 
   private async onRequestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
-    const tc = params.toolCall as unknown as { toolCallId: string; name?: string | null; title?: string | null; kind?: string | null; rawInput?: unknown; content?: unknown[] | null; locations?: { path: string }[] | null };
-    const options = params.options as { optionId: string; name: string; kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always' }[];
+    const tc = params.toolCall;
+    const options = params.options;
     const pick = (kinds: string[]): string | undefined => {
       for (const k of kinds) {
         const o = options.find((x) => x.kind === k);
@@ -539,37 +537,33 @@ export class AcpAdapter implements HarnessAdapter {
   }
 
   private onSessionUpdate(params: acp.SessionNotification): void {
-    const u = params.update as unknown as Record<string, unknown> & { sessionUpdate: string };
+    // The SDK has checked the update against its schema, so each known kind has its own type here.
+    const { update } = params;
+    const u: Record<string, unknown> & { sessionUpdate: string } = update;
     if (this.sessionId && params.sessionId && params.sessionId !== this.sessionId) {
       this.ongoing.onChildSessionUpdate(params.sessionId, u);
       return;
     }
-    switch (u.sessionUpdate) {
+    switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
-        const block = u.content as { type: string; text?: string };
+        const block = update.content;
         if (block.type === 'text' && block.text) {
-          const a = this.ensureAssistant();
-          a.text += block.text;
           if (this.prompt && block.text.trim()) this.prompt.hasReply = true;
           if (this.compaction) this.compaction.reply += block.text;
-          this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: block.text });
+          this.assistant.appendText(block.text);
         }
         return;
       }
       case 'agent_thought_chunk': {
-        const block = u.content as { type: string; text?: string };
-        if (block.type === 'text' && block.text) {
-          const a = this.ensureAssistant();
-          a.thinking = (a.thinking ?? '') + block.text;
-          this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: block.text });
-        }
+        const block = update.content;
+        if (block.type === 'text' && block.text) this.assistant.appendThinking(block.text);
         return;
       }
       case 'user_message_chunk':
         return;
       case 'tool_call':
       case 'tool_call_update': {
-        let t = u as unknown as AcpToolCallUpdate;
+        let t: AcpToolCallUpdate = update;
         // vh reports the withheld approval as a failure, but presenting the plan is what the call was for.
         if (this.reviewedPlans.has(t.toolCallId) && t.status === 'failed') {
           t = { ...t, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Plan shown for review. Choose another permission mode to carry it out.' } }] };
@@ -577,7 +571,7 @@ export class AcpAdapter implements HarnessAdapter {
         if (t.status && t.status !== 'pending') this.unstartedGrants.delete(t.toolCallId);
         let item = this.toolItems.get(t.toolCallId);
         if (!item) {
-          this.closeAssistant();
+          this.assistant.settle();
           item = { id: t.toolCallId, kind: 'tool', ts: Date.now(), name: t.kind ?? 'tool', title: t.title ?? undefined, hint: acpToolHint(t.kind), status: 'running', input: t.rawInput, summary: t.title ?? undefined };
           this.toolItems.set(t.toolCallId, item);
         }
@@ -587,60 +581,44 @@ export class AcpAdapter implements HarnessAdapter {
         this.ongoing.syncBackgroundTool(item, t);
         return;
       }
-      case 'terminal_update':
-        this.ongoing.onTerminalUpdate(u);
-        return;
-      case 'background_tasks_changed':
-        this.ongoing.applyBackgroundTasksSnapshot(u.tasks ?? u.items);
-        return;
-      case 'background_task_update':
-      case 'subagent_update':
-      case 'schedule_update':
-        this.ongoing.applyOngoingEdgeUpdate(u.sessionUpdate, u);
-        return;
       case 'plan': {
-        const p = u as unknown as { entries: { content: string; status: 'pending' | 'in_progress' | 'completed'; priority?: string }[] };
-        this.ctx.emit({ type: 'item.upsert', item: { id: 'plan', kind: 'plan', ts: Date.now(), entries: p.entries } });
+        this.ctx.emit({ type: 'item.upsert', item: { id: 'plan', kind: 'plan', ts: Date.now(), entries: update.entries } });
         return;
       }
       case 'usage_update': {
-        const p = u as unknown as { used?: unknown; size?: unknown; cost?: { amount?: number; total?: number; value?: number } | null };
-        let cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
+        const { used, size } = update;
+        let cost = update.cost?.amount;
         // vh leaves out a cost of zero. Its first total after a resume is the baseline, so that has to be
         // said, or the next one is compared with what other harnesses spent in this session.
         this.usage.observe([], cost);
         if (this.resumeUsage) cost ??= 0;
         this.resumeUsage?.resolve();
         this.resumeUsage = undefined;
-        if (typeof cost === 'number') this.agentReportsCost = true;
-        const contextTokens = typeof p.used === 'number' && Number.isFinite(p.used) && p.used >= 0 ? p.used : undefined;
-        const contextWindow = typeof p.size === 'number' && Number.isFinite(p.size) && p.size > 0 ? p.size : undefined;
-        this.usage.setCumulative({ contextTokens, contextWindow, costUsd: typeof cost === 'number' ? cost : undefined });
+        if (cost !== undefined) this.agentReportsCost = true;
+        const contextTokens = Number.isFinite(used) && used >= 0 ? used : undefined;
+        const contextWindow = Number.isFinite(size) && size > 0 ? size : undefined;
+        this.usage.setCumulative({ contextTokens, contextWindow, costUsd: cost });
         this.ctx.emit({ type: 'usage', totals: this.usage.snapshot() });
         return;
       }
       case 'config_option_update': {
-        const p = u as unknown as { configOptions: ConfigOptionLike[] };
-        this.configOptions = p.configOptions;
+        this.configOptions = update.configOptions;
         this.publishModels();
         return;
       }
       case 'session_info_update': {
-        const p = u as unknown as { title?: string | null };
-        if (p.title && /^New session|^Untitled/i.test(this.ctx.session().title)) this.ctx.updateMeta({ title: p.title });
+        if (update.title && /^New session|^Untitled/i.test(this.ctx.session().title)) this.ctx.updateMeta({ title: update.title });
         return;
       }
       case 'available_commands_update': {
         // The agent re-sends its whole list whenever it changes; a command runs as `/name args`
         // prompt text, which is what the composer already sends.
-        reportHarnessCommands(this.ctx, acpHarnessCommands((u as unknown as { availableCommands?: unknown }).availableCommands));
+        reportHarnessCommands(this.ctx, acpHarnessCommands(update.availableCommands));
         return;
       }
       case 'current_mode_update':
       case 'plan_update':
       case 'plan_removed':
-      case 'state_update':
-      case 'terminal_output_chunk':
         return;
       case 'compaction_update':
         if (u.status === 'in_progress') return;
@@ -658,28 +636,36 @@ export class AcpAdapter implements HarnessAdapter {
         return;
       }
       default:
+        this.onDraftUpdate(u);
+        return;
+    }
+  }
+
+  /** Update kinds the SDK has no type for. The tracker checks each field it reads. */
+  private onDraftUpdate(u: Record<string, unknown> & { sessionUpdate: string }): void {
+    switch (u.sessionUpdate) {
+      case 'terminal_update':
+        this.ongoing.onTerminalUpdate(u);
+        return;
+      case 'background_tasks_changed':
+        this.ongoing.applyBackgroundTasksSnapshot(u.tasks ?? u.items);
+        return;
+      case 'background_task_update':
+      case 'subagent_update':
+      case 'schedule_update':
+        this.ongoing.applyOngoingEdgeUpdate(u.sessionUpdate, u);
+        return;
+      case 'state_update':
+      case 'terminal_output_chunk':
+        return;
+      default:
         this.ctx.log('debug', `[acp:${this.preset?.id ?? this.id}] unhandled sessionUpdate: ${u.sessionUpdate}`);
         return;
     }
   }
 
-  private ensureAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
-    if (!this.currentAssistant) {
-      this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true };
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-    }
-    return this.currentAssistant;
-  }
-
-  private closeAssistant(): void {
-    if (!this.currentAssistant) return;
-    this.currentAssistant.streaming = false;
-    if (this.currentAssistant.text || this.currentAssistant.thinking) this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-    this.currentAssistant = null;
-  }
-
   private showPlan(toolCallId: string, text: string): void {
-    this.closeAssistant();
+    this.assistant.settle();
     this.reviewedPlans.add(toolCallId);
     this.ctx.emit({ type: 'item.upsert', item: { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text, streaming: false, phase: 'plan' } });
   }
@@ -749,7 +735,7 @@ export class AcpAdapter implements HarnessAdapter {
     this.freehandMcp?.cancel();
     clearTimeout(turn.quietTimer);
     clearTimeout(turn.cancelTimer);
-    this.closeAssistant();
+    this.assistant.settle();
     if (!count) {
       for (const item of this.toolItems.values()) {
         if (item.status === 'running') this.ctx.emit({ type: 'item.upsert', item: { ...item, status: 'error' } });
@@ -805,7 +791,7 @@ export class AcpAdapter implements HarnessAdapter {
     const turn = this.prompt;
     if (this.id !== 'antigravity' || !turn || turn.recovering || turn.cancelTimer) return;
     clearTimeout(turn.quietTimer);
-    if (!this.currentAssistant?.text.trim() || this.pendingPermissions || [...this.toolItems.values()].some((item) => item.status === 'running')) return;
+    if (!this.assistant.current?.text.trim() || this.pendingPermissions || [...this.toolItems.values()].some((item) => item.status === 'running')) return;
     turn.quietTimer = setTimeout(() => {
       void this.recoverPrompt(turn, 'failed', 'Antigravity stopped sending updates without confirming the turn ended. The reply was kept; check the workspace before retrying.');
     }, ANTIGRAVITY_PROMPT_QUIET_MS).unref();

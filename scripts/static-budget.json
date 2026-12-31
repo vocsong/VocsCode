@@ -9,10 +9,10 @@
     "src/main/index.ts"
   ],
   "ceilings": {
-    "asUnknownAs": 42,
-    "nonNull": 218,
-    "swallowedCatch": 159,
-    "commentOnlyCatch": 90,
+    "asUnknownAs": 16,
+    "nonNull": 177,
+    "swallowedCatch": 149,
+    "commentOnlyCatch": 84,
     "emptyCatch": 0,
     "any": 0,
     "tsIgnore": 0,
@@ -123,7 +123,6 @@
       "asUnknownAs": 1
     },
     "src/main/harness/acp.ts": {
-      "asUnknownAs": 10,
       "swallowedCatch": 1,
       "commentOnlyCatch": 1
     },
@@ -140,8 +139,7 @@
       "commentOnlyCatch": 1
     },
     "src/main/harness/claude.ts": {
-      "asUnknownAs": 8,
-      "nonNull": 2,
+      "asUnknownAs": 1,
       "swallowedCatch": 1,
       "commentOnlyCatch": 1
     },
@@ -162,21 +160,6 @@
     },
     "src/main/harness/jsonrpc.ts": {
       "commentOnlyCatch": 1
-    },
-    "src/main/harness/native/drivers.ts": {
-      "asUnknownAs": 4
-    },
-    "src/main/harness/native/index.ts": {
-      "nonNull": 1,
-      "commentOnlyCatch": 1
-    },
-    "src/main/harness/native/mcp-tools.ts": {
-      "swallowedCatch": 1
-    },
-    "src/main/harness/native/tools.ts": {
-      "nonNull": 3,
-      "swallowedCatch": 2,
-      "commentOnlyCatch": 2
     },
     "src/main/harness/pi-models.ts": {
       "commentOnlyCatch": 1
@@ -203,7 +186,7 @@
       "commentOnlyCatch": 1
     },
     "src/main/index.ts": {
-      "nonNull": 3,
+      "nonNull": 1,
       "swallowedCatch": 1
     },
     "src/main/intelligence/draft-evidence.ts": {
@@ -215,10 +198,6 @@
     "src/main/intelligence/graphify.ts": {
       "nonNull": 1,
       "swallowedCatch": 1,
-      "commentOnlyCatch": 1
-    },
-    "src/main/intelligence/memory-store.ts": {
-      "asUnknownAs": 5,
       "commentOnlyCatch": 1
     },
     "src/main/intelligence/passive-learning.ts": {
@@ -318,10 +297,6 @@
       "asUnknownAs": 1,
       "commentOnlyCatch": 10
     },
-    "src/main/search.ts": {
-      "nonNull": 1,
-      "commentOnlyCatch": 2
-    },
     "src/main/session-fork.ts": {
       "nonNull": 1
     },
@@ -333,8 +308,8 @@
       "nonNull": 2
     },
     "src/main/session-manager.ts": {
-      "nonNull": 5,
-      "swallowedCatch": 5
+      "nonNull": 4,
+      "swallowedCatch": 3
     },
     "src/main/session-preamble.ts": {
       "commentOnlyCatch": 1
@@ -348,7 +323,6 @@
       "commentOnlyCatch": 1
     },
     "src/main/skill-pack.ts": {
-      "nonNull": 4,
       "swallowedCatch": 9
     },
     "src/main/skills.ts": {
@@ -375,8 +349,7 @@
       "swallowedCatch": 7
     },
     "src/main/vocs-hub.ts": {
-      "nonNull": 7,
-      "swallowedCatch": 7,
+      "swallowedCatch": 2,
       "commentOnlyCatch": 1
     },
     "src/main/window.ts": {
@@ -419,16 +392,9 @@
     "src/renderer/src/components/ModelPicker.tsx": {
       "nonNull": 3
     },
-    "src/renderer/src/components/NewSessionDialog.tsx": {
-      "nonNull": 2,
-      "swallowedCatch": 3
-    },
     "src/renderer/src/components/OnboardingWizard.tsx": {
       "nonNull": 3,
       "swallowedCatch": 2
-    },
-    "src/renderer/src/components/OngoingActivityStrip.tsx": {
-      "nonNull": 17
     },
     "src/renderer/src/components/PiSettings.tsx": {
       "nonNull": 2
@@ -479,11 +445,17 @@
     "src/renderer/src/components/knowledge/UsageView.tsx": {
       "nonNull": 1
     },
-    "src/renderer/src/components/settings/GeneralSection.tsx": {
+    "src/renderer/src/components/new-session/useHarnessChoice.ts": {
       "nonNull": 1
     },
-    "src/renderer/src/components/settings/HarnessLoginsCard.tsx": {
-      "nonNull": 2
+    "src/renderer/src/components/new-session/useNewSession.ts": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/new-session/useWorkspaceBranch.ts": {
+      "swallowedCatch": 3
+    },
+    "src/renderer/src/components/settings/GeneralSection.tsx": {
+      "nonNull": 1
     },
     "src/renderer/src/components/settings/ProvidersSection.tsx": {
       "commentOnlyCatch": 1
@@ -551,9 +523,6 @@
       "commentOnlyCatch": 2
     },
     "src/renderer/src/transcript-window.ts": {
-      "nonNull": 1
-    },
-    "src/shared/analytics/command.ts": {
       "nonNull": 1
     },
     "src/shared/analytics/snapshot-codec.ts": {

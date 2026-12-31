@@ -325,7 +325,7 @@ describe('document-only develop PRs', () => {
 
 describe('sharded suites keep the required checks', () => {
   /** The status checks the branch rulesets require, by CI display name. */
-  const required = ['typecheck · test · build (ubuntu)', 'e2e, no provider credit (windows)', 'Windows ownership and recovery (offline)', 'Windows packaged-app smoke (offline)'];
+  const required = ['typecheck · test · build (ubuntu)', 'Windows Builder lifecycle (offline)', 'Windows bots E2E (offline)', 'e2e, no provider credit (windows)', 'Windows ownership and recovery (offline)', 'Windows packaged-app smoke (offline)'];
 
   it.each(required)('reports "%s" from exactly one job with no matrix, so the name never gains a suffix', (check) => {
     const owners = [...jobsOf('ci.yml')].filter(([, body]) => new RegExp(`^ {4}name: ${check.replace(/[().]/g, '\\$&')}$`, 'm').test(body));

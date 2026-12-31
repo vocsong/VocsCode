@@ -58,6 +58,8 @@ export interface FolderSessionDefaults {
   branchPrefix?: string;
   /** ACP agent id, for harness `acp`. */
   acpAgent?: string;
+  /** How bot jobs open pull requests here. Absent: ready for review, unless the user asks otherwise. */
+  pullRequests?: 'draft' | 'ready';
 }
 
 /** Sidebar session list layout: `folders` groups rows under project folders; `recent` is one flat list, most recent first. */

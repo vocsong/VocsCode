@@ -3,9 +3,9 @@
  * reasoning and app-written messages stay in the transcript and under Show details. When it isn't
  * certain that a text is only a remark on the way to the answer, it is shown.
  */
-import { isLateNote } from '../../../../shared/bots';
-import type { TranscriptItem } from '../../../../shared/types';
-import { readUsageLimit, usageLimitOf } from '../../../../shared/usage-limit';
+import { isLateNote } from '@shared/bots';
+import type { TranscriptItem } from '@shared/types';
+import { readUsageLimit, usageLimitOf } from '@shared/usage-limit';
 import { findCachedTranscriptAncestor } from '../../transcript-delta';
 import type { RenderChunk } from '../../transcript-window';
 import { isThinkingOnly, linkChunks, type ToolItem } from './grouping';
@@ -224,7 +224,7 @@ function showItem(item: TranscriptItem, answersCommand: boolean): RenderChunk | 
       return { kind: 'note', id: item.id, tone: 'decided', text: `${/deny|reject/.test(kind) ? 'You declined' : 'You allowed'}: ${item.request.title}` } satisfies Note;
     }
     case 'info':
-      if (item.botJob || item.botSuggestion || item.mergeRequest || item.id.startsWith('local-') || isLateNote(item.text)) return { kind: 'single', item };
+      if (item.botJob || item.botSuggestion || item.botDecision || item.mergeRequest || item.id.startsWith('local-') || isLateNote(item.text)) return { kind: 'single', item };
       if (item.level === 'warn') return ROUTINE_WARNING.test(item.text) ? undefined : { kind: 'single', item };
       return answersCommand ? { kind: 'single', item } : undefined;
     default:

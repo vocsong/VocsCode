@@ -12,10 +12,11 @@ import { errorMessage, withTimeout } from '../util/async';
 import { writeJson } from '../util/fs';
 import { piSdkEnv } from '../pi/sdk-runtime';
 import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
+import { reviewLaunch } from './pi-review';
 import { selectPiRuntime } from './pi-runtime';
 import { usesWindowsCommandShim } from './spawn';
 import { sessionAppendPrompt } from './system-prompt';
-import type { HarnessContext } from './types';
+import type { HarnessContext, ReviewContext } from './types';
 
 const PI_TOOL_PROMPT = 'Pi: prefer path (alias file_path). edit: use unique, non-overlapping edits[] or one old_string/new_string pair (new_string may be empty). replace_all:true is unsupported. bash timeout is in seconds; timeout_ms explicitly means milliseconds. Never send both or guess units.';
 
@@ -26,10 +27,13 @@ async function writePrivatePrompt(dir: string, name: string, text: string): Prom
   return file;
 }
 
+/** Windows takes 32,767 characters for a whole command line, and a bot's instructions can be longer than that. */
+const MAX_PROMPT_ARGUMENT = 8_000;
+
 async function appendSystemPrompt(args: string[], value: string, command: string, fallbackFile: string): Promise<void> {
   let argument = value;
-  if (usesWindowsCommandShim(command) && /[%\r\n]/.test(value)) {
-    // Pi accepts prompt-file paths. This crosses cmd.exe without changing the prompt text.
+  if (value.length > MAX_PROMPT_ARGUMENT || usesWindowsCommandShim(command) && /[%\r\n]/.test(value)) {
+    // Pi accepts prompt-file paths. This also crosses cmd.exe without changing the prompt text.
     await fs.writeFile(fallbackFile, value, 'utf8');
     argument = fallbackFile;
   }
@@ -236,6 +240,28 @@ export function piContextTraceMode(mode: 'sdk' | 'cli', env: NodeJS.ProcessEnv =
   return mode === 'sdk' && env.VOCS_CODE_CONTEXT_TRACE === 'metadata' ? 'metadata' : 'off';
 }
 
+/** Another session's servers, gateway credentials or review, which a child must never inherit. */
+function dropReserved(env: NodeJS.ProcessEnv): void {
+  const reserved = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG', 'VOCS_CODE_REVIEW',
+    ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];
+  for (const key of Object.keys(env)) {
+    if (reserved.includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
+  }
+}
+
+/** A review starts from its own short list; nothing of an ordinary launch is added to it. */
+async function prepareReview(ctx: HarnessContext, review: ReviewContext, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, nonce: string): Promise<PreparedPiLaunch> {
+  const files = { modeFile: path.join(sessionDir, 'permission-mode.txt'), effortFile: path.join(sessionDir, 'reasoning-effort.json'), modelsFile: path.join(sessionDir, 'supplemental-models.json') };
+  const intendedEffort = ctx.effort();
+  await writePiEffortConfig(ctx, files.effortFile, intendedEffort, ctx.session().config.model);
+  // The profile's folder is made absolute for both: the review starts in a folder a commit fills.
+  const env = piSdkEnv();
+  dropReserved(env);
+  Object.assign(env, { VOCS_CODE: '1', VOCS_CODE_PI_NONCE: nonce, VOCS_CODE_PERMISSION_MODE: 'plan', VOCS_CODE_EFFORT_FILE: files.effortFile, VOCS_CODE_CONTEXT_TRACE: 'off', VOCS_CODE_CONVERSATION_ONLY: '0' });
+  const launch = await reviewLaunch(ctx, review, selected, sessionDir, env);
+  return { ...files, ...launch, mode: selected.mode, intendedEffort, contextTrace: 'off', env: withSessionEnv(env, ctx.sessionId, ctx.tempDir) };
+}
+
 export async function preparePiLaunch(
   ctx: HarnessContext,
   opts: { extensionNonce: string; fastModeRequested: boolean }
@@ -246,6 +272,8 @@ export async function preparePiLaunch(
   const selected = selectPiRuntime(s.pi, ctx.runtime, meta.config.piRuntime);
   const sessionDir = selected.mode === 'sdk' ? path.resolve(ctx.sessionDir, 'pi') : path.join(ctx.sessionDir, 'pi');
   await fs.mkdir(sessionDir, { recursive: true });
+
+  if (ctx.review) return prepareReview(ctx, ctx.review, selected, sessionDir, opts.extensionNonce);
 
   if (selected.mode === 'cli') {
     // Keep the legacy pi-subagents override and usage setup on CLI only. The SDK's bundled
@@ -308,11 +336,7 @@ export async function preparePiLaunch(
   env.VOCS_CODE_CONVERSATION_ONLY = ctx.conversationOnly ? '1' : '0';
   env.VOCS_CODE_REPORTS_TO_BOT = ctx.reportsToBot ? '1' : '0';
   // Never inherit another session's MCP config or gateway capabilities.
-  const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG',
-    ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];
-  for (const key of Object.keys(env)) {
-    if (reservedEnv.includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
-  }
+  dropReserved(env);
   if (ephemeral.length) env.VOCS_CODE_MCP_EPHEMERAL = JSON.stringify({ servers: ephemeral });
   if (persisted.length) env.VOCS_CODE_MCP_CONFIG = mcpConfigFile;
   const common = { modeFile, effortFile, modelsFile, intendedEffort, contextTrace };

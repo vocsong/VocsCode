@@ -1,3 +1,4 @@
+import { HARNESS_BY_ID } from './harness-meta';
 import type { HarnessId, ModelRef, ProviderConfig } from './types';
 
 export const FAST_MODE_COST_WARNING = 'Fast mode uses premium inference at higher cost or usage. Claude subscription users need usage credits. Reasoning effort is unchanged.';
@@ -10,7 +11,7 @@ export interface FastModeSupport {
 /** Conservative candidates, not account entitlement or proof that a request used a fast tier. */
 export function fastModeSupport(harness: HarnessId, model: ModelRef | undefined, providers: ProviderConfig[] = []): FastModeSupport {
   const no = (reason: string): FastModeSupport => ({ supported: false, reason });
-  if (harness === 'cursor' || harness === 'acp' || harness === 'freehand' || harness === 'vocs-harness' || harness === 'antigravity') return no('This harness does not expose Fast mode.');
+  if (!HARNESS_BY_ID[harness].capabilities.fastMode) return no('This harness does not expose Fast mode.');
   if (!model) return harness === 'codex' || harness === 'codex-exec'
     ? { supported: true }
     : no('Choose a supported OpenAI or Claude Opus model to use Fast mode.');

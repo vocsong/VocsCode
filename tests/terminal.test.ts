@@ -226,7 +226,7 @@ describe('TerminalManager (fake pty)', () => {
     expect(fake.calls[fake.calls.length - 1]).toBe('pause'); // still above the low-water mark
     m.ack(info.id, FLOW_HIGH_WATER);
     expect(fake.calls[fake.calls.length - 1]).toBe('resume');
-    m.detach(info.id);
+    m.detachAll();
     const n = data().length;
     fake.emit('silent');
     expect(data()).toHaveLength(n);

@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.node.json",
+  "compilerOptions": { "types": ["node"], "paths": {} },
+  "include": ["pi/**/*.ts", "mcp/**/*.d.mts"]
+}

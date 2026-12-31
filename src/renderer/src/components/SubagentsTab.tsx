@@ -8,8 +8,8 @@
  * an explanation rather than an empty pane.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import type { SessionMeta } from '../../../shared/types';
-import { subagentSupport, type SubagentCall, type SubagentRun, type SubagentRunSummary } from '../../../shared/subagents';
+import type { SessionMeta } from '@shared/types';
+import { subagentSupport, type SubagentCall, type SubagentRun, type SubagentRunSummary } from '@shared/subagents';
 import { invoke, on } from '../api';
 import { fmtCost, fmtDuration, fmtTokens } from '../format';
 import { useStore } from '../store';

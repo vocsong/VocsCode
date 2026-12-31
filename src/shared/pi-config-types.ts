@@ -2,6 +2,7 @@
  * Shared base-pi configuration and app-instruction types.
  * Keep this file free of Node/Electron/DOM imports.
  */
+import type { HarnessInstructionScope } from './harness-types';
 
 /** Base-pi resources the Settings → Pi page can list and toggle (see main/pi-config.ts). */
 export type PiResourceType = 'extensions' | 'skills' | 'prompts' | 'themes';
@@ -60,7 +61,7 @@ export interface PiPromptFile {
  * own global files (`APPEND_SYSTEM.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`), which the
  * app never edits and which keep applying through their own engine.
  */
-export type AppInstructionScope = 'global' | 'pi' | 'claude' | 'codex' | 'cursor' | 'acp' | 'native';
+export type AppInstructionScope = 'global' | HarnessInstructionScope;
 
 export interface AppInstructionFile {
   scope: AppInstructionScope;

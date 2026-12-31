@@ -1,6 +1,6 @@
 /** Sidebar pickers and status pills: StatusLabelPicker, FolderStyleButton, and UpdatePill. */
 import { useState } from 'react';
-import type { SessionMeta } from '../../../../shared/types';
+import type { SessionMeta } from '@shared/types';
 import { invoke } from '../../api';
 import { basename } from '../../format';
 import { useStore } from '../../store';

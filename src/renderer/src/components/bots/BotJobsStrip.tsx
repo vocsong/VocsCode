@@ -3,7 +3,7 @@
  * its card says and offers, and what happened to it since the user last wrote.
  */
 import { useEffect, useRef, useState } from 'react';
-import { jobDetail, mergesItself } from '../../../../shared/bots';
+import { jobDetail, mergesItself } from '@shared/bots';
 import { resizeObserver } from '../../resize-observer';
 import { useBots, type ListedJob } from '../../store/bots';
 import { Icon } from '../ui';
@@ -29,8 +29,8 @@ function JobRow({ entry, only }: { entry: ListedJob; only: boolean }) {
   }, [chosen]);
   const job = live?.job;
   const url = job?.pr?.url ?? rows.findLast((item) => item.url)?.url;
-  // With nothing new, the row says how the job stands now; opened, its card says that itself.
-  const latest = rows.at(-1)?.text ?? (live && !open ? jobDetail(live.job, live.status, live.sessions, !!bot && mergesItself(live.job, bot)) : undefined);
+  // With nothing new, or on hold, the row says how the job stands now; opened, its card says that itself.
+  const latest = (status === 'on-hold' ? undefined : rows.at(-1)?.text) ?? (live && !open ? jobDetail(live.job, live.status, live.sessions, !!bot && mergesItself(live.job, bot)) : undefined);
   return (
     <li ref={row} data-testid="ongoing-job" data-job-id={id} data-status={status}>
       {/* The whole line toggles; the link on it goes where it says. */}

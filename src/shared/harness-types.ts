@@ -5,6 +5,12 @@
 
 export type HarnessId = 'claude' | 'codex' | 'codex-exec' | 'cursor' | 'pi' | 'acp' | 'antigravity' | 'freehand' | 'vocs-harness' | 'native';
 
+/** What `harness:install` can install; FreeHand is a Python environment, the rest are npm packages. */
+export type InstallableHarnessId = 'claude' | 'codex' | 'pi' | 'dsh' | 'freehand';
+export type LoginHarnessId = 'claude' | 'codex' | 'pi' | 'antigravity' | 'freehand' | 'cursor';
+/** The harness families with an instruction file of their own (see app-instructions.ts). */
+export type HarnessInstructionScope = 'pi' | 'claude' | 'codex' | 'cursor' | 'acp' | 'native';
+
 /** App-level permission modes, mapped per harness (see harness-meta.ts). */
 export type PermissionMode = 'ask' | 'accept-edits' | 'plan' | 'auto' | 'full-auto';
 
@@ -16,7 +22,7 @@ export interface FastModeStatus {
   detail?: string;
 }
 
-export type AutoCompactionThreshold = '50%' | '75%' | '90%' | '100k' | '250k' | '500k' | '750k' | '1m';
+export type AutoCompactionThreshold = '50%' | '75%' | '90%' | '100k' | '150k' | '200k' | '250k' | '300k' | '500k' | '750k' | '1m';
 
 export interface ModelInfo {
   /** Provider-scoped identifier used in API calls. */
@@ -222,14 +228,37 @@ export interface HarnessCapabilities {
   permissionModeNotes?: Partial<Record<PermissionMode, string>>;
   /** Whether model selection is provider-scoped (native) or harness-provided list. */
   modelSource: 'harness' | 'providers' | 'acp-config';
+  /** Set where it can ask a provider for Fast mode; which models qualify is in fast-mode.ts. */
+  fastMode?: true;
+  /** Whether `/skill` can hand it a reviewed Shared skill. */
+  sharedSkills?: true;
+  /**
+   * Set where recorded spend can miss turns, so an empty total is never shown as free. Cursor reports
+   * no billing data; FreeHand and Vocs Harness price only the models they know.
+   */
+  partialSpend?: true;
+  /** Set where a merge request is read from the agent's reply, because it can't be given the merge tool. */
+  mergeByReply?: true;
 }
 
 export interface HarnessDescriptor {
   id: HarnessId;
   name: string;
+  /** The name pills, charts and tables have room for, where `name` is too long. */
+  short?: string;
   tagline: string;
   description: string;
   vendor: string;
   capabilities: HarnessCapabilities;
   docsUrl?: string;
+  /** Its fixed `--chart-N` colour, so it keeps that colour whichever others are on screen. Unique. */
+  chartSlot: number;
+  /** Whose instruction file its sessions read after the shared one. */
+  instructions: HarnessInstructionScope;
+  /** The executable it runs, as named in `AppSettings.binaries`. Unset: bundled, or found another way. */
+  binary?: 'claude' | 'codex' | 'pi' | 'dsh' | 'agy' | 'vh';
+  /** What the app installs for it. Unset: bundled, or the user installs it. */
+  installId?: InstallableHarnessId;
+  /** The sign-in the app can open for it. Unset: it handles its own. */
+  loginId?: LoginHarnessId;
 }

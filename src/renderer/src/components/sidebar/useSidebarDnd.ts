@@ -1,6 +1,6 @@
 /** Drag-and-drop hooks for reordering sidebar folder groups and pinned session rows. */
 import React, { useMemo, useRef, useState } from 'react';
-import type { SessionMeta } from '../../../../shared/types';
+import type { SessionMeta } from '@shared/types';
 import { invoke } from '../../api';
 import { sortSessionRows } from '../../sessionOrder';
 import type { SidebarFolderGroup } from './nav';

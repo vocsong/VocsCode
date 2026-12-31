@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { safeStorage } from 'electron';
+import { byCodeUnit } from '../shared/compare';
 import type { SecretStatus } from '../shared/types';
 import type { Logger } from './log';
 import { readJson, writeJson } from './util/fs';
@@ -137,7 +138,7 @@ export class SecretStore {
     return Object.entries(this.data)
       .filter(([, value]) => value.startsWith('b64:'))
       .map(([id]) => id)
-      .sort();
+      .sort(byCodeUnit);
   }
 
   get hasFallback(): boolean {

@@ -1,5 +1,5 @@
 /** The round step marker shared by New Session's checklist and the Settings rows. */
-import type { StepState } from '../../../../shared/setup-steps';
+import type { StepState } from '@shared/setup-steps';
 import { Icon, Spinner } from '../ui';
 
 const LABEL: Record<StepState, string> = { done: 'Done', todo: 'Needs you', unknown: 'Not checked', checking: 'Checking' };

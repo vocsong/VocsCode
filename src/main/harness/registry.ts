@@ -1,6 +1,7 @@
-/** Maps a harness id to its adapter factory and to the model list that harness can reach. */
+/** The main process's side of each harness: its adapter, its model list and what feeds that list. */
 import { promises as fs } from 'node:fs';
-import type { AppSettings, HarnessId, ModelInfo, PiRuntime } from '../../shared/types';
+import { isClaudeCapableProvider, isCodexBuiltinProvider, isOpenAiWireProvider } from '../../shared/providers';
+import type { AppSettings, HarnessId, ModelInfo, PiRuntime, ProviderConfig } from '../../shared/types';
 import { applyModelOverrides } from '../../shared/model-overrides';
 import { errorMessage } from '../util/async';
 import { spawnableCodex, type RuntimeResolver } from '../runtime';
@@ -89,31 +90,7 @@ class LazyCursorAdapter implements HarnessAdapter {
   }
 }
 
-export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapter {
-  switch (id) {
-    case 'claude':
-      return new ClaudeAdapter(ctx);
-    case 'codex':
-      return new CodexAppServerAdapter(ctx);
-    case 'codex-exec':
-      return new CodexExecAdapter(ctx);
-    case 'cursor':
-      return new LazyCursorAdapter(ctx);
-    case 'pi':
-      return new PiAdapter(ctx);
-    case 'acp':
-      return new AcpAdapter(ctx);
-    case 'freehand':
-    case 'antigravity':
-    case 'vocs-harness':
-      return new AcpAdapter(ctx, id);
-    case 'native':
-      throw new Error(NATIVE_RETIRED);
-  }
-}
-
-/** Models offered before a session process exists; some harnesses use a short-lived catalog probe. */
-export async function listHarnessModels(opts: {
+interface ListModelsOptions {
   harness: HarnessId;
   piRuntime?: PiRuntime;
   settings: AppSettings;
@@ -124,93 +101,160 @@ export async function listHarnessModels(opts: {
   /** Lazy Codex catalog loader invoked for Pi CLI only when Pi exposes `openai-codex`. */
   resolveCodexModels?: () => Promise<readonly ModelInfo[]>;
   log?: (m: string) => void;
-}): Promise<{ models: ModelInfo[]; error?: string }> {
-  const res = await listHarnessModelsRaw(opts);
-  return { ...res, models: applyModelOverrides(res.models, opts.settings.modelOverrides) };
+}
+type ModelList = { models: ModelInfo[]; error?: string };
+
+/** What only the main process may load for a harness. Facts the renderer reads too are in shared/harness-meta.ts. */
+interface HarnessRuntime {
+  create(ctx: HarnessContext): HarnessAdapter;
+  listModels(opts: ListModelsOptions): Promise<ModelList>;
+  /** Whether this enabled provider's saved models or metadata are merged into the harness's list. */
+  usesProvider(provider: ProviderConfig): boolean;
+  /** The npm SDK shipped with the app that it can't start without. Setup reports it when it's missing. */
+  sdkPackage?: string;
 }
 
-async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0]): Promise<{ models: ModelInfo[]; error?: string }> {
-  const { harness, settings, runtime } = opts;
+const noProviders = () => false;
+
+/** Leaving a harness out is a type error. */
+export const HARNESS_RUNTIME: Record<HarnessId, HarnessRuntime> = {
+  claude: {
+    create: (ctx) => new ClaudeAdapter(ctx),
+    listModels: claudeModels,
+    usesProvider: isClaudeCapableProvider,
+    sdkPackage: '@anthropic-ai/claude-agent-sdk'
+  },
+  codex: {
+    create: (ctx) => new CodexAppServerAdapter(ctx),
+    // Only the app-server harness can register a custom provider, so only it lists their models.
+    listModels: async ({ runtime, settings }) => {
+      const native = await codexNativeModels(runtime, 'codex');
+      return { models: mergeCodexCatalog(native.models, settings), error: native.error };
+    },
+    usesProvider: (p) => !!p.baseUrl && !isCodexBuiltinProvider(p.id) && isOpenAiWireProvider(p)
+  },
+  'codex-exec': {
+    create: (ctx) => new CodexExecAdapter(ctx),
+    listModels: ({ runtime }) => codexNativeModels(runtime, 'codex-exec'),
+    usesProvider: noProviders,
+    sdkPackage: '@openai/codex-sdk'
+  },
+  cursor: {
+    create: (ctx) => new LazyCursorAdapter(ctx),
+    listModels: cursorModels,
+    usesProvider: noProviders
+  },
+  pi: {
+    create: (ctx) => new PiAdapter(ctx),
+    listModels: piModels,
+    // Pi enriches reasoning efforts from OpenRouter and supplements enabled providers it already lists.
+    usesProvider: (p) => p.kind === 'openrouter' || ['opencode-go', 'deepseek', 'openai', 'anthropic'].includes(p.id)
+  },
+  acp: {
+    create: (ctx) => new AcpAdapter(ctx),
+    listModels: async () => ({ models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' }),
+    usesProvider: noProviders
+  },
+  freehand: {
+    create: (ctx) => new AcpAdapter(ctx, 'freehand'),
+    listModels: ({ runtime }) => freehandModels(runtime),
+    usesProvider: noProviders
+  },
+  'vocs-harness': {
+    create: (ctx) => new AcpAdapter(ctx, 'vocs-harness'),
+    listModels: ({ runtime, getApiKey }) => listVocsHarnessModels(runtime, getApiKey),
+    usesProvider: noProviders
+  },
+  antigravity: {
+    create: (ctx) => new AcpAdapter(ctx, 'antigravity'),
+    listModels: antigravityModels,
+    usesProvider: noProviders
+  },
+  native: {
+    create: () => { throw new Error(NATIVE_RETIRED); },
+    listModels: async () => ({ models: [], error: NATIVE_RETIRED }),
+    usesProvider: noProviders
+  }
+};
+
+export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapter {
+  return HARNESS_RUNTIME[id].create(ctx);
+}
+
+/** Models offered before a session process exists; some harnesses use a short-lived catalog probe. */
+export async function listHarnessModels(opts: ListModelsOptions): Promise<ModelList> {
+  const harness = HARNESS_RUNTIME[opts.harness];
+  let list: ModelList;
   try {
-    switch (harness) {
-      case 'claude': {
-        const fallback = claudeNativeModels(settings);
-        const bin = runtime.resolve('claude');
-        if (!bin) return { models: mergeClaudeCatalog(fallback, settings), error: 'Claude Code runtime not found; showing the saved catalog.' };
-        try {
-          const provider = settings.providers.find((p) => p.id === 'anthropic');
-          // The endpoint, key and user settings a session on this provider starts with; the useProviderKey opt-in is applied inside.
-          const env = await resolveClaudeProviderEnv(settings, provider, opts.getApiKey);
-          const live = await listClaudeModels(bin.path, env, settings.claude.settingSources);
-          if (!live.length) return { models: mergeClaudeCatalog(fallback, settings), error: 'Claude Code reported no models; showing the saved catalog.' };
-          return { models: mergeClaudeCatalog(withSavedClaudeModels(live, fallback), settings) };
-        } catch (e) {
-          return { models: mergeClaudeCatalog(fallback, settings), error: `Claude model discovery failed (${errorMessage(e)}); showing the saved catalog.` };
-        }
-      }
-      case 'codex':
-      case 'codex-exec': {
-        const native = await codexNativeModels(runtime, harness);
-        // Only the app-server harness can register a custom provider, so only it lists their models.
-        const models = harness === 'codex' ? mergeCodexCatalog(native.models, settings) : native.models;
-        return { models, error: native.error };
-      }
-      case 'cursor': {
-        const key = await opts.getApiKey('cursor');
-        try {
-          const { listCursorModels } = await import('./cursor');
-          const models = await listCursorModels(key);
-          return { models: models.length ? models : CURSOR_STATIC_MODELS };
-        } catch (e) {
-          return { models: CURSOR_STATIC_MODELS, error: `Cursor.models.list failed (${errorMessage(e)}); showing the built-in catalog.` };
-        }
-      }
-      case 'pi': {
-        if (opts.piRuntime === 'sdk') {
-          const piCodex = codexModelsForPi(opts.codexModels ?? []);
-          const models = await discoverPiSdkModels(settings, runtime, piCodex);
-          return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
-        }
-        const bin = runtime.resolve('pi');
-        if (!bin) return { models: [], error: 'pi is not installed.' };
-        const env: NodeJS.ProcessEnv = {};
-        for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
-          if (!process.env[envKey]) {
-            const k = await opts.getApiKey(pid);
-            if (k) env[envKey] = k;
-          }
-        }
-        const native = await listPiModels(bin.path, env);
-        // Only resolve Codex models when Pi actually exposes `openai-codex`, so Pi users without
-        // Codex configured never wait on a Codex CLI probe.
-        const rawCodex = native.some((m) => m.provider === 'openai-codex')
-          ? opts.codexModels ?? (opts.resolveCodexModels ? await opts.resolveCodexModels() : [])
-          : [];
-        return { models: mergePiCatalog(native, settings, undefined, codexModelsForPi(rawCodex)) };
-      }
-      case 'acp':
-        return { models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' };
-      case 'freehand':
-        return await freehandModels(runtime);
-      case 'vocs-harness':
-        return await listVocsHarnessModels(runtime, opts.getApiKey);
-      case 'antigravity': {
-        const bin = runtime.resolve('agy');
-        if (!bin) return { models: [], error: 'Antigravity CLI (agy) was not found; install it to list your Google account’s models.' };
-        const cwd = runtime.runtimePaths.appRuntimeDir;
-        await fs.mkdir(cwd, { recursive: true });
-        try {
-          const models = await listAntigravityModels(bin.path, cwd);
-          return models.length ? { models } : { models, error: 'Antigravity CLI reported no models; pick one from the session header after it starts.' };
-        } catch (e) {
-          return { models: [], error: `Antigravity model discovery failed (${errorMessage(e)}).` };
-        }
-      }
-      case 'native':
-        return { models: [], error: NATIVE_RETIRED };
-    }
+    list = await harness.listModels(opts);
   } catch (e) {
-    return { models: [], error: errorMessage(e) };
+    list = { models: [], error: errorMessage(e) };
+  }
+  return { ...list, models: applyModelOverrides(list.models, opts.settings.modelOverrides) };
+}
+
+async function claudeModels({ settings, runtime, getApiKey }: ListModelsOptions): Promise<ModelList> {
+  const fallback = claudeNativeModels(settings);
+  const bin = runtime.resolve('claude');
+  if (!bin) return { models: mergeClaudeCatalog(fallback, settings), error: 'Claude Code runtime not found; showing the saved catalog.' };
+  try {
+    const provider = settings.providers.find((p) => p.id === 'anthropic');
+    // The endpoint, key and user settings a session on this provider starts with; the useProviderKey opt-in is applied inside.
+    const env = await resolveClaudeProviderEnv(settings, provider, getApiKey);
+    const live = await listClaudeModels(bin.path, env, settings.claude.settingSources);
+    if (!live.length) return { models: mergeClaudeCatalog(fallback, settings), error: 'Claude Code reported no models; showing the saved catalog.' };
+    return { models: mergeClaudeCatalog(withSavedClaudeModels(live, fallback), settings) };
+  } catch (e) {
+    return { models: mergeClaudeCatalog(fallback, settings), error: `Claude model discovery failed (${errorMessage(e)}); showing the saved catalog.` };
+  }
+}
+
+async function cursorModels({ getApiKey }: ListModelsOptions): Promise<ModelList> {
+  const key = await getApiKey('cursor');
+  try {
+    const { listCursorModels } = await import('./cursor');
+    const models = await listCursorModels(key);
+    return { models: models.length ? models : CURSOR_STATIC_MODELS };
+  } catch (e) {
+    return { models: CURSOR_STATIC_MODELS, error: `Cursor.models.list failed (${errorMessage(e)}); showing the built-in catalog.` };
+  }
+}
+
+async function piModels(opts: ListModelsOptions): Promise<ModelList> {
+  const { settings, runtime } = opts;
+  if (opts.piRuntime === 'sdk') {
+    const piCodex = codexModelsForPi(opts.codexModels ?? []);
+    const models = await discoverPiSdkModels(settings, runtime, piCodex);
+    return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
+  }
+  const bin = runtime.resolve('pi');
+  if (!bin) return { models: [], error: 'pi is not installed.' };
+  const env: NodeJS.ProcessEnv = {};
+  for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
+    if (!process.env[envKey]) {
+      const k = await opts.getApiKey(pid);
+      if (k) env[envKey] = k;
+    }
+  }
+  const native = await listPiModels(bin.path, env);
+  // Only resolve Codex models when Pi actually exposes `openai-codex`, so Pi users without
+  // Codex configured never wait on a Codex CLI probe.
+  const rawCodex = native.some((m) => m.provider === 'openai-codex')
+    ? opts.codexModels ?? (opts.resolveCodexModels ? await opts.resolveCodexModels() : [])
+    : [];
+  return { models: mergePiCatalog(native, settings, undefined, codexModelsForPi(rawCodex)) };
+}
+
+async function antigravityModels({ runtime }: ListModelsOptions): Promise<ModelList> {
+  const bin = runtime.resolve('agy');
+  if (!bin) return { models: [], error: 'Antigravity CLI (agy) was not found; install it to list your Google account’s models.' };
+  const cwd = runtime.runtimePaths.appRuntimeDir;
+  await fs.mkdir(cwd, { recursive: true });
+  try {
+    const models = await listAntigravityModels(bin.path, cwd);
+    return models.length ? { models } : { models, error: 'Antigravity CLI reported no models; pick one from the session header after it starts.' };
+  } catch (e) {
+    return { models: [], error: `Antigravity model discovery failed (${errorMessage(e)}).` };
   }
 }
 
@@ -219,7 +263,7 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
  * Codex exec lists from the binary it will spawn, not the shim the app-server harness runs, so it
  * never offers a model only a newer install knows.
  */
-async function codexNativeModels(runtime: RuntimeResolver, harness: 'codex' | 'codex-exec'): Promise<{ models: ModelInfo[]; error?: string }> {
+async function codexNativeModels(runtime: RuntimeResolver, harness: 'codex' | 'codex-exec'): Promise<ModelList> {
   const resolved = runtime.resolve('codex');
   const bin = harness === 'codex-exec' ? spawnableCodex(resolved, runtime.runtimePaths?.appRoot) : resolved;
   if (!bin) return { models: CODEX_STATIC_MODELS, error: 'Codex CLI not found; showing the built-in catalog.' };

@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { resizeObserver } from '../resize-observer';
-import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
-import type { SessionMeta, TranscriptItem } from '../../../shared/types';
+import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '@shared/github-pull-request';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';
@@ -12,6 +12,7 @@ import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '..
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { OngoingActivityStrip } from './OngoingActivityStrip';
+import { OwnReviewCard } from './OwnReviews';
 import { TranscriptFind } from './TranscriptFind';
 import { BotStatus, usePlainChat } from './bots/BotChat';
 import { ApprovalCard } from './transcript/ApprovalCard';
@@ -21,20 +22,17 @@ import {
   chunkDeltaStart,
   groupCommands,
   groupTranscript,
-  imageSrc,
-  isRunningEntry,
   isTerminalEventTarget,
-  isWorkItem,
   pinnedPromptIndex,
   PROMPT_JUMP_MARGIN
 } from './transcript/grouping';
 import { ToolGroup, TranscriptRow, WorkGroup } from './transcript/Groups';
 import { PinnedPrompt, UserMessage } from './transcript/MessageViews';
-import { Stamp, TranscriptSessionContext, type OnImageExpand } from './transcript/shared';
+import { TranscriptSessionContext, type OnImageExpand } from './transcript/shared';
 import { Button, Icon, Spinner } from './ui';
 import './transcript-links.css';
 
-export { ApprovalCard, groupCommands, groupTranscript, imageSrc, isRunningEntry, isTerminalEventTarget, isWorkItem, Stamp, ToolGroup, UserMessage, WorkGroup };
+export { ApprovalCard, groupCommands, groupTranscript, isTerminalEventTarget, ToolGroup, UserMessage, WorkGroup };
 export type { OnImageExpand };
 
 interface ImageLightboxState {
@@ -383,7 +381,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
   useEffect(() => {
     if (stick && !findOpen && !jumpHere && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [items, session.ongoing, sessionProcesses, jobsHeight, pullRequest, stick, findOpen, jumpHere, measureVersion]);
+  }, [items, session.ongoing, sessionProcesses, jobsHeight, pullRequest, stick, findOpen, jumpHere, measureVersion, viewportH]);
 
   // Prepending older items must not move what the reader is looking at: restore the distance from
   // the bottom captured before the prepend. Only runs `some` when the head actually changed.
@@ -416,7 +414,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     const el = ref.current;
     if (!el) return;
     anchor.current = { firstId: items[0]?.id ?? null, fromBottom: el.scrollHeight - el.scrollTop };
-    setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    // Room taken by something below, such as a question to the user, is no scrolling away from the end.
+    if (!viewportH || el.clientHeight === viewportH) setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
     if (typeof requestAnimationFrame !== 'function') {
       setScrollTop(el.scrollTop);
       return;
@@ -642,6 +641,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
               <Spinner size={12} /> {session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…'}
             </div>
           )}
+          <OwnReviewCard session={session} />
           <OngoingActivityStrip session={session} pullRequest={pullRequest} plain={plain} onJobsHeight={setJobsHeight} />
         </div>
       </TranscriptSessionContext.Provider>

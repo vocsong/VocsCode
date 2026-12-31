@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import { ChildProcess, type SpawnOptions } from 'node:child_process';
+import type { SpawnOptions } from 'node:child_process';
 import type { Options as ClaudeOptions } from '@anthropic-ai/claude-agent-sdk';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { resolveAcpLaunch } from '../src/main/harness/acp-launch';
@@ -11,8 +11,6 @@ import { checkAntigravityAccount, listAntigravityModels } from '../src/main/harn
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { CodexExecAdapter } from '../src/main/harness/codex-exec';
-import { NativeAdapter } from '../src/main/harness/native';
-import type { StepResult } from '../src/main/harness/native/drivers';
 import { PiAdapter } from '../src/main/harness/pi';
 import type { HarnessContext } from '../src/main/harness/types';
 import { emptyUsage } from '../src/main/models/static-models';
@@ -28,15 +26,6 @@ vi.mock('../src/main/harness/spawn', async (importOriginal) => ({
 }));
 
 vi.mock('../src/main/pi-agents', () => ({ installPiAgentOverrides: async () => undefined }));
-
-const nativeSpawn = vi.hoisted(() => vi.fn<(bin: string, args: string[], options: SpawnOptions) => ChildProcess>());
-vi.mock('node:child_process', async (original) => ({
-  ...await original<typeof import('node:child_process')>(), spawn: nativeSpawn
-}));
-const nativeStep = vi.hoisted(() => vi.fn<() => Promise<StepResult>>());
-vi.mock('../src/main/harness/native/drivers', async (original) => ({
-  ...await original<typeof import('../src/main/harness/native/drivers')>(), openaiStep: nativeStep
-}));
 
 const claudeQuery = vi.hoisted(() => vi.fn((_request: { options: ClaudeOptions }) => ({
   [Symbol.asyncIterator]: async function* () {}, close: () => undefined
@@ -195,31 +184,6 @@ it.each(['account', 'model'] as const)('omits the inherited session ID from the 
   expect(spawnTool).toHaveBeenCalledOnce();
   expect(spawnTool.mock.calls[0]?.[2].env?.VOCS_CODE_SESSION_ID).toBeUndefined();
   expect(process.env.VOCS_CODE_SESSION_ID).toBe(inheritedId);
-});
-
-it('passes the app session ID to the Native shell tool', async () => {
-  const ctx = context('native');
-  ctx.session().config.model = { provider: 'local', model: 'fixture' };
-  ctx.settings().providers = [{ id: 'local', name: 'Local', kind: 'ollama', enabled: true, hasApiKey: false, models: [] }];
-  ctx.permissionMode = () => 'full-auto';
-  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
-  nativeStep.mockResolvedValueOnce({ text: '', reasoning: '', usage, stopReason: 'tool_calls', toolCalls: [{ id: 'shell', name: 'bash', args: { command: 'echo fixture' } }] });
-  nativeStep.mockResolvedValueOnce({ text: 'Done', reasoning: '', usage, stopReason: 'stop', toolCalls: [] });
-  nativeSpawn.mockImplementation(() => {
-    const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
-    queueMicrotask(() => child.emit('close', 0));
-    return child;
-  });
-  const adapter = new NativeAdapter(ctx);
-  try {
-    await adapter.start();
-    await adapter.send({ text: 'Run the fixture command', mode: 'now' });
-    await vi.waitFor(() => expect(adapter.busy).toBe(false));
-    expect(nativeSpawn).toHaveBeenCalledOnce();
-    expect(nativeSpawn.mock.calls[0]?.[2].env?.VOCS_CODE_SESSION_ID).toBe(ctx.sessionId);
-  } finally {
-    await adapter.dispose();
-  }
 });
 
 it('overrides the session ID on a copy of the input environment', async () => {

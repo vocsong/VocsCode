@@ -13,7 +13,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { isBuiltinReadOnlyMcpName } from '../../shared/builtin-tools';
 import { fastModeSupport } from '../../shared/fast-mode';
-import { ANTHROPIC_DEFAULT_BASE_URL, isClaudeGatewayProvider } from '../../shared/providers';
+import { isClaudeGatewayProvider } from '../../shared/providers';
 import { subagentSupport, type AgentTypeInfo } from '../../shared/subagents';
 import type { ObservedSubscriptionWindow } from '../../shared/subscription-usage';
 import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
@@ -24,8 +24,10 @@ import { subagentDir } from '../subagents';
 import { AsyncQueue, deferred, errorMessage, shortId, truncate, withTimeout, type Deferred } from '../util/async';
 import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
+import { AssistantRow } from './assistant-row';
 import { ClaudeGatewayBridges, GATEWAY_BRIDGES, GATEWAY_ENV_NAMES, gatewayBridgeFor } from './claude-gateway-mcp';
 import { ClaudeOngoingTracker } from './claude-ongoing';
+import { assertReviewSignIn, reviewEnv, reviewLaunchEnv } from './claude-review';
 import {
   claudeHarnessCommands,
   claudeProjectInstructions,
@@ -38,7 +40,7 @@ import {
   subagentModelEnv
 } from './claude-provider';
 import { withSessionEnv } from '../session-env';
-import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type TaskNotificationLike, type TaskProgressLike, type TaskStartedLike, type TaskUpdatedLike } from './claude-subagents';
+import { SUBAGENT_TOOLS, ClaudeSubagentRuns } from './claude-subagents';
 import { ClaudeLimitTracker } from './claude-limit';
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
@@ -61,7 +63,7 @@ import { ClaudePlan } from './claude-plan';
 import { formatToolTitle, type PlanEntry } from './tool-presentation';
 import type { HarnessAdapter, HarnessContext, ReviewContext } from './types';
 
-export { claudeHarnessCommands, claudeProjectInstructions, claudeProviderEnv, claudeProviderFor, listClaudeModels, resolveClaudeProviderEnv };
+export { claudeProviderEnv, claudeProviderFor, listClaudeModels, resolveClaudeProviderEnv };
 
 interface ContentBlockLike {
   type: string;
@@ -74,6 +76,8 @@ interface ContentBlockLike {
   content?: unknown;
   is_error?: boolean;
 }
+
+const COMPACTION_TIMEOUT_MS = 10 * 60_000;
 
 export class ClaudeAdapter implements HarnessAdapter {
   readonly id = 'claude' as const;
@@ -96,7 +100,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   /** Built-in MCP servers this process was handed through `options.mcpServers`; only their
    * read-only tools run on every tier. */
   private builtinServers = new Map<string, 'dynamic' | 'sdk'>();
-  private currentAssistant: { id: string; text: string; thinking: string; model?: string } | null = null;
+  private readonly assistant: AssistantRow;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private fileSnapshots = new Map<string, string | null>();
   private currentPlanId: string | null = null;
@@ -105,9 +109,15 @@ export class ClaudeAdapter implements HarnessAdapter {
   private readonly usage: ClaudeUsageTracker;
   private started = false;
   private modelsEmitted = false;
-  private compactionWaiter: Deferred<void> | null = null;
+  private compactionWaiter: Deferred<boolean | void> | null = null;
+  /** The app asked for that compaction by itself, so it is no turn: nothing of it is reported as one, and it is over with its own result. */
+  private quietCompaction: { outcome?: Error | true } | null = null;
+  /** Tokens Claude Code keeps free: it compacts this far below the window it is given. Read back from it. */
+  private compactionReserve = 0;
+  private compactionLimitWarned: number | undefined;
   /** Token window the app wants the CLI to compact at; undefined until configured, null for the CLI's own default. */
   private autoCompactionWindow: number | null | undefined;
+  private windowSync: Promise<void> = Promise.resolve();
   /** Records the delegated runs Claude Code spawns, so the Subagents panel can show them. */
   private readonly subagents: ClaudeSubagentRuns;
   private readonly ongoing: ClaudeOngoingTracker;
@@ -115,6 +125,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   private readonly gatewayBridges = new ClaudeGatewayBridges();
 
   constructor(private readonly ctx: HarnessContext) {
+    this.assistant = new AssistantRow(ctx, (row) => ({ ...row, ts: Date.now(), thinking: row.thinking || undefined }));
     this.usage = new ClaudeUsageTracker(ctx.session().usage, {
       emit: (event) => this.ctx.emit(event),
       providerId: () => this.providerId,
@@ -180,13 +191,12 @@ export class ClaudeAdapter implements HarnessAdapter {
     // Windows cannot launch a batch shim through the SDK's shell-free spawn. If the resolver
     // found no native executable, fail before query() instead of falling into an opaque SDK error.
     if (process.platform === 'win32' && !bin) throw new Error('Claude Agent SDK needs a native Claude Code executable. Reinstall Vocs Code (or run npm install --include=dev in a dev checkout), or select a native .exe; npm .cmd/.bat shims cannot be spawned.');
+    const model = cfg.model?.model || meta.activeModel?.model;
+    if (review) return this.reviewOptions(review, { env: reviewEnv(), model, ...(bin ? { pathToClaudeCodeExecutable: bin.path } : {}) });
     const env = scrubClaudeLaunchEnv(process.env, GATEWAY_ENV_NAMES);
     // After the scrub, which would otherwise drop it with every other CLAUDE_CODE_* variable. The
     // SDK reads the cap from the child's environment and, left alone, applies its own default.
     env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = String(MAX_CONCURRENT_SUBAGENTS);
-
-    const model = cfg.model?.model || meta.activeModel?.model;
-    if (review) return this.reviewOptions(review, { env, model, ...(bin ? { pathToClaudeCodeExecutable: bin.path } : {}) });
 
     const options: Options = {
       cwd: meta.cwd,
@@ -267,17 +277,18 @@ export class ClaudeAdapter implements HarnessAdapter {
       options.env = { ...(options.env ?? {}), ...overlay };
       auth = overlay.ANTHROPIC_BASE_URL ? 'configured-endpoint' : 'stored-key';
     }
-    if (this.ctx.review && (options.env?.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL) !== this.ctx.review.route) throw new Error('Where the code would go has changed since you agreed to this review. Start it again.');
+    if (this.ctx.review) options.env = await reviewLaunchEnv(options.env ?? {}, this.ctx.review.route, this.ctx.tempDir ?? this.ctx.sessionDir);
     options.env = withSessionEnv({ ...options.env, ...(this.ctx.review ? {} : await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId, this.ctx.tempDir);
     this.ctx.log('info', `claude runtime: ${options.pathToClaudeCodeExecutable ?? 'SDK-bundled'}; model=${options.model ?? 'default'} mode=${options.permissionMode}${options.resume ? ` resume=${options.resume}${options.forkSession ? ' (fork)' : ''}` : ''}${mcp.length ? ` mcp=${mcp.length}` : ''}${provider ? ` auth=${auth} provider=${provider.id}` : ''}`);
     for (const kind of GATEWAY_BRIDGES) {
       const defs = gatewayDefs.filter((def) => def.id === kind.id);
       if (!defs.length) continue;
-      const bridge = defs.length === 1 ? await this.gatewayBridges.open(defs[0]!, kind, meta.cwd, this.abort.signal) : undefined;
+      const def = defs.length === 1 ? defs[0] : undefined;
+      const bridge = def && await this.gatewayBridges.open(def, kind, meta.cwd, this.abort.signal);
       this.abort.signal.throwIfAborted();
       if (bridge) {
         options.mcpServers = { ...options.mcpServers, [kind.id]: bridge };
-        if (defs[0]!.builtin === kind.id) this.builtinServers.set(kind.id, 'sdk');
+        if (def?.builtin === kind.id) this.builtinServers.set(kind.id, 'sdk');
       } else this.ctx.log('warn', `[claude] ${kind.label} gateway MCP unavailable; skipping it for this launch`);
     }
     try {
@@ -311,6 +322,12 @@ export class ClaudeAdapter implements HarnessAdapter {
       if (typeof ready === 'string' || !ready) {
         this.abort.abort();
         throw new Error(`Claude Code did not confirm the reviewer’s limits${typeof ready === 'string' ? `: ${ready}` : ''}.`);
+      }
+      try {
+        assertReviewSignIn(ready.account);
+      } catch (error) {
+        this.abort.abort();
+        throw error;
       }
     }
     if (this.gatewayBridges.hasOpen) this.pump = this.pump.finally(() => this.gatewayBridges.closeAll());
@@ -504,38 +521,41 @@ export class ClaudeAdapter implements HarnessAdapter {
         // The bubble opens on its first text or thinking: a message can be a bare tool call (its
         // input streams as input_json_delta, omitted thinking as signature_delta) with nothing to show.
         if (ev.type === 'content_block_delta' && ev.delta) {
-          if (ev.delta.type === 'text_delta' && ev.delta.text) {
-            const a = this.ensureAssistant();
-            a.text += ev.delta.text;
-            this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: ev.delta.text });
-          } else if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) {
-            const a = this.ensureAssistant();
-            a.thinking += ev.delta.thinking;
-            this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: ev.delta.thinking });
-          }
+          if (ev.delta.type === 'text_delta' && ev.delta.text) this.assistant.appendText(ev.delta.text);
+          else if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) this.assistant.appendThinking(ev.delta.thinking);
         }
         return;
       }
       case 'assistant': {
+        // Claude Code answers a command it could not carry out in words of its own.
+        if (this.quietCompaction && msg.message.model === '<synthetic>') return;
         this.markTurnStarted();
         const content = (msg.message.content ?? []) as ContentBlockLike[];
         // The child's own transcript lives in its run, never in the parent's: this message is one
         // the subagent produced, so every block belongs to the delegation, not to the answer.
-        if (msg.parent_tool_use_id) this.subagents.onNestedAssistant(msg.parent_tool_use_id, msg as unknown as NestedAssistantLike);
-        else {
+        if (msg.parent_tool_use_id) {
+          // The API says null where the run record leaves a cache count out.
+          const { usage } = msg.message;
+          this.subagents.onNestedAssistant(msg.parent_tool_use_id, { message: { ...msg.message, usage: {
+            ...usage,
+            cache_read_input_tokens: usage?.cache_read_input_tokens ?? undefined,
+            cache_creation_input_tokens: usage?.cache_creation_input_tokens ?? undefined,
+            output_tokens_details: usage?.output_tokens_details ?? undefined
+          } } });
+        } else {
           this.usage.reportAssistantContext(msg.message);
           this.limits.answered(msg.error);
         }
         for (const block of content) {
           if (block.type === 'text' && !msg.parent_tool_use_id) {
-            if (!block.text && !this.currentAssistant) continue;
-            const a = this.ensureAssistant();
+            if (!block.text && !this.assistant.current) continue;
+            const a = this.assistant.ensure();
             if (block.text && block.text.length >= a.text.length) a.text = block.text;
             a.model = msg.message.model;
-            this.ctx.emit({ type: 'item.upsert', item: { id: a.id, kind: 'assistant', ts: Date.now(), text: a.text, thinking: a.thinking || undefined, model: msg.message.model, streaming: true } });
+            this.assistant.publish(a);
           } else if (block.type === 'thinking' && !msg.parent_tool_use_id) {
-            if (!block.thinking && !this.currentAssistant) continue;
-            const a = this.ensureAssistant();
+            if (!block.thinking && !this.assistant.current) continue;
+            const a = this.assistant.ensure();
             if (block.thinking && block.thinking.length >= a.thinking.length) a.thinking = block.thinking;
           } else if (block.type === 'tool_use' && block.id && block.name) {
             const input = (block.input ?? {}) as Record<string, unknown>;
@@ -563,7 +583,7 @@ export class ClaudeAdapter implements HarnessAdapter {
             this.ctx.emit({ type: 'item.upsert', item });
             if (!msg.parent_tool_use_id) this.emitPlan(this.plan.start(block.id, block.name, input));
             // A tool call closes the current text bubble so the next text starts fresh below the tool card.
-            if (!msg.parent_tool_use_id) this.finishAssistant(msg.message.model);
+            if (!msg.parent_tool_use_id) this.assistant.settle(msg.message.model);
           }
         }
         return;
@@ -597,7 +617,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       case 'tool_progress':
         return;
       case 'result': {
-        this.finishAssistant();
+        this.assistant.settle();
         this._busy = false;
         const { usage, turnCost, coverage } = this.usage.settleResult(msg as {
           modelUsage?: Record<string, ModelUsage>;
@@ -605,6 +625,17 @@ export class ClaudeAdapter implements HarnessAdapter {
           num_turns?: number;
           usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
         });
+        const quiet = this.quietCompaction;
+        if (quiet) {
+          // A command never asks for a turn of the model. Anything else is a turn that Claude Code began just before it.
+          if (msg.num_turns === 0) {
+            this.quietCompaction = null;
+            if (quiet.outcome instanceof Error) this.compactionWaiter?.reject(quiet.outcome);
+            else this.compactionWaiter?.resolve(quiet.outcome === true);
+            return;
+          }
+          this._busy = true;
+        }
         const turnMsg = msg as { is_error?: boolean; terminal_reason?: string };
         const isError = turnMsg.is_error || msg.subtype !== 'success';
         const errors = msg as { result?: string; errors?: string[]; fast_mode_state?: string; fast_mode_disabled_reason?: string };
@@ -655,7 +686,6 @@ export class ClaudeAdapter implements HarnessAdapter {
   }
 
   private handleSystem(msg: Extract<SDKMessage, { type: 'system' }>, q: Query): void {
-    const subtype = (msg as { subtype?: string }).subtype;
     if (msg.subtype === 'init') {
       this.subscription.onInit(q, msg.apiKeySource, msg.session_id);
       this.sessionId = msg.session_id;
@@ -690,57 +720,34 @@ export class ClaudeAdapter implements HarnessAdapter {
       // A manual boundary answers the request this app is waiting on and is reported by the
       // completion message. The CLI's own boundary has no app-side caller, so without a note
       // the context would shrink with nothing in the transcript to explain it.
-      if (trigger === 'manual') this.compactionWaiter?.resolve();
+      if (trigger === 'manual') this.compacted(true);
       else this.info(`Claude compacted the conversation context (${pre_tokens}${post_tokens ? ` → ${post_tokens}` : ''} tokens).`);
-    } else if (subtype === 'status') {
-      const m = msg as { compact_result?: 'success' | 'failed'; compact_error?: string };
-      if (m.compact_result) {
-        this.info(`Context compaction ${m.compact_result}.`, m.compact_result === 'failed' ? 'warn' : 'info');
-        if (m.compact_result === 'failed') this.compactionWaiter?.reject(new Error(m.compact_error || 'Claude context compaction failed.'));
-        else this.compactionWaiter?.resolve();
+    } else if (msg.subtype === 'status') {
+      if (msg.compact_result) {
+        this.info(`Context compaction ${msg.compact_result}.`, msg.compact_result === 'failed' ? 'warn' : 'info');
+        if (msg.compact_result === 'failed') this.compacted(new Error(msg.compact_error || 'Claude context compaction failed.'));
+        else this.compacted(true);
       }
-    } else if (subtype === 'permission_denied') {
-      const m = msg as { tool_name: string };
-      this.info(`Tool ${m.tool_name} was auto-denied by the harness.`, 'warn');
-    } else if (subtype === 'background_tasks_changed') {
-      const m = msg as { tasks?: { task_id: string; task_type?: string; description?: string; ambient?: boolean }[] };
-      this.ongoing.onBackgroundTasksChanged(Array.isArray(m.tasks) ? m.tasks : []);
-    } else if (subtype === 'hook_started') {
-      this.ongoing.onHookStarted(msg as unknown as { hook_id?: string; hook_name?: string; hook_event?: string });
-    } else if (subtype === 'hook_response') {
-      this.ongoing.onHookResponse(msg as unknown as { hook_id?: string });
-    } else if (subtype === 'task_started') {
-      const t = msg as unknown as TaskStartedLike & { task_type?: string };
-      this.subagents.onTaskStarted(t);
-      this.ongoing.onTaskStarted(t);
-    } else if (subtype === 'task_progress') {
-      this.subagents.onTaskProgress(msg as unknown as TaskProgressLike);
-    } else if (subtype === 'task_updated') {
-      const t = msg as unknown as TaskUpdatedLike;
-      this.subagents.onTaskUpdated(t);
-      this.ongoing.onTaskUpdated(t);
-    } else if (subtype === 'task_notification') {
-      const t = msg as unknown as TaskNotificationLike;
-      this.subagents.onTaskNotification(t);
-      this.ongoing.onTaskNotification(t);
+    } else if (msg.subtype === 'permission_denied') {
+      this.info(`Tool ${msg.tool_name} was auto-denied by the harness.`, 'warn');
+    } else if (msg.subtype === 'background_tasks_changed') {
+      this.ongoing.onBackgroundTasksChanged(Array.isArray(msg.tasks) ? msg.tasks : []);
+    } else if (msg.subtype === 'hook_started') {
+      this.ongoing.onHookStarted(msg);
+    } else if (msg.subtype === 'hook_response') {
+      this.ongoing.onHookResponse(msg);
+    } else if (msg.subtype === 'task_started') {
+      this.subagents.onTaskStarted(msg);
+      this.ongoing.onTaskStarted(msg);
+    } else if (msg.subtype === 'task_progress') {
+      this.subagents.onTaskProgress(msg);
+    } else if (msg.subtype === 'task_updated') {
+      this.subagents.onTaskUpdated(msg);
+      this.ongoing.onTaskUpdated(msg);
+    } else if (msg.subtype === 'task_notification') {
+      this.subagents.onTaskNotification(msg);
+      this.ongoing.onTaskNotification(msg);
     }
-  }
-
-  private ensureAssistant(): NonNullable<ClaudeAdapter['currentAssistant']> {
-    if (!this.currentAssistant) {
-      this.currentAssistant = { id: shortId('a_'), text: '', thinking: '' };
-      this.ctx.emit({ type: 'item.upsert', item: { id: this.currentAssistant.id, kind: 'assistant', ts: Date.now(), text: '', streaming: true } });
-    }
-    return this.currentAssistant;
-  }
-
-  private finishAssistant(model?: string): void {
-    const a = this.currentAssistant;
-    if (!a) return;
-    this.currentAssistant = null;
-    // Settle it even when empty: ensureAssistant already announced it as streaming, and a row left
-    // streaming keeps its turn's "Working…" header spinning after the turn has ended.
-    this.ctx.emit({ type: 'item.upsert', item: { id: a.id, kind: 'assistant', ts: Date.now(), text: a.text, thinking: a.thinking || undefined, model: model ?? a.model, streaming: false } });
   }
 
   /** The CLI can begin a turn on its own — queued/steered messages (e.g. right after an interrupt)
@@ -760,7 +767,7 @@ export class ClaudeAdapter implements HarnessAdapter {
    * delta silently absorbs the abandoned usage instead of starting clean.
    */
   private closeOpenTurn(): void {
-    if (!this._busy) return;
+    if (!this._busy || this.quietCompaction) return;
     const { usage, costUsd, coverage } = this.usage.settleInterrupted();
     this.ctx.emit({
       type: 'item.upsert',
@@ -803,7 +810,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       this._busy = true;
       this.usage.beginTurn();
       this.turnStartedAt = Date.now();
-      this.ctx.emit({ type: 'status', status: 'running' });
+      if (!this.quietCompaction) this.ctx.emit({ type: 'status', status: 'running' });
     }
     this.input.push(message);
   }
@@ -856,41 +863,76 @@ export class ClaudeAdapter implements HarnessAdapter {
     if (!this.ctx.review) await this.q?.setPermissionMode(toSdkMode(mode));
   }
 
-  /**
-   * Claude compacts itself once told the window: the CLI reduces context from inside the turn it
-   * is running, so nothing is interrupted and no extra turn is spent on a summary.
-   */
+  /** Claude Code compacts inside the turn it is running once it knows the size, so one long turn stays within it too. */
   async setAutoCompactionWindow(tokens: number | undefined): Promise<void> {
     this.autoCompactionWindow = tokens ?? null;
     await this.applyAutoCompactionWindow();
   }
 
-  private async applyAutoCompactionWindow(): Promise<void> {
-    const window = this.autoCompactionWindow;
+  private applyAutoCompactionWindow(): Promise<void> {
+    // One after the other, because each reads back what it did.
+    const sync = () => this.syncAutoCompactionWindow();
+    return this.windowSync = this.windowSync.then(sync, sync);
+  }
+
+  private async syncAutoCompactionWindow(): Promise<void> {
+    const limit = this.autoCompactionWindow;
     const q = this.q;
-    if (window === undefined || !q) return;
-    // null clears the flag layer, which drops the CLI back to its own default rather than to zero.
-    await q.applyFlagSettings(window === null ? { autoCompactEnabled: null, autoCompactWindow: null } : { autoCompactEnabled: true, autoCompactWindow: window });
-    // Read back what the CLI resolved: a window it silently ignores would look like a fix that works.
-    const reported = await q.getContextUsage({ detail: 'summary' }).catch((e) => {
+    // It goes in as a variable, and Claude Code then sets all of its variables again. A reviewer keeps those it was started with, and Claude Code's own limit.
+    if (limit === undefined || !q || this.ctx.review) return;
+    // Claude Code reads its `autoCompactWindow` setting only when it starts, and takes a later change without a word.
+    // The variable is read each time. Clearing it takes an empty value: with null the old one stays in force.
+    const give = (window: number | null) => withTimeout(q.applyFlagSettings({ autoCompactEnabled: window === null ? null : true, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window === null ? '' : String(window) } }), 15_000, 'Setting the compaction limit');
+    const read = () => withTimeout(q.getContextUsage({ detail: 'summary' }), 15_000).catch((e) => {
       this.ctx.log('debug', `context usage unavailable after setting the auto-compaction window: ${errorMessage(e)}`);
       return null;
     });
-    this.ctx.log('info', `claude auto-compaction window=${window ?? 'harness default'} (enabled=${reported?.isAutoCompactEnabled ?? '?'} threshold=${reported?.autoCompactThreshold ?? '?'} context=${reported?.totalTokens ?? '?'}/${reported?.rawMaxTokens ?? '?'})`);
-  }
-
-  async compact(): Promise<void> {
-    if (this.compactionWaiter) {
-      await withTimeout(this.compactionWaiter.promise, 120_000, 'Claude context compaction');
+    if (limit === null) {
+      await give(null);
+      this.ctx.log('info', 'claude auto-compaction limit cleared');
       return;
     }
-    const waiter = deferred<void>();
+    let window = limit + this.compactionReserve;
+    await give(window);
+    let reported = await read();
+    const reserve = reported?.autoCompactThreshold === undefined ? 0 : reported.rawMaxTokens - reported.autoCompactThreshold;
+    // It took the window as given, and compacts below it. So the window has to be that much larger.
+    if (reported?.rawMaxTokens === window && reserve !== this.compactionReserve) {
+      this.compactionReserve = reserve;
+      window = limit + reserve;
+      await give(window);
+      reported = await read();
+    }
+    const at = reported?.autoCompactThreshold;
+    const text = `(limit=${limit} window=${window} enabled=${reported?.isAutoCompactEnabled ?? '?'} context=${reported?.totalTokens ?? '?'}/${reported?.rawMaxTokens ?? '?'})`;
+    // Below the limit is fine: the model's own window is smaller.
+    if (reported && (!reported.isAutoCompactEnabled || at === undefined || at > limit)) {
+      if (this.compactionLimitWarned !== limit) this.ctx.log('warn', `claude did not take the auto-compaction limit: it compacts at ${at ?? 'no size of its own'} inside a turn ${text}`);
+      this.compactionLimitWarned = limit;
+    } else this.ctx.log('info', `claude compacts at ${at ?? '?'} inside a turn ${text}`);
+  }
+
+  private compacted(outcome: Error | true): void {
+    if (this.quietCompaction) this.quietCompaction.outcome ??= outcome;
+    else if (outcome === true) this.compactionWaiter?.resolve();
+    else this.compactionWaiter?.reject(outcome);
+  }
+
+  /** `/compact` works between turns. A long conversation takes minutes to summarise. */
+  async compact({ quiet = false }: { quiet?: boolean } = {}): Promise<boolean | void> {
+    if (this.compactionWaiter) return withTimeout(this.compactionWaiter.promise, COMPACTION_TIMEOUT_MS, 'Claude context compaction');
+    const waiter = deferred<boolean | void>();
     // Process shutdown can reject this before send() reaches its next microtask; mark it observed now.
     void waiter.promise.catch(() => undefined);
     this.compactionWaiter = waiter;
+    // Somebody's turn is under way after all, and it stays theirs.
+    if (quiet && !this._busy) this.quietCompaction = {};
     try {
       await this.send({ text: '/compact' });
-      await withTimeout(waiter.promise, 120_000, 'Claude context compaction');
+      return await withTimeout(waiter.promise, COMPACTION_TIMEOUT_MS, 'Claude context compaction').catch(async (error: unknown) => {
+        if (this.quietCompaction) await this.interrupt();
+        throw error;
+      });
     } finally {
       if (this.compactionWaiter === waiter) this.compactionWaiter = null;
     }

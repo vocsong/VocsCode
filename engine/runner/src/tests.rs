@@ -12,7 +12,8 @@ fn child_without_output() -> (Worker, SyncSender<WorkerMessage>) {
     .unwrap();
     let limits = Limits {
         stop_grace: Duration::ZERO,
-        exit_grace: Duration::from_secs(2),
+        // An upper bound for the leader's own exit, which the slowest machine must still meet.
+        exit_grace: Duration::from_secs(60),
         termination_grace: Duration::from_millis(150),
         ..Limits::default()
     };

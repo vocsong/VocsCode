@@ -2,6 +2,8 @@
  *  an ECDH handshake whose signatures bind the full transcript, HKDF-SHA-256 →
  *  AES-256-GCM frames with per-direction counters. WebCrypto only, so the same module
  *  runs in the desktop main process (Node's global crypto) and in the browser. */
+import { byCodeUnit } from './compare';
+
 const subtle = (globalThis as unknown as { crypto: Crypto }).crypto.subtle;
 const enc = new TextEncoder();
 
@@ -196,7 +198,7 @@ export function stable(value: unknown): string {
     const o = value as Record<string, unknown>;
     return `{${Object.keys(o)
       .filter((k) => o[k] !== undefined)
-      .sort()
+      .sort(byCodeUnit)
       .map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
       .join(',')}}`;
   }

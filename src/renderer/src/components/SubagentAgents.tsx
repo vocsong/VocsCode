@@ -6,9 +6,9 @@
  * project file replaces a template outright, so copying one is how you customize it.
  */
 import { useCallback, useEffect, useState } from 'react';
-import type { SessionMeta } from '../../../shared/types';
-import type { AgentTemplate, ProjectAgent, ProjectAgentInfo } from '../../../shared/agent-info';
-import { AGENT_TOOL_NAMES, type AgentFileFields } from '../../../shared/agent-files';
+import type { SessionMeta } from '@shared/types';
+import type { AgentTemplate, ProjectAgent, ProjectAgentInfo } from '@shared/agent-info';
+import { AGENT_TOOL_NAMES, type AgentFileFields } from '@shared/agent-files';
 import { invoke } from '../api';
 import { Badge, Button, Field, Icon, Spinner, Toggle } from './ui';
 

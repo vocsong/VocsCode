@@ -3,39 +3,22 @@
  * user's browser or editor, and then nothing but a look at the program tells it from a server. The test compiles and
  * starts its own programs, off the screen, and ends only those.
  */
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WindowsProcessSource } from '../src/main/process-snapshot';
 import { ProcessTracker } from '../src/main/process-tracker';
+import { alive, compilePrograms } from './support/windows-programs';
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => { for (const step of cleanup.splice(0).reverse()) await step(); });
-/** Never 0, which would be this process. */
-const alive = (pid: number): boolean => { if (!(pid > 0)) return false; try { process.kill(pid, 0); return true; } catch { return false; } };
-
-/** Writes its PID to the first argument. `window`: shows one, off the screen. `parent`: also starts the program after it, with two arguments. Otherwise it only waits, like something in the tray. */
-const PROGRAM = `using System; using System.Diagnostics; using System.Drawing; using System.IO; using System.Threading; using System.Windows.Forms;
-class Quiet : Form { protected override bool ShowWithoutActivation { get { return true; } } }
-static class Program { [STAThread] static void Main(string[] args) {
-  if (args[1] == "parent") Process.Start(new ProcessStartInfo(args[2], "\\"" + args[3] + "\\" \\"" + args[4] + "\\"") { UseShellExecute = false, CreateNoWindow = true });
-  if (args[1] == "tray") { File.WriteAllText(args[0], Process.GetCurrentProcess().Id.ToString()); Thread.Sleep(120000); return; }
-  var form = new Quiet { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-30000, -30000), Size = new Size(200, 100), Text = "Vocs Code test" };
-  form.Shown += (s, e) => File.WriteAllText(args[0], Process.GetCurrentProcess().Id.ToString());
-  var timer = new System.Windows.Forms.Timer { Interval = 120000 }; timer.Tick += (s, e) => form.Close(); timer.Start();
-  Application.Run(form);
-} }`;
-
 describe.runIf(process.platform === 'win32')('Stop and programs with a window, on Windows', () => {
   it('leaves what may hold something of the user, and names it, but ends a server', async () => {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-windows-')));
     cleanup.push(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
-    await fs.writeFile(path.join(dir, 'program.cs'), PROGRAM);
-    const compile = (name: string, type: string) => `Add-Type -TypeDefinition (Get-Content -Raw '${path.join(dir, 'program.cs')}') -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly '${path.join(dir, name)}' -OutputType ${type}`;
-    // Windows knows two kinds of programs; both can show a window.
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `${compile('gui.exe', 'WindowsApplication')}; ${compile('console.exe', 'ConsoleApplication')}`], { windowsHide: true });
+    await compilePrograms(dir);
     const file = (name: string) => path.join(dir, `${name}.pid`);
     const server = path.join(dir, 'server.js');
     await fs.writeFile(server, "require('fs').writeFileSync(process.argv[2], String(process.pid)); setTimeout(() => {}, 120000);");

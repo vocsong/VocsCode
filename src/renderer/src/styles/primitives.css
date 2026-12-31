@@ -307,10 +307,6 @@
   padding: 10px;
   color: var(--fg-muted);
 }
-.menu-scroll {
-  max-height: 50vh;
-  overflow: auto;
-}
 
 /* Model picker (searchable list with star favorites) */
 .model-picker {

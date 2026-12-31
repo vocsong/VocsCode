@@ -7,12 +7,14 @@ type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued'>;
 
 /** What only the running app knows of a job. */
 export interface BotJobLive {
+  /** What it has to be told is on its way, also while its session is ready for it but has not begun. */
+  starting?: true;
   /** Its commit is under review, or a review waits to go on. */
   reviewing?: true;
   /** When something last happened in it: output, a tool call, a turn, or a command of it that did something. */
   activeAt?: number;
-  /** Nothing runs and its bot is not at it, so it is the user's move. `unread`: its bot hears the last report only once the user writes. */
-  next?: 'you' | 'unread';
+  /** Nothing runs and its bot is not at it, so it is the user's move. `unread`: its bot hears the last report only once the user writes. `bot`: no, its bot holds it and can still be woken to go on. */
+  next?: 'you' | 'unread' | 'bot';
   /** It is at work, but has shown no sign of life for so long that its bot was told. */
   stuck?: boolean;
   /** Processes its sessions left running that no harness told of, by name. Nobody hears when they end, so it is still somebody's move. */
@@ -64,11 +66,14 @@ export const leftLine = (live: BotJobLive | undefined): string =>
   line(live?.unsure && 'What it started may still be running: the app could not check', live?.left?.length ? `Still running: ${live.left.slice(0, 2).map(short).join(', ')}${live.left.length > 2 ? ` and ${live.left.length - 2} more` : ''}` : '');
 
 /** Nothing runs and the bot does nothing about it, so this says who can. */
-export function idleLine({ live, stopped, stalls }: BotJob): string {
+export function idleLine({ live, stopped, stalls, hold }: BotJob): string {
   if (stopped) return 'Stopped. Write to the bot to carry on.';
-  const ended = stalls?.some(({ key }) => key.startsWith('ended:')) ? ' What it had in the background is over, and it did not go on.' : '';
+  const ended = stalls?.some(({ key }) => key.startsWith('ended:')) ? ' What it had in the background is over, and it did not go on.' : hold ? ` The bot put it on hold (${hold.why}), but can’t go on by itself.` : '';
   return `${live?.left?.length ? '' : 'Nothing is running.'}${ended} ${live?.next === 'unread' ? 'The bot reads the last report when you write to it.' : 'Write to the bot to carry on.'}`.trim();
 }
+
+/** The same for a job its bot holds on purpose. It never says that anything runs. */
+export const holdLine = ({ hold }: BotJob): string => `On hold by the bot${hold ? `: ${hold.why}` : ''}`;
 
 /** The word for a job that is at work, where a list has room for one word only. */
 export function livePhase(job: BotJob, status: 'working' | 'background', sessions: readonly SessionState[], now: number): string | undefined {

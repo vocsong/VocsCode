@@ -8,7 +8,7 @@ Each slice is one job and one pull request to `develop`, and leaves the app work
 
 - **Recheck first** what this plan says about the code. It was written against `8ed28b9c`.
 - **Gates.** `vstack plan` on the real diff decides. What is named below is expected, not complete. Always: `static.build`, `static.lint`, `static.typecheck`, `offline.changed-tests`, `offline.changed-tests-2`, hosted CI at the head, independent verification, and the [develop checklist](../../.vstack/merge.md#develop-checklist).
-- **Bots E2E.** `.vstack/policy.json` has no check for `tests/e2e.bots.test.ts`. So any slice that touches bots runs `node scripts/e2e-guard.mjs tests/e2e.bots.test.ts` itself and says so. Adding a check id needs the owner's approval.
+- **Bots E2E.** `.vstack/policy.json` selects `e2e.bots` for changes to bots, but the engine doesn't run it. So any slice that touches bots runs `node scripts/e2e-guard.mjs tests/e2e.bots.test.ts` itself and says so.
 - **Tests.** Fixture repositories, scripted models, separate profiles and a controlled clock. The test fails before the change and passes after. Never a real worktree of the user for a planned failure. A test file that collects nothing is a failure.
 - **Off by default** until a slice says otherwise, and switching it off gives back today's behaviour.
 
@@ -126,6 +126,12 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Tests:** N06, N07, N08, N09, N10, N11.
 - **Gates:** E2E git and bots.
 - **Approval:** none for the code. It changes how the app follows policy, not the policy.
+- **As built:**
+  - The app looks where the target is each time a merge is asked for or about to go out (`ReviewService.beforeMerge`). It holds the merge while a review goes on, and has the user decide about findings that are left. A job without a review merges as before.
+  - The rules of a review are those on the target's tip, no longer those on the merge base, so that a review done again sees new ones.
+  - What hosted CI tested comes from the commit its checkout printed, whose parents GitHub names. It is looked up again when needed instead of being saved.
+  - The app edits a description only when it may merge that job by itself, and only where the target's own workflow runs on `edited`. Otherwise it asks. It never pushes or merges the target branch into a job.
+  - The builder opens the pull request and marks it ready, as before. The draft rule only changes what it is told, and a wish for one job stands in that job's brief.
 
 ### S5 · Opt in once, then it runs
 
@@ -135,6 +141,14 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Tests:** R06, R09, N14; R07 and E01 again with the automatic start.
 - **Gates:** E2E layout (settings) and bots; the gateway tests.
 - **Approval:** none. Everything stays off until you turn it on.
+- **As built:**
+  - The switches are saved in `bot-reviews.json`, beside the reviews. An older version refuses a bot with an unknown field, and leaves this file alone. What can't be read is never a yes and stays as it was.
+  - A project's switch is the base. A bot can only take away from it. A job can take away too, or have a yes of its own, which the user agrees to separately.
+  - A yes covers the harness, the provider with its address, and the way there (proxy). Anything else waits for a new yes, also right before a session or a repair starts. Another model goes on and is named on the card. A builder that began on another provider than its reviewers is listed in the job's own dialog, and gets no repair by itself until the user agreed there.
+  - The app never guesses that a job is done: only the builder's `submit_candidate` starts a review. A builder that forgets it gets none, and **Review** stays. The tool is offered only while the app owns the review.
+  - **Stop review** also switches automatic reviews off for that job. Stopping the job or its builder's session only drops what waits or runs.
+  - A builder that starts a reviewer itself switches them off for its job, seen from its tool calls (`review/own-review.ts`). A reviewer started from inside a script isn't seen.
+  - What is handed over and hasn't started is kept in memory. S6 lets it go on after a restart.
 
 ### S6 · Restarts, pauses and limits
 

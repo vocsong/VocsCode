@@ -53,11 +53,6 @@ export function liveBuilderCount(session: { ongoing?: readonly OngoingItem[] } |
 
 const builderLabel = (count: number): string => `${count} ${count === 1 ? 'builder' : 'builders'}`;
 
-/** True when a session has either an active parent turn or live autonomous background work. */
-export function isSessionActiveWork(session: { status: 'idle' | 'starting' | 'running' | 'awaiting' | 'error' | 'stopped' | 'pr' | 'merged'; ongoing?: readonly OngoingItem[] }): boolean {
-  return session.status === 'starting' || session.status === 'running' || session.status === 'awaiting' || hasOngoingWork(session);
-}
-
 /** Short label for sidebar pills and compact badges (e.g. `1 subagent`, `2 hooks`, `3 ongoing`). */
 export function ongoingBadgeLabel(items: readonly OngoingItem[]): string {
   if (items.length === 0) return '';

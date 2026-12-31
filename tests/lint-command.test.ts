@@ -13,16 +13,18 @@ function withLintProject(sharedSource: string, check: (cwd: string) => void): vo
   const dependencies = path.join(cwd, 'node_modules');
   let linked = false;
   try {
-    for (const dir of ['src/shared', 'src/main', 'relay/src', 'tests', 'scripts']) {
+    for (const dir of ['src/shared', 'src/main', 'relay/src', 'tests', 'scripts', 'resources']) {
       mkdirSync(path.join(cwd, dir), { recursive: true });
     }
-    for (const file of ['package.json', '.oxlintrc.json', 'scripts/static-budget.mjs', 'scripts/static-budget.json', 'scripts/check-imports.mjs']) {
+    for (const file of ['package.json', '.oxlintrc.json', 'scripts/static-budget.mjs', 'scripts/static-budget.json', 'scripts/check-imports.mjs', 'scripts/unused-code.mjs', 'scripts/unused-code.json']) {
       copyFileSync(path.join(repo, file), path.join(cwd, file));
     }
     writeFileSync(path.join(cwd, 'tsconfig.json'), JSON.stringify({
       compilerOptions: { strict: true, module: 'ESNext', moduleResolution: 'Bundler', types: [] },
       include: ['src'],
     }));
+    // The repository's own settings name files this project doesn't have; here nothing counts as unused.
+    writeFileSync(path.join(cwd, 'knip.jsonc'), JSON.stringify({ entry: ['src/**/*.ts', 'scripts/*.mjs'], project: ['src/**/*.ts'], include: ['files', 'exports'] }));
     writeFileSync(path.join(cwd, 'src/main/fixture.ts'), 'export const value = 1;\n');
     writeFileSync(path.join(cwd, 'src/shared/fixture.ts'), sharedSource);
     symlinkSync(nodeModules, dependencies, 'junction');

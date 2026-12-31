@@ -1,7 +1,7 @@
 /** "Fork into <harness>": forks a session, giving a worktree session a worktree of its own. */
 import type { ReactNode } from 'react';
-import type { HarnessId, SessionMeta } from '../../../shared/types';
-import { HARNESS_BY_ID, HARNESSES } from '../../../shared/harness-meta';
+import type { HarnessId, SessionMeta } from '@shared/types';
+import { HARNESS_BY_ID, HARNESSES } from '@shared/harness-meta';
 import { invoke } from '../api';
 import { harnessShort, sessionHarnessShort } from '../format';
 import { useStore } from '../store';

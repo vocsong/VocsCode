@@ -8,7 +8,8 @@
  */
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Profiler } from 'react';
 import type { AppSettings, SessionMeta } from '../src/shared/types';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -94,6 +95,22 @@ afterEach(() => {
 });
 
 describe('per-folder new-session defaults', () => {
+  it('draws again for a change in its folders, not for every update of a session', async () => {
+    const row = (id: string, root: string, more = {}) => ({ ...createdSession, id, status: 'running', createdAt: 1, updatedAt: 1, lastUserMessageAt: 1, usage: { outputTokens: 0 }, config: { projectRoot: root }, ...more });
+    const commits = vi.fn();
+    seedSettings(settingsWith({ folders: [ROOT, 'G:/saved'] }));
+    useStore.setState({ sessions: [row('a', ROOT), row('b', 'G:/other')], activeId: 'a' } as never);
+    await act(async () => { render(<Profiler id="dialog" onRender={commits}><NewSessionDialog /></Profiler>); });
+    await act(async () => {});
+    commits.mockClear();
+    for (let i = 1; i <= 20; i++) act(() => useStore.setState({ sessions: [row('a', ROOT, { updatedAt: i + 1, usage: { outputTokens: i } }), row('b', 'G:/other')] } as never));
+    expect(commits).toHaveBeenCalledTimes(0);
+    act(() => useStore.setState({ sessions: [row('a', ROOT), row('b', 'G:/other'), row('c', 'G:/new', { lastUserMessageAt: 9 })] } as never));
+    expect(commits).toHaveBeenCalled();
+    fireEvent.click(document.querySelector('.ns-header-root button')!);
+    expect(document.body.textContent).toContain('G:/new');
+  });
+
   it('resolves every field from the folder first and the app-wide default second', () => {
     const settings = settingsWith({
       defaultHarness: 'claude',

@@ -12,6 +12,9 @@
  * same rules; this file only owns the parent's prompting and its session-scoped grants.
  *
  * A dangerous command always prompts below full access, even after "Allow for session".
+ *
+ * A review (`VOCS_CODE_REVIEW`) has its own gate in `review-gate.ts`. Neither the permission mode nor a
+ * grant plays any part in it, and nobody is asked.
  */
 
 import {
@@ -28,6 +31,7 @@ import {
   trimInput,
   type ApprovalChoice
 } from './subagent-gate';
+import { extraOf, PiCopyGate, REVIEW_CALL_MARKER, reviewFromEnv } from './review-gate';
 import { mcpReadOnlyToolNames } from './vocs-code-mcp';
 
 // The dangerous-command list is shared with the child gate; re-exported because the offline test
@@ -58,7 +62,10 @@ interface EventsLike {
 }
 
 interface PiLike {
-  on(event: string, handler: (event: ToolCallEventLike, ctx: CtxLike) => Promise<unknown> | unknown): void;
+  on(event: string, handler: (event: ToolCallEventLike, ctx: CtxLike) => unknown): void;
+  getActiveTools?(): string[];
+  getAllTools?(): { name: string; sourceInfo?: { source?: string } }[];
+  getCommands?(): { name: string; source?: string }[];
   events?: EventsLike;
 }
 
@@ -78,6 +85,8 @@ interface EffortChoice {
 
 export default function vocsCodeApprovals(pi: PiLike): void {
   installEffortOverride(pi);
+  const review = reviewFromEnv();
+  if (review) return installReview(pi, review);
   let mode: Mode = readModeFromEnv();
   const sessionAllowed = new Set<string>();
   const modeFile = process.env.VOCS_CODE_MODE_FILE;
@@ -129,6 +138,28 @@ export default function vocsCodeApprovals(pi: PiLike): void {
       return undefined;
     }
     return decline(DECLINED_REASON);
+  });
+}
+
+/** Only the reviewer's gate and prompt. The app sends nothing before `review` is reported ready. */
+function installReview(pi: PiLike, { root, prompt }: { root: string; prompt: string }): void {
+  const gate = new PiCopyGate(root);
+  const tell = (ctx: CtxLike, marker: string, payload: Record<string, unknown>) => ctx.ui?.notify(marker + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, ...payload }), 'info');
+  pi.on('session_start', (_event, ctx) => {
+    const extra = pi.getActiveTools && pi.getAllTools && pi.getCommands ? extraOf(gate.tools, pi.getActiveTools(), pi.getAllTools(), pi.getCommands()) : 'Pi can’t say what it loaded.';
+    if (extra) tell(ctx, 'VCODE_PI_ERROR::', { capability: 'review', message: extra });
+    else tell(ctx, 'VCODE_PI_READY::', { capability: 'review', ready: true });
+  });
+  // The whole prompt: whatever a profile, project or Pi itself would say is left out.
+  pi.on('before_agent_start', () => ({ systemPrompt: prompt }));
+  pi.on('tool_call', async (event, ctx) => {
+    const answer = await gate.check(event.toolName, event.input ?? {}).catch(() => ({ allow: false as const, reason: 'The reviewer’s limits could not be checked.' }));
+    if (!answer.allow) return { block: true, reason: answer.reason };
+    // Pi runs the tool with this very object.
+    for (const key of Object.keys(event.input)) delete event.input[key];
+    Object.assign(event.input, answer.input);
+    tell(ctx, REVIEW_CALL_MARKER, { toolCallId: event.toolCallId });
+    return undefined;
   });
 }
 

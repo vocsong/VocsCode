@@ -381,11 +381,6 @@ export class TerminalManager {
     return { snapshot, seq, cols: t.cols, rows: t.rows, info: { ...t.info } };
   }
 
-  detach(id: string): void {
-    const t = this.terms.get(id);
-    if (t) this.release(t);
-  }
-
   /** The renderer is reloading or gone: stop pushing and let paused shells run. */
   detachAll(): void {
     for (const t of this.terms.values()) this.release(t);

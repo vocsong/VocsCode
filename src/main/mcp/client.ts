@@ -135,7 +135,7 @@ export async function connectServer(def: McpServerDef, opts: InspectOptions = {}
       name: t.name,
       ...(typeof t.description === 'string' ? { description: t.description } : {}),
       ...(t.inputSchema ? { inputSchema: t.inputSchema as unknown } : {}),
-      // Only the app's own servers are trusted to declare a tool read-only (see native/mcp-tools.ts).
+      // Only the app's own servers are trusted to declare a tool read-only (see shared/builtin-tools.ts).
       ...(t.annotations?.readOnlyHint === true ? { readOnly: true } : {})
     }));
     return {

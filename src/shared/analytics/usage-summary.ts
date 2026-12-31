@@ -23,6 +23,7 @@ import type {
 import type { AnalyticsSummary } from './summary';
 import { modelKeyLabel } from '../model-names';
 import { addCounters, addToolUsage, emptyCounters, emptyToolUsage, harnessModelKey, harnessModelToolUsageRows, harnessToolUsageRows, modelToolUsageRows, totalTokens, toolUsageRows } from '../usage-rollup';
+import { byCodeUnit } from '../compare';
 
 /** The usage half of a summary; the desktop adds the reports built from its execution log. */
 export type UsageSummary = Omit<AnalyticsSummary, 'reliability' | 'codeOutput' | 'pullRequests'>;
@@ -220,7 +221,7 @@ export function summarize(sessions: UsageSessionRecord[], dayMap: Record<string,
     .sort((a, b) => b.total - a.total || a.path.localeCompare(b.path));
 
   const sortedSessions = [...sessions].sort((a, b) => b.usage.costUsd - a.usage.costUsd || b.usage.turns - a.usage.turns || b.updatedAt - a.updatedAt);
-  const dayList = Object.keys(dayMap).sort();
+  const dayList = Object.keys(dayMap).sort(byCodeUnit);
   // Speed samples are add-only in both places; day buckets also cover sessions recorded before
   // per-session speed existed, so they are the all-time source.
   const speed = Object.values(dayMap).reduce<UsageSpeed>((acc, d) => {

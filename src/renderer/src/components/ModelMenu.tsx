@@ -5,9 +5,9 @@
  */
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type RefObject } from 'react';
 import { resizeObserver } from '../resize-observer';
-import type { EffortLevel, ModelInfo, ModelRef, SessionMeta } from '../../../shared/types';
-import { EFFORT_LEVELS, HARNESS_BY_ID } from '../../../shared/harness-meta';
-import { modelName, modelRefName } from '../../../shared/model-names';
+import type { EffortLevel, ModelInfo, ModelRef, SessionMeta } from '@shared/types';
+import { EFFORT_LEVELS, HARNESS_BY_ID } from '@shared/harness-meta';
+import { modelName, modelRefName } from '@shared/model-names';
 import type { SessionControlOption } from '../session-controls';
 import { invoke } from '../api';
 import { useCanInvoke } from '../capabilities';

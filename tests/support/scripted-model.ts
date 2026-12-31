@@ -22,6 +22,8 @@ export interface ModelTurn {
 export interface ModelAnswer {
   text?: string;
   calls?: { tool: string; args: object }[];
+  /** How large the request was, as the model counts it. Claude Code only. */
+  inputTokens?: number;
 }
 
 export interface ScriptedModel {
@@ -60,7 +62,7 @@ function sendAnthropic(res: ServerResponse, model: string, answer: ModelAnswer, 
     ...(answer.calls ?? []).map((call) => ({ type: 'tool_use', id: `toolu_${++ids}`, name: full.get(call.tool) ?? call.tool, input: call.args }))
   ];
   const stop = answer.calls?.length ? 'tool_use' : 'end_turn';
-  const message = { id: `msg_${++ids}`, type: 'message', role: 'assistant', model, stop_sequence: null, usage: { input_tokens: 1200, output_tokens: 60, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
+  const message = { id: `msg_${++ids}`, type: 'message', role: 'assistant', model, stop_sequence: null, usage: { input_tokens: answer.inputTokens ?? 1200, output_tokens: 60, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
   if (!stream) {
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...message, content, stop_reason: stop }));
     return;

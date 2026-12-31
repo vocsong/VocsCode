@@ -1,0 +1,81 @@
+.queued-hint {
+  color: var(--blue);
+}
+.attachments {
+  max-width: 920px;
+  margin: 0 auto 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.file-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  font-size: 12px;
+}
+.file-attachment span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-attachment button { display: inline-flex; border: 0; background: none; color: inherit; cursor: pointer; padding: 2px; }
+.composer-warn {
+  max-width: 920px;
+  margin: 0 auto 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--amber);
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.composer-warn svg,
+.composer-handoff svg {
+  flex: none;
+}
+.composer-handoff {
+  max-width: 920px;
+  margin: 0 auto 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.override-row {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.attachment {
+  position: relative;
+}
+.attachment img {
+  height: 64px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.attachment button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}

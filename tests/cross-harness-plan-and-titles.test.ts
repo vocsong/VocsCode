@@ -8,8 +8,6 @@ import type { HarnessContext } from '../src/main/harness/types';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { PiAdapter } from '../src/main/harness/pi';
-import { NATIVE_TOOLS } from '../src/main/harness/native/tools';
-import { buildSystemPrompt } from '../src/main/harness/native/prompt';
 import { defaultSettings } from '../src/main/settings';
 import { sessionUsageStats } from '../src/renderer/src/session-usage';
 import { makeTestHarnessContext } from './support/harness-context';
@@ -596,19 +594,5 @@ describe('Pi readable tool titles and MCP hint', () => {
     expect(toolItem(events, 'p_sub')?.title).toBe('Run subagent');
     expect(toolItem(events, 'p_sub_res')?.title).toBe('Get subagent result');
     expect(toolItem(events, 'p_sub_steer')?.title).toBe('Steer subagent');
-  });
-});
-
-describe('retired Native loop', () => {
-  it('does not register a checklist tool on the retired adapter', () => {
-    expect(NATIVE_TOOLS.map(tool => tool.name)).not.toContain('update_plan');
-  });
-
-  it('does not instruct the retired adapter to use update_plan', async () => {
-    const prompt = await buildSystemPrompt(process.cwd(), {
-      planMode: false,
-      model: { provider: 'deepseek', model: 'deepseek-v4-flash' }
-    });
-    expect(prompt).not.toContain('update_plan');
   });
 });

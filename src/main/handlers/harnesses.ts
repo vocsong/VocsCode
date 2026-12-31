@@ -1,7 +1,7 @@
 /** Harness setup/models/availability, subscription limits, skills, instructions, and Pi global config handlers. */
 import path from 'node:path';
 import { z } from 'zod';
-import { HARNESSES } from '../../shared/harness-meta';
+import { HARNESS_BY_ID, HARNESSES } from '../../shared/harness-meta';
 import { PUSH_CHANNELS } from '../../shared/ipc';
 import { applyModelOverrides } from '../../shared/model-overrides';
 import { INLINE_SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_PROVIDERS, type SubscriptionLimits } from '../../shared/subscription-usage';
@@ -16,23 +16,13 @@ import { isProviderCatalogStale, providersForHarness, refreshHarnessProviders } 
 import { mergeCodexCatalog } from '../models/codex-catalog';
 import { enrichModelsFromProviders } from '../models/static-models';
 import { PiConfigStore, runPiCommand } from '../pi-config';
-import { HARNESS_PACKAGES, type ToolName } from '../runtime';
+import { HARNESS_PACKAGES } from '../runtime';
 import { installFreehand } from '../harness/freehand';
 import { providerSecrets } from '../secret-ids';
 import { SkillPackService } from '../skill-pack';
 import { copySkill, createSkill, deleteSkill, listSkills, locateSkillPath, readSkillDoc } from '../skills';
 import { withTimeout } from '../util/async';
 import type { HandlerContext } from './context';
-
-/** The CLI whose catalog `harness:models` reads, so a switched runtime misses the model cache. */
-const HARNESS_BINARY: Partial<Record<HarnessId, ToolName>> = {
-  claude: 'claude',
-  codex: 'codex',
-  'codex-exec': 'codex',
-  pi: 'pi',
-  antigravity: 'agy',
-  'vocs-harness': 'vh'
-};
 
 export function registerHarnessHandlers(ctx: HandlerContext): void {
   const { deps, handle, launchEditor, availabilityCache, availabilityGeneration, invalidateAvailability, modelCatalog } = ctx;
@@ -154,7 +144,8 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
       .map(({ modelsUpdatedAt: _ignored, ...rest }) => rest);
   };
   const catalogFingerprint = (harness: HarnessId, s: ReturnType<typeof settings.get>): string => {
-    const binary = HARNESS_BINARY[harness];
+    // A switched CLI misses the model cache. An ACP agent lists nothing before it starts, so its CLI doesn't count.
+    const binary = harness === 'acp' ? undefined : HARNESS_BY_ID[harness].binary;
     const codexPath = harness === 'pi' ? runtime.resolve('codex')?.path ?? null : null;
     return JSON.stringify([harness, s.modelOverrides, fingerprintProviders(harness, s.providers), s.binaries, s.claude, binary ? runtime.resolve(binary)?.path ?? null : null, codexPath]);
   };

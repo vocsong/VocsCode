@@ -16,6 +16,7 @@ import type {
 } from '../shared/types';
 import { modelName } from '../shared/model-names';
 import type { NotificationSoundEvent } from '../shared/notification-sounds';
+import type { SharedSkillReceipt } from '../shared/shared-skills';
 import type { LimitedTurn } from '../shared/usage-limit';
 import type { BotRestorePoint } from '../shared/bots';
 import type { AnalyticsStore } from './analytics';
@@ -94,15 +95,21 @@ export interface SessionManagerDeps {
 
 export type SessionSendSource = 'user' | 'goal' | 'routine' | 'bot';
 
+export type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillReceipt; content: string }>;
+
 /** What the bots feature adds to its own sessions. */
 export interface SessionBots {
   /** Role, memory and working rules, read at each runtime start. */
   instructions(meta: SessionMeta): string | undefined;
   /** What bounds a review that is under way. Without it, a review session does not start. */
   review?(meta: SessionMeta): ReviewContext | undefined;
-  /** Changes when the owner edits what those say, so the conversation's next turn starts a runtime that knows. */
+  /** How large this session may grow before its context is compacted. `app`: whatever Settings says. */
+  contextLimit?(meta: SessionMeta): AutoCompactionThreshold | 'app';
+  /** Its account waits for a usage limit to reset. */
+  outOfUsage?(meta: SessionMeta): boolean;
+  /** Changes when the owner edits what those say, or whether the app reviews a job, so the conversation's next turn starts a runtime that knows. */
   revision(meta: SessionMeta): string;
-  /** The conversation's own tools, bound to the runtime that is starting. */
+  /** The conversation's own tools, bound to the runtime that is starting. For the builder of a job the app reviews: the one that hands over its commit. */
   tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]>;
   /** That runtime is going away: its tools stop answering. */
   release(sessionId: string): void;

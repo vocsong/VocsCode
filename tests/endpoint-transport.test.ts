@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchProviderModels, resolveProviderApiKey } from '../src/main/models/providers';
 import { generateSessionTitle } from '../src/main/session-title';
 import { createKnowledgeCompleter } from '../src/main/knowledge/llm';
-import { anthropicStep, openaiStep, type StepParams } from '../src/main/harness/native/drivers';
 import { transcribeCloud } from '../src/main/dictation/cloud';
 import { defaultSettings, SettingsStore } from '../src/main/settings';
 import { browserSocket, memoryVault, RelayClient, relayBaseFor, type WebCredentials } from '../relay/src/web-client';
@@ -57,13 +56,6 @@ describe('credential transport boundaries', () => {
     expect(logs.join('\n')).not.toMatch(/password|hidden|192\.168|secret-key/);
   });
 
-  it.each([openaiStep, anthropicStep])('refuses native SDK dispatch without text or reasoning callbacks', async (step) => {
-    const network = vi.fn(async () => new Response('', { status: 400 })); vi.stubGlobal('fetch', network);
-    const p: StepParams = { provider: provider(step === anthropicStep ? 'anthropic' : 'openai'), apiKey: 'secret-key', model: 'model', system: 'system', history: [], tools: [], signal: new AbortController().signal, onText: vi.fn(), onReasoning: vi.fn() };
-    await expect(step(p)).rejects.toThrow();
-    expect(network).not.toHaveBeenCalled(); expect(p.onText).not.toHaveBeenCalled(); expect(p.onReasoning).not.toHaveBeenCalled();
-  });
-
   it.each(['openai', 'anthropic'] as const)('guards actual %s background requests while preserving safe completions', async (kind) => {
     const network = vi.fn<typeof fetch>(async () => Response.json(kind === 'anthropic'
       ? { content: [{ type: 'text', text: 'Safe title' }], stop_reason: 'end_turn' }
@@ -73,13 +65,6 @@ describe('credential transport boundaries', () => {
     await expect(createKnowledgeCompleter({ settings: () => ({ ...defaultSettings(), providers: [p] }), getSecret: secret, log: vi.fn() }).complete({ system: 'system', prompt: 'prompt' })).resolves.toBe('Safe title');
     expect(network).toHaveBeenCalledTimes(2);
     for (const [, init] of network.mock.calls) expect(init).toMatchObject({ redirect: 'error' });
-  });
-
-  it.each([openaiStep, anthropicStep])('guards actual native SDK fetches on safe endpoints', async (step) => {
-    const network = vi.fn<typeof fetch>(async () => new Response('', { status: 400 })); vi.stubGlobal('fetch', network);
-    const p: StepParams = { provider: provider(step === anthropicStep ? 'anthropic' : 'openai', 'https://provider.example/v1'), apiKey: 'secret-key', model: 'model', system: 'system', history: [], tools: [], signal: new AbortController().signal, onText: vi.fn(), onReasoning: vi.fn() };
-    await expect(step(p)).rejects.toThrow();
-    expect(network).toHaveBeenCalledTimes(1); expect(network.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
   });
 
   it('refuses dictation without sending audio or credentials through an injected fetch', async () => {

@@ -1,6 +1,6 @@
 /** Git panel Worktrees view: lists checkout worktrees and guards removal while sessions are live in them. */
 import { useMemo } from 'react';
-import type { GitWorktreeInfo } from '../../../../shared/types';
+import type { GitWorktreeInfo } from '@shared/types';
 import { invoke } from '../../api';
 import { basename } from '../../format';
 import { useStore } from '../../store';

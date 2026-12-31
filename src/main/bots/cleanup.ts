@@ -1,6 +1,6 @@
 /**
  * What is said of an ended job that could not be cleaned up: whether the user has to do anything, and what. One
- * sentence for the card and for the bot, so both say the same. The rules that keep work safe are in jobs.ts.
+ * sentence for the card and for the bot, so both say the same. The rules that keep work safe are in job-cleanup.ts.
  */
 import type { BotHeld, BotJob, BotJobCleanup } from '../../shared/bots';
 import { errorMessage } from '../util/async';
@@ -16,11 +16,8 @@ type Say = Required<Pick<BotJobCleanup, 'why' | 'reason'>> & Pick<BotJobCleanup,
 const PASSING: readonly BotHeld[] = ['open', 'stuck', 'git', 'changed', 'other'];
 export const mayPass = (why: BotHeld | undefined): boolean => PASSING.includes(why ?? 'other');
 
-/** Work that would be lost, so it takes somebody's word to remove it. Shared by bot cleanup and the unified worktree janitor. */
+/** Work that would be lost, so it takes somebody's word to remove it. */
 export const holdsWork = (why: BotHeld | undefined): boolean => why === 'commits' || why === 'files';
-
-/** Reasons an orphan or ended worktree must stay untouched for Leftovers rather than being auto-pruned. */
-export const preservesForLeftovers = (why: BotHeld | undefined): boolean => holdsWork(why) || why === 'unfinished';
 
 /** The user takes back that what a job holds goes with it. */
 export const discards = ({ discard, keep, ended }: Pick<BotJob, 'discard' | 'keep' | 'ended'>): boolean => !!discard || ended?.outcome === 'dropped' && !keep;
@@ -60,8 +57,14 @@ export const LEFT_ALONE: Say = { why: 'files', calm: true, reason: 'Its folder i
 
 const AGAIN = 'then choose “Clean up again”.';
 
-/** What stood in the way, and what to do about it. */
-export function explain(error: unknown, job: Pick<BotJob, 'discard' | 'keep' | 'ended'>): Say {
+/** `left`: what the job's sessions left running, any of which can be what has it open. `again`: the app tries once more by itself. */
+function open(file: string | undefined, left: readonly string[], again: boolean): string {
+  const what = `A program still has ${file ?? (left.length ? 'its folder' : 'a file in its folder')} open.`;
+  return `${what}${left.length ? ` Still running: ${some(left)}.` : ''} Close ${left.length ? 'what uses it' : 'that program'}${again ? '. The app tries again by itself.' : `, ${AGAIN}`}`;
+}
+
+/** What stood in the way, and what to do about it. For `left` and `again` see `open`. */
+export function explain(error: unknown, job: Pick<BotJob, 'discard' | 'keep' | 'ended'>, left: readonly string[] = [], again = false): Say {
   const why = error instanceof Stuck ? 'stuck' : error instanceof Held ? error.why : 'other';
   const file = error instanceof Held ? error.file : undefined;
   // Nobody asked for more than a clean-up, so the app does that once it can. What the user wants removed can have
@@ -73,7 +76,7 @@ export function explain(error: unknown, job: Pick<BotJob, 'discard' | 'keep' | '
       : { why, reason: `${file ?? 'Another session'} still uses its folder. Archive that session, ${AGAIN}` };
     case 'branch': return calm ? { why, calm, reason: 'Its branch is open in another folder. It is cleaned up once that is over.' }
       : { why, reason: `Its branch is open in another folder. Switch that folder to another branch, ${AGAIN}` };
-    case 'open': return { why, reason: `A program still has ${file ?? 'a file in its folder'} open. Close that program, ${AGAIN}` };
+    case 'open': return { why, reason: open(file, left, again) };
     case 'stuck': return { why, reason: 'Its folder doesn’t respond. Restart Vocs Code to finish the clean-up.' };
     case 'locked': return { why, reason: 'Its folder is locked against removal. Ask the bot to unlock it.' };
     case 'nested': return { why, reason: `Another copy of the project lies inside its folder. Remove that one first, ${AGAIN}` };
