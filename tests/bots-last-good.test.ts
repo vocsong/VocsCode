@@ -17,8 +17,7 @@ const quiet = () => new Promise((resolve) => setTimeout(resolve, 600));
 /** Closes the app, lets the test say what the copy holds, damages bots.json and starts again. */
 async function damage(world: World, change: (state: BotState) => void = () => undefined): Promise<World> {
   await world.close();
-  // What its jobs were in the middle of is still saved a moment later.
-  await quiet();
+  // Once more, for what was saved while its sessions stopped: the copy is only written here.
   await world.service.close();
   const file = path.join(world.dir, 'data', 'bots.json');
   const copy = `${file}.last-good.tmp`;
@@ -63,11 +62,12 @@ describe('bots loaded from the last good copy', () => {
     await eventually(() => { expect(world.chatTurns).toHaveLength(1); });
     const [turn] = world.chatTurns;
     for (const words of ['Loaded from an older copy', 'Rename it as well.', 'may have been sent since', 'Merge it.', 'Start the release.', 'repeat nothing']) expect(turn).toContain(words);
+    // Only from then on could anything go by itself again.
+    await eventually(() => { expect(world.state().bots[0]!.restored).toBeUndefined(); });
     await quiet();
     expect(world.jobTurns).toEqual([]);
     expect(world.jobOf('job_queued').sessionIds).toEqual([]);
     expect(world.github.merge).not.toHaveBeenCalled();
-    expect(world.state().bots[0]!.restored).toBeUndefined();
 
     // The user says that it starts, and it does.
     await world.service.jobAction('job_queued', 'start');

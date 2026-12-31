@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotStore } from '../src/main/bots/store';
 import { LIMIT_MARGIN } from '../src/shared/bot-limits';
 import { jobStatus } from '../src/shared/bots';
-import { closeWorlds, eventually, makeWorld, withJob, type World } from './support/bots';
+import { closeWorlds, eventually, holdSaves, makeWorld, withJob, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 afterEach(closeWorlds);
@@ -138,6 +138,19 @@ describe('B-48: the session that did the work is gone and another is not', () =>
 });
 
 describe('B-48: jobs on file', () => {
+  it('keeps what a test puts on file, whatever the closed world was still saving', async () => {
+    const world = await makeWorld();
+    const { job } = await withJob(world);
+    const saves = holdSaves(world, (draft) => draft.jobs.some(({ stalls }) => !!stalls));
+    const late = world.service['ctx'].editJob(job.id, (draft) => { draft.stalls = []; }).then(() => 'saved', () => 'refused');
+    await saves.reached;
+    await world.close();
+    await rewrite(world, ({ jobs }) => { for (const entry of jobs) entry.sessionIds = []; });
+    saves.release();
+    expect(await late).toBe('refused');
+    expect((JSON.parse(await fs.readFile(saved(world), 'utf8')) as Raw).jobs[0]).toMatchObject({ sessionIds: [] });
+  });
+
   it.each([false, true])('reads the first session of an old job as its builder (gone: %s)', async (gone) => {
     let world = await makeWorld();
     const { chat, builder, reviewer } = await withReviewer(world);

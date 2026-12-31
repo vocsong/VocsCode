@@ -335,7 +335,7 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   // What nobody waits for, such as a server, is only named beside it.
   if (isPaused(job)) return 'paused';
   if (stopped) return 'idle';
-  if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
+  if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return job.live?.starting ? 'working' : 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   if (behind) return 'background';
   if (job.pr?.state === 'open') return 'review';

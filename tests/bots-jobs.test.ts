@@ -231,6 +231,47 @@ describe('starting work', () => {
     expect(world.jobTurns).not.toContain('After the first');
   });
 
+  it('B-05: shows a job as working while what it is told is on its way, first and later, and as queued only while it waits', async () => {
+    const world = await makeWorld();
+    // The window only knows of a job what it was last sent.
+    let sent = world.service.snapshot().jobs;
+    vi.spyOn(world.service['deps'], 'changed').mockImplementation(() => { sent = world.service.snapshot().jobs; });
+    const seen = (title: string) => { const job = sent.find((entry) => entry.title === title)!; return jobStatus(job, job.sessionIds.map((id) => world.manager.get(id)!)); };
+    const preamble = Reflect.get(world.manager, 'preamble') as { prepare: (id: string, ...rest: unknown[]) => Promise<unknown> };
+    const prepare = preamble.prepare.bind(preamble);
+    const held: { title: string; go: () => void }[] = [];
+    vi.spyOn(preamble, 'prepare').mockImplementation(async (id, ...rest) => {
+      const meta = world.manager.get(id)!;
+      if (meta.bot?.role === 'job') await new Promise<void>((go) => { held.push({ title: meta.title, go }); });
+      return prepare(id, ...rest);
+    });
+    let finish: () => void = () => undefined;
+    world.job = ({ text }) => text === 'Brief 2' ? new Promise<void>((resolve) => { finish = resolve; }) : undefined;
+    const bot = await world.service.create(world.profile({ maxWorkingJobs: 1 }));
+    world.chat = async ({ text, call }) => {
+      if (text.endsWith('Do two things')) for (const n of [1, 2]) await call('start_job', { project: 'repo', title: `Job ${n}`, brief: `Brief ${n}` });
+      if (text.endsWith('Tell the first')) await call('message_job', { job: world.jobOf('Job 1').id, text: 'One more thing' });
+    };
+    await world.manager.send(bot.chatSessionId!, { text: 'Do two things' });
+    for (const title of ['Job 1', 'Job 2']) {
+      await eventually(() => expect(held.at(-1)?.title).toBe(title));
+      expect(world.sessionOf(world.jobOf(title)).status, 'its session is ready and has not begun').toBe('idle');
+      expect(seen(title)).toBe('working');
+      held.at(-1)!.go();
+    }
+    await eventually(() => expect(world.jobTurns).toContain('Brief 2'));
+    await eventually(() => expect(world.manager.get(bot.chatSessionId!)?.status).toBe('idle'));
+    await world.manager.send(bot.chatSessionId!, { text: 'Tell the first' });
+    await eventually(() => expect(world.jobOf('Job 1').outbox).toHaveLength(1));
+    await eventually(() => expect(seen('Job 1')).toBe('queued'));
+    finish();
+    await eventually(() => expect(held).toHaveLength(3));
+    expect(world.sessionOf(world.jobOf('Job 1')).status).toBe('idle');
+    await eventually(() => expect(seen('Job 1')).toBe('working'));
+    held[2]!.go();
+    await eventually(() => expect(world.jobTurns.at(-1)).toContain('One more thing'));
+  });
+
   it('B-06: a follow-up waits for a place too, and arrives as one message', async () => {
     const world = await makeWorld();
     const done = new Map<string, () => void>();
