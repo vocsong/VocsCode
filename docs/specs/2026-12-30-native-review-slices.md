@@ -175,6 +175,15 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Needs:** S6. Reads only; it can run things after S12.
 - **Tests:** R02 (investigator); E06 with an investigation; a dispute decided by a test.
 - **Gates:** common, bots E2E.
+- **As built**
+  - `review/investigate.ts` holds the question, the form of the answer and what is left to decide. `ReviewService` starts it, on the same runner, copy and gate as a reviewer.
+  - What can be asked: a finding the builder disputes or couldn't confirm, one neither side could show, and a suspicion. Never taste, a missing proof or a policy point. If the app saw the described test fail as described, or pass, that decides and nothing is asked.
+  - One starts by itself only once nothing else of the review is left to do, once per job, and for a suspicion only where it keeps the review from an answer.
+  - It needs a yes that named it: **Repair confirmed defects** when you start a review, or an automatic switch set since S7. Earlier switches don't cover it. Then the finding has a **Look into it** button that shows the cost first, and the card says why nothing started. You can ask again, and past the limit of 9 with one more yes.
+  - An answer needs places the app finds in the copy: the output it saw or a line of code for *reproduced*, that output for *infrastructure*, the old files or an untouched one for *was there before*. A wrong form gets one correction, then it is *unresolved*.
+  - The answer changes no finding, no result and no required check. A disputed finding stays *findings* until a test, a new commit or you settle it. You get one card with two choices: have the builder take it up, or leave it. A suspicion gets a card only if it was shown to be real.
+  - Having it repaired is a turn of the builder that the bot starts. Its commit isn't rechecked by itself.
+  - Investigations are a list of their own in `bot-reviews.json` (`investigations`, and `autoInvestigates` beside the switches), since an older version refuses new values in the lists it checks. Their sessions carry the mark of a reviewer, so an older version archives them and can't write in them.
 
 **First release:** S1 to S7. Keep one real example each of a clean review, a repaired defect with its failing and passing test, a late result without effect, a same-family review beside an open stricter rule, and a hold, a stop and a restart that repeated nothing.
 

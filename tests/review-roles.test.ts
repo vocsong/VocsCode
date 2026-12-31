@@ -31,7 +31,7 @@ describe('N15: the builder runs on what it ran on before', () => {
       const { source, ...now } = resolveRoleSession('builder', job, bot, settings, call ? { effort: call } : {});
       expect(now).toEqual(before(bot, call ? { ...job, effort: call } : job, settings));
       // The role changes nothing yet.
-      expect(resolveRoleSession('standards', job, bot, settings, call ? { effort: call } : {})).toEqual({ ...now, source });
+      for (const role of ['standards', 'investigator'] as const) expect(resolveRoleSession(role, job, bot, settings, call ? { effort: call } : {})).toEqual({ ...now, source });
       combinations++;
     }
     expect(combinations).toBe(3 * 4 * 2 * 3 * 3 * 3 * 2 * 3);

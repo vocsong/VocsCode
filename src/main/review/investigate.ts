@@ -95,7 +95,7 @@ interface Place { file: string; line?: number }
 function placeOf(name: string, copy: Pick<ReviewCopy, 'source' | 'input'>): Place | undefined {
   const plain = name.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
   const bare = fileOf(plain);
-  const file = !/^source\//.test(plain) && copy.input.has(bare) ? bare : copy.source.has(bare) ? `source/${bare}` : undefined;
+  const file = !plain.startsWith('source/') && copy.input.has(bare) ? bare : copy.source.has(bare) ? `source/${bare}` : undefined;
   const at = /(?::|#L)(\d+)/.exec(plain)?.[1];
   return file ? { file, ...(at ? { line: Number(at) } : {}) } : undefined;
 }

@@ -53,7 +53,7 @@ it('shows everything the user agrees to before a project is switched on, and swi
   expect(calls('bots:auto')).toEqual([]);
   await pick('review');
   await click('Switch on');
-  expect(calls('bots:auto')).toEqual([{ scope: 'project', key: ROOT, mode: 'review', agreement: quote.agreement , investigates: true}]);
+  expect(calls('bots:auto')).toEqual([{ scope: 'project', key: ROOT, mode: 'review', agreement: quote.agreement, investigates: true }]);
   await pick('repair');
   expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
   await click('Switch on');

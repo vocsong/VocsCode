@@ -182,7 +182,7 @@ export class AutoReviews {
   async forget(gone: (entry: Pick<AutoSwitch, 'scope' | 'key'>) => boolean): Promise<void> {
     for (const [id, entry] of this.taken) if (gone(entry)) this.taken.delete(id);
     if (!this.switches().switches.some(gone)) return;
-    await this.store.update((draft) => { 
+    await this.store.update((draft) => {
       draft.auto = (draft.auto as AutoSwitch[]).filter((entry) => !gone(entry));
       if (draft.autoInvestigates !== undefined) draft.autoInvestigates = agreements(draft.autoInvestigates).filter((entry) => !gone(entry));
     });

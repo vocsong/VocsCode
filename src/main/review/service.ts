@@ -309,12 +309,12 @@ export class ReviewService {
 
   private viewOfQuestions(scope: DeliveryScope, job: BotJob): Pick<JobReview, 'investigations' | 'questions' | 'questionsWait'> {
     const asked = this.investigationsOf(scope.id);
-    const newest = this.store.current.candidates.findLast(({ scopeId }) => scopeId === scope.id);
+    const head = this.heads.get(job.id) ?? this.store.current.candidates.findLast(({ scopeId }) => scopeId === scope.id)?.head;
     const shown = asked.map(({ id, findingId, kind, question, by, status, detail, diagnosis, sessionId, settings, independence: family, limitations, limited, candidateId, brief }): JobInvestigation => {
       const waiting = limited && status === 'queued' && sessionId ? this.ctx.deps.sessions.get(sessionId) : undefined;
       return {
         id, findingId, kind, question, by, status, ...(detail ? { detail } : {}), ...(diagnosis ? { diagnosis } : {}), ...(sessionId ? { sessionId } : {}), ...(settings ? { settings } : {}), ...(family ? { independence: family } : {}), ...(limitations ? { limitations } : {}),
-        ...(waiting ? { limit: this.limits.shownSession(waiting) } : {}), ...(this.candidate({ candidateId })?.head !== newest?.head || brief !== scope.briefs.at(-1)?.revision ? { outdated: true } : {}), ...(this.lost.has(id) ? { unverifiable: true } : {})
+        ...(waiting ? { limit: this.limits.shownSession(waiting) } : {}), ...(this.candidate({ candidateId })?.head !== head || brief !== scope.briefs.at(-1)?.revision ? { outdated: true } : {}), ...(this.lost.has(id) ? { unverifiable: true } : {})
       };
     });
     const open = job.ended ? [] : this.questions(scope).map(({ finding: { id: findingId }, kind }) => ({ findingId, kind, ...(asked.some((entry) => entry.findingId === findingId) ? { again: true } : {}) }));
