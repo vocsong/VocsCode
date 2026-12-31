@@ -6,6 +6,7 @@
  * The tables below are written out by hand on purpose. Production has one list of owner operations;
  * a mistake in it must fail here, so never build these from that list. See VocsCode issues 751 and 849.
  */
+/// <reference types="vite/client" />
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -43,15 +44,31 @@ import { agentChannels } from '../src/shared/agent-manifest';
 import { KEEP_AWAKE_CHANNEL } from '../src/shared/keep-awake';
 import { ROUTINES_CHANNEL } from '../src/shared/routines';
 
-/** Every request channel in the typed IPC contract. */
+/**
+ * The topic files. Only their text is read; the glob import is what makes `vitest --changed` select
+ * this test when one changes. Keep it in a variable: Vite drops the imports from `Object.keys(import.meta.glob(…))`.
+ */
+const TOPICS = import.meta.glob('../src/shared/ipc/*.ts');
+const CONTRACT_FILES = Object.keys(TOPICS).map((file) => path.posix.join('tests', file));
+
+/** Every request channel in the typed IPC contract: what `IpcContract` extends, and anything it adds itself. */
 function contractChannels(): string[] {
-  const source = fs.readFileSync(path.join(process.cwd(), 'src/shared/ipc.ts'), 'utf8');
-  const file = ts.createSourceFile('ipc.ts', source, ts.ScriptTarget.Latest);
-  const contracts = file.statements.filter(ts.isInterfaceDeclaration).filter((node) => node.name.text === 'IpcContract');
-  expect(contracts).toHaveLength(1);
-  return contracts.flatMap((contract) => contract.members.map((member) => {
+  const interfaces = (file: string) =>
+    ts.createSourceFile(file, fs.readFileSync(path.join(process.cwd(), file), 'utf8'), ts.ScriptTarget.Latest, true).statements.filter(ts.isInterfaceDeclaration);
+  const parents = (node: ts.InterfaceDeclaration) => (node.heritageClauses ?? []).flatMap((clause) => clause.types.map((type) => type.getText()));
+  const root = interfaces('src/shared/ipc.ts').filter((node) => node.name.text === 'IpcContract');
+  expect(root).toHaveLength(1);
+  const topics = CONTRACT_FILES.flatMap((file) => {
+    const contracts = interfaces(file).filter((node) => node.name.text.endsWith('Contract'));
+    expect(contracts, file).toHaveLength(1);
+    expect(contracts.flatMap(parents), file).toEqual([]);
+    return contracts;
+  });
+  // A topic file nobody extends, or a parent that is not a topic file, would hide channels from this test.
+  expect(topics.map((node) => node.name.text).sort()).toEqual(root.flatMap(parents).sort());
+  return [...root, ...topics].flatMap((contract) => contract.members.map((member) => {
     if (!ts.isPropertySignature(member) || !ts.isStringLiteral(member.name)) {
-      throw new Error(`Unhandled IpcContract channel declaration: ${member.getText(file)}`);
+      throw new Error(`Unhandled IpcContract channel declaration: ${member.getText()}`);
     }
     return member.name.text;
   })).sort();
