@@ -531,7 +531,7 @@ export class BotJobs {
     }
   }
 
-  /** Before the user has it go on: what the stop took back must not come along, nor be taken back later. */
+  /** Before anything that is to stand after the stop: what the stop took back must not come along, nor may its next try take back what comes now. */
   private async settleStops(id: string): Promise<void> {
     if (!this.isStopUnsaved(id)) return;
     const until = this.untilStopped(id);
@@ -737,6 +737,7 @@ export class BotJobs {
 
   /** Another go at a job that could not start: with a new session, or with those that never got what they are for. */
   async retryStart(id: string): Promise<void> {
+    if (this.isStopUnsaved(id)) await this.settleStops(id);
     this.touch(id);
     const job = await this.ctx.editJob(id, (draft) => { delete draft.attention; delete draft.after; return draft; });
     if (job) this.launchReady(job.botId);
@@ -799,8 +800,9 @@ export class BotJobs {
   /** Another session in the same worktree, such as a fresh reviewer. */
   async addSession(id: string, brief: string, { effort, byUser }: { effort?: EffortLevel; byUser: boolean }): Promise<void> {
     if (this.isStopping(id)) throw new Stopping();
-    this.touch(id);
     const stops = this.stops.get(id);
+    if (this.isStopUnsaved(id)) await this.settleStops(id);
+    this.touch(id);
     // Not after a clean-up that is under way.
     if (this.ctx.job(id).ended) throw new Error('That job is not open.');
     await this.lanes.run(id, async () => {
@@ -1058,7 +1060,8 @@ export class BotJobs {
     this.steerAt.delete(id);
     for (const sessionId of this.ctx.job(id).sessionIds) this.release(sessionId);
     let unsaved: unknown;
-    const held = await this.saveStop(id, () => this.askFirst([this.ctx.job(id)], byUser, (job) => {
+    // By the time it is tried again the job can be gone, with its bot, and then there is nothing left to save.
+    const held = await this.saveStop(id, async () => this.askFirst([this.ctx.findJob(id)].filter((job) => job !== undefined), byUser, (job) => {
       withdraw(job);
       // What was kept for a session that is gone goes with the stop, so nothing is left to ask.
       if (this.isLost(job) && job.attention?.text === lostText(job)) delete job.attention;
@@ -1188,6 +1191,7 @@ export class BotJobs {
 
   /** The user lets one job through: once the bot calls it ready and its checks pass, it merges without a card. */
   async letThrough(id: string): Promise<void> {
+    if (this.isStopUnsaved(id)) await this.settleStops(id);
     const job = this.ctx.job(id);
     if (job.ended || job.plain) throw new Error('There is nothing to merge.');
     const waits = job.pr?.state === 'open' && !job.mergeRequest && !this.isWorking(job);
@@ -1616,6 +1620,7 @@ export class BotJobs {
     const { botId, ended } = this.ctx.job(id);
     if (ended) return Promise.resolve(`It already ended: ${ended.summary}`);
     if (this.unread(botId)) return Promise.resolve(UNREAD);
+    if (this.isStopUnsaved(id)) return this.settleStops(id).then(() => this.requestMerge(id, summary, said));
     const asOf = this.asOf(id);
     // This turn began before the user changed the bot. That is enough to ask them, and to merge the next one decides.
     const outdated = this.outdated(botId);
