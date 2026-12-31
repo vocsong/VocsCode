@@ -2,14 +2,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { AcpAgentPreset, FileAttachment, ImageAttachment, ProviderConfig, SessionMeta } from '../../../shared/types';
 import { contextWindowUsage } from '../../../shared/compaction';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
-import { harnessRoutedText, type HarnessCommand } from '../../../shared/harness-commands';
+import { HARNESS_BY_ID, SLASH_COMMANDS } from '../../../shared/harness-meta';
+import { slashRoute, type HarnessCommand, type SlashScope } from '../../../shared/harness-commands';
 import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
 import { hasLiveWork } from '../../../shared/ongoing';
 import { modelName } from '../../../shared/model-names';
 import { cancelLiveSpan, insertTranscript, updateLiveSpan, type LiveDraftSpan } from '../../../shared/dictation';
-import { isSharedSkillCommand, parseSharedSkillCommand } from '../../../shared/shared-skills';
+import { parseSharedSkillCommand } from '../../../shared/shared-skills';
 import { parseWorktreeLeaseConflict } from '../../../shared/worktree-leases';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
@@ -29,7 +29,7 @@ import { canUseSharedSkills, sharedSkillSessionBlocker } from './SharedSkillsVie
 import { ComposerAttachments, fileToAttachment } from './composer/ComposerAttachments';
 import { usePromptCompletion, usePromptSize } from './composer/usePromptCompletion';
 import { ComposerSendControls } from './composer/ComposerSendControls';
-import { runComposerSlashCommand, SLASH_COMMANDS } from './composer/slash-commands';
+import { runComposerSlashCommand } from './composer/slash-commands';
 
 export { fileToAttachment };
 
@@ -55,7 +55,8 @@ const IDLE_PLACEHOLDER = {
 } as const;
 
 /** The app commands that mean something in a bot's conversation, which has no project, branch or terminal of its own. */
-const BOT_CHAT_COMMANDS = SLASH_COMMANDS.filter(({ name }) => ['help', 'doctor', 'effort', 'usage', 'cost', 'compact', 'export', 'stop'].includes(name));
+const inBotChat = ({ name }: { name: string }) => ['help', 'doctor', 'effort', 'usage', 'cost', 'compact', 'export', 'stop'].includes(name);
+const BOT_CHAT_SLASH = { app: SLASH_COMMANDS.filter(inBotChat), refused: SLASH_COMMANDS.filter((c) => !inBotChat(c)).map((c) => c.name) };
 
 const ONGOING_PLACEHOLDER = {
   standard: 'Background work running… send a message anytime',
@@ -175,11 +176,21 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
 
   const reportedCommands = useHarnessCommandList(session);
   const harnessCommands = reportedCommands ?? NO_HARNESS_COMMANDS;
-  const nativeGoal = session.nativeGoal?.toLowerCase() === 'goal' ? 'goal' : undefined;
+  const slashScope: SlashScope = {
+    ...(botChat ? BOT_CHAT_SLASH : { app: SLASH_COMMANDS }),
+    harness: harnessCommands,
+    delegated: ['compact'],
+    nativeGoal: session.nativeGoal?.toLowerCase() === 'goal' ? 'goal' : undefined
+  };
+  /** The draft as a `/skill` line in its own spelling, or null when it is anything else. */
+  const skillLine = (line: string) => {
+    const route = slashRoute(line, slashScope);
+    return route.to === 'app' && route.name === 'skill' ? route.line : null;
+  };
   const canListShared = canUseSharedSkills('sharedSkills:list');
   const harnessNote = harnessCommandNote(harness, reportedCommands);
   const completion = usePromptCompletion(ref, {
-    text, setText, app: botChat ? BOT_CHAT_COMMANDS : SLASH_COMMANDS, harness: harnessCommands, delegated: ['compact'], nativeGoal,
+    ...slashScope, text, setText,
     harnessName: harness.name, harnessNote, searchScope: { sessionId: session.id },
     listShared: canListShared,
     offerShared: canListShared && canUseSharedSkills('sharedSkills:invoke') && !sharedSkillSessionBlocker(session, archiving),
@@ -234,8 +245,9 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     };
     // Own this namespace before other app commands or ordinary sends. Don't turn leading whitespace
     // into a shared command by normalizing the draft, and never re-serialize its task arguments.
-    if (isSharedSkillCommand(t)) {
-      if (!isSharedSkillCommand(original)) {
+    if (skillLine(t)) {
+      const line = skillLine(original);
+      if (!line) {
         toast('Start /skill at the beginning of the draft, without leading spaces.', 'info');
         return;
       }
@@ -243,13 +255,13 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
         toast('Shared skills cannot include attachments. Remove them before using /skill.', 'error');
         return;
       }
-      if (t === '/skill') {
+      if (line.trim() === '/skill') {
         if (!canUseSharedSkills('sharedSkills:list')) { toast('Shared skills are available in the desktop app.', 'info'); return; }
         clearDraft();
         st.setView('skills');
         return;
       }
-      const command = parseSharedSkillCommand(original);
+      const command = parseSharedSkillCommand(line);
       if (!command) { toast('Usage: /skill <name> [task]', 'info'); return; }
       if (!canUseSharedSkills('sharedSkills:invoke')) { toast('Shared skills are available in the desktop app.', 'info'); return; }
       const latest = st.sessions.find((s) => s.id === session.id) ?? session;
@@ -262,7 +274,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
         if (next.drafts[session.id] !== previous.drafts[session.id] || next.draftSharedSkills[session.id] !== previous.draftSharedSkills[session.id]) edited = true;
       });
       try {
-        const result = await invoke('sharedSkills:invoke', { id: session.id, text: original, ...(pin?.name === command.name ? { revision: pin.revision } : {}) });
+        const result = await invoke('sharedSkills:invoke', { id: session.id, text: line, ...(pin?.name === command.name ? { revision: pin.revision } : {}) });
         if (result?.sent !== true) throw new Error('No send confirmation was returned.');
         pushHistory(session.id, original);
         if (!edited) clearDraft();
@@ -274,17 +286,14 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       }
       return;
     }
-    const [command = '', ...args] = t.startsWith('/') ? t.slice(1).split(/\s+/) : [];
-    // The popover matches /usage case-insensitively; make sure alternate casing stays local too.
-    const typedCommand = command.toLowerCase() === 'usage' ? 'usage' : command;
-    const appCommand = SLASH_COMMANDS.some((c) => c.name === typedCommand);
-    if (botChat && (t.startsWith('!') || appCommand && !BOT_CHAT_COMMANDS.some((c) => c.name === typedCommand))) {
-      toast(`${t.startsWith('!') ? 'Shell commands run' : `/${typedCommand} works`} in a session, not in a bot’s chat. Tell ${session.title} what you want instead.`, 'info');
+    const route = slashRoute(t, slashScope);
+    if (route.to === 'refused' || botChat && t.startsWith('!')) {
+      toast(`${route.to === 'refused' ? `/${route.name} works` : 'Shell commands run'} in a session, not in a bot’s chat. Tell ${session.title} what you want instead.`, 'info');
       return;
     }
-    if (typedCommand === 'housekeep') {
+    if (route.to === 'app' && route.name === 'housekeep') {
       if (images.length || files.length) { toast('Housekeep cannot include attachments.', 'error'); return; }
-      const arg = t.slice('/housekeep'.length).trim().toLowerCase();
+      const arg = route.line.slice('/housekeep'.length).trim().toLowerCase();
       const days = /^\d+$/.test(arg) ? Number(arg) : undefined;
       if (arg && arg !== 'sessions' && arg !== 'settings' && (days === undefined || days > MAX_HOUSEKEEP_RECENT_DAYS)) {
         toast(`Usage: /housekeep [days|sessions|settings]. Enter a whole number from 0 to ${MAX_HOUSEKEEP_RECENT_DAYS} for a one-time override.`, 'info');
@@ -296,28 +305,24 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       else openHousekeep(days);
       return;
     }
-    // `//name` is the explicit route to a harness command an app command shadows: one slash comes
-    // off and the rest goes to the harness as an ordinary message (shared/harness-commands.ts).
-    const routed = harnessRoutedText(t, SLASH_COMMANDS.map((c) => c.name));
     // A command the harness owns itself is prompt text, not an app command: `/goal` on a session whose
     // harness has its own goal goes to the harness verbatim (see shared/goal-driver.ts). The rest of
     // the send path is unchanged, so history and draft handling stay correct for free.
-    if (nativeGoal && typedCommand === nativeGoal) {
-      toast(`${harness.name} answers /${typedCommand} itself — sent to the harness.`, 'info');
+    if (route.to === 'harness' && route.native) {
+      toast(`${harness.name} answers /${route.native} itself — sent to the harness.`, 'info');
       useStore.getState().setPanelTab('goal');
-    } else if (appCommand) {
+    } else if (route.to === 'app') {
       if (files.length) { toast('App commands cannot include file attachments. Remove them or send a regular message.', 'error'); return; }
       // Known commands are cleared right away so long-running ones (/pr, /merge…) do not leave the
       // composer looking frozen; their progress and outcome appear as info lines in the transcript.
       clearDraft();
-      void runComposerSlashCommand(typedCommand, args, {
+      void runComposerSlashCommand(route.name, route.args, {
         session,
         harness,
         currentInfo,
         providers,
-        harnessCommands,
+        scope: slashScope,
         harnessNote,
-        nativeGoal,
         toast
       }).catch((e) => toast(String((e as Error).message ?? e), 'error'));
       return;
@@ -331,7 +336,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       else toast('Type a command after ! — for example !git status', 'info');
       return;
     }
-    const input = { text: routed ?? t, images: images.length ? images : undefined, files: files.length ? files : undefined, mode: busy ? mode : 'now' as const };
+    const input = { text: route.text, images: images.length ? images : undefined, files: files.length ? files : undefined, mode: busy ? mode : 'now' as const };
     pushHistory(session.id, t);
     clearDraft();
     setImages((current) => current.filter((image) => !images.includes(image)));
@@ -435,7 +440,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       dictation.current?.toggle();
       return;
     }
-    if (e.key === 'Enter' && e.repeat && !e.shiftKey && isSharedSkillCommand(text)) {
+    if (e.key === 'Enter' && e.repeat && !e.shiftKey && skillLine(text)) {
       e.preventDefault();
       return;
     }

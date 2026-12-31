@@ -1,13 +1,13 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { resizeObserver } from '../../resize-observer';
-import { slashEntries, type SlashEntry } from '../../../../shared/harness-commands';
+import { slashEntries, slashNameRuns, type SlashEntry, type SlashScope } from '../../../../shared/harness-commands';
 import type { SharedSkillInfo } from '../../../../shared/shared-skills';
 import { invoke } from '../../api';
 import { MentionPopover, SlashPopover, type MentionState, type SlashState } from './ComposerPopovers';
 
 type SearchScope = { sessionId: string } | { projectRoot: string };
 
-type Options = Omit<Parameters<typeof slashEntries>[0], 'query'> & {
+type Options = SlashScope & {
   text: string;
   setText: (text: string) => void;
   onPickShared: (skill: SharedSkillInfo) => void;
@@ -44,7 +44,7 @@ export function usePromptSize(ref: React.RefObject<HTMLTextAreaElement | null>, 
 
 /** Completion owns only editing and navigation; the two surfaces decide what a submit means. */
 export function usePromptCompletion(ref: React.RefObject<HTMLTextAreaElement | null>, options: Options) {
-  const { text, setText, onPickShared, offerShared, listShared, searchScope, harnessName, harnessNote, app, harness } = options;
+  const { text, setText, onPickShared, offerShared, listShared, searchScope, harnessName, harnessNote } = options;
   const [mention, setMention] = useState<Pick<MentionState, 'query' | 'start'> | null>(null);
   const [search, setSearch] = useState<{ scope: string; query: string; results: string[]; error: boolean } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -81,7 +81,7 @@ export function usePromptCompletion(ref: React.RefObject<HTMLTextAreaElement | n
   const currentSearch = search?.scope === scope && search.query === query ? search : null;
   const mentionState = mention && currentSearch ? { ...mention, results: currentSearch.results, index: mentionIndex } : null;
   // Native /skill:name and //skill never enter the Shared skill namespace.
-  const sharedQuery = dismissedSharedDraft === text ? undefined : /^\/skill[ \t]+([a-z0-9-]*)$/.exec(text)?.[1];
+  const sharedQuery = dismissedSharedDraft === text ? undefined : /^\/skill[ \t]+([a-z0-9-]*)$/i.exec(text)?.[1];
   const suggestShared = offerShared && sharedQuery !== undefined;
   useEffect(() => {
     setSharedSkills([]);
@@ -168,12 +168,8 @@ export function usePromptCompletion(ref: React.RefObject<HTMLTextAreaElement | n
       else return false;
     } else if (slash && slashMatches.length) {
       const entry = slashMatches[slashIndex];
-      const q = slash.query.toLowerCase();
-      // Enter on a partial command picks it; a complete command goes through the submit handler.
-      const complete = app.some((c) => c.name === q) ||
-        harness.some((c) => c.name.toLowerCase() === q || c.aliases?.some((a) => a.toLowerCase() === q));
       if (step) setSlash({ ...slash, index: move(slashIndex, slashMatches.length) });
-      else if (entry && (e.key === 'Tab' || (e.key === 'Enter' && !complete))) pickSlash(entry);
+      else if (entry && (e.key === 'Tab' || (e.key === 'Enter' && !slashNameRuns(slash.query, options)))) pickSlash(entry);
       else return false;
     } else return false;
     e.preventDefault();

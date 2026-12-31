@@ -1,8 +1,8 @@
 /** Local app slash-command dispatcher for the Composer (`/help`, `/doctor`, `/model`, `/pr`, etc.). */
 import type { EffortLevel, ModelInfo, PermissionMode, ProviderConfig, SessionMeta } from '../../../../shared/types';
 import { formatDoctorReport } from '../../../../shared/doctor';
-import { HARNESS_BY_ID, SLASH_COMMANDS as SHARED_SLASH_COMMANDS, effortOptionsFor } from '../../../../shared/harness-meta';
-import { slashEntries, type HarnessCommand } from '../../../../shared/harness-commands';
+import { HARNESS_BY_ID, effortOptionsFor } from '../../../../shared/harness-meta';
+import { slashEntries, type SlashScope } from '../../../../shared/harness-commands';
 import { parseTypedModel } from '../../../../shared/model-names';
 import { invoke } from '../../api';
 import { fmtSessionSpend, fmtTokens } from '../../format';
@@ -14,16 +14,13 @@ export interface SlashCommandContext {
   harness: (typeof HARNESS_BY_ID)[SessionMeta['config']['harness']];
   currentInfo: ModelInfo | undefined;
   providers: readonly ProviderConfig[];
-  harnessCommands: HarnessCommand[];
+  scope: SlashScope;
   harnessNote: string | null;
-  nativeGoal: 'goal' | undefined;
   toast: (message: string, kind?: 'info' | 'success' | 'error') => void;
 }
 
-export const SLASH_COMMANDS = SHARED_SLASH_COMMANDS;
-
 export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: SlashCommandContext): Promise<boolean> {
-  const { session, harness, currentInfo, providers, harnessCommands, harnessNote, nativeGoal, toast } = ctx;
+  const { session, harness, currentInfo, providers, scope, harnessNote, toast } = ctx;
   const caps = harness.capabilities;
   const arg = rest.join(' ').trim();
   const store = useStore.getState();
@@ -31,9 +28,10 @@ export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: 
   switch (cmd) {
     case 'help': {
       // A transcript note, not a toast: with a harness's skills listed it runs to many lines.
-      const own = slashEntries({ query: '', app: SLASH_COMMANDS, harness: harnessCommands, delegated: ['compact'], nativeGoal }).filter((c) => c.source === 'harness');
+      const all = slashEntries({ ...scope, query: '' });
+      const own = all.filter((c) => c.source === 'harness');
       const lines = [
-        `Vocs Code: ${SLASH_COMMANDS.map((c) => '/' + c.name).join(' ')}`,
+        `Vocs Code: ${all.filter((c) => c.source === 'app').map((c) => '/' + c.insert).join(' ')}`,
         own.length ? `${harness.name}: ${own.map((c) => '/' + c.insert).join(' ')}` : harnessNote ?? '',
         ...(own.some((c) => c.shadowed) ? [`A doubled slash (//name) runs ${harness.name}'s own command where Vocs Code has one of the same name.`] : []),
         'Enter send · Shift+Enter newline · Esc stop · ! shell · @ files · Ctrl+K palette'
