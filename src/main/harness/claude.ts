@@ -24,6 +24,7 @@ import { subagentDir } from '../subagents';
 import { AsyncQueue, deferred, errorMessage, shortId, truncate, withTimeout, type Deferred } from '../util/async';
 import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
+import { AssistantRow } from './assistant-row';
 import { ClaudeGatewayBridges, GATEWAY_BRIDGES, GATEWAY_ENV_NAMES, gatewayBridgeFor } from './claude-gateway-mcp';
 import { ClaudeOngoingTracker } from './claude-ongoing';
 import { assertReviewSignIn, reviewEnv, reviewLaunchEnv } from './claude-review';
@@ -99,7 +100,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   /** Built-in MCP servers this process was handed through `options.mcpServers`; only their
    * read-only tools run on every tier. */
   private builtinServers = new Map<string, 'dynamic' | 'sdk'>();
-  private currentAssistant: { id: string; text: string; thinking: string; model?: string } | null = null;
+  private readonly assistant: AssistantRow;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private fileSnapshots = new Map<string, string | null>();
   private currentPlanId: string | null = null;
@@ -124,6 +125,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   private readonly gatewayBridges = new ClaudeGatewayBridges();
 
   constructor(private readonly ctx: HarnessContext) {
+    this.assistant = new AssistantRow(ctx, (row) => ({ ...row, ts: Date.now(), thinking: row.thinking || undefined }));
     this.usage = new ClaudeUsageTracker(ctx.session().usage, {
       emit: (event) => this.ctx.emit(event),
       providerId: () => this.providerId,
@@ -518,15 +520,8 @@ export class ClaudeAdapter implements HarnessAdapter {
         // The bubble opens on its first text or thinking: a message can be a bare tool call (its
         // input streams as input_json_delta, omitted thinking as signature_delta) with nothing to show.
         if (ev.type === 'content_block_delta' && ev.delta) {
-          if (ev.delta.type === 'text_delta' && ev.delta.text) {
-            const a = this.ensureAssistant();
-            a.text += ev.delta.text;
-            this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: ev.delta.text });
-          } else if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) {
-            const a = this.ensureAssistant();
-            a.thinking += ev.delta.thinking;
-            this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: ev.delta.thinking });
-          }
+          if (ev.delta.type === 'text_delta' && ev.delta.text) this.assistant.appendText(ev.delta.text);
+          else if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) this.assistant.appendThinking(ev.delta.thinking);
         }
         return;
       }
@@ -544,14 +539,14 @@ export class ClaudeAdapter implements HarnessAdapter {
         }
         for (const block of content) {
           if (block.type === 'text' && !msg.parent_tool_use_id) {
-            if (!block.text && !this.currentAssistant) continue;
-            const a = this.ensureAssistant();
+            if (!block.text && !this.assistant.current) continue;
+            const a = this.assistant.ensure();
             if (block.text && block.text.length >= a.text.length) a.text = block.text;
             a.model = msg.message.model;
-            this.ctx.emit({ type: 'item.upsert', item: { id: a.id, kind: 'assistant', ts: Date.now(), text: a.text, thinking: a.thinking || undefined, model: msg.message.model, streaming: true } });
+            this.assistant.publish(a);
           } else if (block.type === 'thinking' && !msg.parent_tool_use_id) {
-            if (!block.thinking && !this.currentAssistant) continue;
-            const a = this.ensureAssistant();
+            if (!block.thinking && !this.assistant.current) continue;
+            const a = this.assistant.ensure();
             if (block.thinking && block.thinking.length >= a.thinking.length) a.thinking = block.thinking;
           } else if (block.type === 'tool_use' && block.id && block.name) {
             const input = (block.input ?? {}) as Record<string, unknown>;
@@ -579,7 +574,7 @@ export class ClaudeAdapter implements HarnessAdapter {
             this.ctx.emit({ type: 'item.upsert', item });
             if (!msg.parent_tool_use_id) this.emitPlan(this.plan.start(block.id, block.name, input));
             // A tool call closes the current text bubble so the next text starts fresh below the tool card.
-            if (!msg.parent_tool_use_id) this.finishAssistant(msg.message.model);
+            if (!msg.parent_tool_use_id) this.assistant.settle(msg.message.model);
           }
         }
         return;
@@ -613,7 +608,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       case 'tool_progress':
         return;
       case 'result': {
-        this.finishAssistant();
+        this.assistant.settle();
         this._busy = false;
         const { usage, turnCost, coverage } = this.usage.settleResult(msg as {
           modelUsage?: Record<string, ModelUsage>;
@@ -751,23 +746,6 @@ export class ClaudeAdapter implements HarnessAdapter {
       this.subagents.onTaskNotification(t);
       this.ongoing.onTaskNotification(t);
     }
-  }
-
-  private ensureAssistant(): NonNullable<ClaudeAdapter['currentAssistant']> {
-    if (!this.currentAssistant) {
-      this.currentAssistant = { id: shortId('a_'), text: '', thinking: '' };
-      this.ctx.emit({ type: 'item.upsert', item: { id: this.currentAssistant.id, kind: 'assistant', ts: Date.now(), text: '', streaming: true } });
-    }
-    return this.currentAssistant;
-  }
-
-  private finishAssistant(model?: string): void {
-    const a = this.currentAssistant;
-    if (!a) return;
-    this.currentAssistant = null;
-    // Settle it even when empty: ensureAssistant already announced it as streaming, and a row left
-    // streaming keeps its turn's "Working…" header spinning after the turn has ended.
-    this.ctx.emit({ type: 'item.upsert', item: { id: a.id, kind: 'assistant', ts: Date.now(), text: a.text, thinking: a.thinking || undefined, model: model ?? a.model, streaming: false } });
   }
 
   /** The CLI can begin a turn on its own — queued/steered messages (e.g. right after an interrupt)
