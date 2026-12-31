@@ -1,8 +1,8 @@
 /** Bots, their jobs and suggestions, mirrored from the main process, and which bot dialog is open. */
 import { create } from 'zustand';
 import { limitShort } from '../../../shared/bot-limits';
-import { EMPTY_BOTS, isOpenJob, isOverJob, jobStatus, type Bot, type BotJob, type BotJobStatus, type BotsSnapshot, type JobRecap } from '../../../shared/bots';
-import type { SessionMeta } from '../../../shared/types';
+import { EMPTY_BOTS, isOpenJob, isOverJob, jobStatus, type Bot, type BotDecision, type BotJob, type BotJobStatus, type BotsSnapshot, type JobRecap } from '../../../shared/bots';
+import type { MergeCard, SessionMeta } from '../../../shared/types';
 import { canInvoke, invoke, on } from '../api';
 import { toastError, useStore } from '../store';
 
@@ -40,7 +40,7 @@ export function connectBots(): () => void {
   let pushed = false;
   const off = on('push:botsChanged', (snapshot) => {
     pushed = true;
-    if (live) useBots.setState({ problem: undefined, reviews: undefined, ownReviews: undefined, reviewProblem: undefined, autoReviews: undefined, ...snapshot, loaded: true });
+    if (live) useBots.setState({ problem: undefined, decisions: undefined, reviews: undefined, ownReviews: undefined, reviewProblem: undefined, autoReviews: undefined, ...snapshot, loaded: true });
   });
   void invoke('bots:snapshot', undefined).then(
     ({ notice, ...snapshot }) => {
@@ -152,6 +152,39 @@ export function useChatJobs(session: SessionMeta): ListedJob[] {
   }).sort((a, b) => jobRank(a.status) - jobRank(b.status) || (b.live?.job.createdAt ?? 0) - (a.live?.job.createdAt ?? 0));
 }
 
+/** One thing the user has to decide on, wherever it came from. */
+export type Waiting = { kind: 'decision'; decision: BotDecision } | { kind: 'merge'; itemId: string; card: MergeCard } | { kind: 'job'; job: BotJob; session: SessionMeta };
+
+const NO_DECISIONS: BotDecision[] = [];
+
+/** Whether that merge card is one of those above the message box of this conversation. */
+const waitsAbove = (job: BotJob): boolean => !job.ended && !!job.mergeRequest?.cardId && job.pr?.state === 'open';
+
+/** All that waits for the user in this bot's chat, oldest first. */
+export function useWaiting(session: SessionMeta): Waiting[] {
+  const botId = chatBotId(session);
+  const jobs = useBots((s) => (botId ? s.jobs : NO_JOBS));
+  const decisions = useBots((s) => (botId ? s.decisions : undefined)) ?? NO_DECISIONS;
+  const sessions = useStore((s) => (botId ? s.sessions : NO_SESSIONS));
+  if (!botId) return [];
+  const own = jobs.filter((job) => job.botId === botId && !job.ended);
+  return [
+    ...decisions.filter((entry) => entry.botId === botId && entry.state === 'open').map((decision) => ({ at: decision.at, entry: { kind: 'decision' as const, decision } })),
+    ...own.flatMap((job) => {
+      const { pr, mergeRequest: request } = job;
+      if (!waitsAbove(job) || !pr || !request?.cardId) return [];
+      const { head, base, summary, reason = 'This bot asks before it merges.' } = request;
+      return [{ at: request.at, entry: { kind: 'merge' as const, itemId: request.cardId, card: { url: pr.url, head, base, summary, reason, sessionId: session.id, source: 'tool' as const } } }];
+    }),
+    ...own.flatMap((job) => sessionsOf(job, sessions).filter(({ status }) => status === 'awaiting').map((asks) => ({ at: asks.updatedAt, entry: { kind: 'job' as const, job, session: asks } })))
+  ].sort((a, b) => a.at - b.at).map(({ entry }) => entry);
+}
+
+/** Whether this merge card's buttons are above the message box. */
+export function useWaitsAbove(session: SessionMeta | undefined, itemId: string): boolean {
+  return useBots((s) => !!session && !!chatBotId(session) && s.jobs.some((job) => job.mergeRequest?.cardId === itemId && waitsAbove(job)));
+}
+
 export interface BotSummary {
   /** What wants the user, if anything. */
   needs: number;
@@ -162,20 +195,22 @@ export interface BotSummary {
 }
 
 /** The one line under a bot's name: what wants you first, then what is going on. */
-export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly SessionMeta[]): BotSummary {
+export function summarize(bot: Bot, jobs: readonly BotJob[], sessions: readonly SessionMeta[], decisions: readonly BotDecision[] = []): BotSummary {
   const chat = sessions.find((session) => session.id === bot.chatSessionId);
   const open = jobs.filter((job) => job.botId === bot.id && !isOverJob(job)).map((job) => ({ job, status: jobStatus(job, sessionsOf(job, sessions)) }));
   const having = (...wanted: BotJobStatus[]) => open.filter(({ status }) => wanted.includes(status));
   const waiting = having('needs-you');
   const asks = chat?.status === 'awaiting' ? 1 : 0;
+  const [question, ...more] = decisions.filter((entry) => entry.botId === bot.id && entry.state === 'open');
   const working = having('working').length;
   const behind = having('background').length;
   const alone = !waiting.length && !!bot.limit?.needsYou && !bot.limit.off ? 1 : 0;
-  const needs = waiting.length + asks + alone;
+  const needs = waiting.length + asks + alone + (question ? 1 + more.length : 0);
   const failed = chat?.status === 'error' || chat?.unseenFailed === true;
   const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const says = (line: string): BotSummary => ({ needs, working: working + behind, failed, line });
   if (asks) return says('Has a question for you');
+  if (question) return says(`Needs you: ${question.question}`);
   const [first] = waiting;
   if (first) return says(`Needs you: ${first.job.title}`);
   if (chat?.status === 'running' || chat?.status === 'starting') return says('Thinking…');

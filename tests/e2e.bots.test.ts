@@ -289,7 +289,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     // Inspect what the harness actually sent. The scripted model doesn't decide when to ask.
     const questionTool = pi ? 'ask_user' : 'AskUserQuestion';
     const chat = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!;
-    expect(chat.system).toContain(`must call ${questionTool}`);
+    expect(chat.system).toContain(`call ${questionTool} if your next step depends on the answer`);
     expect(chat.tools).toContain(questionTool);
     const results = chat.results;
     expect(results).toHaveLength(3);
@@ -584,6 +584,63 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect((await fs.readdir(notes)).sort()).toEqual(['.env', 'plan.md']);
     expect(reviewTurns()).toBe(4);
   }, 240_000);
+
+  it('B-60: collects a question and a merge above the message box, and starts what the user clicks', async () => {
+    const { win, shot, invoke } = await open({
+      ...(pi ? { harness: 'pi' as const } : {}),
+      answer: (turn) => {
+        if (!isBot(turn)) return turn.prompt.includes('Fix the flicker') ? fix(turn, 'sidebar.ts', 'export const redrawOnFocus = false;', 'Stop the flicker') : { text: 'Done. Nothing to merge.' };
+        if (turn.prompt.includes('The user answered your question')) return turn.step === 0 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Cache the icons', brief: 'Look at the icons.' } }] } : { text: 'Started.' };
+        if (told(turn, 'github.com') && turn.step === 0) return { calls: [
+          { tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'The sidebar no longer redraws when the window gets focus.', ask: true } },
+          { tool: 'ask_decision', args: { question: 'Should the icons be cached next?', why: 'They are read from disk on every redraw, which takes most of the time that is left.', recommended: 1, options: [
+            { label: 'Cache them', does: 'I start a job that keeps the icons in memory and opens a pull request.', start_job: { project: 'desktop', title: 'Cache the icons' }, effort: 'high' },
+            { label: 'Leave them', does: 'Nothing changes. The sidebar stays a little slower.' }
+          ] } }
+        ] };
+        if (turn.prompt.includes('Please fix the sidebar') && turn.step === 0) return { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the flicker', brief: 'Fix the flicker and open a pull request.' } }] };
+        return { text: told(turn, 'github.com') ? 'Two decisions wait for you above the message box.' : 'On it.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Please fix the sidebar');
+    const place = win.getByTestId('bot-decisions');
+    await place.getByText('2 decisions wait for you').waitFor(soon);
+    await place.getByRole('button', { name: 'Confirm squash and merge' }).waitFor(soon);
+    await win.getByTestId('bot-row').getByText('Needs you: Should the icons be cached next?').waitFor();
+    const [cards, composer] = [(await place.boundingBox())!, (await win.locator('.composer').boundingBox())!];
+    expect(cards.y + cards.height, 'right above the message box').toBeLessThanOrEqual(composer.y);
+    expect(composer.y - cards.y - cards.height).toBeLessThan(24);
+    for (const theme of ['light', 'dark'] as const) {
+      await invoke('settings:update', { theme });
+      await win.locator(`html[data-theme="${theme}"]`).waitFor();
+      await shot(`decisions-${theme}`);
+    }
+    await win.getByText('Two decisions wait for you above the message box.').waitFor(soon);
+    await expect.poll(() => win.getByRole('button', { name: /Jump to latest/ }).count(), { message: 'the end of the chat stays in view above them' }).toBe(0);
+    await invoke('settings:update', { uiMode: 'zen' });
+    await win.locator('html[data-ui="zen"]').waitFor();
+    await shot('decisions-zen');
+    await invoke('settings:update', { uiMode: 'standard' });
+    await win.getByRole('button', { name: 'Close panel' }).click();
+    await win.getByRole('button', { name: 'Hide sidebar' }).click();
+    const size = await win.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    await win.setViewportSize({ width: 640, height: 700 });
+    expect(await place.evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing is cut off when narrow').toBe(true);
+    await shot('decisions-narrow');
+    await win.setViewportSize(size);
+    await win.getByRole('button', { name: 'Show sidebar' }).click();
+
+    const choice = place.getByRole('button', { name: 'Cache them Recommended' });
+    await choice.focus();
+    await win.keyboard.press('Enter');
+    await place.getByText('1 decision waits for you').waitFor(soon);
+    await expect.poll(async () => (await jobs()).map(({ title, effort }) => [title, effort]), soon).toContainEqual(['Cache the icons', 'high']);
+    await win.getByTestId('bot-decision-card').getByText('You chose “Cache them”.').waitFor(soon);
+    expect((await world!.github()).prs, 'the answer merged nothing').toMatchObject([{ state: 'OPEN' }]);
+    await shot('decisions-answered');
+  }, 120_000);
 
   it('R07: once a project is switched on, reviews what a builder hands over by itself, and stops for one job at a click', async () => {
     const report = `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'] })}\n\`\`\``;
@@ -1375,7 +1432,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await line.getByText('Thinking…').waitFor(soon);
     expect(await states(strip, '.ongoing-desc', '.bot-pill'), 'its jobs stand where they stood').toEqual(above);
     expect(await states(tree.getByTestId('bot-job-row'), '.bot-job-title', '.bot-job-state')).toMatchObject(above);
-    const [status, jobsBox] = [(await line.boundingBox())!, (await win.locator('.ongoing-jobs').boundingBox())!];
+    const [status, jobsBox] = [(await line.boundingBox())!, (await win.getByTestId('ongoing-jobs').boundingBox())!];
     expect(status.y + status.height).toBeLessThanOrEqual(jobsBox.y);
     await shot('tree-strip-chat');
     answer();

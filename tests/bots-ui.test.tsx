@@ -2,7 +2,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Bot, BotJob, BotsSnapshot, JobRecap } from '../src/shared/bots';
+import type { BotDecision, Bot, BotJob, BotsSnapshot, JobRecap } from '../src/shared/bots';
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { VerificationView } from '../src/shared/verification';
 
@@ -24,6 +24,7 @@ import { SessionControls } from '../src/renderer/src/components/SessionControls'
 import { Sidebar, sidebarNavModel, sidebarNavStart } from '../src/renderer/src/components/Sidebar';
 import { BotDialogs } from '../src/renderer/src/components/bots/BotDialogs';
 import { JobCard, JobCardById, SuggestionCard } from '../src/renderer/src/components/bots/BotCards';
+import { BotDecisions } from '../src/renderer/src/components/bots/BotDecisions';
 import { JobRecapList } from '../src/renderer/src/components/bots/JobRecapList';
 import { Item } from '../src/renderer/src/components/transcript/Groups';
 import { MergeRequestCard } from '../src/renderer/src/components/transcript/MergeRequestCard';
@@ -54,7 +55,7 @@ const settings = { folders: ['C:/work/app', 'C:/work/site'], recentProjects: [],
 
 function world(over: Partial<BotsSnapshot> = {}, sessions: SessionMeta[] = [chat, work, session('s_plain', { title: 'My own session' })]) {
   useStore.setState({ sessions, settings, activeId: null, view: 'chat', toasts: [], models: {}, modelCatalog: { claude: { models: [], loading: false }, pi: { models: [], loading: false } }, availability: {}, panelTab: 'changes', panelBottomOpened: [], layout: singlePaneLayout() } as never);
-  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], restore: [], recaps: [], reviews: undefined, problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
+  useBots.setState({ bots: [bot()], jobs: [job()], suggestions: [], decisions: undefined, restore: [], recaps: [], reviews: undefined, problem: undefined, loaded: true, editor: null, leftovers: null, showEnded: [], ...over });
 }
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request);
 const layout = (name: string) => within(screen.getByRole('group', { name: 'Session list layout' })).getByRole('button', { name });
@@ -1375,5 +1376,57 @@ describe('an ended job that keeps its work', () => {
     await act(async () => { confirm('Remove work'); });
     expect(calls('bots:job')).toEqual([{ id: 'job_aaaaaa', action: 'remove', agreed: ['seen'] }]);
     expect(useStore.getState().toasts.at(-1)?.text).toBe('Removed. What it had is kept for 30 days.');
+  });
+});
+
+describe('what waits for you, above the message box', () => {
+  const pr = { url: 'https://github.com/o/r/pull/7', number: 7, state: 'open' as const, head: 'a'.repeat(40), base: 'main', checks: 'passed' as const, merge: 'ready' as const };
+  const asked = (over: Partial<BotDecision> = {}): BotDecision => ({
+    id: 'dec_aaaaaa', botId: 'dev', question: 'Fix the cache?', why: 'It is slow.', recommended: 0, state: 'open', at: 1,
+    options: [{ label: 'Fix it now', does: 'Starts a fix today.', starts: { projectRoot: 'C:/work/app', title: 'Fix the cache' }, effort: 'high' }, { label: 'Leave it', does: 'Nothing happens.' }], ...over
+  });
+  const merging = job({ id: 'job_bbbbbb', title: 'Ship it', pr, sessionIds: ['s_ship'], mergeRequest: { head: pr.head, base: 'main', summary: 'Ready.', at: 2, cardId: 'i_merge', reason: 'It asks.' } });
+
+  it('shows questions, merges and questions of jobs together, with the buttons there and only there', async () => {
+    answers['git:mergePreview'] = () => ({ head: pr.head, base: 'main', branch: 'x', drafts: { SQUASH: { title: 'T', body: '' } } });
+    world({ decisions: [asked(), asked({ id: 'dec_other', botId: 'other' }), asked({ id: 'dec_old', state: 'answered' })], jobs: [job(), merging] }, [chat, { ...work, status: 'awaiting', updatedAt: 3 }]);
+    const card = (extra: object) => ({ id: 'i_merge', kind: 'info', level: 'info', ts: 1, text: 'x', ...extra }) as TranscriptItem;
+    const request = { sessionId: 's_chat', source: 'tool' as const, url: pr.url, head: pr.head, base: 'main', summary: 'Ready.', reason: 'It asks.' };
+    await act(async () => { render(<>{[card({ mergeRequest: request }), card({ id: 'i_dec', botDecision: 'dec_aaaaaa' })].map((item) => <Item key={item.id} item={item} sessionId="s_chat" canEdit showThinking onImageExpand={() => undefined} />)}<BotDecisions session={chat} /></>); });
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('3 decisions wait for you');
+    const place = within(screen.getByTestId('bot-decisions'));
+    expect(place.getAllByRole('listitem').map((row) => row.getAttribute('data-testid'))).toEqual(['bot-decision', 'bot-decision-merge', 'bot-decision-job']);
+    expect(screen.getAllByRole('button', { name: 'Confirm squash and merge' })).toHaveLength(1);
+    expect(place.getByRole('button', { name: 'Confirm squash and merge' })).toBeTruthy();
+    expect(screen.getByTestId('bot-decision-card').textContent).toContain('Answer it above the message box.');
+    expect(summarize(bot(), [job(), merging], [chat, { ...work, status: 'awaiting' }], useBots.getState().decisions)).toMatchObject({ needs: 3, line: 'Needs you: Fix the cache?' });
+    await act(async () => { fireEvent.click(place.getByRole('button', { name: 'Open session' })); });
+    expect(useStore.getState().activeId).toBe('s_job');
+  });
+
+  it('says in full what a choice does and allows, and sends it with one click', async () => {
+    world({ decisions: [asked()] });
+    render(<BotDecisions session={chat} />);
+    const choice = screen.getByRole('button', { name: 'Fix it now Recommended', description: /Starts a fix today\..*Starts a job in app: “Fix the cache”, at high effort/ });
+    await act(async () => { fireEvent.click(choice); });
+    expect(calls('bots:decision')).toEqual([{ id: 'dec_aaaaaa', answer: { chosen: [0] } }]);
+    expect((choice as HTMLButtonElement).disabled, 'locked until it is saved').toBe(true);
+    act(() => useBots.setState({ decisions: [asked({ state: 'answered', answer: { chosen: [0] } })] }));
+    expect(screen.queryByTestId('bot-decisions')).toBeNull();
+  });
+
+  it('takes own words, several choices, and a dismissal', async () => {
+    world({ decisions: [asked({ many: true }), asked({ id: 'dec_bbbbbb', question: 'And this?', at: 2 })] });
+    render(<BotDecisions session={chat} />);
+    const [first, second] = screen.getAllByTestId('bot-decision').map((row) => within(row));
+    expect((first!.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    for (const name of ['Leave it', /Fix it now/]) fireEvent.click(first!.getByRole('checkbox', { name }));
+    await act(async () => { fireEvent.click(first!.getByRole('button', { name: 'Send' })); });
+    fireEvent.change(second!.getByRole('textbox', { name: 'Other answer' }), { target: { value: ' Next week ' } });
+    await act(async () => { fireEvent.click(second!.getByRole('button', { name: 'Send' })); });
+    expect(calls('bots:decision')).toEqual([{ id: 'dec_aaaaaa', answer: { chosen: [0, 1] } }, { id: 'dec_bbbbbb', answer: { chosen: [], words: 'Next week' } }]);
+    act(() => useBots.setState({ decisions: [asked({ id: 'dec_cccccc' })] }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Dismiss' })); });
+    expect(calls('bots:decision').at(-1)).toEqual({ id: 'dec_cccccc' });
   });
 });

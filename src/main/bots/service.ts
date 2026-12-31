@@ -22,12 +22,13 @@ import { samePath } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
 import { jobVerification } from '../verification/job';
 import { holdsWork } from './cleanup';
+import { BotDecisions } from './decisions';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
 import { BotLimits } from './limits';
 import { recordDecision } from './recaps';
-import { chatInstructions, jobInstructions, stateText } from './prompts';
+import { asksForReply, chatInstructions, jobInstructions, stateText } from './prompts';
 import { newBotId, profileSchema, type BotState } from './store';
 import { BotTools } from './tools';
 import { BotWakes } from './wakes';
@@ -39,6 +40,7 @@ function setLimits(bot: Bot, { contextLimit, jobContextLimit }: BotProfile): voi
   if (jobContextLimit) bot.jobContextLimit = jobContextLimit; else delete bot.jobContextLimit;
 }
 
+const CARD_REMINDER = 'card-reminder';
 /** How long a finished job stays listed. */
 const KEEP_ENDED_MS = 90 * DAY_MS;
 
@@ -49,6 +51,7 @@ export class BotService implements SessionBots {
   private readonly limits: BotLimits;
   private readonly wakes: BotWakes;
   private readonly jobs: BotJobs;
+  private readonly decisions: BotDecisions;
   private readonly tool: BotTools;
   private readonly spare: Leftovers;
   private readonly reviews: ReviewService;
@@ -75,7 +78,8 @@ export class BotService implements SessionBots {
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
     this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news));
     this.own = new OwnReviews(this.ctx, this.limits, this.reviews);
-    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId), (sessionId, commit) => this.reviews.handOver(sessionId, commit));
+    this.decisions = new BotDecisions(this.ctx, this.jobs, this.wakes);
+    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, this.decisions, (botId) => this.changed(botId), (sessionId, commit) => this.reviews.handOver(sessionId, commit));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
@@ -172,7 +176,7 @@ export class BotService implements SessionBots {
     const own = this.own.views();
     const ownReviews = own.length ? { ownReviews: structuredClone(own) } : {};
     if (this.deps.store.problem) return { ...EMPTY_BOTS, ...ownReviews, problem: this.deps.store.problem };
-    const { bots, jobs, suggestions, restore, recaps } = this.ctx.state;
+    const { bots, jobs, suggestions, decisions, restore, recaps } = this.ctx.state;
     const reviews = this.reviews.views();
     const { problem } = this.reviews.store;
     const autoReviews = this.reviews.autoView();
@@ -180,7 +184,7 @@ export class BotService implements SessionBots {
       ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}), ...(autoReviews ? { autoReviews } : {}),
       recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
-      jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
+      jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, decisions, restore
     });
   }
 
@@ -420,7 +424,11 @@ export class BotService implements SessionBots {
     this.turning.delete(meta.id);
     if (turn.limit) void (owner.role === 'job' ? this.jobs.limited(owner.jobId, meta, turn.limit) : this.limits.hit(meta, turn.limit, () => undefined)).catch(this.warn(`${botId} limit`));
     if (owner.role === 'job') this.jobs.onTurn(meta.id, turn);
-    else void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id, !!turn.limit).catch(this.warn(`${botId} turn`));
+    else {
+      // Read before the turn is over: what comes next has an origin of its own.
+      const alone = turn.status === 'completed' && !['user', 'answer'].includes(this.wakes.origin(botId)) && !this.wakes.wasTold(botId, CARD_REMINDER);
+      void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id, !!turn.limit).then(() => alone ? this.remindOfCard(botId, meta.id) : undefined).catch(this.warn(`${botId} turn`));
+    }
   }
 
   /** Not every harness ends a turn it is stopped in, crashes in, or began for a message it then refused. */
@@ -537,6 +545,7 @@ export class BotService implements SessionBots {
       draft.bots = draft.bots.filter((bot) => bot.id !== botId);
       draft.jobs = draft.jobs.filter(other);
       draft.suggestions = draft.suggestions.filter(other);
+      draft.decisions = draft.decisions.filter(other);
       draft.events = draft.events.filter(other);
       draft.unread = draft.unread.filter(other);
       delete draft.checkIns[botId];
@@ -677,6 +686,22 @@ export class BotService implements SessionBots {
     if (!bot || !bot.held && !bot.restored && !this.limits.blocksChat(bot)) return false;
     await this.wakes.oweRoutine(bot.id, routine, routine.prompt, bot.restored ? 'you were on hold, because the saved bots had been damaged' : undefined);
     return true;
+  }
+
+  /** Only the user's window comes here. Without an answer the question was dismissed. */
+  async answerDecision(id: string, answer?: { chosen: number[]; words?: string | undefined }): Promise<void> {
+    await this.decisions.answer(id, answer && { chosen: answer.chosen, ...(answer.words ? { words: answer.words } : {}) });
+  }
+
+  /** It asked in its text for a reply, by itself, and nothing is on a card. It is reminded once, and not of what it says to that. */
+  private async remindOfCard(botId: string, chat: string): Promise<void> {
+    const open = () => this.decisions.open(botId).length > 0 || this.ctx.state.jobs.some((job) => job.botId === botId && !job.ended && (!!job.mergeRequest?.cardId || this.ctx.sessionsOf(job).some(({ status }) => status === 'awaiting')));
+    if (open()) return;
+    const items = await this.deps.sessions.transcript(chat);
+    const from = items.findLastIndex((item) => item.kind === 'user');
+    const said = items.slice(from + 1).findLast((item) => item.kind === 'assistant');
+    if (said?.kind !== 'assistant' || !asksForReply(said.text) || open()) return;
+    await this.wakes.tell({ botId, key: CARD_REMINDER, title: 'Put it on a card', text: 'Your last message asked the user to reply with something, but nothing waits for them on a card, and they may never find it. If you need their decision, call ask_decision now, or request_merge with ask for a merge. Otherwise call nothing_to_report. Do nothing else.' });
   }
 
   async answerSuggestion(id: string, answer: 'started' | 'later' | 'never'): Promise<void> {

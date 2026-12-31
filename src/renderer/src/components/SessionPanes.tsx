@@ -15,6 +15,7 @@ import { MIN_PANE_PX, SESSION_DRAG_TYPE, dropZoneAt, visiblePaneSessions, type D
 import { useLiveBuilders } from '../live-builders';
 import { sortSessionRows } from '../sessionOrder';
 import { toastError, useStore } from '../store';
+import { BotDecisions } from './bots/BotDecisions';
 import { Composer } from './Composer';
 import { Header } from './Header';
 import { SessionTitle } from './SessionTitle';
@@ -145,6 +146,7 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
         <>
           <Header session={session} paneId={pane.id} />
           <Transcript session={session} active={active} />
+          <BotDecisions key={session.id} session={session} />
           {session.config.harness === 'native' ? (
             <div className="composer"><div className="composer-handoff" role="status">
               Native loop is retired. Choose another harness in the header to continue. You can discard the handoff before sending.

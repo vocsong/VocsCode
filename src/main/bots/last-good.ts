@@ -67,8 +67,14 @@ export function holdOldState(old: BotState, savedAt: number, now: number): BotSt
     say({ botId, ...(jobId ? { jobId } : {}), key: `unread:${item}`, title: 'A message from the user', text: `${OLD}\nThe user wrote this ${jobId ? 'to the job' : 'to you'}:\n${text}` });
   }
   state.unread = [];
+  // Whether the user has answered one since is unknown, and an old answer allows nothing any more.
+  for (const decision of state.decisions) {
+    if (decision.state !== 'open') continue;
+    decision.state = 'withdrawn';
+    say({ botId: decision.botId, key: `restored:${decision.id}`, title: 'A question to the user', text: `${OLD}\nThis waited for the user, and was taken back: ${decision.question}` });
+  }
   // Those a finished turn was given are still found in the transcript, and go.
-  const told = state.events.map(({ owed: _, ...event }): BotEvent => ({ ...event, quiet: true, text: `${OLD}\n${event.text}` }));
+  const told = state.events.map(({ owed: _, answers: _answers, ...event }): BotEvent => ({ ...event, quiet: true, text: `${OLD}\n${event.text}` }));
   state.events = [...news, ...told];
   // It may have been extended since, and what goes with it can't be brought back.
   for (const point of state.restore) point.expiresAt = Math.max(point.expiresAt, expiry(now));

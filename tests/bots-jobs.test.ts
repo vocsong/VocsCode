@@ -60,8 +60,8 @@ describe('a bot and its conversation', () => {
       expect(prompt).toContain('ready for review');
       expect(prompt).toContain('OPEN');
       expect(prompt).toContain('isDraft=false');
-      expect(prompt).toContain('one question at a time');
-      expect(prompt).toContain('approval cards');
+      expect(prompt).toMatch(/one question (at a time|per card)/i);
+      expect(prompt).toMatch(/approval cards|a merge card, a permission prompt/);
     }
     expect(conversation).toContain(harness === 'pi' ? 'ask_user' : 'AskUserQuestion');
     expect(conversation).toContain('skipped');

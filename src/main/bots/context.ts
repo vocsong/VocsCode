@@ -91,7 +91,7 @@ export interface BotsDeps {
 
 export type NewEvent = Omit<BotEvent, 'id' | 'at'>;
 
-export const newId = (prefix: 'job' | 'mem' | 'sug' | 'ev'): string => `${prefix}_${randomBytes(3).toString('hex')}`;
+export const newId = (prefix: 'job' | 'mem' | 'sug' | 'dec' | 'ev'): string => `${prefix}_${randomBytes(3).toString('hex')}`;
 
 /** Stands first among a job's sessions when nobody can tell which of them did the work. No session has this id, and an older version keeps it in its place. */
 export const UNKNOWN_BUILDER = 'unknown-session';

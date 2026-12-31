@@ -58,6 +58,8 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:draftRules', z.undefined(), (bots) => bots.draftRules());
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));
   on('bots:limit', z.strictObject({ id, action: z.enum(['continue', 'hold']) }), async (bots, input) => ({ message: await bots.limitAction(input.id, input.action) }));
+  on('bots:decision', z.strictObject({ id, answer: z.strictObject({ chosen: z.array(z.number().int().min(0).max(3)).max(4), words: z.string().trim().min(1).max(BOT_LIMITS.words).optional() }).optional() }),
+    (bots, input) => bots.answerDecision(input.id, input.answer));
   on('bots:suggestion', z.strictObject({ id, answer: z.enum(['started', 'later', 'never']) }), (bots, input) => bots.answerSuggestion(input.id, input.answer));
   on('bots:restore', one, async (bots, input) => ({ branch: await bots.restore(input.id) }));
   on('bots:scanLeftovers', z.strictObject({ root: z.string().min(1).max(4096) }), (bots, input) => bots.scanLeftovers(input.root));

@@ -607,7 +607,7 @@ export class SessionManager {
   }
 
   /** Posts a card the host authored, whether or not a runtime is up. */
-  postCard(id: string, card: Pick<Extract<TranscriptItem, { kind: 'info' }>, 'text' | 'mergeRequest' | 'botJob' | 'botSuggestion'>): string {
+  postCard(id: string, card: Pick<Extract<TranscriptItem, { kind: 'info' }>, 'text' | 'mergeRequest' | 'botJob' | 'botSuggestion' | 'botDecision'>): string {
     const item: TranscriptItem = { id: shortId(card.mergeRequest ? 'merge_' : 'i_'), kind: 'info', ts: Date.now(), level: 'info', ...card };
     this.emit(id, { type: 'item.upsert', item });
     return item.id;
