@@ -10,7 +10,7 @@
   ],
   "ceilings": {
     "asUnknownAs": 33,
-    "nonNull": 210,
+    "nonNull": 208,
     "swallowedCatch": 154,
     "commentOnlyCatch": 84,
     "emptyCatch": 0,
@@ -188,7 +188,7 @@
       "commentOnlyCatch": 1
     },
     "src/main/index.ts": {
-      "nonNull": 3,
+      "nonNull": 1,
       "swallowedCatch": 1
     },
     "src/main/intelligence/draft-evidence.ts": {
