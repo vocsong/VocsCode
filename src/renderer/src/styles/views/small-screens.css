@@ -1,0 +1,39 @@
+/* ---- Small screens ---- */
+
+@media (max-width: 900px) {
+  /* The drawer floats above the content, so the sidebar no longer owns a grid column; leaving one
+     behind would strand the transcript in a 280px-wide cell. */
+  .app {
+    --file-drawer-left: 0px;
+    grid-template-columns: minmax(0, 1fr) var(--panel);
+  }
+  .app.no-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The sidebar becomes an overlay drawer instead of squeezing the transcript. */
+  .sidebar {
+    position: fixed;
+    top: var(--titlebar);
+    bottom: 0;
+    left: 0;
+    width: min(var(--sidebar), 84vw);
+    z-index: 40;
+    border-right: 1px solid var(--border);
+    box-shadow: 0 0 40px rgb(0 0 0 / 0.45);
+  }
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    top: var(--titlebar);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 39;
+    background: rgb(0 0 0 / 0.45);
+  }
+  /* Touch-friendly targets on small screens. */
+  .titlebar-btn {
+    min-width: 40px;
+    min-height: 34px;
+  }
+}
