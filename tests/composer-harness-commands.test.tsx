@@ -192,3 +192,124 @@ describe('composer harness commands', () => {
     expect(sent()).toEqual([]);
   });
 });
+
+/**
+ * What a typed line means: the rows the popover shows, the draft Enter leaves behind, and where the line went.
+ * `local` is a call or panel the app answered with; `sent` is the text the harness received.
+ */
+type Meaning = { line: string; rows?: string[]; draft?: string; sent?: string; local?: string; toast?: string; over?: Partial<SessionMeta> };
+const ALIASED: HarnessCommand[] = [
+  { name: 'review', aliases: ['cr'], kind: 'command' },
+  { name: 'PR', kind: 'skill' },
+  { name: 'compact', kind: 'command' },
+  { name: 'goal', kind: 'command' }
+];
+const NATIVE = { nativeGoal: 'goal' } as const;
+const BOT = { bot: { id: 'b1', role: 'chat' } } as unknown as Partial<SessionMeta>;
+const MEANINGS: Meaning[] = [
+  // Partial names: Enter takes the highlighted row, nothing goes out.
+  { line: '/m', rows: ['app:/model', 'app:/mode', 'app:/mcp', 'app:/merge'], draft: '/model ' },
+  { line: '/M', rows: ['app:/model', 'app:/mode', 'app:/mcp', 'app:/merge'], draft: '/model ' },
+  { line: '/REV', rows: ['harness:/review'], draft: '/review ' },
+  { line: '/c', rows: ['app:/cost', 'app:/compact', 'app:/clear', 'harness:/review'], draft: '/cost ' },
+  // Harness commands and their aliases go out as typed.
+  { line: '/review', rows: ['harness:/review'], sent: '/review' },
+  { line: '/Review 7', sent: '/Review 7' },
+  { line: '/cr', rows: ['harness:/review'], sent: '/cr' },
+  { line: '/CR', rows: ['harness:/review'], sent: '/CR' },
+  { line: '/unknown x', rows: [], sent: '/unknown x' },
+  // App commands stay here, except where the harness owns the command.
+  { line: '/diff', rows: ['app:/diff'], local: 'panel:changes' },
+  { line: '/DIFF', rows: ['app:/diff'], local: 'panel:changes' },
+  { line: '/compact', rows: ['app:/compact'], local: 'sessions:compact' },
+  { line: '/Compact', rows: ['app:/compact'], local: 'sessions:compact' },
+  { line: '//compact', sent: '/compact' },
+  { line: '/pr develop', local: 'git:pr' },
+  { line: '/PR develop', local: 'git:pr' },
+  { line: '/pr', rows: ['app:/pr', 'harness://PR'], toast: 'Usage: /pr' },
+  { line: '//pr', sent: '/pr' },
+  { line: '//PR draft', sent: '/PR draft' },
+  { line: '//review', sent: '//review' },
+  { line: '// a comment', sent: '// a comment' },
+  { line: '/goal', rows: ['app:/goal', 'harness://goal'], local: 'panel:goal', toast: 'No goal set' },
+  { line: '/GOAL ship', local: 'sessions:goal + panel:goal' },
+  { line: '/goal ship', over: NATIVE, sent: '/goal ship', local: 'panel:goal', toast: 'answers /goal itself' },
+  { line: '/GOAL ship', over: NATIVE, sent: '/GOAL ship', local: 'panel:goal', toast: 'answers /goal itself' },
+  { line: '/goal', over: NATIVE, rows: ['harness:/goal'], sent: '/goal', local: 'panel:goal', toast: 'answers /goal itself' },
+  { line: '/skill', rows: ['app:/skill'], local: 'view:skills' },
+  { line: '/SKILL', rows: ['app:/skill'], local: 'view:skills' },
+  { line: '/skill tidy  a  b', local: 'sharedSkills:invoke /skill tidy  a  b' },
+  { line: '/Skill tidy  a  b', local: 'sharedSkills:invoke /skill tidy  a  b' },
+  // A bot's conversation answers fewer app commands and refuses the rest.
+  { line: '/usage', over: BOT, rows: ['app:/usage'], local: 'panel:usage' },
+  { line: '/diff', over: BOT, rows: [], draft: '/diff', toast: 'not in a bot’s chat' },
+  { line: '/DIFF', over: BOT, rows: [], draft: '/DIFF', toast: '/diff works in a session, not in a bot’s chat' },
+  { line: '/p', over: BOT, rows: ['harness://PR'], draft: '//PR ' },
+  { line: '/pr', over: BOT, rows: ['harness://PR'], draft: '//PR ' },
+  { line: '/skill', over: BOT, rows: [], draft: '/skill', toast: 'not in a bot’s chat' },
+  { line: '/pr develop', over: BOT, draft: '/pr develop', toast: 'not in a bot’s chat' },
+  { line: '//pr develop', over: BOT, sent: '/pr develop' }
+];
+
+describe('what a typed slash line means', () => {
+  it.each(MEANINGS)('$line $over', async ({ line, rows, draft = '', sent: text, local, toast, over }) => {
+    useStore.setState({ panelTab: 'files', view: 'session', composerHistory: {} } as never);
+    invokeMock.mockImplementation(async (channel) => channel === 'sharedSkills:invoke' ? { sent: true } : { ok: true });
+    const c = mount(session('s1', 'claude', { harnessCommandList: ALIASED, ...over }));
+    c.type(line);
+    if (rows) expect(c.rows()).toEqual(rows);
+    c.key('Enter');
+    await waitFor(() => expect(c.ta.value).toBe(draft));
+    expect(sent()).toEqual(text === undefined ? [] : [text]);
+    const answered = () => [
+      ...invokeMock.mock.calls.filter(([channel]) => ['git:pr', 'sessions:compact', 'sessions:goal', 'sharedSkills:invoke'].includes(channel))
+        .map(([channel, payload]) => channel === 'sharedSkills:invoke' ? `${channel} ${(payload as { text: string }).text}` : channel),
+      ...(useStore.getState().panelTab === ('files' as never) ? [] : [`panel:${useStore.getState().panelTab}`]),
+      ...(useStore.getState().view === 'skills' ? ['view:skills'] : [])
+    ].join(' + ');
+    await waitFor(() => expect(answered()).toBe(local ?? ''));
+    const st = useStore.getState();
+    // Up-arrow history holds what was sent, spelled as typed; an app command is not a prompt.
+    const prompted = text !== undefined || local?.startsWith('sharedSkills:invoke');
+    expect(st.composerHistory['s1'] ?? []).toEqual(prompted ? [line] : []);
+    if (toast) expect(JSON.stringify(st.toasts)).toContain(toast);
+    else expect(st.toasts).toEqual([]);
+  });
+
+  it('suggests Shared skills after /SKILL too, and picks into the plain spelling', async () => {
+    invokeMock.mockImplementation(async (channel) => channel === 'sharedSkills:list' ? [{ name: 'tidy', description: 'Tidy up', revision: 'r1', reviewed: true }] : { ok: true });
+    const c = mount(session('s1', 'claude'));
+    c.type('/SKILL ti');
+    await waitFor(() => expect(document.querySelector('[role="listbox"]')?.textContent).toContain('tidy'));
+    c.key('Enter');
+    expect(c.ta.value).toBe('/skill tidy ');
+    expect(sent()).toEqual([]);
+  });
+
+  it.each(['/pr develop', '/PR develop'])('%s with a file attached', async (line) => {
+    const c = mount(session('s1', 'claude', { harnessCommandList: ALIASED }));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['x'], 'notes.txt', { type: 'text/plain' })] } });
+    await waitFor(() => expect(document.body.textContent).toContain('notes.txt'));
+    c.type(line);
+    c.key('Enter');
+    await waitFor(() => expect(JSON.stringify(useStore.getState().toasts)).toContain('App commands cannot include file attachments'));
+    expect(c.ta.value).toBe(line);
+    expect(document.body.textContent).toContain('notes.txt');
+    expect(sent()).toEqual([]);
+  });
+
+  const APP_LINE = '/help /housekeep /doctor /model /mode /effort /goal /diff /mcp /usage /cost /compact /clear /rename /export /open /worktree /pr /merge /stop /skill';
+  it.each([
+    ['the app goal', {}, APP_LINE, '/review //PR //goal'],
+    ['a harness goal', NATIVE, APP_LINE.replace(' /goal', ''), '/review //PR /goal'],
+    ['a bot’s conversation', BOT, '/help /doctor /effort /usage /cost /compact /export /stop', '/review //PR //goal']
+  ])('/help with %s', async (_name, over, app, own) => {
+    const c = mount(session('s1', 'claude', { harnessCommandList: ALIASED, ...over }));
+    c.type('/help');
+    c.key('Enter');
+    await waitFor(() => expect(useStore.getState().transcripts['s1']).toHaveLength(1));
+    const lines = (useStore.getState().transcripts['s1'][0] as { text: string }).text.split('\n');
+    expect(lines.slice(0, 2)).toEqual([`Vocs Code: ${app}`, `Claude Agent SDK: ${own}`]);
+  });
+});
