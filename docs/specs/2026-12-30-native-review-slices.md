@@ -8,7 +8,7 @@ Each slice is one job and one pull request to `develop`, and leaves the app work
 
 - **Recheck first** what this plan says about the code. It was written against `8ed28b9c`.
 - **Gates.** `vstack plan` on the real diff decides. What is named below is expected, not complete. Always: `static.build`, `static.lint`, `static.typecheck`, `offline.changed-tests`, `offline.changed-tests-2`, hosted CI at the head, independent verification, and the [develop checklist](../../.vstack/merge.md#develop-checklist).
-- **Bots E2E.** `.vstack/policy.json` has no check for `tests/e2e.bots.test.ts`. So any slice that touches bots runs `node scripts/e2e-guard.mjs tests/e2e.bots.test.ts` itself and says so. Adding a check id needs the owner's approval.
+- **Bots E2E.** `.vstack/policy.json` selects `e2e.bots` for changes to bots, but the engine doesn't run it. So any slice that touches bots runs `node scripts/e2e-guard.mjs tests/e2e.bots.test.ts` itself and says so.
 - **Tests.** Fixture repositories, scripted models, separate profiles and a controlled clock. The test fails before the change and passes after. Never a real worktree of the user for a planned failure. A test file that collects nothing is a failure.
 - **Off by default** until a slice says otherwise, and switching it off gives back today's behaviour.
 

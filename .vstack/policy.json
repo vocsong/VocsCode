@@ -373,20 +373,6 @@
       "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'codex-turn-admission'."
     },
     {
-      "id": "native-steer-delivery",
-      "paths": [
-        "src/main/harness/native/index.ts",
-        "tests/formal-native-steer-delivery.test.ts"
-      ],
-      "level": "V1",
-      "require": [
-        "formal.native-steer-delivery"
-      ],
-      "ci": "none",
-      "description": "Ported rule: native-steer-delivery",
-      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'native-steer-delivery'."
-    },
-    {
       "id": "session-approvals",
       "paths": [
         "src/main/session-manager.ts",
@@ -1243,6 +1229,92 @@
       "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'dictation'."
     },
     {
+      "id": "bots",
+      "paths": [
+        "src/main/bots/**",
+        "src/main/review/**",
+        "src/main/verification/**",
+        "src/main/handlers/bots.ts",
+        "src/main/harness/claude-review.ts",
+        "src/shared/bot*.ts",
+        "src/shared/review.ts",
+        "src/shared/verification.ts",
+        "src/renderer/**/components/bots/**",
+        "src/renderer/**/store/bots.ts",
+        "src/renderer/**/transcript/bot-chat.ts",
+        "resources/mcp/vocs-bots.mjs",
+        "tests/support/bots-app.ts",
+        "tests/support/scripted-model.ts",
+        "tests/e2e.bots.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.bots"
+      ],
+      "ci": "none",
+      "description": "Bots, their jobs and reviews in the real app",
+      "rationale": "The suite drives bots from the chat to a merged pull request, with their reviews, verification panel, limits and cleanup."
+    },
+    {
+      "id": "closing",
+      "paths": [
+        "src/main/close-guard.ts",
+        "src/shared/closing.ts",
+        "src/renderer/**/CloseWarning.tsx",
+        "src/main/bots/jobs.ts",
+        "src/main/bots/prompts.ts",
+        "tests/support/bots-app.ts",
+        "tests/support/scripted-model.ts",
+        "tests/e2e.closing.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.closing"
+      ],
+      "ci": "none",
+      "description": "Closing the app while work is running",
+      "rationale": "The suite covers the close question and what a bot and its job hear after the restart, which bots/jobs.ts and bots/prompts.ts own."
+    },
+    {
+      "id": "connectors",
+      "paths": [
+        "src/shared/connectors.ts",
+        "src/main/handlers/connectors.ts",
+        "src/main/handlers/mcp-cua.ts",
+        "src/main/mcp/connector-*.ts",
+        "src/renderer/**/ConnectorLibrary.tsx",
+        "src/renderer/**/connectors.css",
+        "src/renderer/**/McpView.tsx",
+        "tests/e2e.connectors.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.connectors"
+      ],
+      "ci": "none",
+      "description": "Connector library on the MCP page",
+      "rationale": "The suite browses, tests, adds, removes and imports connectors on the MCP page."
+    },
+    {
+      "id": "performance",
+      "paths": [
+        "src/renderer/**/transcript-window.ts",
+        "src/renderer/**/Transcript.tsx",
+        "src/renderer/**/store/session-list.ts",
+        "src/renderer/**/store/sessions-slice.ts",
+        "src/renderer/src/App.tsx",
+        "src/main/session-list-push.ts",
+        "tests/e2e.performance.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.performance"
+      ],
+      "ci": "none",
+      "description": "Windowed transcripts, session list updates and deferred views",
+      "rationale": "The suite streams into a long transcript, checks the changed-rows session push and opens each deferred view."
+    },
+    {
       "id": "knowledge-measurement",
       "paths": [
         "src/main/knowledge/**",
@@ -2003,30 +2075,6 @@
       "rationale": "L3 model-checked invariants with reproducible seed."
     },
     {
-      "id": "formal.native-steer-delivery",
-      "kinds": [
-        "formal"
-      ],
-      "level": "V4",
-      "source": "run",
-      "argv": [
-        "node",
-        "scripts/test-formal.mjs",
-        "tests/formal-native-steer-delivery.test.ts",
-        "--",
-        "--reporter=junit",
-        "--outputFile={report}",
-        "--configLoader",
-        "runner",
-        "--no-cache"
-      ],
-      "timeoutMs": 300000,
-      "report": "junit",
-      "minTests": 1,
-      "description": "Formal suite: tests/formal-native-steer-delivery.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
-      "rationale": "L3 model-checked invariants with reproducible seed."
-    },
-    {
       "id": "formal.session-approvals",
       "kinds": [
         "formal"
@@ -2739,6 +2787,66 @@
       "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.dictation.test.ts` against the built app and attest the result.",
       "description": "Guarded Electron E2E suite (e2e.dictation).",
       "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.bots",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.bots.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.bots).",
+      "rationale": "The suite runs in CI but had no check here."
+    },
+    {
+      "id": "e2e.closing",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.closing.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.closing).",
+      "rationale": "The suite runs in CI but had no check here."
+    },
+    {
+      "id": "e2e.connectors",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.connectors.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.connectors).",
+      "rationale": "The suite runs in CI but had no check here."
+    },
+    {
+      "id": "e2e.performance",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.performance.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.performance).",
+      "rationale": "The suite runs in CI but had no check here."
     },
     {
       "id": "measurement.knowledge",

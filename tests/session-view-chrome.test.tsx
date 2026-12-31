@@ -12,6 +12,7 @@ const invokeMock = vi.fn().mockResolvedValue({});
 };
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { SessionPanes } from '../src/renderer/src/components/SessionPanes';
 import { Sidebar } from '../src/renderer/src/components/Sidebar';
 import { TitleBar } from '../src/renderer/src/components/TitleBar';
 import { Welcome } from '../src/renderer/src/components/Welcome';
@@ -49,6 +50,20 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => {
     cleanup();
+  });
+});
+
+describe('a chat saved by the retired Native loop', () => {
+  it('shows its messages, with a notice to choose another harness where the composer would be', async () => {
+    const item = { id: 'u1', kind: 'user', ts: 1, text: 'where is the walrus parser' } as const;
+    useStore.setState({
+      sessions: [session('old')], activeId: 'old', transcripts: { old: [item] }, loaded: { old: true },
+      layout: { orientation: 'horizontal', panes: [{ id: 'p0', sessionId: 'old' }], activePaneId: 'p0', sizes: [1] }
+    });
+    const { container } = render(<SessionPanes empty={null} />);
+    expect(await screen.findByText(item.text)).toBeTruthy();
+    expect(screen.getByText('Native loop is retired. Choose another harness in the header to continue. You can discard the handoff before sending.')).toBeTruthy();
+    expect(container.querySelector('.composer textarea')).toBeNull();
   });
 });
 

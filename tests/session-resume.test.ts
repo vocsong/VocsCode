@@ -25,7 +25,6 @@ import { SessionManager } from '../src/main/session-manager';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { PiAdapter } from '../src/main/harness/pi';
 import { ClaudeAdapter } from '../src/main/harness/claude';
-import { NativeAdapter } from '../src/main/harness/native';
 import { deferred, withTimeout } from '../src/main/util/async';
 import { makeTestHarnessContext } from './support/harness-context';
 
@@ -805,46 +804,6 @@ describe('claude resume seam', () => {
     expect(mocks.queryCalls[0].options.resume).toBe('claude-abc');
     expect(mocks.queryCalls[0].options.forkSession).toBe(true);
     expect(h.meta.harnessRef.forkOnResume).toBe(false);
-    await adapter.dispose();
-  });
-});
-
-describe('native resume seam', () => {
-  it('reads and repairs the persisted history file on start', async () => {
-    const h = makeAdapterCtx({ harness: 'native' });
-    const saved = { version: 1, messages: [{ role: 'assistant', text: 'working', toolCalls: [{ id: 'tool-1', name: 'bash', args: { command: 'ls' } }] }] };
-    h.readJson.mockImplementation(async (name: string) => (name === 'native-history.json' ? saved : null));
-
-    const adapter = new NativeAdapter(h.ctx);
-    await adapter.start();
-
-    expect(h.readJson).toHaveBeenCalledWith('native-history.json');
-    expect(h.writeJson).toHaveBeenCalledWith(
-      'native-history.json',
-      expect.objectContaining({ version: 2, messages: expect.arrayContaining([expect.objectContaining({ role: 'tool', toolCallId: 'tool-1' })]) })
-    );
-    expect(h.meta.harnessRef.nativeHistory).toBe(true);
-    expect(h.events.some((e) => e.type === 'status' && e.status === 'idle')).toBe(true);
-    await adapter.dispose();
-  });
-
-  it('restores the checkpoint before a user message without retaining later context', async () => {
-    const h = makeAdapterCtx({ harness: 'native' });
-    const saved = {
-      version: 2,
-      messages: [{ role: 'user', text: 'before' }, { role: 'assistant', text: 'old branch', toolCalls: [] }],
-      boundaries: { u_edit: [{ role: 'user', text: 'before' }] }
-    };
-    h.readJson.mockImplementation(async (name: string) => (name === 'native-history.json' ? saved : null));
-
-    const adapter = new NativeAdapter(h.ctx);
-    await adapter.start();
-
-    await expect(adapter.rewindToUserMessage('u_edit')).resolves.toBe(true);
-    expect(h.writeJson).toHaveBeenLastCalledWith(
-      'native-history.json',
-      expect.objectContaining({ version: 2, messages: [{ role: 'user', text: 'before' }], boundaries: {} })
-    );
     await adapter.dispose();
   });
 });

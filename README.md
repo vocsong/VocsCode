@@ -96,7 +96,7 @@ Before opening a PR, read [AGENTS.md](AGENTS.md) and the [verification guide](do
 | [Local Knowledge and Memory](docs/INTELLIGENCE.md) and [project knowledge](docs/MEMORY.md) | Memory, the project wiki and its review rules |
 | [Shared Skills](docs/SHARED-SKILLS.md) and [Subagents](docs/SUBAGENTS.md) | Reusable skills and subagent definitions |
 | [Vox Bot](docs/VESTA.md) | The in-app assistant and its capability allowlist |
-| [Tool reliability](docs/TOOL-RELIABILITY.md) | Harness and tool analytics, native file safeguards |
+| [Tool reliability](docs/TOOL-RELIABILITY.md) | Harness and tool analytics |
 | [Architecture](docs/ARCHITECTURE.md) | Source layout, harness matrix, permission mapping, security model |
 | [Testing](docs/TESTING.md), [conventions](docs/CONVENTIONS.md) and [releasing](docs/RELEASING.md) | How changes are verified, written and shipped |
 | [Operations](docs/OPERATIONS.md) | Log locations and environment variables |
