@@ -7,6 +7,8 @@ import { AXIS_WORDS, isLiveReview, type JobReview, type ReviewAxis } from '../..
 import type { Decision, JobVerification } from '../../shared/verification';
 import { gh, git } from '../git/exec';
 import { diskFs as fs } from '../util/disk-fs';
+import { gitTestedBase } from '../git/github';
+import { DEVELOP_RULES } from './evaluate';
 import type { PullRequestFacts } from './github';
 import { readRecord, readVerification, type VerificationReaders, type VerificationRequest } from './read';
 import { checklistSchema, planSchema, reportSchema } from './records';
@@ -74,24 +76,24 @@ const reviewerOf = (axis: ReviewAxis): string => `The app’s ${AXIS_WORDS[axis]
 
 /**
  * The app's own reviews of the job, and who should have reviewed it. One that is not over, or ended without an answer, is
- * no yes. Each question has a reviewer of its own, and only the review that stands for it now decides.
+ * no yes. `stands`: reviews that also count for this commit on this base though they were made on another, and why. Each question has a reviewer of its own, and only the review that stands for it now decides.
  */
-export function reviewAnswers(review: JobReview | undefined, pr: Pick<PullRequestFacts, 'repository' | 'number' | 'baseBranch' | 'base' | 'head'>): { decisions: Decision[]; reviewers: NonNullable<VerificationRequest['reviewers']> } {
+export function reviewAnswers(review: JobReview | undefined, pr: Pick<PullRequestFacts, 'repository' | 'number' | 'baseBranch' | 'base' | 'head'>, stands: ReadonlyMap<string, string> = new Map()): { decisions: Decision[]; reviewers: NonNullable<VerificationRequest['reviewers']> } {
   if (!review) return { decisions: [], reviewers: [] };
   const now = new Map(review.axes.map(({ axis, id }) => [axis, review.rounds.find((round) => round.id === id)]));
   const decisions = review.rounds.map((round): Decision => {
     const outcome = round.status === 'passed' && round.endedAt !== undefined ? 'given' : round.status === 'changes' ? 'refused' : 'inconclusive';
     const at = new Date(round.endedAt ?? (isLiveReview(round) ? Date.now() : round.startedAt ?? 0)).toISOString();
+    const still = stands.get(round.id);
     const why = now.get(round.axis) !== round ? 'a later review took its place'
       : round.unverifiable ? 'its report is gone or was changed'
         : round.target.name.replace(/^origin\//, '') !== pr.baseBranch ? `it compared the commit with ${round.target.name}`
-          // Whether a review survives a moved target is not worked out yet, so it is not assumed.
-          : round.target.sha !== pr.base ? `it compared the commit with ${round.target.name} at ${round.target.sha.slice(0, 8)}, not at ${pr.base.slice(0, 8)}` : undefined;
+          : !still && round.target.sha !== pr.base ? `it compared the commit with ${round.target.name} at ${round.target.sha.slice(0, 8)}, not at ${pr.base.slice(0, 8)}` : undefined;
     return {
-      schemaVersion: 1, id: round.id, kind: 'review', subject: { repository: pr.repository, pullRequest: pr.number, head: round.head }, policySha256: null,
+      schemaVersion: 1, id: round.id, kind: 'review', subject: { repository: pr.repository, pullRequest: pr.number, head: still ? pr.head : round.head }, policySha256: null,
       who: { name: reviewerOf(round.axis), kind: 'agent', role: 'reviewer' }, source: { kind: 'app' }, outcome,
       independence: { fresh: true, readOnly: true, family: round.independence ?? 'unknown' }, reason: null, risk: null,
-      limits: [`Compared with ${round.target.name} at ${round.target.sha.slice(0, 8)}`], at, ...(why ? { ended: { at, why } } : {})
+      limits: [still ?? `Compared with ${round.target.name} at ${round.target.sha.slice(0, 8)}`], at, ...(why ? { ended: { at, why } } : {})
     };
   });
   const reviewers = review.axes.map(({ axis, id, why }) => {
@@ -103,7 +105,16 @@ export function reviewAnswers(review: JobReview | undefined, pr: Pick<PullReques
   return { decisions, reviewers };
 }
 
-export async function jobVerification(job: Pick<BotJob, 'pr' | 'plain' | 'projectRoot'>, review: JobReview | undefined, readers: VerificationReaders = { git, gh }): Promise<JobVerification> {
+/** For the hosted checks that count here and passed. One that can't be confirmed is left out. */
+async function testedBases({ hosted, head }: PullRequestFacts, ask: VerificationReaders['gh']): Promise<Record<string, string>> {
+  const names = [...DEVELOP_RULES.requiredCi, ...DEVELOP_RULES.ciWhenItRuns];
+  const found = await Promise.all(hosted.filter(({ workflow, run }) => workflow === DEVELOP_RULES.ciWorkflow && names.includes(run.check) && run.result === 'passed')
+    .map(async ({ run }) => [run.id, await gitTestedBase(run.id, head, ask)] as const));
+  return Object.fromEntries(found.flatMap(([url, base]) => (base ? [[url, base]] : [])));
+}
+
+export async function jobVerification(job: Pick<BotJob, 'pr' | 'plain' | 'projectRoot'>, review: JobReview | undefined, readers: VerificationReaders = { git, gh },
+  standsOn: (pr: PullRequestFacts) => Promise<ReadonlyMap<string, string>> = async () => new Map()): Promise<JobVerification> {
   const repository = githubRepoFromUrl(job.pr?.url);
   if (job.plain || !job.pr || !repository) return { held: 'There is no pull request yet, so nothing can be said about one.' };
   const view = await readVerification({
@@ -112,7 +123,8 @@ export async function jobVerification(job: Pick<BotJob, 'pr' | 'plain' | 'projec
       const common = await readers.git(job.projectRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
       return {
         files: common.code === 0 ? await findRecords(path.join(path.dirname(common.stdout.trim()), ...EVIDENCE), pr) : {},
-        ...reviewAnswers(review, pr)
+        ...reviewAnswers(review, pr, await standsOn(pr)),
+        testedBases: await testedBases(pr, readers.gh)
       };
     }
   }, readers);

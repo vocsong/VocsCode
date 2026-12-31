@@ -23,14 +23,14 @@ const v = z.literal(1);
 // Loose, unlike `bots.json`: what a later version adds to a record survives a change made by this one.
 const scope = z.looseObject({
   v, id, botId: id, jobId: id, jobTitle: z.string(), projectRoot: id, target: z.string(), builderSessionId: id, generation: z.number().int().positive(), repair: z.boolean(), sendsTo: z.string().optional(), route: z.string().optional(),
-  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), partial: z.boolean().optional(), createdAt: time, updatedAt: time
+  briefs: z.array(z.object({ revision: z.number().int().positive(), text: z.string(), at: time, criteria: z.array(z.string()).optional() })).min(1), granted: z.number().int().nonnegative().optional(), partial: z.boolean().optional(), refreshed: z.object({ head: id, base: id, at: time }).optional(), createdAt: time, updatedAt: time
 });
 const candidate = z.looseObject({
   v, id, scopeId: id, head: id, target: z.object({ name: z.string(), sha: id }), mergeBase: id, patchId: z.string(), brief: z.number().int().positive(), rulesDigest: z.string(), by: z.enum(['you', 'app']), at: time,
   notRun: z.array(z.object({ axis: z.enum(REVIEW_AXES), why: z.string(), attemptId: z.string().optional() })).optional()
 });
 const attempt = z.looseObject({
-  v, id, scopeId: id, candidateId: id, axis: z.enum(REVIEW_AXES), round: z.number().int().positive(), why: z.enum(['first', 'recheck', 'replacement', 'criteria']), generation: z.number().int().positive(),
+  v, id, scopeId: id, candidateId: id, axis: z.enum(REVIEW_AXES), round: z.number().int().positive(), why: z.enum(['first', 'recheck', 'replacement', 'criteria', 'base']), generation: z.number().int().positive(),
   sessionId: z.string().optional(),
   settings: z.object({
     harness: z.enum(BOT_HARNESSES), asked: z.object({ model: model.optional(), effort: effort.optional() }), source: z.object({ harness: source, model: source, effort: source }),
@@ -54,7 +54,11 @@ const operation = z.looseObject({
   v, id, scopeId: id, attemptId: id, attemptIds: z.array(id).optional(), action: z.enum(['start-review', 'send-repair']), generation: z.number().int().positive(), head: id, state: z.enum(['intent', 'sent', 'done', 'held', 'failed']),
   detail: z.string().optional(), at: time, settledAt: time.optional()
 });
-const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation) });
+const baseCheck = z.looseObject({
+  v, id, scopeId: id, candidateId: id, head: id, from: z.object({ name: z.string(), sha: id }), to: id, brief: z.number().int().positive(), files: z.array(z.string()), redo: z.array(z.enum(REVIEW_AXES)), reason: z.string(),
+  conflict: z.boolean().optional(), newer: z.boolean().optional(), at: time
+});
+const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional() });
 
 const emptyState = (): ReviewState => ({ version: 1, scopes: [], candidates: [], attempts: [], findings: [], operations: [] });
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -137,6 +141,7 @@ export class ReviewStore {
       draft.candidates = draft.candidates.filter((entry) => !of(entry));
       draft.operations = draft.operations.filter((entry) => !of(entry));
       draft.attempts = draft.attempts.filter((entry) => !of(entry));
+      if (draft.baseChecks) draft.baseChecks = draft.baseChecks.filter((entry) => !of(entry));
       draft.findings = draft.findings.filter((entry) => !attempts.has(entry.attemptId));
       return reports.filter((name) => !draft.attempts.some(({ report }) => report === name));
     });

@@ -235,6 +235,8 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
       prs.set(url, { ...pr, state: 'merged' });
       return { ok: true, url };
     }),
+    // No check is required, so there is none to confirm.
+    tested: vi.fn(async () => []), retest: vi.fn(async (url) => ({ ok: true, url })),
     pullRequests: vi.fn(async () => ({ prs: [], fetchedAt: 0 })), issues: vi.fn(async () => ({ issues: [], fetchedAt: 0 }))
   };
   const outlived: World['outlived'] = new Map();

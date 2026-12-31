@@ -16,6 +16,7 @@ import { git, gitFolderBranch, gitRoot } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
 import { resolveRoleSession } from '../review/roles';
+import type { MergeHold } from '../review/service';
 import { errorMessage } from '../util/async';
 import { diskFs, onDisk } from '../util/disk-fs';
 import { isWithin, samePath } from '../util/paths';
@@ -264,6 +265,8 @@ export class BotJobs {
   private readonly run = randomUUID();
   /** News a bot was shown when it asked to merge, ahead of the update that brings it. */
   private readonly shown = new Set<string>();
+  /** One merge at a time into each target branch, so that none goes out on a tip another has just moved. */
+  private readonly targets = new Lanes();
   /** Since when GitHub can't say whether a job's pull request can be merged. */
   private readonly undecided = new Map<string, number>();
   /** Jobs whose merge GitHub has right now, which is too late to stop. */
@@ -327,7 +330,7 @@ export class BotJobs {
   private pollTimer?: NodeJS.Timeout;
   private closed = false;
   /** Reviews of these jobs. `holds`: a reviewer is at work, in the job's own place. `isActive`: one goes on by itself. */
-  reviews?: { holds(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void };
+  reviews?: { holds(id: string): boolean; isActive(id: string): boolean; stop(id: string, detail: string): Promise<unknown>; soon(): void; beforeMerge(id: string, pr: { url: string; head: string; base: string }, may: () => boolean): Promise<MergeHold> };
 
   constructor(
     private readonly ctx: BotContext,
@@ -1667,12 +1670,23 @@ export class BotJobs {
     if (request.cardId && !again) return ASKED;
     let leave = this.leave(id, again);
     let failure: string | undefined;
+    let held: MergeHold | undefined;
+    if (leave === 'ask') {
+      held = await this.reviews?.beforeMerge(id, { url: pr.url, ...request }, () => false);
+      leave = this.leave(id, again);
+      if (held?.wait && (leave === 'merge' || leave === 'ask')) return held.wait;
+      if (leave === 'merge') return 'The user has just let it through. The app looks again in a minute, and tells you how it goes.';
+    }
     if (leave === 'merge') {
       if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
       const ready = pr.incomplete ? 'Some of its comments could not be read.' : await this.readyMerge(request.head, request.base, pr.url);
       if (typeof ready === 'string') failure = ready;
       else if (this.leave(id, again) === 'merge') {
-        failure = await this.sendMerge(id, again, ready);
+        failure = await this.targets.run(`${job.projectRoot}\n${request.base}`, async () => {
+          // The last thing before it goes: the target can have moved until now.
+          held = await this.reviews?.beforeMerge(id, { url: pr.url, ...request }, () => this.leave(id, again) === 'merge');
+          return held?.wait ?? held?.ask ?? this.sendMerge(id, again, ready);
+        });
         if (!failure) {
           await this.confirmMerged(id, 'bot');
           return 'Merged.';
@@ -1680,6 +1694,7 @@ export class BotJobs {
       }
       // GitHub takes a while to answer. If the request was taken back since, it doesn't matter what GitHub said.
       leave = this.leave(id, again);
+      if (held?.wait && (leave === 'merge' || leave === 'ask')) return held.wait;
       if (leave !== 'merge') failure = undefined;
       const hesitates = failure === UNCONFIRMED ? this.undecided.get(id) ?? this.ctx.now() : undefined;
       if (hesitates === undefined) this.undecided.delete(id);
@@ -1701,7 +1716,7 @@ export class BotJobs {
     const bot = this.ctx.bot(job.botId);
     const chat = bot.chatSessionId;
     if (!chat) throw new Error('The bot’s conversation is gone.');
-    const reason = failure ? `It could not be merged for you: ${failure}` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
+    const reason = held?.ask && (!failure || failure === held.ask) ? held.ask : failure ? `It could not be merged for you: ${failure}` : job.mayMerge === false ? 'This job asks before it is merged.' : 'This bot is set to always ask.';
     const card: MergeCard = { url: pr.url, head: request.head, base: request.base, summary: request.summary, reason, sessionId: chat, source: 'tool' };
     const cardId = this.ctx.deps.sessions.postCard(chat, { text: `Merge requested: ${pr.url} — ${request.summary}`, mergeRequest: card });
     await this.ctx.editJob(id, (draft) => { if (draft.mergeRequest) draft.mergeRequest.cardId = cardId; });

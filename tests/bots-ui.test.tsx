@@ -63,6 +63,7 @@ const confirm = (name: string) => fireEvent.click(screen.getByRole('button', { n
 beforeEach(() => {
   invoke.mockClear();
   for (const key of Object.keys(answers)) delete answers[key];
+  answers['bots:draftRules'] = () => [];
   answers['settings:update'] = (patch) => { useStore.setState({ settings: { ...useStore.getState().settings!, ...patch } }); };
   answers['bots:open'] = () => ({ sessionId: 's_chat' });
   answers['sessions:transcript'] = () => [];
@@ -656,6 +657,18 @@ describe('a review on a job’s card', () => {
     expect(calls('bots:review').at(-1)).toMatchObject({ repair: true });
   });
 
+  it('N06: says on which tip a review was made and that it still counts, and why a reviewer would look again', async () => {
+    const base = 'Reviewed on main bbbbbbbb. Still valid on cccccccc: no shared files.';
+    world({ reviews: [{ jobId: 'job_aaaaaa', repair: false, used: 1, most: 9, rounds: [{ ...round, status: 'passed', findings: [] }], axes: [{ axis: 'standards', id: 'rev_1', base }, NONE] }] }, [chat, free]);
+    answers['bots:reviewQuote'] = () => ({ ...quote, again: ['Standards has only seen the earlier commit dddddddd.'] });
+    show();
+    expect(screen.getByTestId('review-base').textContent).toBe(base);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review' })); });
+    expect(screen.getByTestId('review-again').textContent).toContain('only seen the earlier commit');
+    await act(async () => { confirm('Cancel'); });
+    expect(calls('bots:review')).toEqual([]);
+  });
+
   it('N16: shows why a job can’t be reviewed, and starts nothing', async () => {
     world({}, [chat, free]);
     answers['bots:reviewQuote'] = () => ({ ...quote, held: 'Waiting for a supported review session. Not reviewed.' });
@@ -1065,6 +1078,21 @@ describe('making and changing a bot', () => {
     expect(calls('bots:create')).toMatchObject([{ name: 'Site Keeper', projects: ['C:/work/site'], harness: 'pi', merge: 'ask', proactivity: 'suggest', permissionMode: 'full-auto', effort: 'medium', hours: { from: 8, to: 20 } }]);
     await waitFor(() => expect(calls('bots:open')).toEqual([{ id: 'dev' }]));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('N11: proposes the draft rule of a project with its source, and keeps it only once it is chosen', async () => {
+    useStore.setState({ settings: { ...settings, folders: ['C:/work/app', 'C:/work/site'] } });
+    answers['bots:draftRules'] = () => [{ root: 'C:/work/app', file: 'AGENTS.md', says: 'Keep the PR a draft while proof is missing.' }];
+    render(<BotDialogs />);
+    act(() => editBot());
+    const list = await screen.findByTestId('bot-pull-requests');
+    await waitFor(() => expect(list.textContent).toContain('AGENTS.md says: “Keep the PR a draft while proof is missing.”'));
+    expect(within(list).getAllByRole('combobox').map((box) => (box as HTMLSelectElement).value)).toEqual(['', '']);
+    expect(calls('settings:update')).toEqual([]);
+    await act(async () => { fireEvent.click(within(list).getByRole('button', { name: 'Use drafts' })); });
+    expect(calls('settings:update')).toEqual([{ folderSessionDefaults: { 'C:/work/app': { pullRequests: 'draft' } } }]);
+    await act(async () => { fireEvent.change(within(list).getByLabelText('app'), { target: { value: '' } }); });
+    expect(calls('settings:update').at(-1)).toEqual({ folderSessionDefaults: { 'C:/work/app': {} } });
   });
 
   describe('adding a project from the dialog', () => {

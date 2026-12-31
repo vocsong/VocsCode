@@ -514,6 +514,67 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(world!.model.turns.slice(asked).filter(({ prompt }) => /Review packet|in this folder/.test(prompt))).toEqual([]);
   }, 240_000);
 
+  it('N06, N11: keeps a review valid when somebody else merges, and takes a project’s draft rule once the user confirms it', async () => {
+    const report = `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['title.txt'], limitations: ['Nothing was run.'] })}\n\`\`\``;
+    const { win, shot, project, origin, invoke } = await open({
+      files: { 'AGENTS.md': 'Keep the PR a draft while required proof is missing.\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 900 } },
+      answer: (turn) => {
+        if (isBot(turn)) {
+          if (turn.prompt.includes('Is it ready')) return turn.step ? { text: 'I asked you with a card.' } : { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'The title is right.' } }] };
+          return !turn.prompt.includes('Fix the title') ? { text: 'All right.' } : turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Fix the title', brief: 'Correct title.txt and open a pull request.' } }] };
+        }
+        if (turn.prompt.includes('Review the commit in this folder')) return turn.step ? { text: report } : { calls: [{ tool: 'Read', args: { file_path: 'input/diff.patch' } }] };
+        return turn.prompt.includes('Correct title.txt') ? fix(turn, 'title.txt', 'Title', 'Fix the title') : { text: 'Title' };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await win.waitForTimeout(400);
+        await shot(`${name}-${theme}`);
+      }
+    };
+    await makeBot(win, 'Desktop Dev');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const rules = win.getByTestId('bot-pull-requests');
+    await rules.getByText('AGENTS.md says:').waitFor(soon);
+    await rules.scrollIntoViewIfNeeded();
+    await both('draft-rule');
+    await rules.getByRole('button', { name: 'Use drafts' }).click();
+    await expect.poll(async () => Object.values((await invoke('settings:get', undefined)).folderSessionDefaults ?? {}).map(({ pullRequests }) => pullRequests), soon).toEqual(['draft']);
+    await win.getByRole('button', { name: 'Cancel' }).click();
+
+    await say(win, 'Fix the title, please');
+    await expect.poll(async () => (await jobs())[0]?.pr?.number, soon).toBe(1);
+    const [job] = await jobs();
+    await expect.poll(async () => (await invoke('bots:reviewQuote', { id: job!.id })).held, soon).toBeUndefined();
+    await win.getByTestId('bot-job').last().getByRole('button', { name: 'Review', exact: true }).click();
+    await win.getByRole('button', { name: 'Start review' }).click();
+    await expect.poll(async () => (await invoke('bots:snapshot', undefined)).reviews?.[0]?.rounds.map(({ status }) => status), soon).toEqual(['passed']);
+
+    // Somebody else's change lands, in a file this one has nothing to do with.
+    const other = path.join(world!.dir, 'other');
+    git(world!.dir, 'clone', '-q', origin, other);
+    await fs.mkdir(path.join(other, 'docs'));
+    await fs.writeFile(path.join(other, 'docs', 'far.md'), 'Far away.\n');
+    git(other, 'add', '-A');
+    git(other, '-c', 'user.name=Mika', '-c', 'user.email=mika@example.invalid', 'commit', '-qm', 'Far away');
+    git(other, 'push', '-q', 'origin', 'HEAD:main');
+    const tip = git(other, 'rev-parse', 'HEAD');
+    await say(win, `Is it ready, ${job!.id}?`);
+    const base = win.getByTestId('bot-job').last().getByTestId('review-base');
+    await base.waitFor(soon);
+    expect(await base.textContent()).toMatch(new RegExp(`^Reviewed on main [0-9a-f]{8}\\. Still valid on ${tip.slice(0, 8)}: no shared files\\.$`));
+    await base.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await both('review-still-valid');
+    // One reviewer, and nothing was merged or pushed for it.
+    expect((await invoke('bots:snapshot', undefined)).reviews?.[0]).toMatchObject({ used: 1 });
+    expect(git(origin, 'rev-parse', 'main')).toBe(tip);
+    expect(git(project, 'rev-parse', job!.worktree!.branch)).toBe(git(origin, 'rev-parse', job!.worktree!.branch));
+  }, 240_000);
+
   it('shows what exactly holds a job’s pull request, from the engine’s records, the target’s rules, CI and people', async () => {
     const check = (id: string, over: object) => ({ id, description: id, kinds: ['lint'], source: 'run', report: 'exit', ...over });
     const checks = [

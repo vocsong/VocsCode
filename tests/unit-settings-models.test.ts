@@ -45,7 +45,7 @@ describe('settings normalization', () => {
   it('keeps well-formed per-folder new-session defaults and drops malformed ones', () => {
     expect(defaultSettings().folderSessionDefaults).toEqual({});
     const stored = {
-      'G:/a': { harness: 'claude', permissionMode: 'plan', effort: 'high', useWorktree: true, branchPrefix: 'feat/', acpAgent: 'dsh', modelByHarness: { claude: { provider: 'anthropic', model: 'claude-opus-5' } } },
+      'G:/a': { harness: 'claude', permissionMode: 'plan', effort: 'high', useWorktree: true, branchPrefix: 'feat/', acpAgent: 'dsh', pullRequests: 'draft', modelByHarness: { claude: { provider: 'anthropic', model: 'claude-opus-5' } } },
       'G:/b': { harness: 'nope', permissionMode: 'yolo', effort: 'ultra', useWorktree: 'yes', branchPrefix: 'bad..prefix', acpAgent: '  ' },
       'G:/c': 'not an object'
     };
@@ -58,6 +58,7 @@ describe('settings normalization', () => {
         useWorktree: true,
         branchPrefix: 'feat',
         acpAgent: 'dsh',
+        pullRequests: 'draft',
         modelByHarness: { claude: { provider: 'anthropic', model: 'claude-opus-5' } }
       }
     });

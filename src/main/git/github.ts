@@ -623,6 +623,91 @@ export async function gitPrFacts(target: { url: string } | { root: string; branc
   }
 }
 
+// ---- what hosted checks tested ----------------------------------------------------------------
+
+/** A required check that passed. `base`: the target's commit it was tested with, absent if that is not confirmed. */
+export interface TestedCheck { name: string; workflow: string; base?: string }
+
+/** By run and head. A run started again tests the same combination, so a confirmed answer stays true. */
+const tested = new Map<string, string | null>();
+const RUN = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)(?:\/|$)/;
+/** What `actions/checkout` prints once it is done, which is before anything of the change can run. */
+const CHECKED_OUT = /\blog -1 --format=%H[^\n]*\n[^\n]*?\b([0-9a-f]{40})\s*?\n/;
+/** Only some jobs of a run check the project out. */
+const MOST_LOGS = 4;
+
+/**
+ * The target's commit this Actions run tested together with `head`: its log names the commit it checked out, and
+ * GitHub names that one's parents. Undefined if either can't be read, or if it tested anything else.
+ */
+export async function gitTestedBase(runUrl: string, head: string, ask: typeof gh = gh): Promise<string | undefined> {
+  const [, repo, run] = RUN.exec(runUrl) ?? [];
+  if (!repo || !run) return undefined;
+  const key = `${repo}/${run}/${head}`;
+  const known = tested.get(key);
+  if (known !== undefined) return known ?? undefined;
+  const api = async (path: string): Promise<unknown> => {
+    const r = await ask(undefined, ['api', `repos/${repo}/${path}`], 30_000);
+    if (r.code !== 0 || r.truncated || timedOut(r)) return undefined;
+    try { return JSON.parse(r.stdout) as unknown; } catch { return undefined; }
+  };
+  const [about, listed] = await Promise.all([api(`actions/runs/${run}`), api(`actions/runs/${run}/jobs?per_page=100`)]) as [{ event?: unknown; head_sha?: unknown } | undefined, { jobs?: { id?: unknown; conclusion?: unknown }[] } | undefined];
+  if (!about || !Array.isArray(listed?.jobs)) return undefined;
+  if (about.event !== 'pull_request' || about.head_sha !== head) { tested.set(key, null); return undefined; }
+  for (const job of listed.jobs.filter(({ id, conclusion }) => typeof id === 'number' && conclusion === 'success').slice(0, MOST_LOGS)) {
+    // The start of a long log is enough.
+    const log = await ask(undefined, ['api', `repos/${repo}/actions/jobs/${String(job.id)}/logs`], 60_000);
+    const commit = log.code === 0 ? CHECKED_OUT.exec(log.stdout)?.[1] : undefined;
+    if (!commit) continue;
+    const { parents } = (await api(`git/commits/${commit}`) ?? {}) as { parents?: { sha?: unknown }[] };
+    if (!Array.isArray(parents)) return undefined;
+    const [base, tip] = parents.map(({ sha }) => sha);
+    const found = parents.length === 2 && tip === head && typeof base === 'string' && /^[0-9a-f]{40}$/.test(base) ? base : null;
+    tested.set(key, found);
+    return found ?? undefined;
+  }
+  return undefined;
+}
+
+/** What the required checks of this pull request tested `head` with. Undefined if GitHub can't say. */
+export async function gitTestedChecks(url: string, head: string): Promise<TestedCheck[] | undefined> {
+  if (!ghBin()) return undefined;
+  const r = await gh(undefined, ['pr', 'checks', url, '--required', '--json', 'name,link,state,workflow'], 30_000);
+  if (r.truncated || timedOut(r)) return undefined;
+  // It ends with an error for checks that wait or failed, and if none is required.
+  if (r.code !== 0 && /no (?:required )?checks reported/i.test(r.stderr)) return [];
+  try {
+    const listed = JSON.parse(r.stdout) as { name?: unknown; link?: unknown; state?: unknown; workflow?: unknown }[];
+    if (!Array.isArray(listed)) return undefined;
+    return await Promise.all(listed.map(async ({ name, link, state, workflow }) => {
+      const base = state === 'SUCCESS' && typeof link === 'string' ? await gitTestedBase(link, head) : undefined;
+      return { name: String(name), workflow: String(workflow ?? ''), ...(base ? { base } : {}) };
+    }));
+  } catch {
+    return undefined;
+  }
+}
+
+const MARK = /\n*<!-- Vocs Code: tested together with [^\n]*-->\s*$/;
+
+/** Writes the target's tip into the description, out of sight. In a project whose checks run on an edit, they then test the two together. */
+export async function gitRetest(url: string, head: string, base: { name: string; sha: string }): Promise<PrResult> {
+  if (!ghBin()) return noGh();
+  const [owner, repo, , number] = new URL(url).pathname.split('/').slice(1);
+  const target = `repos/${owner}/${repo}/pulls/${number}`;
+  const r = await gh(undefined, ['api', target], 20_000);
+  if (r.code !== 0 || r.truncated || timedOut(r)) return { ok: false, output: 'Its description could not be read.' };
+  try {
+    const pr = JSON.parse(r.stdout) as { state?: unknown; body?: unknown; head?: { sha?: unknown }; base?: { ref?: unknown } };
+    if (pr.state !== 'open' || pr.head?.sha !== head || pr.base?.ref !== base.name) return { ok: false, output: 'The pull request changed.' };
+    const body = `${(typeof pr.body === 'string' ? pr.body : '').replace(MARK, '')}\n\n<!-- Vocs Code: tested together with ${base.name} at ${base.sha} -->`;
+    const sent = await gh(undefined, ['api', '-X', 'PATCH', target, '--input', '-'], 20_000, JSON.stringify({ body }));
+    return sent.code === 0 ? { ok: true, url } : { ok: false, output: timedOut(sent) ? 'GitHub did not answer.' : 'GitHub refused the edit.' };
+  } catch {
+    return { ok: false, output: 'Its description could not be read.' };
+  }
+}
+
 /** The commits merged pull requests ended on, by branch; null when GitHub could not be asked. */
 export async function gitMergedHeads(root: string): Promise<Map<string, Set<string>> | null> {
   if (!ghBin()) return null;

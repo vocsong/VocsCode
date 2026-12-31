@@ -223,6 +223,10 @@
   .bot-projects { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .bot-check { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
   .bot-check > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-pull-requests { display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow: auto; }
+  .bot-pull-request > label { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .bot-pull-request > label > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-pull-request select { width: auto; max-width: 62%; }
   @media (max-width: 640px) { .bot-form { grid-template-columns: minmax(0, 1fr); } }
 
   .leftover-list { display: flex; flex-direction: column; max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }

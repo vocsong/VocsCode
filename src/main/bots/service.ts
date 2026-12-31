@@ -9,6 +9,7 @@ import type { ReviewAction, ReviewQuote } from '../../shared/review';
 import type { JobVerification } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
+import { draftRule } from '../review/base';
 import { ReviewService } from '../review/service';
 import { SessionEndpoints } from '../mcp/session-endpoints';
 import { which } from '../runtime';
@@ -27,7 +28,7 @@ import { chatInstructions, jobInstructions, stateText } from './prompts';
 import { newBotId, type BotState } from './store';
 import { BotTools } from './tools';
 import { BotWakes } from './wakes';
-import { dropRestorePoint, restoreBranch } from './worktrees';
+import { dropRestorePoint, projectBase, restoreBranch } from './worktrees';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a finished job stays listed. */
@@ -188,12 +189,28 @@ export class BotService implements SessionBots {
       return this.chatText(bot);
     }
     const job = this.ctx.findJob(meta.bot.jobId);
-    return job && jobInstructions(bot, job);
+    return job && jobInstructions(bot, job, this.pullRequestRule(job.projectRoot));
   }
 
   review(meta: SessionMeta): ReviewContext | undefined { return this.reviews.context(meta); }
 
-  private chatText(bot: Bot): string { return chatInstructions(bot, botProjects(bot, this.deps.settings().folders)); }
+  /** Whether the user wants a project's pull requests to begin as drafts. Undefined: they have not said. */
+  private pullRequestRule(root: string): 'draft' | 'ready' | undefined { return this.deps.settings().folderSessionDefaults?.[root]?.pullRequests; }
+
+  private chatText(bot: Bot): string {
+    const projects = botProjects(bot, this.deps.settings().folders);
+    return chatInstructions(bot, projects, projects.filter((root) => this.pullRequestRule(root) === 'draft'));
+  }
+
+  /** What each project's own rules say about drafts, for the user to confirm. Reads only. */
+  async draftRules(): Promise<{ root: string; file: string; says: string }[]> {
+    const found = await Promise.all(this.deps.settings().folders.map(async (root) => {
+      const base = await projectBase(root);
+      const rule = base && await draftRule(root, base.sha);
+      return rule ? [{ root, ...rule }] : [];
+    }));
+    return found.flat();
+  }
 
   /** What the user changed about a bot since its harness was told who it is. Asking for it passes it on. */
   private changed(botId: string): string | undefined {
@@ -509,7 +526,8 @@ export class BotService implements SessionBots {
       const report = store.current.attempts.find(({ id }) => id === round.id)?.report;
       return report && await store.kept(report) === undefined ? { ...round, unverifiable: true } : round;
     }));
-    return jobVerification(job, review && { ...review, rounds });
+    if (!review) return jobVerification(job, undefined);
+    return jobVerification(job, { ...review, rounds }, undefined, ({ head, base, baseBranch }) => this.reviews.standsOn(jobId, { head, base, target: baseBranch }));
   }
 
   reviewQuote(jobId: string): Promise<ReviewQuote> { return this.reviews.quote(jobId); }

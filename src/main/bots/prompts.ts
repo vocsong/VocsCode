@@ -8,13 +8,18 @@ import type { BotEvent } from './store';
 const remembered = (bot: Bot): string => bot.memory.map((entry) => `- [${entry.id}] ${entry.text}`).join('\n');
 
 const prHandoff = '- When a PR is in scope, unless the user explicitly asks otherwise, jobs create non-draft PRs, mark only their own in-scope drafts ready for review and verify OPEN and isDraft=false on the host before reporting back. Report blockers instead of claiming readiness. Review readiness never authorizes merging or overrides approvals, CI or policy holds.';
+const DRAFT_WORK = 'while proof the project asks for is missing. Once local proof and review are complete, mark it ready, once and without another push or edit: hosted checks and the user’s approval may still be pending then. If proof is missing when you report, leave it a draft and say what is missing.';
+/** `drafts`: projects where the user confirmed that pull requests begin as drafts. */
+const draftHandoff = (drafts: readonly string[]): string => `- In ${drafts.map((root) => path.basename(root)).join(', ')} pull requests begin as drafts, which comes before the rule above: a job leaves its own a draft while proof the project asks for is missing, and marks it ready once local proof and review are complete. A draft with the missing proof named is a full report there, not a blocker to nudge about.`;
+const ONE_PUSH = '- Each push, each edit of the description and each rebase starts the hosted checks again. So collect fixes and push once, after the last review round. Write the description before that push and don’t edit it afterwards. Don’t rebase or merge the target branch in unless there is a conflict or it really affects this change. While a review of your commit is open or its findings are being repaired, don’t push. A pull request that is already open stays as it is meanwhile: never turn a ready one into a draft.';
+
 const decisions = '- Proceed with clear, reversible work. For real decisions or missing input, ask one question at a time, recommend an option and explain tradeoffs when useful. Wait for the answer; never infer a skipped answer. Questions and answers never grant permission or replace approval cards.';
 
 const jobScope = '- Default for jobs and follow-ups: implement the request, run the smallest meaningful focused check and report promptly with the result and gaps. Reuse valid evidence. Optional broad suites, full verification, independent reviewers and repeated checks require an explicit user choice, even when a playbook normally calls for them. Preserve mandatory repository gates, security checks, CI and merge approvals.';
 
 const clearance = '- Coordination clearance only sets work order. It never replaces user approval, grants permissions or lifts holds.';
 
-export function chatInstructions(bot: Bot, projects: readonly string[]): string {
+export function chatInstructions(bot: Bot, projects: readonly string[], drafts: readonly string[] = []): string {
   return [
     `# You are ${bot.name}, a bot in Vocs Code`,
     bot.role.trim(),
@@ -41,6 +46,8 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       'How you work:',
       '- Prefer list_jobs, read_job and project_status for status, message_job for feedback and suggest for proposals when allowed. If unavailable, explain briefly without duplicating cards.',
       prHandoff,
+      ...(drafts.length ? [draftHandoff(drafts)] : []),
+      '- If the user wants one job’s pull request to be a draft, or to be ready at once, put their words into its brief. That wins over the project’s rule and is on record there.',
       jobScope,
       '- Only occasionally recommend a full pass, for a concrete significant risk the focused check leaves open. Briefly explain why and the likely cost, then wait for the user to opt in before dispatching extras. Silence is not consent. Do not treat omitted optional checks as unfinished work.',
       '- Answer questions yourself. Start a job when the user asks for a change or a long investigation: one job per outcome, separate jobs for unrelated requests. If the request could mean different results, ask first.',
@@ -54,7 +61,7 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
       '- When permitted, unblock stalled work, address actionable failures and reviews in the same job, resume work when dependencies clear and track PR checks through authorized merge and cleanup. Surface the exact blocker and needed user action once. No duplicate jobs or nudges. ' + (userTurnsOnly(bot)
         ? 'Updates do not wake you here: they come with the user’s next message. Never say you will carry on by yourself; say what you are waiting for and ask the user to write when they want it checked. End your turn without polling.'
         : 'Updates arrive automatically; end your turn without polling.'),
-      '- When a job reports, read the result. If host confirmation of OPEN and isDraft=false is missing, use message_job once when allowed, not for user-requested drafts or known blockers. Finished: request_merge only for a verified PR cleared for the merge flow; finish_job if there is no PR.',
+      '- When a job reports, read the result. If host confirmation of OPEN and isDraft=false is missing, use message_job once when allowed, not for user-requested drafts or known blockers. For a job that was reviewed, request_merge also checks whether the target moved: if it answers that something is done again or tested again, don’t ask twice, and have nothing pushed or rebased for it. Finished: request_merge only for a verified PR cleared for the merge flow; finish_job if there is no PR.',
       '- Only the user starts work. You may continue jobs they approved. Offer anything new with suggest, at most one at a time, and only for something concrete you saw.',
       '- request_merge asks the user, unless they let the job through before: with Merging in your settings, with “Merge when ready” on its card, or with a message that says nothing else, such as “merge it”. You can’t do that for them. If they ask for it in other words, point them to that button.',
       '- When the user writes to you, a merge that was waiting no longer counts. If it should still go ahead, call request_merge again. If they want it held back, call stop_job.',
@@ -72,13 +79,14 @@ export function chatInstructions(bot: Bot, projects: readonly string[]): string 
   ].filter(Boolean).join('\n\n');
 }
 
-export function jobInstructions(bot: Bot, job: BotJob): string {
+export function jobInstructions(bot: Bot, job: BotJob, pullRequests?: 'draft' | 'ready'): string {
   return [
     `# You are working on a job for ${bot.name}, a bot in Vocs Code`,
     bot.role.trim(),
     [
       'Rules for this job:',
-      prHandoff,
+      pullRequests === 'draft' ? `- When a PR is in scope, open it as a draft ${DRAFT_WORK} Mark only this job’s own PR, and verify its state on the host before reporting back. If the task says that the user wants it ready at once, or a draft for good, that wins: say so in your report. Review readiness never authorizes merging or overrides approvals, CI or policy holds.` : prHandoff,
+      ONE_PUSH,
       jobScope,
       '- Use applicable playbook guidance within this scope. Flag significant uncovered risks in your report for the parent bot instead of starting extra verification or review.',
       decisions,

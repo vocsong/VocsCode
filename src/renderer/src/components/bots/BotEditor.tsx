@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotProfile } from '../../../../shared/bots';
 import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
+import type { IpcResponse } from '../../../../shared/ipc';
 import type { AppSettings, EffortLevel, PermissionMode } from '../../../../shared/types';
 import { canInvoke, invoke, invokeErrorMessage } from '../../api';
 import { basename } from '../../format';
@@ -29,6 +30,39 @@ function fresh(settings: AppSettings, count: number): BotProfile {
 function profileOf(bot: Bot): BotProfile {
   const { name, role, color, harness, model, effort, projects, permissionMode, merge, proactivity, hours } = bot;
   return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), projects, permissionMode, merge, proactivity, hours };
+}
+
+/** Per project, and saved at once: every bot goes by it. */
+function PullRequests({ settings, roots }: { settings: AppSettings; roots: readonly string[] }) {
+  const [rules, setRules] = useState<IpcResponse<'bots:draftRules'>>([]);
+  useEffect(() => { void invoke('bots:draftRules', undefined).then(setRules, toastError); }, []);
+  if (!roots.length) return null;
+  const save = (root: string, value: string) => {
+    const { pullRequests: _old, ...rest } = settings.folderSessionDefaults?.[root] ?? {};
+    void invoke('settings:update', { folderSessionDefaults: { ...settings.folderSessionDefaults, [root]: { ...rest, ...(value === 'draft' || value === 'ready' ? { pullRequests: value } : {}) } } }).catch(toastError);
+  };
+  return (
+    <div className="field wide" data-testid="bot-pull-requests">
+      <span className="field-label">Pull requests</span>
+      <div className="bot-pull-requests">{roots.map((root) => {
+        const chosen = settings.folderSessionDefaults?.[root]?.pullRequests;
+        const rule = rules.find((entry) => entry.root === root);
+        return (
+          <div key={root} className="bot-pull-request">
+            <label title={root}><span>{basename(root)}</span>
+              <select value={chosen ?? ''} onChange={(e) => save(root, e.target.value)}>
+                <option value="">Ready for review (default)</option>
+                <option value="ready">Always ready for review</option>
+                <option value="draft">Draft until its proof is complete</option>
+              </select>
+            </label>
+            {rule && !chosen && <div className="field-hint">{rule.file} says: “{rule.says}” <Button size="sm" variant="ghost" onClick={() => save(root, 'draft')}>Use drafts</Button></div>}
+          </div>
+        );
+      })}</div>
+      <span className="field-hint">For all bots, saved at once. What you ask for in one job wins.</span>
+    </div>
+  );
 }
 
 export function BotEditor({ bot, onClose }: { bot?: Bot; onClose: () => void }) {
@@ -130,6 +164,7 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           </div>}
           {canInvoke('app:pickFolder') && <Button variant="ghost" size="sm" icon="plus" style={{ alignSelf: 'flex-start' }} onClick={() => void addProject()}>Add project</Button>}
         </div>
+        <PullRequests settings={settings} roots={projects === 'all' ? settings.folders : projects} />
         <div className="field">
           <span className="field-label">Harness</span>
           <div className="segmented" role="group" aria-label="Harness" style={{ alignSelf: 'flex-start' }}>

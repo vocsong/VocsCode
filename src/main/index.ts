@@ -16,7 +16,7 @@ import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-foc
 import { incidentWriter } from './incidents';
 import { DiagnosticsLogger } from './diagnostics';
 import { watchEventLoop } from './diag';
-import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, setGitDiagnostics, setGitLog } from './git';
+import { gitIdentityFacts, gitIssues, gitMergedHeads, gitPrFacts, gitPullRequests, gitResolveCommit, gitRetest, gitTestedChecks, setGitDiagnostics, setGitLog } from './git';
 import { otherProfiles, resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
 import { registerRoutineHandlers } from './handlers/routines';
@@ -610,7 +610,7 @@ async function main(): Promise<void> {
     settings: () => settings.get(),
     routines,
     github: {
-      facts: gitPrFacts, mergedHeads: gitMergedHeads, preview: previewMerge, merge: (request, wanted) => mergePullRequest(request, true, wanted),
+      facts: gitPrFacts, mergedHeads: gitMergedHeads, preview: previewMerge, merge: (request, wanted) => mergePullRequest(request, true, wanted), tested: gitTestedChecks, retest: gitRetest,
       pullRequests: gitPullRequests, issues: gitIssues
     },
     serverPath: runtime.resource('mcp', 'vocs-bots.mjs'),
