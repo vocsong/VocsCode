@@ -189,7 +189,7 @@ describe('round one', () => {
     const { job, head } = await built(world, TITLE, { jobHarness: 'antigravity' });
     const quote = await quiet(world);
     expect(quote).toMatchObject({ harness: 'antigravity' });
-    expect(quote.held).toMatch(/^Waiting for a supported review session\..*Not reviewed\.$/);
+    expect(quote.held).toBe('Waiting for a supported review session. This job runs on Antigravity, which can use some tools without asking the app first, so a reviewer could leave its copy. Not reviewed.');
     await expect(world.service.reviewAction(job.id, { action: 'start', head, agreement: '', repair: false })).rejects.toThrow('Waiting for a supported review session');
     expect(world.manager.list().some((meta) => meta.bot?.role === 'review')).toBe(false);
     // The job itself goes on as ever.

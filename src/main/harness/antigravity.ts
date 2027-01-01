@@ -8,8 +8,9 @@ import { withTimeout } from '../util/async';
 import { acpModelCatalog, type ConfigOptionLike } from './acp-config';
 import { shutdownChild, spawnTool } from './spawn';
 
-// Ask the ACP client about every tool. A vendor allowlist or saved Auto preference must not
-// make Vocs Code's permission mode silently less restrictive: the app's mode alone decides.
+// Meant to have the ACP client asked about every tool, whatever the CLI's own settings say. In agy 1.6.7
+// `toolPermission` has no effect from here, so nothing may rely on it: see S11 in
+// docs/specs/2026-12-30-native-review-slices.md.
 const antigravitySettings = JSON.stringify({ modelProvider: '', toolPermission: 'strict', allowNonWorkspaceAccess: false });
 export const ANTIGRAVITY_ACP_ARGS = ['--settings', antigravitySettings, 'acp'] as const;
 export const ANTIGRAVITY_SIGN_IN_MESSAGE = 'Sign in with Google in Settings → Providers & keys → Harness logins, then retry.';
