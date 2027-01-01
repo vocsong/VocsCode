@@ -521,7 +521,7 @@ async function gitComments(cwd: string, kind: 'issue' | 'pr', number: number): P
   }
 }
 
-const PR_FACTS_FIELDS = 'number,url,author,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,comments,reviews';
+const PR_FACTS_FIELDS = 'number,url,author,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,comments,reviews,mergeCommit';
 
 /** What a person or a review bot wrote on a pull request: in its conversation, as a review, or on a line of code. */
 export interface PrComment {
@@ -546,6 +546,8 @@ export interface PrFacts extends Omit<SessionPullRequest, 'head'> {
   comments: PrComment[];
   /** Some comments could not be read. */
   incomplete?: boolean;
+  /** What GitHub made of it when it was merged. */
+  mergeCommit?: string;
 }
 
 const written = (comments: readonly PrComment[]): PrComment[] => comments.filter(({ body }) => body.trim()).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
@@ -591,6 +593,7 @@ function prFactsOf(raw: Record<string, unknown> | null | undefined): PrFacts | u
     ...(head ? { head } : {}), ...(typeof raw.baseRefName === 'string' ? { base: raw.baseRefName } : {}), ...(typeof raw.headRefName === 'string' ? { branch: raw.headRefName } : {}),
     checks, merge: githubPrReadiness(raw, checks), conflicts: raw.mergeable === 'CONFLICTING',
     ...(typeof raw.reviewDecision === 'string' && raw.reviewDecision ? { decision: raw.reviewDecision } : {}),
+    ...(typeof (raw.mergeCommit as { oid?: unknown } | null | undefined)?.oid === 'string' ? { mergeCommit: (raw.mergeCommit as { oid: string }).oid } : {}),
     ...(typeof (raw.author as { login?: unknown } | null)?.login === 'string' ? { author: (raw.author as { login: string }).login } : {}),
     comments: written([...ghComments(raw.comments).map(({ author, body = '', createdAt, url = '' }) => ({ id: url.split('#')[1] ?? `${author}-${createdAt}`, body, ...(author ? { author } : {}), ...(createdAt === undefined ? {} : { createdAt }) })), ...prReviews(raw.reviews)])
   };

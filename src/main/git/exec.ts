@@ -132,7 +132,8 @@ export function isMutatingGitArgs(args: readonly string[]): { mutating: boolean;
 }
 
 export type GitRun = { code: number | null; stdout: string; stderr: string; timedOut?: boolean; truncated?: boolean };
-export type PrResult = { ok: boolean; url?: string; output?: string };
+/** `commit`: what a merge made of it, if GitHub said. */
+export type PrResult = { ok: boolean; url?: string; output?: string; commit?: string };
 
 /** runCapture marks a killed process with timedOut; legacy fakes only carry the stderr marker. */
 export const timedOut = (r: GitRun): boolean => r.timedOut === true || (r.code === null && /timed out after \d+ms/.test(r.stderr));

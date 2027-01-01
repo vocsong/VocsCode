@@ -79,7 +79,7 @@ describe.each(['cli', 'sdk'] as const)('a job on Pi (%s)', (runtime) => {
     expect(await look()).toEqual({});
     expect(reviewOf(world)?.axes[0]?.base).toContain('no shared files');
     await world.commit(world.repo, 'uses.js', "export { add } from './add.js';\n");
-    expect(await look()).toEqual({ wait: expect.stringContaining('uses.js') as string });
+    expect(await look()).toEqual({ wait: expect.stringContaining('uses.js') as string, keeps: true });
     await eventually(() => expect(statuses(world)).toEqual(['passed', 'passed']));
     expect(seen.reviews[1]!.meta.config).toMatchObject({ harness: 'pi', piRuntime: runtime, permissionMode: 'plan' });
     expect(there).toContain('uses.js');
