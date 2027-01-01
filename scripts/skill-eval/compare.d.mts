@@ -11,6 +11,7 @@ export function schedule(tasks: { id: string }[], repeats: number): PlannedPair[
 export function hide(value: string, hints: string[]): string;
 export function readJudgement(reply: string): { better: 1 | 2 | 'same'; reason: string } | null;
 export function loadPlan(planFile: string): Promise<unknown>;
+export function folderDigest(folder: string, wanted?: (file: string) => boolean): Promise<string>;
 export function compare(planFile: string, options: { runner: Runner; resultsRoot: string; signal?: AbortSignal; log?: (line: string) => void }): Promise<{ folder: string; result: Result }>;
 export function exitCode(result: Pick<Result, 'verdict' | 'madeUp'>): number;
 export function main(argv: string[], options?: { resultsRoot?: string; paidRunner?: () => Runner; print?: (line: string) => void }): Promise<number>;

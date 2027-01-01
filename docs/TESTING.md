@@ -195,6 +195,8 @@ Opt-in runs:
 - **Before and after speed comparison:** `node scripts/benchmark-abba.mjs --plan <plan.json>` compares two
   prebuilt versions ([guide](ABBA-BENCHMARK.md)). `tests/benchmark-abba.test.ts` checks it with made-up
   timings and measures nothing.
+- **Would the tests notice?** `node scripts/mutation/run.mjs` breaks one decision of the review, verification and merge
+  code at a time, in a copy, and runs the test that has to fail ([list](../scripts/mutation/list.mjs)). By hand, not in CI.
 
 ### Platform-gated tests
 

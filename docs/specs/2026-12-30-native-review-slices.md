@@ -268,12 +268,14 @@ Details in [advanced verification](2026-12-30-advanced-verification.md).
 
 | Slice | You get | Owns | Needs | Tests | Approval |
 | --- | --- | --- | --- | --- | --- |
-| **S18** Mutation | A list of mistakes your tests would miss | `scripts/mutation/` | None; better after S1 | Q10 | StrykerJS |
+| **S18** Mutation. Hand-picked list done: 20 breaks, all caught, run by hand with `node scripts/mutation/run.mjs`. It found three missing tests. Breaks in `jobs.ts` and `job-pr.ts` follow after S14 | A list of mistakes your tests would miss | `scripts/mutation/` | None; better after S1 | Q10 | StrykerJS still needs approval and isn't installed |
 | **S19** Controller model | Planted controller faults are found | `tests/formal-integration-*.test.ts` | S14 | Q10 | Policy entry; TLC |
-| **S20** Simulation | Restart races that can be replayed | `tests/support/schedule/`, fixtures | S6 | Q11 | Policy entry |
+| **S20** Simulation (built) | Restart races that can be replayed | `tests/support/schedule/`, fixtures, `tests/review-schedule.test.ts` | S6 | Q11 | Policy entry, not asked for yet |
 | **S21** Benchmarks | An honest faster, slower or can't tell | `scripts/benchmark-abba.mjs` | None | Q09 | None on this PC in a quiet window |
 | **S22** Three systems | A matrix that can't be green without tests | Closing check, matrix view | S8 | Q07 | CI and policy change |
 | **S23** Other languages | Tools of Rust and Python projects | `src/main/verification/adapters/` | S9 | N22 | Each tool |
+
+**S20 as built:** `tests/review-schedule.test.ts` runs the real review and recovery code in 1,200 orders per run, always the same ones. Git, the disk, sessions, models and the clock are played. A failure prints its seed and path and the command that plays it again: `SCHEDULE_REPLAY='<seed>:<path>' npx vitest run tests/review-schedule.test.ts -t '<scene>'`. `SCHEDULE_KEEP='<name>'` beside it keeps the order as a fixture, and `SCHEDULE_TIMES='30'` tries thirty times as many. It is a bounded search and no proof. It leaves out usage limits, failed writes, the Spec reviewer, investigations, merges, and the real jobs, Git and harnesses.
 
 ## Phase 7 · Skills
 
@@ -282,7 +284,7 @@ Details in [skill evaluation](2026-12-30-skill-evaluation.md).
 | Slice | You get | Owns | Needs | Tests | Approval |
 | --- | --- | --- | --- | --- | --- |
 | **S24** Compare | Which of two versions works better, and how sure that is | `scripts/skill-eval/`, cleaned fixtures | None | N23, N24 | Every run (paid) |
-| **S25** Decide | Publish with evidence, and go back | Decision record and rollback | S24 | Q12, N25 | Every publication |
+| **S25** Decide | Publish with evidence, and go back. Built as [`publish.mjs`](../../scripts/skill-eval/README.md#decide-publish-go-back); nothing has been published with it | `scripts/skill-eval/publish.mjs`: decision record and rollback | S24 | Q12, N25 | Every publication |
 
 ## Phase 8 · Only if you decide so
 
