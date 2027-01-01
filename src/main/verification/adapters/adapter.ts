@@ -1,8 +1,9 @@
 /**
  * How a language tells the app which checks a project has. An adapter only reads files it is handed: it gets no path to
- * open, no shell and no network. To add one, write it beside `javascript.ts` and list it in `index.ts`.
+ * open, no shell and no network. To add one, write it beside `rust.ts` and list it in `index.ts`.
  */
 import type { Certainty, CheckKind } from '../../../shared/project-verification';
+import type { ResultReader } from './results';
 
 /** One folder of the project. Files are named without a path. */
 export interface ProjectFolder {
@@ -23,6 +24,12 @@ export interface AdapterCheck {
   caution?: string;
   /** Finds this check in the text of a workflow. */
   inCi?: RegExp;
+  /** Nothing else points to it, so without such a workflow it is left out. */
+  onlyInCi?: true;
+  /** What has to be on this computer to start it. It is only looked for, never started or installed. */
+  program?: string;
+  /** How its recorded output is read. Without one, what it gives is unknown. */
+  result?: ResultReader;
 }
 
 export interface AdapterResult {

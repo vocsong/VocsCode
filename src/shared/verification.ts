@@ -3,7 +3,8 @@
  * people's decisions, side by side. Built by `src/main/verification/`; nothing here runs a check.
  */
 
-export type CheckResult = 'passed' | 'failed' | 'error' | 'blocked' | 'stale' | 'waived' | 'pending' | 'skipped' | 'not-run';
+/** `unknown`: it ran, or should have, but nothing proves how it went. Never as good as passed. */
+export type CheckResult = 'passed' | 'failed' | 'error' | 'blocked' | 'stale' | 'waived' | 'pending' | 'skipped' | 'not-run' | 'unknown';
 
 /** Everything a result is only true for. A field the producer cannot know is null, never guessed. */
 export interface VerificationBinding {
@@ -83,6 +84,7 @@ export const VERIFICATION_REASONS = {
   'check-not-run': 'No run of this check is recorded.',
   'check-failed': 'This check failed.',
   'check-error': 'This check could not finish.',
+  'check-unknown': 'What this check gave can’t be read, or it checked nothing. That is not a pass.',
   'check-blocked': 'This check was blocked.',
   'check-stale': 'The result of this check is out of date.',
   'check-waived-in-engine': 'The engine lists this check as waived. That is not a pass.',
@@ -232,7 +234,7 @@ const REASON_ACTORS: Record<VerificationReasonCode, VerificationActor | null> = 
   'record-missing': 'job', 'record-unreadable': 'job', 'record-malformed': 'job', 'record-stale': 'job', 'record-foreign': 'job', 'record-mismatch': 'job',
   'record-incomplete': 'job', 'environment-unknown': 'job', 'pull-request-closed': 'owner', 'strict-target': 'owner', 'target-moved': 'job', 'target-unknown': 'outside',
   'policy-unreadable': 'outside', 'policy-not-from-base': 'job', 'helper-not-from-base': 'job', 'plan-problem': 'job', 'plan-incomplete': 'job',
-  'check-not-run': 'job', 'check-failed': 'job', 'check-error': 'job', 'check-blocked': 'job', 'check-stale': 'job', 'check-waived-in-engine': 'job',
+  'check-not-run': 'job', 'check-failed': 'job', 'check-error': 'job', 'check-unknown': 'job', 'check-blocked': 'job', 'check-stale': 'job', 'check-waived-in-engine': 'job',
   'no-tests-run': 'job', 'tests-unknown': 'job', 'tests-skipped': 'job', 'checklist-blocks': 'job', 'checklist-needs-evidence': 'job', 'checklist-contradiction': 'job',
   'skips-unreviewed': 'outside', 'skip-list-incomplete': 'job', 'skip-other-platform': 'job', 'skip-new': 'job', 'skip-affected': 'job', 'skip-unexplained': 'job',
   'advisory-not-run': null, 'wrong-producer': 'job', 'ci-missing': 'github', 'ci-pending': 'github', 'ci-not-successful': 'job', 'ci-base-unknown': 'outside',

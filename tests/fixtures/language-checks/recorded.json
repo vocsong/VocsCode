@@ -1,0 +1,121 @@
+{
+  "cargo-check-broken": {
+    "exitCode": 101,
+    "stdout": "{\"reason\":\"compiler-message\",\"package_id\":\"path+file:////sample/rsbad#sample@0.1.0\",\"manifest_path\":\"/sample\\\\rsbad\\\\Cargo.toml\",\"target\":{\"kind\":[\"lib\"],\"crate_types\":[\"lib\"],\"name\":\"sample\",\"src_path\":\"/sample\\\\rsbad\\\\src\\\\lib.rs\",\"edition\":\"2021\",\"doc\":true,\"doctest\":true,\"test\":true},\"message\":{\"level\":\"error\",\"message\":\"mismatched types\"}}\n{\"reason\":\"compiler-message\",\"package_id\":\"path+file:////sample/rsbad#sample@0.1.0\",\"manifest_path\":\"/sample\\\\rsbad\\\\Cargo.toml\",\"target\":{\"kind\":[\"lib\"],\"crate_types\":[\"lib\"],\"name\":\"sample\",\"src_path\":\"/sample\\\\rsbad\\\\src\\\\lib.rs\",\"edition\":\"2021\",\"doc\":true,\"doctest\":true,\"test\":true},\"message\":{\"level\":\"failure-note\",\"message\":\"For more information about this error, try `rustc --explain E0308`.\"}}\n{\"reason\":\"build-finished\",\"success\":false}\n",
+    "stderr": "    Checking sample v0.1.0 (/sample\\rsbad)\nerror: could not compile `sample` (lib) due to 1 previous error\n"
+  },
+  "cargo-check-good": {
+    "exitCode": 0,
+    "stdout": "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:////sample/rs#sample@0.1.0\",\"manifest_path\":\"/sample\\\\rs\\\\Cargo.toml\",\"target\":{\"kind\":[\"lib\"],\"crate_types\":[\"lib\"],\"name\":\"sample\",\"src_path\":\"/sample\\\\rs\\\\src\\\\lib.rs\",\"edition\":\"2021\",\"doc\":true,\"doctest\":true,\"test\":true},\"features\":[],\"filenames\":[\"/sample/t5\\\\debug\\\\deps\\\\libsample-50a1f152683acb01.rmeta\"],\"executable\":null,\"fresh\":false}\n{\"reason\":\"build-finished\",\"success\":true}\n",
+    "stderr": "    Checking sample v0.1.0 (/sample\\rs)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s\n"
+  },
+  "cargo-test-broken": {
+    "exitCode": 101,
+    "stdout": "",
+    "stderr": "   Compiling sample v0.1.0 (/sample\\rsbad)\nerror[E0308]: mismatched types\n  --> src\\lib.rs:10:23\n   |\n10 | pub fn bad() -> i32 { \"x\" }\n   |                 ---   ^^^ expected `i32`, found `&str`\n   |                 |\n   |                 expected `i32` because of return type\n\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `sample` (lib) due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...\nerror: could not compile `sample` (lib test) due to 1 previous error\n"
+  },
+  "cargo-test-empty": {
+    "exitCode": 0,
+    "stdout": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling sample v0.1.0 (/sample\\rsempty)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s\n     Running unittests src\\lib.rs (/sample/t2\\debug\\deps\\sample-5aae19de9327d156.exe)\n   Doc-tests sample\n"
+  },
+  "cargo-test-failed": {
+    "exitCode": 101,
+    "stdout": "\nrunning 1 test\ntest no ... FAILED\n\nfailures:\n\n---- no stdout ----\n\nthread 'no' (14360) panicked at src\\lib.rs:3:5:\nassertion failed: false\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    no\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr": "   Compiling sample v0.1.0 (/sample\\rsfail)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running unittests src\\lib.rs (/sample/t3\\debug\\deps\\sample-5aae19de9327d156.exe)\nerror: test failed, to rerun pass `--lib`\n"
+  },
+  "cargo-test-mixed": {
+    "exitCode": 0,
+    "stdout": "\nrunning 2 tests\ntest tests::slow ... ignored\ntest tests::adds ... ok\n\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest src\\lib.rs - two (line 1) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s\n\n",
+    "stderr": "    Blocking waiting for file lock on package cache\n   Compiling sample v0.1.0 (/sample\\rs)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.56s\n     Running unittests src\\lib.rs (/sample/t1\\debug\\deps\\sample-5aae19de9327d156.exe)\n   Doc-tests sample\n"
+  },
+  "clippy-denied": {
+    "exitCode": 101,
+    "stdout": "{\"reason\":\"compiler-message\",\"package_id\":\"path+file:////sample/rs#sample@0.1.0\",\"manifest_path\":\"/sample\\\\rs\\\\Cargo.toml\",\"target\":{\"kind\":[\"lib\"],\"crate_types\":[\"lib\"],\"name\":\"sample\",\"src_path\":\"/sample\\\\rs\\\\src\\\\lib.rs\",\"edition\":\"2021\",\"doc\":true,\"doctest\":true,\"test\":true},\"message\":{\"level\":\"error\",\"message\":\"this could be a `const fn`\"}}\n{\"reason\":\"build-finished\",\"success\":false}\n",
+    "stderr": "    Blocking waiting for file lock on package cache\n    Checking sample v0.1.0 (/sample\\rs)\nerror: could not compile `sample` (lib) due to 1 previous error\n"
+  },
+  "clippy-good": {
+    "exitCode": 0,
+    "stdout": "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:////sample/rs#sample@0.1.0\",\"manifest_path\":\"/sample\\\\rs\\\\Cargo.toml\",\"target\":{\"kind\":[\"lib\"],\"crate_types\":[\"lib\"],\"name\":\"sample\",\"src_path\":\"/sample\\\\rs\\\\src\\\\lib.rs\",\"edition\":\"2021\",\"doc\":true,\"doctest\":true,\"test\":true},\"features\":[],\"filenames\":[\"/sample/t7\\\\debug\\\\deps\\\\libsample-c69f0ee879c3b380.rmeta\"],\"executable\":null,\"fresh\":false}\n{\"reason\":\"build-finished\",\"success\":true}\n",
+    "stderr": "    Blocking waiting for file lock on package cache\n    Checking sample v0.1.0 (/sample\\rs)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s\n"
+  },
+  "fmt-dirty": {
+    "exitCode": 1,
+    "stdout": "[lib (2021)] \"/sample\\\\rs\\\\src\\\\lib.rs\"\nrustfmt --edition 2021 --check /sample\\rs\\src\\lib.rs\nDiff in /sample\\rs\\src\\lib.rs:1:\n /// ```\n /// assert_eq!(sample::two(), 2);\n /// ```\n\u001b[31m-pub fn two() -> i32 { 2 }\n\u001b[0m\u001b[32m+pub fn two() -> i32 {\n\u001b[0m\u001b[32m+    2\n\u001b[0m\u001b[32m+}\n\u001b[0m #[cfg(test)]\n mod tests {\n\u001b[31m-    #[test] fn adds() { assert_eq!(super::two(), 2); }\n\u001b[0m\u001b[31m-    #[test] #[ignore] fn slow() {}\n\u001b[0m\u001b[32m+    #[test]\n\u001b[0m\u001b[32m+    fn adds() {\n\u001b[0m\u001b[32m+        assert_eq!(super::two(), 2);\n\u001b[0m\u001b[32m+    }\n\u001b[0m\u001b[32m+    #[test]\n\u001b[0m\u001b[32m+    #[ignore]\n\u001b[0m\u001b[32m+    fn slow() {}\n\u001b[0m }\n \n",
+    "stderr": ""
+  },
+  "fmt-good": {
+    "exitCode": 0,
+    "stdout": "[lib (2021)] \"/sample\\\\rsfail\\\\src\\\\lib.rs\"\nrustfmt --edition 2021 --check /sample\\rsfail\\src\\lib.rs\n",
+    "stderr": ""
+  },
+  "format-dirty": {
+    "exitCode": 1,
+    "stdout": "Would reformat: a.py\n1 file would be reformatted\n",
+    "stderr": ""
+  },
+  "format-empty": {
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "warning: No Python files found under the given path(s)\n"
+  },
+  "format-good": {
+    "exitCode": 0,
+    "stdout": "1 file already formatted\n",
+    "stderr": ""
+  },
+  "kani-missing": {
+    "exitCode": 101,
+    "stdout": "",
+    "stderr": "error: no such command: `kani`\n\nhelp: a command with a similar name exists: `yank`\n\nhelp: view all installed commands with `cargo --list`\nhelp: find a package to install `kani` with `cargo search cargo-kani`\n"
+  },
+  "mutants-missing": {
+    "exitCode": 101,
+    "stdout": "",
+    "stderr": "error: no such command: `mutants`\n\nhelp: view all installed commands with `cargo --list`\nhelp: find a package to install `mutants` with `cargo search cargo-mutants`\n"
+  },
+  "mypy-missing": {
+    "exitCode": 1,
+    "stdout": "",
+    "stderr": "python: No module named mypy\n"
+  },
+  "pytest-empty": {
+    "exitCode": 5,
+    "stdout": "",
+    "stderr": "",
+    "report": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites name=\"pytest tests\"><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"0\" time=\"0.008\" timestamp=\"2027-01-01T16:08:36.799580+08:00\" hostname=\"host\" /></testsuites>"
+  },
+  "pytest-good": {
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "",
+    "report": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites name=\"pytest tests\"><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.015\" timestamp=\"2027-01-01T16:08:36.767985+08:00\" hostname=\"host\"><testcase classname=\"test_a\" name=\"test_a\" time=\"0.001\" /></testsuite></testsuites>"
+  },
+  "pytest-mixed": {
+    "exitCode": 1,
+    "stdout": "",
+    "stderr": "",
+    "report": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites name=\"pytest tests\"><testsuite name=\"pytest\" errors=\"0\" failures=\"1\" skipped=\"1\" tests=\"3\" time=\"0.076\" timestamp=\"2027-01-01T16:08:36.777297+08:00\" hostname=\"host\"><testcase classname=\"test_a\" name=\"test_a\" time=\"0.001\" /><testcase classname=\"test_f\" name=\"test_f\" time=\"0.001\"><failure message=\"assert 0\">def test_f():\n&gt;       assert 0\nE       assert 0\n\ntest_f.py:2: AssertionError</failure></testcase><testcase classname=\"test_s\" name=\"test_s\" time=\"0.000\"><skipped type=\"pytest.skip\" message=\"unconditional skip\">/sample\\mixed\\test_s.py:4: unconditional skip</skipped></testcase></testsuite></testsuites>"
+  },
+  "pytest-skipped": {
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "",
+    "report": "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites name=\"pytest tests\"><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"1\" tests=\"1\" time=\"0.013\" timestamp=\"2027-01-01T16:08:36.786242+08:00\" hostname=\"host\"><testcase classname=\"test_s\" name=\"test_s\" time=\"0.000\"><skipped type=\"pytest.skip\" message=\"unconditional skip\">/sample\\skipped\\test_s.py:4: unconditional skip</skipped></testcase></testsuite></testsuites>"
+  },
+  "ruff-dirty": {
+    "exitCode": 1,
+    "stdout": "[\n  {\n    \"cell\": null,\n    \"code\": \"F401\",\n    \"end_location\": {\n      \"column\": 10,\n      \"row\": 1\n    },\n    \"filename\": \"/sample\\\\dirty\\\\a.py\",\n    \"fix\": {\n      \"applicability\": \"safe\",\n      \"edits\": [\n        {\n          \"content\": \"\",\n          \"end_location\": {\n            \"column\": 1,\n            \"row\": 2\n          },\n          \"location\": {\n            \"column\": 1,\n            \"row\": 1\n          }\n        }\n      ],\n      \"message\": \"Remove unused import: `os`\"\n    },\n    \"location\": {\n      \"column\": 8,\n      \"row\": 1\n    },\n    \"message\": \"`os` imported but unused\",\n    \"name\": \"unused-import\",\n    \"noqa_row\": 1,\n    \"severity\": \"error\",\n    \"url\": \"https://docs.astral.sh/ruff/rules/unused-import\"\n  }\n]",
+    "stderr": "[2027-01-01][16:08:36][ruff::commands::check][DEBUG] Checked 1 files in: 4.9237ms\n"
+  },
+  "ruff-empty": {
+    "exitCode": 0,
+    "stdout": "[]",
+    "stderr": "warning: No Python files found under the given path(s)\n"
+  },
+  "ruff-good": {
+    "exitCode": 0,
+    "stdout": "[]",
+    "stderr": "[2027-01-01][16:08:36][ruff::commands::check][DEBUG] Checked 1 files in: 1.7981ms\n"
+  }
+}

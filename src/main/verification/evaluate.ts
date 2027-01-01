@@ -66,7 +66,7 @@ const ENGINE_REASONS: Record<Exclude<EngineCheck['status'], 'PASS'>, Verificatio
   FAIL: 'check-failed', ERROR: 'check-error', BLOCKED: 'check-blocked', STALE: 'check-stale', WAIVED: 'check-waived-in-engine', NOT_RUN: 'check-not-run'
 };
 const RUN_REASONS: Partial<Record<CheckResult, VerificationReasonCode>> = {
-  failed: 'check-failed', error: 'check-error', blocked: 'check-blocked', stale: 'check-stale', waived: 'check-waived-in-engine'
+  failed: 'check-failed', error: 'check-error', blocked: 'check-blocked', stale: 'check-stale', waived: 'check-waived-in-engine', unknown: 'check-unknown'
 };
 const UNKNOWN_ENVIRONMENT = { platform: null, arch: null, node: null };
 

@@ -2,6 +2,7 @@
  * Which checks a project has, found by reading it. Nothing of the project is run, installed or changed, and nothing is
  * sent: the only program started is Git, with questions it answers from the disk. Languages are in `adapters/`.
  */
+import os from 'node:os';
 import path from 'node:path';
 import { CHECK_KINDS, type FoundCheck, type ProjectDocument, type ProjectGit, type ProjectPart, type ProjectVerification } from '../../shared/project-verification';
 import { BASE_BRANCHES, gitBin } from '../git/exec';
@@ -162,9 +163,45 @@ function isMember(globs: readonly string[], folder: string): boolean {
   return member;
 }
 
-async function readParts(reader: Reader, top: string, folder: string): Promise<{ parts: ProjectPart[]; checks: (FoundCheck & Pick<AdapterCheck, 'inCi'>)[] }> {
+type Found = FoundCheck & Pick<AdapterCheck, 'inCi' | 'onlyInCi'> & { language: string };
+
+/** Says which programs are not on this computer, by looking for their files. Links inside the project aren't followed. */
+class Programs {
+  private readonly known = new Map<string, Promise<boolean>>();
+  private readonly endings = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
+  private readonly onPath = [...(process.env.PATH ?? '').split(path.delimiter), path.join(os.homedir(), '.cargo', 'bin')].filter((dir) => path.isAbsolute(dir));
+
+  constructor(private readonly reader: Reader) {}
+
+  /** `dirs`: the folder of the check and those above it. */
+  async has(program: string, dirs: readonly string[]): Promise<boolean> {
+    for (const dir of dirs) if (await this.once(`${dir}\0${program}`, () => this.inEnvironment(program, dir))) return true;
+    return this.once(program, async () => (await Promise.all(this.onPath.flatMap((dir) => this.endings.map((ending) => fs.stat(path.join(dir, program + ending)).then((stat) => stat.isFile(), () => false))))).includes(true));
+  }
+
+  private once(key: string, look: () => Promise<boolean>): Promise<boolean> {
+    const known = this.known.get(key) ?? look();
+    this.known.set(key, known);
+    return known;
+  }
+
+  private async inEnvironment(program: string, dir: string): Promise<boolean> {
+    const { folders } = await this.reader.list(dir, '');
+    for (const name of ['.venv', 'venv'].filter((entry) => folders.includes(entry))) {
+      const inside = (await this.reader.list(path.join(dir, name), name)).folders;
+      for (const bin of ['Scripts', 'bin'].filter((entry) => inside.includes(entry))) {
+        const { files } = await this.reader.list(path.join(dir, name, bin), name);
+        if (this.endings.some((ending) => files.has(program + ending))) return true;
+      }
+    }
+    return false;
+  }
+}
+
+async function readParts(reader: Reader, top: string, folder: string): Promise<{ parts: ProjectPart[]; checks: Found[] }> {
   const parts: ProjectPart[] = [];
-  const checks: (FoundCheck & Pick<AdapterCheck, 'inCi'>)[] = [];
+  const checks: Found[] = [];
+  const programs = new Programs(reader);
   const workspaces: { folder: string; language: string; members: string[] }[] = [];
   const outer: ProjectFolder[] = [];
   for (let dir = folder; !samePath(dir, top) && path.dirname(dir) !== dir;) {
@@ -190,10 +227,13 @@ async function readParts(reader: Reader, top: string, folder: string): Promise<{
       const unlisted = over.length > 0 && !over.some((entry) => isMember(entry.members, entry.folder ? shown.slice(entry.folder.length + 1) : shown));
       if (result.members) workspaces.push({ folder: shown, language: adapter.language, members: result.members });
       parts.push({ folder: shown, language: adapter.language, manifest, ...(result.name ? { name: result.name } : {}), ...(result.tool ? { tool: result.tool } : {}), ...(unlisted ? { unlisted } : {}) });
-      for (const { name, ...check } of result.checks) {
+      for (const { name, program, result: _reader, ...check } of result.checks) {
         // A tool set up in a part is usually started from above it.
-        const startedAbove = check.certainty === 'guess' && checks.some((entry) => entry.kind === check.kind && entry.command && (!entry.folder || shown.startsWith(`${entry.folder}/`)));
-        if (!startedAbove) checks.push({ ...check, id: `${shown}:${adapter.language}:${name}`, folder: shown, ci: [] });
+        const startedAbove = check.certainty === 'guess' && check.kind !== 'other' && checks.some((entry) => entry.language === adapter.language && entry.kind === check.kind && entry.command && (!entry.folder || shown.startsWith(`${entry.folder}/`)));
+        if (startedAbove || check.onlyInCi && shown) continue;
+        const missing = program && !await programs.has(program, [here, ...above].map((entry) => path.join(folder, entry.path)));
+        const caution = [check.caution, missing && `${program} was not found on this computer, neither on the PATH nor in the project’s .venv. The app installs nothing.`].filter(Boolean).join(' ');
+        checks.push({ ...check, id: `${shown}:${adapter.language}:${name}`, folder: shown, ci: [], language: adapter.language, ...(caution ? { caution } : {}) });
       }
     }
     for (const { language, manifests } of RECOGNISED) {
@@ -208,14 +248,15 @@ async function readParts(reader: Reader, top: string, folder: string): Promise<{
 }
 
 /** One of each kind to begin with, from the top of the project, or else from each of its parts. */
-function starterOf(checks: readonly FoundCheck[]): string[] {
+function starterOf(checks: readonly FoundCheck[], languageOf: ReadonlyMap<string, string>): string[] {
   const usable = checks.filter(({ command, caution }) => command && !caution);
-  return STARTER_KINDS.flatMap((kind) => {
-    const ofKind = usable.filter((check) => check.kind === kind);
+  const languages = [...new Set(usable.map(({ id }) => languageOf.get(id)))];
+  return STARTER_KINDS.flatMap((kind) => languages.flatMap((language) => {
+    const ofKind = usable.filter((check) => check.kind === kind && languageOf.get(check.id) === language);
     const places = ofKind.some(({ folder }) => !folder) ? [''] : [...new Set(ofKind.map(({ folder }) => folder))];
     // The shortest is the general one: `test` before `test:unit`.
     return places.flatMap((place) => ofKind.filter(({ folder }) => folder === place).sort((a, b) => Number(b.certainty === 'sure') - Number(a.certainty === 'sure') || (a.command?.length ?? 0) - (b.command?.length ?? 0))[0]?.id ?? []);
-  });
+  }));
 }
 
 export async function discoverProject(folder: string, saved: SavedCorrection = {}): Promise<ProjectVerification> {
@@ -223,13 +264,13 @@ export async function discoverProject(folder: string, saved: SavedCorrection = {
   const project = await readGit(folder, saved, reader.notes);
   const top = project?.root ?? folder;
   const [policy, { documents, workflows }, { parts, checks: found }] = await Promise.all([readPolicy(top, project), readDocuments(reader, top, folder), readParts(reader, top, folder)]);
-  const checks = found.map(({ inCi, ...check }): FoundCheck => ({
-    ...check,
+  const checks = found.flatMap(({ inCi, onlyInCi, language: _language, ...check }): FoundCheck[] => {
     // A workflow's command could be about any part, so only those of the top are matched.
-    ci: inCi && !check.folder && samePath(top, folder) ? workflows.filter(({ text }) => inCi.test(text)).map(({ file }) => file) : []
-  })).sort((a, b) => a.folder.localeCompare(b.folder) || CHECK_KINDS.indexOf(a.kind) - CHECK_KINDS.indexOf(b.kind));
+    const ci = inCi && !check.folder && samePath(top, folder) ? workflows.filter(({ text }) => inCi.test(text)).map(({ file }) => file) : [];
+    return onlyInCi && !ci.length ? [] : [{ ...check, ci, ...(onlyInCi && ci[0] ? { source: { ...check.source, file: ci[0] } } : {}) }];
+  }).sort((a, b) => a.folder.localeCompare(b.folder) || CHECK_KINDS.indexOf(a.kind) - CHECK_KINDS.indexOf(b.kind));
   return {
     folder, git: project, parts, checks, documents, policy, notes: [...reader.notes], at: Date.now(),
-    starter: policy.state === 'none' || policy.state === 'folder-only' ? starterOf(checks) : null
+    starter: policy.state === 'none' || policy.state === 'folder-only' ? starterOf(checks, new Map(found.map(({ id, language }) => [id, language]))) : null
   };
 }

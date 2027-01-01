@@ -525,6 +525,7 @@ describe('records that are not about this change', () => {
     expect(e2e({ binding: { ...binding, repository: 'other/app' } })).toContain('record-foreign');
     expect(e2e({ environment: { platform: null, arch: null, node: null } })).toContain('environment-unknown');
     expect(e2e({ runner: { role: 'verifier', name: 'someone' } })).toContain('wrong-producer');
+    expect(e2e({ result: 'unknown' }), 'whatever the counts say').toContain('check-unknown');
   });
 
   it('notices a checklist that leaves out a problem of the report', () => {
