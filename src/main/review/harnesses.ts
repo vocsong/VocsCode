@@ -1,7 +1,8 @@
 /** How a review runs on each harness that can hold one: what it takes from that harness's own settings, who gets the code, and its gate. */
 import { PiCopyGate } from '../../../resources/pi/review-gate';
 import type { ReviewHarness } from '../../shared/review';
-import type { AppSettings, EffortLevel, ModelRef, PiRuntime } from '../../shared/types';
+import { harnessShort } from '../../shared/session-title';
+import type { AppSettings, EffortLevel, HarnessId, ModelRef, PiRuntime } from '../../shared/types';
 import { piReviewSettings, piSendsTo } from '../harness/pi-review';
 import { CopyGate, type ReviewGate } from './gate';
 import { claudeFileSettings, managedHooks, sendsTo } from './roles';
@@ -31,3 +32,10 @@ export const REVIEWERS: Record<ReviewHarness, Reviewer> = {
     gate: (root) => new PiCopyGate(root)
   }
 };
+
+/** Why no review runs on a harness, to follow its name. Antigravity: S11 in docs/specs/2026-12-30-native-review-slices.md says what was tried and what would change it. */
+const UNBOUNDED: Partial<Record<HarnessId, string>> = {
+  antigravity: 'which can use some tools without asking the app first, so a reviewer could leave its copy'
+};
+export const runsOnUnbounded = (who: string, harness: HarnessId): string =>
+  `Waiting for a supported review session. ${who} runs on ${harnessShort(harness)}, ${UNBOUNDED[harness] ?? `and the app can’t yet keep a ${harnessShort(harness)} reviewer inside its copy`}. Not reviewed.`;

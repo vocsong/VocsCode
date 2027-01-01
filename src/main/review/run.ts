@@ -4,14 +4,13 @@
  */
 import type { AppSettings, BotSessionTag, PiRuntime, SessionEvent, TranscriptItem } from '../../shared/types';
 import { canReview, type ReviewAttempt, type ReviewAxis, type ReviewFinding, type ReviewState, type ReviewStatus, criterionId } from '../../shared/review';
-import { harnessShort } from '../../shared/session-title';
 import { usageLimitOf, type UsageLimit } from '../../shared/usage-limit';
 import type { BotContext } from '../bots/context';
 import { STALL } from '../bots/watch';
 import type { ReviewContext } from '../harness/types';
 import { redactSecrets } from '../log';
 import { errorMessage } from '../util/async';
-import { REVIEWERS } from './harnesses';
+import { REVIEWERS, runsOnUnbounded } from './harnesses';
 import { correctionText, readReport, type Report } from './report';
 import { independence, reviewerPrompt, reviewerTask, type RoleSession } from './roles';
 import { ReviewHeld, type ReviewCopies, type ReviewCopy } from './snapshot';
@@ -42,7 +41,7 @@ export const askedOf = ({ harness, model, effort }: RoleSession): Pick<RoleSessi
 /** What a reviewer runs on, with what the harness's own settings add, and who gets the code. Or why it can't run. `who`: what is reviewed, in the reason. */
 export async function reviewerOn(settings: AppSettings, role: RoleSession, { who, roots, piRuntime: runtime }: { who: string; roots: readonly [string, ...string[]]; piRuntime?: PiRuntime | undefined }): Promise<Reviewer> {
   const { harness } = role;
-  if (!canReview(harness)) return { ...role, goesTo: { name: '', route: '' }, held: `Waiting for a supported review session. ${who} runs on ${harnessShort(harness)}, and the app can’t yet keep a ${harnessShort(harness)} reviewer inside its copy. Not reviewed.` };
+  if (!canReview(harness)) return { ...role, goesTo: { name: '', route: '' }, held: runsOnUnbounded(who, harness) };
   const piRuntime = harness === 'pi' ? runtime : undefined;
   // As for any session without a model of its own: the app's choice first, then what the harness's settings say. Pi's SDK doesn't ask the app.
   const chosen = role.model ?? (piRuntime === 'sdk' ? undefined : settings.defaultModelByHarness[harness]);

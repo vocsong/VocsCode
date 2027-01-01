@@ -129,6 +129,8 @@ export class AcpAdapter implements HarnessAdapter {
 
   async start(): Promise<void> {
     const meta = this.ctx.session();
+    // An ACP agent decides itself what it asks about, so a gate here would miss the rest.
+    if (this.ctx.review) throw new Error('The app can’t keep a reviewer inside its copy on this harness.');
     const { preset, command, args, env } = await resolveAcpLaunch(this.ctx, this.id);
     this.preset = preset;
     // Preset args are user-visible configuration, not secrets (keys travel in env).
@@ -864,8 +866,9 @@ export class AcpAdapter implements HarnessAdapter {
     assertPermissionModeOffered(this.id, mode);
     if (!this.conn || !this.sessionId) return;
     if (this.busy || this.applyingMode) throw new Error('Wait for the current Antigravity activity before changing permissions.');
-    // Every mode but Plan runs the CLI in `default` under its strict tool policy, so each tool call
-    // reaches onRequestPermission and Accept edits / Auto / Full access are enforced client-side.
+    // Every mode but Plan runs the CLI in `default`, and Accept edits / Auto / Full access are enforced
+    // client-side for what reaches onRequestPermission. That isn't every call: see S11 in
+    // docs/specs/2026-12-30-native-review-slices.md.
     const modeId = mode === 'plan' ? 'plan' : 'default';
     if (!this.sessionModes?.availableModes.some((value) => value.id === modeId)) {
       throw new Error('Antigravity CLI did not offer the requested permission mode. Update the CLI and retry.');

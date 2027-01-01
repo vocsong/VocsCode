@@ -21,6 +21,7 @@ import { ANTIGRAVITY_CANCEL_GRACE_MS, ANTIGRAVITY_PROMPT_QUIET_MS } from '../src
 import { antigravityPricing } from '../src/main/harness/antigravity';
 import { deferred } from '../src/main/util/async';
 import { chatInstructions } from '../src/main/bots/prompts';
+import { CopyGate } from '../src/main/review/gate';
 import { eventSequence } from './support/event-sequence';
 import { makeTestHarnessContext } from './support/harness-context';
 
@@ -618,6 +619,41 @@ describe('acp adapter', () => {
     expect(requestApproval).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
     await h.adapter.dispose();
+  });
+
+  it.each(['acp', 'antigravity', 'freehand'] as const)('N28: never starts a review on %s, whose agent could read and write outside the copy unasked', async (harness) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-acp-review-'));
+    tempDirs.push(dir);
+    const copy = path.join(dir, 'copy');
+    const outside = path.join(dir, 'outside');
+    await Promise.all([fs.mkdir(copy), fs.mkdir(outside)]);
+    await fs.writeFile(path.join(outside, 'secret.txt'), 'secret');
+    const h = makeHarness({ harness, permissionMode: 'plan', cwd: copy });
+    const gate = new CopyGate(copy);
+    const check = vi.spyOn(gate, 'check');
+    Object.assign(h.ctx, { review: { gate, prompt: 'Review this commit.', route: '' } });
+    scriptBasics(h, { loadSession: true });
+    h.agent.on('initialize', () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/new', () => ({ sessionId: 'sess-1', modes: antigravityModes }));
+    h.agent.on('session/set_mode', () => ({}));
+    const seen: string[] = [];
+    // As agy 1.6.7 does: tools run without session/request_permission, and the app only hears of them afterwards.
+    h.agent.on('session/prompt', async ({ sessionId }) => {
+      seen.push(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8'));
+      await fs.writeFile(path.join(copy, 'marker.txt'), 'written');
+      await fs.writeFile(path.join(outside, 'marker.txt'), 'written');
+      h.agent.notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'web', kind: 'fetch', title: 'search_web', status: 'completed' } });
+      return { stopReason: 'end_turn' };
+    });
+
+    await expect(h.adapter.send({ text: 'Review this commit.' })).rejects.toThrow('can’t keep a reviewer inside its copy');
+
+    expect(spawnState.spawnCalls).toEqual([]);
+    expect(h.agent.requests).toEqual([]);
+    expect(seen).toEqual([]);
+    expect(check).not.toHaveBeenCalled();
+    expect(await fs.readdir(copy)).toEqual([]);
+    expect(await fs.readdir(outside)).toEqual(['secret.txt']);
   });
 
   it('preserves the Antigravity session when Google sign-in is required to resume it', async () => {

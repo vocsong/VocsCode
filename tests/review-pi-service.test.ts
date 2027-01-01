@@ -158,7 +158,7 @@ describe('what can be reviewed', () => {
     expect((await quiet(world)).held).toContain('The builder runs on Codex. Not reviewed.');
     builder.config.harness = 'pi';
     await world.service.update(botId, world.profile({ harness: 'antigravity' }));
-    expect((await quiet(world)).held).toContain('can’t yet keep a Antigravity reviewer inside its copy');
+    expect((await quiet(world)).held).toContain('Antigravity, which can use some tools without asking the app first');
   });
 
   it('is held with the reason where Pi is set up in a way a reviewer can’t follow', async () => {

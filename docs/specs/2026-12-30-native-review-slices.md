@@ -216,6 +216,20 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Needs:** S2. **Tests:** N28. **Gates:** `e2e.antigravity-turn`.
 - **Settle first:** whether the CLI asks before **every** read. If not, this ends as a documented hold.
 - **Approval:** for the live run (paid) and before merging (permission gating).
+- **As built: held.** The CLI doesn't ask before every read, so no review runs on Antigravity. The app says why, and the ACP adapter refuses to start one. Chats and jobs on Antigravity are as before.
+- **How it was tried (1 January 2027).** The vendor's Linux build of `agy acp` 1.6.7, without a network, sign-in or paid model: a made-up API key, and a scripted model on the same machine that called each tool. Google's pages disagree: the settings page says `strict` asks even for file reads, the best-practices page only for what isn't a read.
+
+  | Call | `strict` given as the app does (`--settings … acp`) | `strict` in the CLI's own `settings.json` |
+  | --- | --- | --- |
+  | Read a file in the workspace | **Runs unasked** | Asks |
+  | Read outside it, also through `..`, a link or `file://` | Asks, but **runs unasked** in the system's temporary folder | Asks |
+  | Write or edit a file | Asks, but **runs unasked** in the system's temporary folder and the CLI's own folder for the conversation | Asks |
+  | Run a command | Asks | Asks |
+  | Search the web, define and start a subagent, set a timer | **Runs unasked** | **Runs unasked** |
+
+  `toolPermission` given with `--settings` changed nothing: `strict`, `request-review` and `always-proceed` gave the same answers. Plan mode asked no more than the default mode.
+- **What is missing.** Evidence, for the CLI version in use, that in a session the app starts (1) `strict` counts whatever the user's own settings say, (2) every read asks first, and (3) web search, subagents, timers and messages ask too, or can be switched off. Not tried: Windows, macOS, a Google sign-in, MCP tools, and rules that deny a tool.
+- **Smallest check that settles it.** Repeat the offline trial on a newer CLI; it costs nothing. Only if all three hold there, one paid turn with a Google sign-in on Windows, in a throwaway folder: read a file inside, read one outside, write one, search the web. Each has to reach the app as a question before it runs, and a refused one must leave no trace. Then N28 in full.
 
 ## Phase 3 · Run
 
