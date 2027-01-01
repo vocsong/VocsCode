@@ -111,4 +111,4 @@ They are added to the companion file as its next version, with the same downgrad
 
 ## S26 · Direct integration on a real branch
 
-Not before S15 and S16 passed, S19's model found the planted faults, and the numbers show a gain. **Needs the owner's own approval**, for one named repository and branch, with who may write, how the host enforces it, which records replace the pull request, and how to switch it off. `master` and anything that starts a release stay excluded. *Recommendation:* keep pull requests on `develop` unless waiting for merges is measured to be the bottleneck.
+Not before S15 and S16 passed, S19's model found the planted faults, and the numbers show a gain. **Needs the owner's own approval**, for one named repository and branch, with who may write, how the host enforces it, which records replace the pull request, and how to switch it off. `master` and anything that starts a release stay excluded. *Recommendation:* keep pull requests on `develop` unless waiting for merges is measured to be the bottleneck. The [plan for `develop`](2027-01-01-direct-integration.md) measured it: not now.

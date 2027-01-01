@@ -357,7 +357,7 @@ Details in [skill evaluation](2026-12-30-skill-evaluation.md).
 
 | Slice | You get | Needs | Tests | Approval |
 | --- | --- | --- | --- | --- |
-| **S26** Direct integration | Landing without a pull request on one named branch | S15, S16, S19 | N27 and Q01–Q06 on that target | **Own approval, per repository and branch** |
+| **S26** Direct integration ([plan](2027-01-01-direct-integration.md): not now) | Landing without a pull request on one named branch | S15, S16, S19 | N27 and Q01–Q06 on that target | **Own approval, per repository and branch** |
 | **S27** Hosted queue | GitHub's queue instead of the app's | S14 | N26 | CI change (`merge_group`), repository settings |
 
 ## New acceptance tests
