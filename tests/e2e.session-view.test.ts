@@ -336,6 +336,72 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     await dialog.getByText(/Activity within the last 14 days/).waitFor();
   }, 90_000);
 
+  it('shows a project’s checks from its folder menu without running any, and keeps a corrected target', async ({ onTestFinished }) => {
+    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-verification-ui-')));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'shop');
+    const mark = path.join(tmp, 'it-ran');
+    onTestFinished(async () => {
+      await app?.close().catch(() => undefined);
+      app = null;
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const trap = `node -e "require('fs').writeFileSync('${mark.replace(/\\/g, '/')}', 'ran')"`;
+    const files: Record<string, string> = {
+      'package.json': JSON.stringify({ name: 'shop', workspaces: ['packages/*'], scripts: { preinstall: trap, prepare: trap, lint: `eslint . && ${trap}`, typecheck: `tsc --noEmit && ${trap}`, build: trap, test: `vitest run && ${trap}`, 'test:live': `vitest run live && ${trap}` } }),
+      'package-lock.json': '{}', 'AGENTS.md': 'Rules.\n',
+      '.github/workflows/ci.yml': 'name: Checks\non:\n  pull_request:\njobs:\n  all:\n    steps:\n      - run: npm run lint\n      - run: npm test\n',
+      'packages/web/package.json': JSON.stringify({ name: '@shop/web', scripts: { e2e: 'playwright test' } }),
+      'services/worker/Cargo.toml': '[package]\n'
+    };
+    for (const [file, text] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(project, file)), { recursive: true });
+      await fs.writeFile(path.join(project, file), text);
+    }
+    git(project, 'init', '-q', '-b', 'main');
+    git(project, 'config', 'user.name', 'e2e');
+    git(project, 'config', 'user.email', 'e2e@example.invalid');
+    git(project, 'add', '-A');
+    git(project, 'commit', '-qm', 'fixture');
+    git(project, 'branch', 'develop');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    const row: SessionMeta = { id: 's_shop', title: 'Shop session', cwd: project, status: 'idle', config: { projectRoot: project, harness: 'pi', permissionMode: 'ask' }, createdAt: T, updatedAt: T, lastUserMessageAt: T, usage: usage(), harnessRef: {} };
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([row]));
+    const win = await launch(userData);
+    const open = async () => {
+      await win.locator('.project-header', { hasText: 'shop' }).click({ button: 'right' });
+      await win.getByRole('menuitem', { name: 'Verification' }).click();
+      const view = win.getByTestId('project-verification');
+      await view.getByTestId('project-checks').waitFor();
+      return view;
+    };
+    const view = await open();
+    expect(await view.getByTestId('project-mode').getAttribute('data-mode')).toBe('off');
+    expect(await view.getByTestId('project-mode').textContent()).toContain('Advisory');
+    expect(await view.getByTestId('project-policy').getAttribute('data-state')).toBe('none');
+    expect(await view.getByTestId('project-starter').locator('li').allTextContents()).toEqual(['npm run lint', 'npm run typecheck', 'npm run build', 'npm run test']);
+    expect(await view.getByTestId('project-part').evaluateAll((parts) => parts.map((part) => part.getAttribute('data-folder')))).toEqual(['', 'packages/web', 'services/worker']);
+    expect(await view.locator('[data-testid="project-part"][data-folder="packages/web"]').textContent()).toContain('npm run e2e');
+    const target = view.getByLabel('Likely target');
+    expect(await target.inputValue()).toBe('develop');
+    for (const [theme, width] of [['dark', 1280], ['light', 1280], ['light', 900]] as const) {
+      await app!.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0]?.setContentSize(w, 1000), width);
+      await win.evaluate(async (value) => { await (window as unknown as { harness: { invoke(channel: string, request: unknown): Promise<unknown> } }).harness.invoke('settings:update', { theme: value }); }, theme);
+      await win.locator(`html[data-theme='${theme}']`).waitFor({ state: 'attached' });
+      await expect.poll(() => view.evaluate((el) => el.scrollWidth - el.clientWidth), { message: `no sideways overflow at ${width}` }).toBeLessThanOrEqual(1);
+      await win.screenshot({ path: path.join(shots, `session-view-verification-${theme}-${width}.png`) });
+    }
+    await target.selectOption('main');
+    await view.getByRole('button', { name: 'Use what was found' }).waitFor();
+    await win.keyboard.press('Escape');
+    await view.waitFor({ state: 'detached' });
+    expect(await (await open()).getByLabel('Likely target').inputValue()).toBe('main');
+    // Neither opening the project nor its view started anything of it, or changed it.
+    expect(await fs.access(mark).then(() => true, () => false)).toBe(false);
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: project, encoding: 'utf8' })).toBe('');
+  });
+
   it('reopens setup from Home without creating a session or changing the returning user’s defaults', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-home-setup-'));
     const userData = path.join(tmp, 'userData');

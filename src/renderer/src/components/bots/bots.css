@@ -277,6 +277,27 @@
   .bot-pull-request select { width: auto; max-width: 62%; }
   @media (max-width: 640px) { .bot-form { grid-template-columns: minmax(0, 1fr); } }
 
+  .project-verification { display: flex; flex-direction: column; gap: 16px; color: var(--fg-muted); font-size: 12.5px; overflow-wrap: anywhere; }
+  .project-mode { display: flex; align-items: baseline; gap: 9px; }
+  .project-mode > .badge { flex: none; }
+  .project-verification section { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .project-verification h4 { margin: 0; color: var(--fg); font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+  .project-verification h4 > span { margin-left: 8px; color: var(--fg-faint); font-size: 12px; font-weight: 400; }
+  .project-verification section section { margin-top: 5px; }
+  .project-verification section section > h4 { font-size: 12.5px; }
+  .project-verification :is(ul, ol) { margin: 0; padding: 0; list-style: none; }
+  .project-verification dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 5px 12px; margin: 0; }
+  .project-verification dd { margin: 0; color: var(--fg); min-width: 0; }
+  .project-verification dd > div { color: var(--fg-muted); }
+  .project-verification select { width: auto; max-width: 100%; }
+  .project-row { display: contents; }
+  .project-verification .mono { font-family: var(--mono); font-size: 12px; }
+  .project-verification [data-testid='project-part'] li { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto; gap: 2px 12px; padding: 6px 0; border-top: 1px solid var(--border); }
+  .project-verification li b, .project-verification li .mono, .project-starter b { color: var(--fg); font-weight: 600; }
+  .project-verification li .mono { font-weight: 400; }
+  .project-verification li div[title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .project-verification [data-testid='project-job'] { padding: 7px 0; border-top: 1px solid var(--border); }
+  .project-starter { display: flex; flex-direction: column; gap: 4px; padding: 8px 11px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); }
   .leftover-list { display: flex; flex-direction: column; max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .leftover-group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg-sunken); font-weight: 600; font-size: 12.5px; }
   .leftover-group > input, .leftover > input, .bot-check > input { flex: none; width: auto; margin: 0; }

@@ -8,6 +8,7 @@ import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ReviewAction, InvestigationQuote, ReviewQuote } from '../../shared/review';
 import { OWN_REVIEWS } from '../../shared/own-review';
 import type { AutoChange, AutoQuote } from '../../shared/review-auto';
+import type { ProjectCorrection, ProjectVerification } from '../../shared/project-verification';
 import type { JobVerification } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
@@ -21,6 +22,7 @@ import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
 import { jobVerification } from '../verification/job';
+import { ProjectVerifications } from '../verification/project';
 import { holdsWork } from './cleanup';
 import { BotDecisions } from './decisions';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
@@ -59,6 +61,7 @@ export class BotService implements SessionBots {
   private readonly sync: LocalSync;
   /** Those the user asks for outside a job. */
   readonly own: OwnReviews;
+  private readonly projects: ProjectVerifications;
   private readonly lanes = new Lanes();
   /** How often the owner edited each bot since the app started. */
   private readonly edits = new Map<string, number>();
@@ -75,6 +78,7 @@ export class BotService implements SessionBots {
 
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
+    this.projects = new ProjectVerifications(deps.userData);
     this.limits = new BotLimits(this.ctx, () => this.goOn());
     this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
@@ -795,9 +799,23 @@ export class BotService implements SessionBots {
 
   /** Only folders the app already knows as projects. */
   scanLeftovers(root: string): Promise<LeftoverScan> {
+    this.assertProject(root);
+    return this.spare.scan(root);
+  }
+
+  project(root: string): Promise<ProjectVerification> {
+    this.assertProject(root);
+    return this.projects.read(root);
+  }
+
+  correctProject(correction: ProjectCorrection): Promise<ProjectVerification> {
+    this.assertProject(correction.root);
+    return this.projects.correct(correction);
+  }
+
+  private assertProject(root: string): void {
     const known = [...this.deps.settings().folders, ...this.deps.sessions.list().map((meta) => meta.config.projectRoot)];
     if (!known.some((folder) => folder && samePath(folder, root))) throw new Error('That folder is not one of your projects.');
-    return this.spare.scan(root);
   }
 
   removeLeftovers(scanId: string, ids: readonly string[]): Promise<LeftoverResult[]> { return this.spare.remove(scanId, ids); }

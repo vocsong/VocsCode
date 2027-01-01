@@ -15,7 +15,7 @@ import { FolderBranch } from './FolderBranch';
 import { ActivityMenu } from './ActivityTray';
 import { Badge, Button, Icon } from './ui';
 import { projectOf } from '@shared/bots';
-import { canUseBots, editBot, summarize, useBots } from '../store/bots';
+import { canUseBots, editBot, showProjectVerification, summarize, useBots } from '../store/bots';
 import { BotRows } from './bots/BotRows';
 import { groupSidebarFolders, inSidebarView, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarNavStart, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';
 import { SessionRow } from './sidebar/SessionRow';
@@ -100,6 +100,7 @@ export function Sidebar() {
     { label: `New session in ${basename(root)}`, icon: 'sessionPlus', onSelect: () => void startNewSession(root) },
     { label: isCollapsed ? 'Expand folder' : 'Collapse folder', icon: isCollapsed ? 'chevronRight' : 'chevron', onSelect: () => toggleCollapsed(root) },
     { separator: true },
+    ...(canUseBots() ? [{ label: 'Verification', icon: 'check', onSelect: () => showProjectVerification(root) }] : []),
     { label: 'Copy path', icon: 'copy', onSelect: () => void copyPath(root) },
     { separator: true },
     { label: 'Remove folder from Vocs Code', icon: 'trash', danger: true, onSelect: () => void removeFolder(root, sessions, toast) }
