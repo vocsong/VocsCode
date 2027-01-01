@@ -5,6 +5,8 @@
 import { inflateSync } from 'node:zlib';
 import { expect } from 'vitest';
 import type { ElectronApplication, Locator, Page } from 'playwright-core';
+// Every suite that launches the app gets this with its environment: no app outlives its test run.
+import './support/app-guard.mjs';
 
 /**
  * settings.json for a returning user: the project is already in the sidebar's folder list (so a
