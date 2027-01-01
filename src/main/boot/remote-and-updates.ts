@@ -37,7 +37,7 @@ type RemoteAndUpdatesDeps = BootContext & Stores & Pick<DerivedStores, 'projects
 export type RemoteAndUpdates = Readonly<Awaited<ReturnType<typeof startRemoteAndUpdates>>>;
 
 export async function startRemoteAndUpdates({
-  userData, log, diagnostics, currentWindow, pushAll, settings, secrets, projects, appInstructions, analytics, search,
+  userData, log, diagnostics, lagRecorder, currentWindow, pushAll, settings, secrets, projects, appInstructions, analytics, search,
   gitnexusIndexer, knowledge, knowledgeUsage, intelligenceCore, memoryGateway,
   sessions, keepAwake, modelCatalog, botService, guard, desktopFocus, processes, terminals, onSessionsChanged,
   electron: { app, net, shell }, e2eQuiet, runtime, vocsHub, vocsAccountChanged, localControlDocument
@@ -150,6 +150,7 @@ export async function startRemoteAndUpdates({
     skillPack,
     modelCatalog,
     diagnostics,
+    lagRecorder,
     getWindow: currentWindow,
     log
   });

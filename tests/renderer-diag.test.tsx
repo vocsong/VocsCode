@@ -98,6 +98,57 @@ describe('loop-lag reporting', () => {
   });
 });
 
+describe('input delays', () => {
+  /** Starts the reporting with an observer the test feeds, and returns the feeder. */
+  const startObserved = async () => {
+    const observers: { callback: PerformanceObserverCallback; type?: string }[] = [];
+    vi.stubGlobal('PerformanceObserver', class {
+      private readonly own: (typeof observers)[number];
+      constructor(callback: PerformanceObserverCallback) { observers.push(this.own = { callback }); }
+      observe(init: PerformanceObserverInit) { this.own.type = init.type ?? init.entryTypes?.[0]; }
+    });
+    const { startDiagnostics } = await import('../src/renderer/src/diag');
+    startDiagnostics();
+    return (type: string, entries: { name: string; startTime: number; duration: number }[]) => {
+      for (const o of observers) if (o.type === type) o.callback({ getEntries: () => entries } as never, {} as never);
+    };
+  };
+  const show = (hidden: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('reports one slow pointer move once, however many elements it reached, and every key', async () => {
+    const feed = await startObserved();
+    feed('event', [
+      ...Array.from({ length: 10 }, (_, i) => ({ name: 'pointerleave', startTime: 100, duration: 700 + i })),
+      ...Array.from({ length: 10 }, () => ({ name: 'pointerenter', startTime: 100, duration: 704 })),
+      { name: 'keydown', startTime: 90, duration: 720 },
+      { name: 'keydown', startTime: 300, duration: 450 },
+      { name: 'pointermove', startTime: 100, duration: 60 }
+    ]);
+    expect(invokeMock.mock.calls.map(([, r]) => [r.detail, r.ms, r.count])).toEqual([
+      ['keydown', 720, undefined], ['keydown', 450, undefined], ['pointerleave', 709, 20]
+    ]);
+  });
+
+  it('ignores a delay that reaches into the time the window was hidden', async () => {
+    let now = 1_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const feed = await startObserved();
+    show(true);
+    feed('longtask', [{ name: 'self', startTime: 900, duration: 800 }]);
+    now = 50_000;
+    show(false);
+    feed('event', [{ name: 'keydown', startTime: 990, duration: 49_100 }]);
+    feed('longtask', [{ name: 'self', startTime: 49_000, duration: 1_500 }]);
+    expect(invokeMock).not.toHaveBeenCalled();
+    feed('event', [{ name: 'keydown', startTime: 50_100, duration: 500 }]);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('renderer error reporting', () => {
   it('caps reports so a component erroring on every render does not flood the log', async () => {
     const { reportRendererError } = await import('../src/renderer/src/diag');

@@ -47,6 +47,15 @@ describe.skipIf(process.env.VOCS_CODE_E2E_UI !== '1')('performance boundaries in
       await row.hover();
       await row.getByTestId('session-pin').click();
       await row.locator('[aria-label="Unpin session"]').waitFor({ state: 'attached' });
+      // Every layout measures the list with and without its scrollbar. Two widths mean laying out
+      // every session row again for each key typed.
+      const widths = await win.locator('.sidebar-list').evaluate((list) => ['20px', '600px'].map((height) => {
+        (list as HTMLElement).style.cssText = `flex: none; height: ${height}`;
+        const measured = { scrolls: list.scrollHeight > list.clientHeight, width: list.clientWidth };
+        (list as HTMLElement).style.cssText = '';
+        return measured;
+      }));
+      expect(widths).toEqual([{ scrolls: true, width: widths[1]?.width }, { scrolls: false, width: widths[0]?.width }]);
       const draft = win.locator('.composer-box textarea');
       await draft.fill('unfinished draft');
       const pushed = await win.evaluate(async (id) => {

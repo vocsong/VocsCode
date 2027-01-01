@@ -258,6 +258,9 @@
 .sidebar-list {
   flex: 1;
   overflow: auto;
+  /* Keeps one width with and without the scrollbar. The list is measured both ways on every layout,
+     and a second width laid out every session row again for each key typed in the composer. */
+  scrollbar-gutter: stable;
   padding: 0 8px 8px;
 }
 .sidebar-empty {
