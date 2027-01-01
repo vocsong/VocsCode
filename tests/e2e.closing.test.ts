@@ -3,7 +3,8 @@
  * bot hears after the restart. Real Claude Code processes leave a real command running in the background.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -216,4 +217,23 @@ describe.runIf(enabled)('electron e2e: closing with work running', () => {
     await kill();
     await expectTold();
   }, 180_000);
+
+  it('leaves no app open when the test run that started it is cut off', async () => {
+    const run = spawn(process.execPath, [path.join(__dirname, 'fixtures', 'cut-off-run.mjs')], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const gone = once(run, 'exit');
+    try {
+      const [line] = await once(run.stdout, 'data') as [Buffer];
+      const { app, dir } = JSON.parse(line.toString()) as { app: number; dir: string };
+      pid = app;
+      expect(alive()).toBe(true);
+      // What a time limit does on Windows: no signal it could answer, no clean-up.
+      run.kill('SIGKILL');
+      await gone;
+      await exited();
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } finally {
+      run.kill('SIGKILL');
+      if (pid) await kill();
+    }
+  }, 120_000);
 });

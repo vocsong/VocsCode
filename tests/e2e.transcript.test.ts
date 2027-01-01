@@ -12,7 +12,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { randomFillSync } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { Routine } from '../src/shared/routines';
 import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
@@ -24,8 +24,10 @@ const require = createRequire(import.meta.url);
 const shots = path.join(root, 'tests', 'artifacts');
 let app: ElectronApplication | null = null;
 
-afterAll(async () => {
+// After every test, not once at the end: the next test would only replace the reference.
+afterEach(async () => {
   await app?.close().catch(() => undefined);
+  app = null;
 });
 
 const SID = 's_transcript_e2e';
@@ -732,7 +734,6 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await fs.mkdir(path.join(userData, 'sessions', sid), { recursive: true });
     await fs.writeFile(path.join(userData, 'sessions', sid, 'transcript.jsonl'), items.map((i) => JSON.stringify(i)).join('\n') + '\n');
 
-    await app?.close().catch(() => undefined);
     const packaged = process.env.HARNESS_E2E_EXE;
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
@@ -882,7 +883,6 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await fs.mkdir(path.join(userData, 'sessions', sid), { recursive: true });
     await fs.writeFile(path.join(userData, 'sessions', sid, 'transcript.jsonl'), items.map((i) => JSON.stringify(i)).join('\n') + '\n');
 
-    await app?.close().catch(() => undefined);
     const packaged = process.env.HARNESS_E2E_EXE;
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
@@ -1038,7 +1038,6 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await fs.mkdir(path.join(userData, 'sessions', sid), { recursive: true });
     await fs.writeFile(path.join(userData, 'sessions', sid, 'transcript.jsonl'), items.map((i) => JSON.stringify(i)).join('\n') + '\n');
 
-    await app?.close().catch(() => undefined);
     const packaged = process.env.HARNESS_E2E_EXE;
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
@@ -1126,7 +1125,6 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       await fs.writeFile(path.join(userData, 'sessions', `s_end_${id}`, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
     }
 
-    await app?.close().catch(() => undefined);
     const packaged = process.env.HARNESS_E2E_EXE;
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
@@ -1295,7 +1293,6 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       await fs.mkdir(path.join(userData, 'sessions', id), { recursive: true });
       await fs.writeFile(path.join(userData, 'sessions', id, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
     }
-    await app?.close().catch(() => undefined);
     const packaged = process.env.HARNESS_E2E_EXE;
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
