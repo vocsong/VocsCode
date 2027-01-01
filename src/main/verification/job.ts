@@ -11,21 +11,29 @@ import { gitTestedBase } from '../git/github';
 import { DEVELOP_RULES } from './evaluate';
 import type { PullRequestFacts } from './github';
 import { readRecord, readVerification, type VerificationReaders, type VerificationRequest } from './read';
-import { checklistSchema, planSchema, reportSchema } from './records';
+import { checklistSchema, planSchema, reportSchema, type Plan, type Report } from './records';
+import { checkUses } from './reuse';
 
 /** Where the playbooks' engine wrapper saves its output, in the main checkout. */
 const EVIDENCE = ['.vstack-state', 'evidence'];
-const KINDS = { plan: '.plan.json', report: '.vstack-report.json', checklist: '.develop.json' } as const;
+export const REPORT_FILE = '.vstack-report.json';
+const KINDS = { plan: '.plan.json', report: REPORT_FILE, checklist: '.develop.json' } as const;
 /** The newest of each kind that are looked into. */
 const MOST_FILES = 60;
 
 type Files = VerificationRequest['files'];
 
+/** Undefined where there is no Git repository. */
+export async function evidenceFolder(projectRoot: string, git: VerificationReaders['git']): Promise<string | undefined> {
+  const common = await git(projectRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  return common.code === 0 ? path.join(path.dirname(common.stdout.trim()), ...EVIDENCE) : undefined;
+}
+
 /**
  * Picks this change's records by what they say they are about; a file's name only decides when none is about it, so
  * that an outdated one is shown as outdated. The newest report counts, with the plan and checklist that belong to it.
  */
-async function findRecords(folder: string, { head, headBranch }: PullRequestFacts): Promise<Files> {
+async function findRecords(folder: string, { head, headBranch }: PullRequestFacts): Promise<{ files: Files; plan: Plan | undefined; reports: Report[] }> {
   // A folder that is there but can't be listed is an error to show, not an empty one.
   const names = await fs.readdir(folder).catch((error: NodeJS.ErrnoException): string[] => {
     if (error.code === 'ENOENT') return [];
@@ -49,10 +57,11 @@ async function findRecords(folder: string, { head, headBranch }: PullRequestFact
     return isNewer && !(named.record.state === 'read' && schema.safeParse(named.record.value).success) ? named.file : chosen;
   };
 
-  const ownReports = reports.flatMap(({ file, record }) => {
+  const readable = reports.flatMap(({ file, record }) => {
     const { data } = reportSchema.safeParse(record.state === 'read' ? record.value : undefined);
-    return data?.binding.candidate === head && record.state === 'read' ? [{ file, data, sha256: record.sha256 }] : [];
-  })
+    return data && record.state === 'read' ? [{ file, data, sha256: record.sha256 }] : [];
+  });
+  const ownReports = readable.filter(({ data }) => data.binding.candidate === head)
     // Of two that ended at the same moment, the pass proves nothing.
     .sort((a, b) => Date.parse(b.data.finishedAt) - Date.parse(a.data.finishedAt) || Number(a.data.outcome === 'PASS') - Number(b.data.outcome === 'PASS'));
   const report = ownReports[0];
@@ -67,8 +76,11 @@ async function findRecords(folder: string, { head, headBranch }: PullRequestFact
   });
   const checklist = ownChecklists.find(({ data }) => data.reportSha256 === report?.sha256) ?? ownChecklists[0];
   return {
-    plan: pick(KINDS.plan, plans, planSchema, plan?.file), report: pick(KINDS.report, reports, reportSchema, report?.file),
-    checklist: pick(KINDS.checklist, checklists, checklistSchema, checklist?.file)
+    files: {
+      plan: pick(KINDS.plan, plans, planSchema, plan?.file), report: pick(KINDS.report, reports, reportSchema, report?.file),
+      checklist: pick(KINDS.checklist, checklists, checklistSchema, checklist?.file)
+    },
+    plan: plan?.data, reports: readable.map(({ data }) => data)
   };
 }
 
@@ -114,15 +126,17 @@ async function testedBases({ hosted, head }: PullRequestFacts, ask: Verification
 }
 
 export async function jobVerification(job: Pick<BotJob, 'pr' | 'plain' | 'projectRoot'>, review: JobReview | undefined, readers: VerificationReaders = { git, gh },
-  standsOn: (pr: PullRequestFacts) => Promise<ReadonlyMap<string, string>> = async () => new Map()): Promise<JobVerification> {
+  standsOn: (pr: PullRequestFacts) => Promise<ReadonlyMap<string, string>> = async () => new Map(), reuse = false): Promise<JobVerification> {
   const repository = githubRepoFromUrl(job.pr?.url);
   if (job.plain || !job.pr || !repository) return { held: 'There is no pull request yet, so nothing can be said about one.' };
+  let found: Awaited<ReturnType<typeof findRecords>> | undefined;
   const view = await readVerification({
     cwd: job.projectRoot, repository, pullRequest: job.pr.number, files: {},
     about: async (pr) => {
-      const common = await readers.git(job.projectRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      const folder = await evidenceFolder(job.projectRoot, readers.git);
+      found = folder ? await findRecords(folder, pr) : undefined;
       return {
-        files: common.code === 0 ? await findRecords(path.join(path.dirname(common.stdout.trim()), ...EVIDENCE), pr) : {},
+        files: found?.files ?? {},
         ...reviewAnswers(review, pr, await standsOn(pr)),
         testedBases: await testedBases(pr, readers.gh)
       };
@@ -135,5 +149,7 @@ export async function jobVerification(job: Pick<BotJob, 'pr' | 'plain' | 'projec
     const names = listed.stdout.split('\0').filter(Boolean);
     if (listed.code === 0 && names.length < 2) return { held: `${baseBranch} has no verification policy with a develop checklist, so the app can’t tell what this project requires.` };
   }
-  return { view, at: Date.now() };
+  const at = Date.now();
+  const uses = reuse && found ? await checkUses(job.projectRoot, view, found.plan, found.reports, readers, at) : undefined;
+  return { view, at, ...(uses ? { uses } : {}) };
 }

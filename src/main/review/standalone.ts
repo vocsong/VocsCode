@@ -82,6 +82,8 @@ export class OwnReviews {
     return result;
   }
 
+  /** For what reviews cost. */
+  get saved(): Readonly<ReviewState> { return this.store.current; }
   private get scopes(): OwnScope[] { return this.store.current.scopes.filter(isOwn); }
   private attemptsOf(scopeId: string): ReviewAttempt[] { return this.store.current.attempts.filter((attempt) => attempt.scopeId === scopeId); }
   private live(sessionId: string): OwnScope | undefined { return this.scopes.find(({ id, own }) => own.sessionId === sessionId && this.attemptsOf(id).some(isLiveReview)); }

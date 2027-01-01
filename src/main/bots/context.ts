@@ -11,6 +11,7 @@ import type { PrResult } from '../git/exec';
 import type { Logger } from '../log';
 import type { RoutineScheduler } from '../routines/scheduler';
 import type { SessionManager } from '../session-manager';
+import type { Machine } from '../verification/schedule';
 import { Automation } from './automation';
 import type { BotEvent, BotState, BotStore } from './store';
 
@@ -87,6 +88,8 @@ export interface BotsDeps {
   /** The saved state changed; the window gets a new snapshot. */
   changed: () => void;
   log: Logger;
+  /** What the computer has left, for work that starts by itself. Read only while the user wants it held back. */
+  machine?: () => Promise<Machine>;
   now?: () => number;
   /** Test seam for the waits that batch updates and let a session settle. */
   waits?: BotWaits;

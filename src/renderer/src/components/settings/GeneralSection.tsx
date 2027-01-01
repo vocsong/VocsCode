@@ -8,6 +8,7 @@ import { UI_MODES } from '@shared/ui-modes';
 import { SETTINGS_PAGES, type SettingsSection } from '../../settings-catalog';
 import { AutomationGroup } from '../bots/Automation';
 import { MergeQueueGroup } from '../bots/MergeQueue';
+import { TuningGroup } from '../bots/Tuning';
 import { SettingsGroup } from '../SettingsPrimitives';
 import { Field, Icon, Toggle } from '../ui';
 
@@ -81,6 +82,7 @@ export function GeneralSection({ settings, update, navigate }: { settings: AppSe
       </Field>
     </SettingsGroup>
     <MergeQueueGroup />
+    <TuningGroup />
     <AutomationGroup />
   </div>;
 }

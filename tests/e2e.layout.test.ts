@@ -339,7 +339,7 @@ describe.runIf(enabled)('shell layout', () => {
         anchoredTopics++;
       }
     }
-    expect(anchoredTopics).toBe(35);
+    expect(anchoredTopics).toBe(36);
 
     // Reproducible light/dark review frames for each major surface, using the real theme controls.
     for (const [theme, label] of [['light', 'Light'], ['dark', 'Dark']] as const) {

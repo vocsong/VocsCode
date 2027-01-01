@@ -128,6 +128,21 @@
   .test-matrix [data-state='problem'] b { color: var(--red); }
   .test-matrix [data-state='not-run'] b { color: var(--amber); }
   .verify-foot { align-self: center; color: var(--fg-faint); font-size: 11.5px; }
+  .project-costs { min-width: 0; color: var(--fg-muted); font-size: 12.5px; }
+  .project-costs > summary { cursor: pointer; color: var(--fg); font-size: 13px; font-weight: 600; }
+  .project-costs > :not(summary) { margin-top: 12px; }
+  .project-verification .project-costs section { display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow-x: auto; }
+  .project-verification .project-costs h4 { margin: 0; color: var(--fg); font-size: 13.5px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+  .project-costs :is(p, dl, dd) { margin: 0; }
+  .project-verification .project-costs dl { display: flex; flex-wrap: wrap; gap: 8px 28px; }
+  .project-costs dd { color: var(--fg); font-size: 15px; font-variant-numeric: tabular-nums; }
+  .project-costs table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .project-costs caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .project-costs :is(th, td) { padding: 5px 0 5px 12px; border-bottom: 1px solid var(--border); text-align: right; }
+  .project-costs :is(th, td):first-child { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
+  .project-costs thead th { color: var(--fg-faint); font-size: 11.5px; font-weight: 500; }
+  .project-costs tbody th { color: var(--fg); font-weight: 500; }
+  .project-costs td { color: var(--fg); }
   .auto-review { display: flex; flex-wrap: wrap; gap: 2px 6px; color: var(--fg-muted); font-size: 12.5px; }
   .auto-review > :is(b, span) { min-width: 0; overflow-wrap: anywhere; }
   .auto-review b { color: var(--fg); font-weight: 600; }

@@ -8,6 +8,7 @@ import { basename, relTime } from '../../format';
 import { useStore } from '../../store';
 import { endedJobs, sessionsOf, useBots } from '../../store/bots';
 import { Badge, Button, Modal, Spinner } from '../ui';
+import { ProjectCosts } from './ProjectCosts';
 import { VerificationPanel } from './VerificationPanel';
 import './bots.css';
 
@@ -164,6 +165,7 @@ export function ProjectVerificationDialog({ root, onClose }: { root: string; onC
         {!found && busy && <div className="row gap8"><Spinner size={14} />Reading the project…</div>}
         {found && <Found found={found} busy={busy} onCorrect={(change) => void load(() => invoke('bots:projectCorrect', { root, ...change }))} />}
         {shown.length > 0 && <section data-testid="project-jobs"><h4>Results of its jobs</h4><ul>{shown.map((job) => <Job key={job.id} job={job} />)}</ul></section>}
+        <ProjectCosts root={root} />
       </div>
     </Modal>
   );

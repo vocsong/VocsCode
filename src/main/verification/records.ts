@@ -68,7 +68,9 @@ const engineCheck = z.looseObject({
   counts: counts.optional(),
   log: z.looseObject({ sha256: digest.optional() }).optional(),
   definitionSha256: digest.nullish(),
-  inputsSha256: digest.nullish()
+  inputsSha256: digest.nullish(),
+  /** The commit of the run that the engine took over, with the source `carried`. */
+  carriedFrom: z.string().optional()
 });
 export type EngineCheck = z.infer<typeof engineCheck>;
 

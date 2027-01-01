@@ -88,3 +88,17 @@ it('switches the merge queue with a plain yes or no, and nothing else', async ()
   expect(await ask({ on: true })).toEqual({ message: 'ok' });
   expect(bots.setMergeQueue).toHaveBeenCalledExactlyOnceWith(true);
 });
+
+it('takes only the two switches and one of the user’s folders, and nothing beside them', async () => {
+  const bots = { start: vi.fn(async () => undefined), setTuning: vi.fn(async () => 'Saved'), projectCosts: vi.fn(async () => ({ at: 1 })) };
+  const handlers = new Map<string, (request: unknown) => Promise<unknown>>();
+  registerBotHandlers({ deps: { bots: bots as unknown as BotService }, handle: (channel: string, run: (request: unknown) => Promise<unknown>) => { handlers.set(channel, run); } } as unknown as Context);
+  const [tuning, costs] = [handlers.get('bots:tuning')!, handlers.get('bots:projectCosts')!];
+  for (const request of [undefined, { reuse: 'yes' }, { limits: 1 }, { reuse: true, merge: true }]) await expect(tuning(request)).rejects.toThrow();
+  for (const request of [undefined, {}, { root: 7 }, { root: 'C:/p', file: 'x' }]) await expect(costs(request)).rejects.toThrow();
+  expect(bots.setTuning).not.toHaveBeenCalled();
+  expect(bots.projectCosts).not.toHaveBeenCalled();
+  expect(await tuning({ limits: true })).toEqual({ message: 'Saved' });
+  expect(bots.setTuning).toHaveBeenCalledExactlyOnceWith({ limits: true });
+  expect(await costs({ root: 'C:/p' })).toEqual({ at: 1 });
+});
