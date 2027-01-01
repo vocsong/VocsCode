@@ -243,6 +243,16 @@ Details in the [integration queue](2026-12-30-integration-queue.md).
 | **S15** Exact commit, rehearsed | Proof that what was tested is what landed, on a disposable repository | `src/main/integration/{build,write}.ts` | S14 | Q01–Q04 | CI on temporary refs in this repository: approval |
 | **S16** Batches | Groups, and the culprit found | `src/main/integration/{batch,bisect}.ts` | S15 | Q05, Q06 | Common |
 
+**S14, as built**
+
+- The switch is **Merges in order** in Settings → General, for all projects, and off. `JobPr` decides what may be merged, as before. `integration/queue.ts` only gives a turn, and `integration/operations.ts` writes the merge down before it is sent.
+- The companion file still says `version: 1`, since every older version refuses another number. Version 2 is three optional fields: `mergeQueue`, `mergeItems` and `mergeOperations`. An older version keeps them.
+- The place survives a restart, the bot's word doesn't: it has to ask again, as it did before.
+- A job that waits for you, or whose checks run, holds up nobody. Only one that is being brought up to date keeps its turn, for 45 minutes at most. A job without a review isn't brought up to date, as before.
+- A merge with no answer blocks its branch until GitHub says what happened. If the pull request is still open after 3 minutes, it counts as failed and you are asked. It is never sent again by itself.
+- Not built: groups, needs and priorities, and a link to a later regression. The landed commit is saved for that where GitHub names it. No `Decision` or `CheckRun` is written.
+- `tests/formal-merge-queue.test.ts` runs as an ordinary test until its policy entry is approved.
+
 ## Phase 5 · Tune
 
 ### S17 · Faster and cheaper, from numbers

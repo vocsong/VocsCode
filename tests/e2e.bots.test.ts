@@ -1036,6 +1036,49 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(git(world!.project, 'show', '--name-only', '--format=', dropped.worktree!.branch)).toBe('risky.txt');
   }, 240_000);
 
+  it('N20: once switched on, merges two jobs for one branch in their order, shows whose turn it is, and keeps it over a restart', async () => {
+    const files: Record<string, string> = { 'Cache the icons': 'icons.ts', 'Speed up the tests': 'speed.ts' };
+    const { win, shot } = await open({
+      answer: (turn) => {
+        if (!isBot(turn)) {
+          const title = Object.keys(files).find((name) => turn.prompt.includes(`Do this: ${name}`));
+          return title ? fix(turn, files[title]!, 'export {};', title) : { text: 'Title' };
+        }
+        if (turn.prompt.endsWith('Do both')) return turn.step === 0 ? { calls: Object.keys(files).map((title) => ({ tool: 'start_job', args: { project: 'desktop', title, brief: `Do this: ${title}` } })) } : { text: 'Both are on their way.' };
+        if (turn.prompt.includes('Updates from Vocs Code') && turn.step === 0) return { calls: [...new Set(turn.prompt.match(/job_[a-f0-9]{6}/g))].map((job) => ({ tool: 'request_merge', args: { job, summary: 'Checked by hand.' } })) };
+        return { text: 'Noted.' };
+      }
+    });
+    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
+    await win.getByText('Merge bot jobs into the same branch in the order they asked').click();
+    await expect.poll(async () => (await world!.invoke('bots:snapshot', undefined)).mergeQueue, soon).toEqual({ on: true, waiting: [] });
+    await win.getByRole('heading', { name: 'Merges in order' }).scrollIntoViewIfNeeded();
+    await shot('merge-order-setting');
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Helper');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const settings = win.getByRole('dialog', { name: 'Helper settings' });
+    await settings.getByLabel('Merging').selectOption('auto');
+    await settings.getByRole('button', { name: 'Save' }).click();
+    await settings.waitFor({ state: 'detached' });
+    await world!.setGithub((state) => { state.checking = true; });
+    await say(win, 'Do both');
+    await win.getByRole('button', { name: 'Jobs', exact: true }).click();
+    const lines = () => world!.win.getByTestId('bot-jobs').getByTestId('merge-turn').allInnerTexts().then((all) => all.map((line) => line.split(' · ')[0]).sort());
+    await expect.poll(lines, soon).toEqual(['1st in line to merge into main', '2nd in line to merge into main']);
+    await shot('merge-order');
+    const line = async () => (await world!.invoke('bots:snapshot', undefined)).mergeQueue!.waiting.map(({ jobId }) => jobId);
+    const order = await line();
+
+    await world!.relaunch();
+    expect(await line()).toEqual(order);
+    await world!.setGithub((state) => { state.checking = false; });
+    await expect.poll(async () => (await jobs()).map(({ mergedBy, ended }) => [mergedBy, ended?.outcome]), { timeout: 120_000 }).toEqual([['bot', 'landed'], ['bot', 'landed']]);
+    const { mergeOperations } = JSON.parse(await fs.readFile(path.join(world!.dir, 'data', 'bot-reviews.json'), 'utf8')) as { mergeOperations: { jobId: string; state: string }[] };
+    expect(mergeOperations.map(({ jobId, state }) => [jobId, state]).sort(), 'each was sent once').toEqual(order.map((id) => [id, 'landed']).sort());
+    expect(git(world!.origin, 'log', '--format=', '--name-only', 'main', '-2').split('\n').filter(Boolean).sort()).toEqual(['icons.ts', 'speed.ts']);
+  }, 240_000);
+
   it('B-07, B-13: merges nothing past a message its job has not answered, whether that waited for a turn or cut one short', async () => {
     const step = () => {
       let answer: () => void = () => undefined;
