@@ -285,6 +285,19 @@ Details in the [integration queue](2026-12-30-integration-queue.md).
 - For S16: `combine` puts one change on any commit, and `members` is a list. `isAsBuilt` accepts one member so far.
 - Left for S26: a real host needs its own way to check target and lease in one step, and S14's queue doesn't know about landings. CI on temporary refs still needs approval.
 
+**S16, as built**
+
+- A rehearsal like S15, on the same disposable repositories. Nothing in the app calls it. `size` is 1 unless it is given, and then one change goes the way of S15. At most 8 go together.
+- `integration/batch.ts` chooses, builds, checks and lands through S15's writer. `integration/bisect.ts` only decides what to try next from what was tried, so a restart gives the same answer. `isAsBuilt` now takes a whole batch.
+- Chosen: what others need first, then the oldest. Changes that touch the same files, are marked to go alone, or are of another `kind` wait. A longest wait is optional.
+- A failure is repeated, and the target is checked by itself, before anything is split. A check that could not run splits nothing.
+- Splitting differs from the table in the spec: it looks for the shortest start of the batch that fails. That takes `ceil(log2 N)` tries one after the other and needs fewer runs than testing both halves. With one broken among eight there are ten runs in all, including the last one of the rest.
+- A change is named only if it failed twice and everything passed twice without it. If two or more only fail together, the smallest known set is kept, nobody is blamed and none of them lands. A check that passed and failed on one commit ends the batch without a name.
+- What was found holds until a change has a new commit or somebody asks again. The rest is checked as a whole. If splitting already checked exactly that commit, the pass counts.
+- Approvals and holds are asked per change, before each run and by the writer. One that is held, withdrawn or newer leaves with what is built on it. Stop all keeps what is known.
+- Saved after each step in two optional fields of the companion file, `batches` and `batchFindings`. An older version keeps them.
+- Not built: smaller batches when failures grow (S17), and runs side by side. A check that fails by chance every time it is asked can still name the wrong change. “The same failure” means the same check, not the same test in it.
+
 ## Phase 5 · Tune
 
 ### S17 · Faster and cheaper, from numbers

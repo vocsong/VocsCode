@@ -6,7 +6,7 @@
  * The lease is a ref in the target's repository, checked in the same transaction as the move. Taking a new one makes
  * every older request void, also one that is still on its way. Only then is "it hasn't moved" an answer.
  *
- * For S16: `land` takes what `buildCandidate` made. A batch needs `isAsBuilt` to know more than one member.
+ * `land` takes one change or a batch of them (S16, `batch.ts`) alike.
  */
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -20,12 +20,13 @@ import { askGit, bareGit, deliver, isAsBuilt, type Candidate, type DisposableTar
 const WRITER = 'refs/vocs/writer';
 const text = z.string().min(1);
 // Loose: what a later version adds survives a change made by this one.
+export const memberSchema = z.looseObject({ id: text, branch: text, head: text, title: z.string(), commit: text });
+export const candidateSchema = z.looseObject({
+  target: text, base: text, method: z.enum(['squash', 'merge']), tree: text, commit: text, checks: z.array(text).min(1), members: z.array(memberSchema).min(1)
+});
 const landingSchema = z.looseObject({
   v: z.literal(1), id: text, repository: text,
-  candidate: z.looseObject({
-    target: text, base: text, method: z.enum(['squash', 'merge']), tree: text, commit: text, checks: z.array(text).min(1),
-    members: z.array(z.looseObject({ id: text, branch: text, head: text, title: z.string(), commit: text })).min(1)
-  }),
+  candidate: candidateSchema,
   tested: z.array(z.object({ check: text, commit: text })),
   state: z.enum(['intent', 'unclear', 'landed', 'failed']),
   detail: z.string().optional(), at: z.number(), settledAt: z.number().optional()
