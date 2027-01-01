@@ -581,7 +581,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(decisions).toHaveLength(1);
     // It read both sides from its copy, and changed nothing.
     const [asked] = model.turns.filter(({ prompt, step }) => prompt.includes('Answer the question in input/question.md') && step === 1);
-    expect(asked!.results.join('\n')).toMatch(/Claim of the reviewer[\s\S]*Claim of the builder[\s\S]*a - b/);
+    // Both files are read at once, so their answers come in either order.
+    const question = asked!.results.find((result) => result.includes('# The question'));
+    expect(question).toMatch(/Claim of the reviewer[\s\S]*Claim of the builder/);
+    expect(asked!.results.filter((result) => result !== question).join('\n')).toContain('a - b');
     expect(git(world!.project, 'rev-parse', job!.worktree!.branch)).toBe(head);
     await panel.getByTestId('review-diagnosis').getByText('Evidence', { exact: true }).click();
     await panel.getByTestId('review-dispute').scrollIntoViewIfNeeded();
