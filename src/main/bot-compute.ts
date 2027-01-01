@@ -20,8 +20,49 @@ export function pairingFingerprint(pair: Pairing) {
   return createHash('sha256').update(transcript(pair)).digest('hex');
 }
 
-// Called locally only after comparing the fingerprint with the other device independently.
-export function confirmPair(pair: Pairing, key: KeyObject, compared: string) {
+/** PC main process only. Only local user actions may begin or confirm, never inbound frames.
+ * The first matching host response pins the entire comparison until replaced or expired. */
+export class ComputePeerPairing {
+  #pending?: { host: string; peerNonce: string; started: number; pair?: Pairing };
+  readonly #key: KeyObject;
+
+  constructor(key: KeyObject) { this.#key = key; }
+
+  begin(host: string) {
+    const peer = identity(this.#key);
+    requireTrust(machineKey.parse(host) !== peer);
+    const peerNonce = randomUUID();
+    this.#pending = { host, peerNonce, started: Date.now() };
+    return { peer, peerNonce };
+  }
+
+  #current() {
+    const pending = this.#pending;
+    requireTrust(pending);
+    const age = Date.now() - pending.started;
+    if (age < 0 || age >= 5 * 60_000) this.#pending = undefined;
+    requireTrust(this.#pending);
+    return pending;
+  }
+
+  stage(input: unknown) {
+    const pair = pairing.parse(input);
+    const pending = this.#current();
+    requireTrust(!pending.pair && pair.host === pending.host && pair.peer === identity(this.#key)
+      && pair.peerNonce === pending.peerNonce);
+    pending.pair = pair;
+    return pairingFingerprint(pair);
+  }
+
+  confirm(pair: Pairing, compared: string) {
+    const expected = this.#current().pair;
+    requireTrust(expected && transcript(expected).equals(transcript(pair)) && compared === pairingFingerprint(expected));
+    this.#pending = undefined;
+    return confirmPair(expected, this.#key, compared);
+  }
+}
+
+function confirmPair(pair: Pairing, key: KeyObject, compared: string) {
   const signer = identity(key);
   requireTrust((signer === pair.peer || signer === pair.host) && compared === pairingFingerprint(pair));
   return sign(null, transcript(pair), key).toString('base64');
