@@ -22,6 +22,7 @@ export type DiagnosticSubsystem =
   | 'session'
   | 'worktree'
   | 'harness'
+  | 'host'
   | 'renderer';
 
 export type DiagnosticMetaValue = string | number | boolean | null;

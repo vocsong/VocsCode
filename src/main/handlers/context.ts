@@ -12,6 +12,7 @@ import type { DictationService } from '../dictation/service';
 import type { IntelligenceService } from '../intelligence/service';
 import type { KnowledgeUsage } from '../intelligence/usage';
 import type { KnowledgeService } from '../knowledge/service';
+import type { LagRecorder } from '../lag-record';
 import type { GitnexusIndexer, GitnexusIndexReason } from '../mcp';
 import type { ModelCatalogCache } from '../model-catalog-cache';
 import type { PiConfigStore } from '../pi-config';
@@ -111,6 +112,8 @@ export interface HandlerDeps {
   modelCatalog?: ModelCatalogCache;
   /** Structured NDJSON diagnostics sink; absent in isolated unit tests that omit it. */
   diagnostics?: DiagnosticsLogger;
+  /** Records what used the PC when the window reports a delay. */
+  lagRecorder?: Pick<LagRecorder, 'record' | 'sleptDuring'>;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Push an async event to the desktop window. */
   push: (channel: string, payload: unknown) => void;

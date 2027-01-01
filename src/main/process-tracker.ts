@@ -253,6 +253,11 @@ export class ProcessTracker {
     }
   }
 
+  /** The last successful sample as it is, without taking a new one. */
+  lastList(): ProcessList | undefined {
+    return this.latest?.list;
+  }
+
   /** The latest list, sampling again unless the last sample is still fresh. */
   async list(): Promise<ProcessList> {
     if (this.latest && this.now() - this.latest.list.sampledAt < FRESH_MS) return this.latest.list;

@@ -10,6 +10,7 @@ import { forgetVisibleOnRendererReset } from './desktop-focus';
 import { incidentWriter } from './incidents';
 import { DiagnosticsLogger } from './diagnostics';
 import { watchEventLoop } from './diag';
+import { LagRecorder } from './lag-record';
 import { setGitDiagnostics, setGitLog } from './git';
 import { resolveAppIdentity } from './identity';
 import { pushToRenderer } from './ipc';
@@ -138,7 +139,11 @@ async function main(): Promise<void> {
   if (logger.file) log('info', `log file: ${logger.file}`);
   else log('warn', 'log file could not be opened; this run is logging to the console only');
   // A blocked main process is a window that takes no input; leave a trace when that happens.
-  watchEventLoop(logTo, undefined, undefined, diagnostics);
+  const lagRecorder = new LagRecorder(diagnostics, logTo, () => app.getAppMetrics());
+  lagRecorder.start();
+  powerMonitor.on('suspend', () => lagRecorder.slept());
+  powerMonitor.on('resume', () => lagRecorder.slept());
+  watchEventLoop(logTo, undefined, undefined, diagnostics, lagRecorder);
   const flushIncidents = incidentWriter(logsDir, app.getVersion());
   const incidentTimer = setInterval(() => void flushIncidents(), 60_000).unref();
   setGitLog(logTo);
@@ -146,7 +151,7 @@ async function main(): Promise<void> {
   installAppProcessHandlers();
   const currentWindow = () => windowController?.getWindow() ?? null;
   const pushAll = (channel: string, payload: unknown) => pushToRenderer(currentWindow(), channel, payload);
-  const context: BootContext = { userData, log: logTo, diagnostics, currentWindow, pushAll };
+  const context: BootContext = { userData, log: logTo, diagnostics, lagRecorder, currentWindow, pushAll };
   let quitting = false;
   const isQuitting = () => quitting;
 
@@ -185,6 +190,7 @@ async function main(): Promise<void> {
   });
   closeGuard = services.guard;
   const { sessions, routines, worktreeLeases, botService, guard, holdClose, desktopFocus, processes, terminals } = services;
+  lagRecorder.attach({ runningSessions: () => sessions.activeSessionIds().size, startedProcesses: () => processes.lastList() });
 
   const remote = await startRemoteAndUpdates({
     ...context, ...stores, ...derived, ...intelligence, ...services, electron: { app, net, shell }, e2eQuiet, runtime, vocsHub, vocsAccountChanged,

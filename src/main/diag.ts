@@ -8,6 +8,7 @@
  */
 import type { DiagnosticsLogger } from './diagnostics';
 import { incidents } from './incidents';
+import type { LagRecorder } from './lag-record';
 import type { Logger } from './log';
 
 /** How often the watchdog checks in. */
@@ -19,7 +20,7 @@ export interface Watchdog {
   stop(): void;
 }
 
-export function watchEventLoop(log: Logger, tickMs = TICK_MS, stallMs = STALL_MS, diagnostics?: DiagnosticsLogger): Watchdog {
+export function watchEventLoop(log: Logger, tickMs = TICK_MS, stallMs = STALL_MS, diagnostics?: DiagnosticsLogger, recorder?: Pick<LagRecorder, 'record' | 'sleptDuring'>): Watchdog {
   let last = Date.now();
   let cpu = process.cpuUsage();
   const timer = setInterval(() => {
@@ -27,10 +28,11 @@ export function watchEventLoop(log: Logger, tickMs = TICK_MS, stallMs = STALL_MS
     const lag = now - last - tickMs;
     const next = process.cpuUsage();
     const cpuMs = Math.round((next.user + next.system - cpu.user - cpu.system) / 1000);
-    incidents.tick(lag >= stallMs ? lag : 0, cpuMs);
+    const stalled = lag >= stallMs && !recorder?.sleptDuring(now - last);
+    incidents.tick(stalled ? lag : 0, cpuMs);
     cpu = next;
     last = now;
-    if (lag >= stallMs) {
+    if (stalled) {
       log('warn', `main event loop stalled ${lag}ms — the window accepted no input for that long`);
       diagnostics?.emit({
         level: 'warn',
@@ -40,6 +42,7 @@ export function watchEventLoop(log: Logger, tickMs = TICK_MS, stallMs = STALL_MS
         ok: false,
         meta: { cpuMs, tickMs, stallMs }
       });
+      recorder?.record('event_loop.stall', lag);
     }
   }, tickMs);
   timer.unref(); // never keep the app alive for the watchdog

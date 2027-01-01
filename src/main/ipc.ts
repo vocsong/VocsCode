@@ -67,6 +67,7 @@ export interface IpcDeps {
   skillPack?: HandlerDeps['skillPack'];
   modelCatalog?: ModelCatalogCache;
   diagnostics?: DiagnosticsLogger;
+  lagRecorder?: HandlerDeps['lagRecorder'];
   getWindow: () => BrowserWindow | null;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 }
@@ -177,6 +178,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     skillPack: deps.skillPack,
     modelCatalog: deps.modelCatalog,
     diagnostics: deps.diagnostics,
+    lagRecorder: deps.lagRecorder,
     log: deps.log,
     push: (channel, payload) => pushToRenderer(deps.getWindow(), channel, payload),
     desktop: desktopBridge(deps)

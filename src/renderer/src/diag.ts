@@ -15,6 +15,9 @@ const MIN_INPUT_DELAY_MS = 400;
 const TICK_MS = 250;
 const MIN_LOOP_LAG_MS = 1000;
 
+/** Entering, leaving and moving over elements is one thing the user did, reported once per element. */
+const POINTER_EVENT = /^(?:pointer|mouse|drag)/;
+
 /** PerformanceObserver options and entries the DOM lib does not type yet. */
 interface EventTimingInit extends PerformanceObserverInit {
   durationThreshold?: number;
@@ -54,10 +57,15 @@ export function startDiagnostics(): void {
     void invoke('app:diag', { kind, ms: Math.round(ms), detail, count, observers }).catch(() => undefined);
   };
 
+  // Nobody waits for a window they can't see, and its work is throttled there. What began before it
+  // came back spans that time.
+  let shownAt = 0;
+  const outOfSight = (e: PerformanceEntry): boolean => document.hidden || e.startTime < shownAt;
+
   observe(() => {
     const o = new PerformanceObserver((list) => {
       for (const e of list.getEntries() as LongTaskEntry[]) {
-        if (e.duration < MIN_LONGTASK_MS) continue;
+        if (e.duration < MIN_LONGTASK_MS || outOfSight(e)) continue;
         report('longtask', e.duration, e.attribution?.map((a) => a.containerName || a.containerType).filter(Boolean).join(',') || undefined);
       }
     });
@@ -66,7 +74,18 @@ export function startDiagnostics(): void {
 
   observe(() => {
     const o = new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) if (e.duration >= MIN_INPUT_DELAY_MS) report('input-delay', e.duration, e.name);
+      let pointer: PerformanceEntry | undefined;
+      let pointers = 0;
+      for (const e of list.getEntries()) {
+        if (e.duration < MIN_INPUT_DELAY_MS || outOfSight(e)) continue;
+        if (!POINTER_EVENT.test(e.name)) {
+          report('input-delay', e.duration, e.name);
+          continue;
+        }
+        pointers++;
+        if (!pointer || e.duration > pointer.duration) pointer = e;
+      }
+      if (pointer) report('input-delay', pointer.duration, pointer.name, pointers);
     });
     o.observe({ type: 'event', durationThreshold: MIN_INPUT_DELAY_MS, buffered: true } as EventTimingInit);
   });
@@ -114,6 +133,7 @@ export function startDiagnostics(): void {
   // whole hidden period as lag either.
   document.addEventListener('visibilitychange', () => {
     last = performance.now();
+    if (!document.hidden) shownAt = last;
   });
   window.setInterval(() => {
     const now = performance.now();

@@ -1357,6 +1357,20 @@ describe('handler registry', () => {
     await expect(registry.invoke('fs:readImageExternal', { path: '..\\shot.png' })).resolves.toBeNull();
   });
 
+  it('asks for a usage snapshot with a reported delay, and drops one that spans sleep', async () => {
+    const lagRecorder = { record: vi.fn(), sleptDuring: (ms: number) => ms > 1_000 };
+    const emit = vi.fn();
+    const { registry, logs } = stubDeps({ lagRecorder, diagnostics: { emit } as never });
+    await registry.invoke('app:diag', { kind: 'input-delay', ms: 9_584_592, detail: 'keydown' });
+    expect(logs).toEqual([]);
+    expect(emit).not.toHaveBeenCalled();
+    expect(lagRecorder.record).not.toHaveBeenCalled();
+    await registry.invoke('app:diag', { kind: 'input-delay', ms: 704, detail: 'pointerleave', count: 20 });
+    expect(logs).toEqual([['warn', 'renderer input-delay 704ms (pointerleave x20)']]);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'renderer.input-delay', durationMs: 704, meta: { detail: 'pointerleave', count: 20 } }));
+    expect(lagRecorder.record).toHaveBeenCalledWith('renderer.input-delay', 704);
+  });
+
   it('opens a local HTML page in the browser and refuses any other extension', async () => {
     const { registry, calls } = stubDeps();
     const elsewhere = tmpDir('documents');

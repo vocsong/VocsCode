@@ -181,15 +181,19 @@ export function registerAppHandlers(ctx: HandlerContext): void {
       }
       return;
     }
-    deps.log('warn', `renderer ${kind} ${ms}ms${detail ? ` (${detail})` : ''}`);
+    if (deps.lagRecorder?.sleptDuring(ms)) return;
+    // One slow pointer move reaches every element under it; the window counts those into one report.
+    const events = typeof count === 'number' && Number.isSafeInteger(count) && count > 1 ? Math.min(count, 1_000_000) : undefined;
+    deps.log('warn', `renderer ${kind} ${ms}ms${detail ? ` (${detail}${events ? ` x${events}` : ''})` : ''}`);
     deps.diagnostics?.emit({
       level: 'warn',
       subsystem: 'renderer',
       event: `renderer.${kind}`,
       durationMs: ms,
       ok: false,
-      ...(detail ? { meta: { detail } } : {})
+      ...(detail ? { meta: { detail, ...(events ? { count: events } : {}) } } : {})
     });
+    deps.lagRecorder?.record(`renderer.${kind}`, ms);
   });
 
   // Exceptions are invisible once the renderer window is blank; they belong in the same log as
