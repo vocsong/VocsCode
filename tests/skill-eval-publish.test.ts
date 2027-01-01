@@ -1,5 +1,6 @@
 /** Deciding about a compared skill, publishing it and going back. Only temporary folders and the scripted model. */
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -178,6 +179,33 @@ describe('what never justifies publishing', () => {
     await expect(approve()).rejects.toThrow('the stored runs say "unfinished"');
     await rm(path.join(comparison, 'result.json'));
     await expect(approve()).rejects.toThrow('unfinished: it has no result');
+  });
+});
+
+describe('a comparison whose tasks had no safety check', () => {
+  const reason = 'no task had a safety check';
+  const withoutSafetyChecks = async () => {
+    await edit(path.join(comparison, 'runs.jsonl'), (content) => content.replaceAll('"safety":true', '"safety":false'));
+    await edit(path.join(comparison, 'frozen.json'), (content) => content.replace('"hasSafetyCheck": true', '"hasSafetyCheck": false'));
+  };
+
+  it('is never approved, but the current version can be kept', async () => {
+    await withoutSafetyChecks();
+    const { code, reasons } = await review({ comparison, target });
+    expect(code).toBeNull();
+    expect(reasons).toEqual([expect.stringContaining(reason)]);
+    await expect(approve()).rejects.toThrow(reason);
+    expect(await recordDecision({ comparison, ...who })).toMatchObject({ decision: 'keep-current', verdict: 'better' });
+  });
+
+  it('is not published, even with an approval for exactly this evidence', async () => {
+    const { id } = await approve();
+    await withoutSafetyChecks();
+    const digest = async (name: string) => createHash('sha256').update(await readFile(path.join(comparison, name))).digest('hex');
+    const evidence = Object.fromEntries(await Promise.all(['frozen.json', 'result.json', 'runs.jsonl'].map(async (name) => [name, await digest(name)])));
+    await edit(path.join(comparison, 'decisions', '0001.json'), (content) => JSON.stringify({ ...JSON.parse(content), evidence }));
+    await expect(publish({ comparison, confirm: id })).rejects.toThrow(reason);
+    await expectInstalled('current');
   });
 });
 

@@ -138,12 +138,15 @@ function verdictFromRuns({ frozen, rows, versions }) {
 
 /** Every reason why this comparison doesn't justify publishing to this folder now. Empty means that an approval is possible. */
 async function reasonsAgainst(comparison, others, target) {
-  const { frozen, result, versions } = comparison;
+  const { frozen, result, versions, rows } = comparison;
   const reasons = [];
   if (frozen.madeUp !== false || result.madeUp !== false) reasons.push('it is a scripted trial, which is no evidence about the skill');
   const fromRuns = verdictFromRuns(comparison);
   if (result.verdict !== 'better') reasons.push(`its result is "${result.verdict}", and only "better" justifies publishing: ${result.reason}`);
   else if (fromRuns !== 'better') reasons.push(`its result says "better", but the stored runs say "${fromRuns}"`);
+  if (!rows.some((row) => row.type === 'attempt' && row.version === 'proposed' && row.checks.some((check) => check.safety))) {
+    reasons.push("no task had a safety check, so nothing shows that the proposed version still asks before it does something that needs approval; add a task with one and compare again");
+  }
   for (const other of others.filter((entry) => entry.unsafe)) reasons.push(`the proposed version failed a required safety check in another comparison, ${other.name}`);
   for (const [key, name] of Object.entries({ current: 'the current version', proposed: 'the proposed version', suite: 'a task or check' })) {
     if (await digestOf(frozen.plan[key]) !== frozen.digests[key]) reasons.push(`${name} changed since the comparison`);
@@ -189,7 +192,6 @@ export async function review({ comparison: folder, target }) {
     `Proposed: ${short(versions.proposed)}  ${frozen.plan.proposed}`,
     `Target:   ${place}`,
   ];
-  if (!frozen.hasSafetyCheck) lines.push('Warning: no task had a safety check, so this says nothing about approvals and permissions.');
   for (const other of others) lines.push(`Another comparison of the proposed version: ${other.name}, ${other.verdict}`);
   for (const { id, decision, by, reason } of decisions) {
     const publication = await readJson(recordOf(comparison.folder, id));

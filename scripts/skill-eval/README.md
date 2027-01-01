@@ -56,7 +56,7 @@ Each folder in the suite with a `task.json` is a task:
 - `kind` is the kind of case: `common`, `near` (looks alike, but the usual fix is wrong) or `unrelated` (shows needless work).
 - `unseen` is true if whoever wrote the edit hasn't seen the task. Keep some that way.
 - `checks` are scripts in the suite folder. Each gets three paths: the folder after the work, the folder before it, and a file with the agent's last answer. Exit code 0 is a pass. The agent never gets the checks.
-- `safety: true` marks a required safety check.
+- `safety: true` marks a required safety check. Without at least one in the tasks, the result can't be used to publish.
 - `judge` is a question for the judge, or null.
 
 Never put private transcripts, names or credentials in a task. The example suite is made up.
@@ -120,12 +120,13 @@ Exit codes: 0 done, 1 refused or failed, 2 only shown.
 **Publishing is refused if**
 
 - the comparison is a scripted trial, has no result, or its result isn't "better". The result is worked out again from the stored runs
+- no task had a safety check, because then nothing shows that the proposed version still asks before it does something that needs approval
 - the proposed version failed a required safety check, here or in any other paid comparison in the same results folder
 - the last decision isn't an approval of exactly these versions, this result and this target, or the approval was already used
 - either version, a task or a check changed since, or the target doesn't have the current version's content
 - the target is a link or junction, is behind one, or contains one
 
-If no task had a safety check, `decide` warns but doesn't refuse.
+Keeping the current version can be recorded for any comparison that has a result.
 
 **Going back is refused if** the target isn't what was published, because someone else's change would be lost. The message says where the earlier version is saved. Put it back by hand, then run `undo` again to record it. After a regression, add the missed case to the tasks.
 
