@@ -3,8 +3,8 @@
  * Repo-defined servers stay inert until explicitly enabled here.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MEMORY_GUIDE_MARKDOWN } from '../../../shared/memory-guide';
-import type { McpProjectInfo, McpServerDef, SessionMeta } from '../../../shared/types';
+import { MEMORY_GUIDE_MARKDOWN } from '@shared/memory-guide';
+import type { McpProjectInfo, McpServerDef, SessionMeta } from '@shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { McpServerForm, emptyServer, serverSummary } from './McpServerForm';

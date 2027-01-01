@@ -27,7 +27,6 @@ import {
   branchSlug,
   claimKey,
   isKnowledgeId,
-  isSameClaim,
   normalizeLabels,
   pathForProposal,
   parseKnowledgeDocument,
@@ -46,6 +45,7 @@ import {
 import { ensureDir, exists, readJson } from '../util/fs';
 import { isWithin } from '../util/paths';
 import { excludeVocsCodeDir } from '../git';
+import { byCodeUnit } from '../../shared/compare';
 
 export type { KnowledgeScope } from '../../shared/knowledge';
 
@@ -647,7 +647,7 @@ export class KnowledgeStore {
   async readEpisodes(scope: KnowledgeScope, limit = 40): Promise<KnowledgeEpisode[]> {
     const dir = this.observationsDir(scope);
     if (!(await exists(dir))) return [];
-    const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.jsonl')).sort().reverse();
+    const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.jsonl')).sort(byCodeUnit).reverse();
     const out: KnowledgeEpisode[] = [];
     for (const file of files) {
       const rows = (await fs.readFile(path.join(dir, file), 'utf8')).split('\n').reverse();
@@ -777,7 +777,7 @@ export async function writeFileAtomic(file: string, content: string): Promise<vo
 }
 
 /** Builds a proposal record's meta from an input, on top of the page it may edit. */
-export function proposalMeta(input: {
+function proposalMeta(input: {
   id: string;
   title: string;
   claim: string;
@@ -845,7 +845,7 @@ export function proposalMeta(input: {
 }
 
 /** A page a human reviewed or wrote: the top authority rung a wiki page can hold. */
-export function isHumanAuthored(meta: Pick<KnowledgePageMeta, 'review' | 'updatedBy'>): boolean {
+function isHumanAuthored(meta: Pick<KnowledgePageMeta, 'review' | 'updatedBy'>): boolean {
   return meta.review?.state === 'reviewed' || isHumanOrigin(meta.updatedBy);
 }
 
@@ -885,5 +885,3 @@ function dedupeAnchors(anchors: KnowledgePageMeta['anchors']): KnowledgePageMeta
   }
   return out.slice(0, 40);
 }
-
-export { isSameClaim, pathForProposal, claimKey };

@@ -10,7 +10,7 @@
  * Add a server here when Vocs Code ships a new one, and its read-only tools work on every harness.
  */
 export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  // Mirrors READ_ONLY_TOOLS in resources/mcp/vocs-memory.mjs (pinned by tests/permission-tools.test.ts).
+  // Mirrors READ_ONLY_TOOLS in resources/mcp/vocs-memory.mjs (pinned by tests/resource-mirrors.test.ts).
   'vocs-memory': [
     'knowledge_search', 'knowledge_read', 'knowledge_related', 'knowledge_status', 'session_history_search',
     'intelligence_search', 'intelligence_trace', 'context_compile', 'memory_recall'
@@ -28,7 +28,9 @@ export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>
   // project themselves, and the app authorizes each call against the bot and the turn it runs in.
   'vocs-bots': [
     'start_job', 'add_session', 'list_jobs', 'read_job', 'message_job', 'stop_job', 'request_merge', 'finish_job',
-    'project_status', 'remember', 'forget', 'follow_up', 'schedule', 'list_routines', 'delete_routine', 'suggest', 'nothing_to_report'
+    'project_status', 'remember', 'forget', 'follow_up', 'schedule', 'list_routines', 'delete_routine', 'suggest', 'ask_decision', 'withdraw_decision', 'nothing_to_report',
+    // Of a job's builder instead: it says that its commit is ready, and changes nothing.
+    'submit_candidate'
   ]
 };
 

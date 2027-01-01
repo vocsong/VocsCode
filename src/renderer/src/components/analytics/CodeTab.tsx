@@ -5,8 +5,8 @@
  * code*, not per token of everything. Everything left out is listed under "What was measured".
  */
 import React from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
-import type { CodeOutputReport, CodeOutputRow, CodeTrendPoint } from '../../../../shared/analytics/code-output';
+import type { AnalyticsSummary } from '@shared/types';
+import type { CodeOutputReport, CodeOutputRow, CodeTrendPoint } from '@shared/analytics/code-output';
 import { harnessShort } from '../../format';
 import { Badge } from '../ui';
 import { BarList, ChartCard, ColumnChart, DataTable, LineChart, seriesTable, type TableSpec } from './charts';
@@ -94,7 +94,7 @@ function table(rows: CodeOutputRow[], header: string, label: (r: CodeOutputRow) 
       <span key="label" className="mono" title={r.key}>
         {label(r)}
       </span>,
-      ...COLUMNS.map((c, i) => <React.Fragment key={i}>{c.cell(r)}</React.Fragment>)
+      ...COLUMNS.map((c) => <React.Fragment key={c.label}>{c.cell(r)}</React.Fragment>)
     ])
   };
 }

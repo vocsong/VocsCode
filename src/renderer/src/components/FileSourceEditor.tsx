@@ -11,6 +11,7 @@ interface Props {
   path: string;
   text: string;
   readOnly: boolean;
+  wrapLines: boolean;
   scrollLine: { line: number } | null;
   onLineRevealed: () => void;
   onChange: (text: string) => void;
@@ -19,6 +20,8 @@ interface Props {
 
 const fromPreview = Annotation.define<boolean>();
 const editing = new Compartment();
+const wrapping = new Compartment();
+const noWrapping = [] as const;
 const language = new Compartment();
 const editingMode = (readOnly: boolean) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
 const baseExtensions = [
@@ -33,7 +36,7 @@ const baseExtensions = [
 
 /** The preview owns persisted text and drafts; the view owns interaction and undo history. */
 export function FileSourceEditor(props: Props) {
-  const { path, text, readOnly, scrollLine } = props;
+  const { path, text, readOnly, wrapLines, scrollLine } = props;
   const parent = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const callbacks = useRef(props);
@@ -52,6 +55,7 @@ export function FileSourceEditor(props: Props) {
         extensions: [
           baseExtensions,
           editing.of(editingMode(initial.readOnly)),
+          wrapping.of(initial.wrapLines ? EditorView.lineWrapping : noWrapping),
           language.of([]),
           EditorState.changeFilter.of((tr) => !tr.startState.readOnly || !!tr.annotation(fromPreview)),
           EditorView.updateListener.of((update) => {
@@ -92,6 +96,14 @@ export function FileSourceEditor(props: Props) {
       effects: reconfigure ? editing.reconfigure(editingMode(readOnly)) : undefined,
     });
   }, [text, readOnly]);
+
+  useLayoutEffect(() => {
+    const editor = view.current;
+    const extension = wrapLines ? EditorView.lineWrapping : noWrapping;
+    if (editor && wrapping.get(editor.state) !== extension) {
+      editor.dispatch({ effects: wrapping.reconfigure(extension) });
+    }
+  }, [wrapLines]);
 
   useLayoutEffect(() => {
     const editor = view.current;

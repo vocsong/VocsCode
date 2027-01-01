@@ -74,8 +74,6 @@ export {
   matchPiGlob,
   packageLocation,
   packageResourceEnabled,
-  PI_PROMPT_NAMES,
-  PI_RESOURCE_TYPES,
   piResourceEnabled
 };
 

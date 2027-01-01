@@ -178,7 +178,7 @@ describe('exclusive controlled turns', () => {
       () => manager.setPermissionMode(meta.id, 'full-auto'), () => manager.patch(meta.id, { config: { ...original, permissionMode: 'full-auto' } }),
       () => manager.clearTranscript(meta.id), () => manager.editAndResend(meta.id, 'input_operation', { text: 'replace' }),
       () => manager.goal(meta.id, 'set', { objective: 'continue' }), () => manager.compact(meta.id),
-      () => manager.setArchived(meta.id, true), () => manager.moveTo(meta.id, meta.cwd), () => manager.delete(meta.id),
+      () => manager.setArchived(meta.id, true), () => manager.delete(meta.id),
       () => manager.subagentCommand(meta.id, 'child', 'steer', 'continue'),
     ]) await expect(mutation()).rejects.toThrow('controlled');
     expect(meta.config).toEqual(original);

@@ -1,9 +1,10 @@
 /** First-run terminology and read-only setup results. No credentials cross this boundary. */
-import type { HarnessAvailability, HarnessId } from './types';
+import { HARNESS_BY_ID } from './harness-meta';
+import type { HarnessAvailability, HarnessId, InstallableHarnessId, LoginHarnessId } from './types';
 
-export type InstallableHarnessId = 'claude' | 'codex' | 'pi' | 'dsh' | 'freehand';
-export type CliLoginHarnessId = 'claude' | 'codex' | 'pi' | 'antigravity' | 'freehand';
-export type LoginHarnessId = CliLoginHarnessId | 'cursor';
+export type { InstallableHarnessId, LoginHarnessId };
+export type NpmHarnessId = Exclude<InstallableHarnessId, 'freehand'>;
+export type CliLoginHarnessId = Exclude<LoginHarnessId, 'cursor'>;
 export type HarnessLoginResult = { ok: true; kind?: 'completed'; error?: never } | { ok: false; error?: string };
 export const ANTIGRAVITY_INSTALL_URL = 'https://antigravity.google/docs/getting-started?tab=cli';
 export const VOCS_HARNESS_INSTALL_URL = 'https://github.com/vocsong/vocs-harness#quick-start';
@@ -34,12 +35,11 @@ export interface HarnessSetupStatus {
   apiCredentialsMayOverrideLogin?: boolean;
 }
 
-export const INSTALL_HARNESS: Partial<Record<HarnessId, InstallableHarnessId>> = {
-  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh', freehand: 'freehand'
-};
-export const LOGIN_HARNESS: Partial<Record<HarnessId, LoginHarnessId>> = {
-  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', antigravity: 'antigravity', cursor: 'cursor', freehand: 'freehand'
-};
+/** The npm-distributed CLI behind a harness, which the app can also check for updates. Codex and Codex Exec share one. */
+export function npmInstallId(harness: HarnessId): NpmHarnessId | undefined {
+  const id = HARNESS_BY_ID[harness]?.installId;
+  return id === 'freehand' ? undefined : id;
+}
 
 /** A runnable binary and an unknown login must never be presented as a ready account. */
 export function harnessStatus(harness: HarnessId, status?: HarnessAvailability): { label: string; tone: 'neutral' | 'green' | 'amber' | 'red' } {

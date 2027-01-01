@@ -401,6 +401,8 @@ describe('split view', () => {
       Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 500 });
     }
     // The reader scrolls the left pane up into history; the right pane keeps following.
+    left!.scrollTop = 1500;
+    fireEvent.scroll(left!);
     left!.scrollTop = 100;
     fireEvent.scroll(left!);
     await waitFor(() => expect(panes()[0]!.querySelector('.jump-bottom')?.textContent).toContain('Jump to latest'));
@@ -425,6 +427,8 @@ describe('split view', () => {
     const left = panes()[0]!.querySelector<HTMLElement>('.transcript')!;
     Object.defineProperty(left, 'scrollHeight', { configurable: true, get: () => 2000 });
     Object.defineProperty(left, 'clientHeight', { configurable: true, get: () => 500 });
+    left.scrollTop = 1500;
+    fireEvent.scroll(left);
     left.scrollTop = 100;
     fireEvent.scroll(left);
     await waitFor(() => expect(panes()[0]!.querySelector('.jump-bottom')?.textContent).toContain('Jump to latest'));

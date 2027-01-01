@@ -119,7 +119,7 @@ describe('long texts', () => {
 it('the file, its unfinished writes and other spellings of its name are refused to agents', async () => {
   const dir = await home();
   const guard = new BotPrivateFiles(dir);
-  const names = ['bot-reviews.json', 'bot-reviews.json.1.2.3.tmp', ...(process.platform === 'win32' ? ['BOT-Reviews.JSON', 'bot-reviews.json::$DATA'] : [])];
+  const names = ['bot-reviews.json', 'own-reviews.json', 'own-reviews.json.1.2.3.tmp', 'bot-reviews.json.1.2.3.tmp', ...(process.platform === 'win32' ? ['BOT-Reviews.JSON', 'bot-reviews.json::$DATA'] : [])];
   for (const name of names) expect(await guard.blocks(path.join(dir, name)), name).toBe(true);
   expect(await guard.blocks(path.join(dir, 'bot-reviews.txt'))).toBe(false);
   const { pathspecs, reserves } = await guard.stagingExclusions(dir);

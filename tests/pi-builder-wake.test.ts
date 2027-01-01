@@ -1,5 +1,5 @@
 import { execFile, type ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +53,7 @@ afterEach(async () => {
 const fakeBuilder = `
   const fs = require('node:fs');
   const file = process.env.VOCS_BUILDER_STATUS;
+  fs.writeFileSync(process.argv[1] + '.up', '');
   const timer = setInterval(() => {
     if (!fs.existsSync(process.argv[1])) return;
     if (fs.readFileSync(process.argv[1], 'utf8') === 'silent') {
@@ -80,7 +81,12 @@ async function startBuilder(id: string, estimate = '2', folder = state) {
     '--estimate', estimate, '--brief', brief, '--log', path.join(folder, 'logs', `${id}.log`),
     '--', node, '-e', fakeBuilder, release);
   started.push({ state: folder, id });
-  return (mode: 'finish' | 'silent' = 'finish') => writeFile(release, mode);
+  await vi.waitFor(() => readFile(`${release}.up`), { timeout: 8_000 });
+  return async (mode: 'finish' | 'silent' = 'finish') => {
+    // Whole at once: the builder looks for it all the time.
+    await writeFile(`${release}.next`, mode);
+    await rename(`${release}.next`, release);
+  };
 }
 
 function setup() {
@@ -113,6 +119,16 @@ function output(child: ChildProcess) {
   let text = '';
   child.stdout?.on('data', (chunk) => { text += chunk.toString(); });
   return () => text;
+}
+
+/**
+ * The first look of a watcher notes the processes of each builder in its record, and a builder that writes there at the
+ * same moment loses its own status. The watcher prints this once that look is over, and leaves the records alone until
+ * a builder changes.
+ */
+async function firstLook(child: ChildProcess): Promise<void> {
+  const stdout = output(child);
+  await wait(() => expect(stdout()).toContain('Polling every'));
 }
 
 const wait = (assertion: () => void) => vi.waitFor(assertion, { timeout: 8_000 });
@@ -197,6 +213,7 @@ it('watches identical run ids in separate state folders and unwatches only the r
   watch('first', { state, run });
   expect(watch('second', { state: other, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
   expect(watchSpawn).toHaveBeenCalledTimes(2);
+  await firstLook(watchChild(1));
   expect(unwatch('unwatch first', { state, run }).content[0]?.text).toBe(`Stopped watching builder run ${run}.`);
   await finish();
   await wait(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -211,6 +228,7 @@ it('keeps a visible watch across re-arms and clears it after the real watcher re
   watch('tool-1', { state, run });
   expect(watchSpawn).toHaveBeenCalledExactlyOnceWith(process.execPath,
     [builders, 'watch', '--state', state, '--run', run], expect.anything());
+  await firstLook(watchChild(0));
   await first();
   await wait(() => expect(sendMessage).toHaveBeenCalledTimes(1));
   expect(sendMessage).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -259,6 +277,7 @@ it('reports a builder that finished without writing its status as unreported and
   const quiet = await startBuilder('quiet');
   const other = await startBuilder('other');
   watch('tool-1', { state, run });
+  await firstLook(watchChild(0));
   await quiet('silent');
   await wait(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     content: expect.stringContaining('quiet\tunreported\t'),

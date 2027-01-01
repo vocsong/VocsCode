@@ -3,7 +3,7 @@
  * while the steps are collapsed, so the reader sees what the agent saw without asking for it.
  */
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { imageMimeType } from '../../../../shared/image-files';
+import { imageMimeType } from '@shared/image-files';
 import { useCanInvoke } from '../../capabilities';
 import { fitsRetained, readLocalImage, reduceImage, resolveLocalImage, type LocalImageTarget } from '../../local-images';
 import { useStore } from '../../store';

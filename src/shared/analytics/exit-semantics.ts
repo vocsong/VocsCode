@@ -9,6 +9,7 @@
  * meaning changes.
  */
 import type { ClassificationConfidence, ErrorCategory, ErrorSource, LogicalOperation } from './taxonomy';
+import { byCodeUnit } from '../compare';
 
 export interface ExitVerdict {
   category: ErrorCategory;
@@ -203,5 +204,5 @@ export function classifyProcessOutcome(input: ExitRuleInput): ExitVerdict | null
 
 /** Executables with a registry entry, for tests and documentation. */
 export function registeredExecutables(): string[] {
-  return Object.keys(rules).sort();
+  return Object.keys(rules).sort(byCodeUnit);
 }

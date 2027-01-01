@@ -43,6 +43,22 @@ export function folderChoices(sessions: SessionMeta[], settings: AppSettings | n
   return list;
 }
 
+const sameChoice = (a: FolderChoice, b: FolderChoice | undefined) =>
+  a.root === b?.root && a.name === b.name && a.sessionCount === b.sessionCount && a.lastActiveAt === b.lastActiveAt;
+
+/** A store selector that returns the same list until a choice in it changes, so a session's other updates draw nothing. */
+export function folderChoicesSelector(current?: string) {
+  let from: { sessions: SessionMeta[]; settings: AppSettings | null } | undefined;
+  let list: FolderChoice[] = [];
+  return ({ sessions, settings }: { sessions: SessionMeta[]; settings: AppSettings | null }): FolderChoice[] => {
+    if (from?.sessions === sessions && from.settings === settings) return list;
+    from = { sessions, settings };
+    const next = folderChoices(sessions, settings, current);
+    if (next.length !== list.length || !next.every((choice, i) => sameChoice(choice, list[i]))) list = next;
+    return list;
+  };
+}
+
 /** Separators and case do not matter: "g:/vocs" finds G:\Vocs-Code. */
 const norm = (text: string) => text.toLowerCase().replace(/\\/g, '/');
 

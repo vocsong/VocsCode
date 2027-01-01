@@ -1,7 +1,7 @@
 /**
  * The project instruction files the app treats as canonical, and the one place that reads them.
  *
- * `AGENTS.md` is the cross-harness convention: pi, Codex, and the native loop all read it, and the
+ * `AGENTS.md` is the cross-harness convention: pi and Codex both read it, and the
  * app asks users to keep their rules there. `CLAUDE.md` is Claude Code's own name for the same idea
  * (a repo that wants both often makes it `@AGENTS.md`), and `.vocs-code/INSTRUCTIONS.md` is the
  * app-scoped override. An engine that reads one of these itself must not be handed it a second time;

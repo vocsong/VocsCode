@@ -1,8 +1,8 @@
 /** Interactive permission approval and structured question cards rendered inside transcripts. */
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { insertTranscript } from '../../../../shared/dictation';
-import { ANSWER_IMAGE_EXTENSIONS, ANSWER_IMAGE_FORMATS, MAX_ANSWER_IMAGES, answerAcceptsImages, isAccepted, validateQuestionResponse } from '../../../../shared/question-response';
-import type { ApprovalRequest, ApprovalResponse, AttachedFile, FileChange, ImageAttachment, SessionMeta, TranscriptItem } from '../../../../shared/types';
+import { insertTranscript } from '@shared/dictation';
+import { ANSWER_IMAGE_EXTENSIONS, ANSWER_IMAGE_FORMATS, MAX_ANSWER_IMAGES, answerAcceptsImages, isAccepted, validateQuestionResponse } from '@shared/question-response';
+import type { ApprovalRequest, ApprovalResponse, AttachedFile, FileChange, ImageAttachment, SessionMeta, TranscriptItem } from '@shared/types';
 import { invoke } from '../../api';
 import { extractDroppedFiles, isFileDrag, readAttachments } from '../../attachments';
 import { useCanInvoke } from '../../capabilities';

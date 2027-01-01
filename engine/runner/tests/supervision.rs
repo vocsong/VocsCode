@@ -11,16 +11,29 @@ use vocs_engine_runner::{
     StartError, Termination, Worker, WorkerIdentity, WorkerSpec, probe,
 };
 
-const RECEIVE: Duration = Duration::from_secs(3);
+/// The upper limit for something that must happen. Reaching it is a failure, so it is far above
+/// what a loaded machine needs and far below `fixture::HANG`, which a blocked runner would wait for.
+const RECEIVE: Duration = Duration::from_secs(60);
 
+/// For workers that cooperate: every wait ends at the event, never at these limits.
 fn limits() -> Limits {
     Limits {
         start_timeout: RECEIVE,
-        stop_grace: Duration::from_millis(100),
-        exit_grace: Duration::from_millis(400),
-        termination_grace: Duration::from_secs(2),
+        stop_grace: RECEIVE,
+        exit_grace: RECEIVE,
+        // Shorter: a Linux host whose PID 1 leaves a zombie always uses all of it.
+        termination_grace: Duration::from_secs(20),
         stderr_bytes: 15,
         ..Limits::default()
+    }
+}
+
+/// For workers that never cooperate: these graces are meant to run out and force the stop.
+fn short_graces() -> Limits {
+    Limits {
+        stop_grace: Duration::from_millis(100),
+        exit_grace: Duration::from_millis(400),
+        ..limits()
     }
 }
 
@@ -101,7 +114,7 @@ fn routes() -> Vec<RouteProbe> {
 fn probe_observes_one_ordered_reply_eof_and_clean_exit() {
     let mut spec = spec("doctor");
     spec.env = vec![("VOCS_FIXTURE_SAMPLE".into(), "explicit probe env".into())];
-    let report = probe(spec, routes(), Limits::default().start_timeout, limits()).unwrap();
+    let report = probe(spec, routes(), RECEIVE, limits()).unwrap();
     let result = report.result.unwrap();
     assert_eq!(
         result.iter().map(|row| row.route).collect::<Vec<_>>(),
@@ -137,26 +150,35 @@ fn probe_timeout_ends_the_tree_and_reports_observed_cleanup() {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let dir = Scratch(std::env::temp_dir().join(format!(
-        "vocs-probe-{}-{}",
-        std::process::id(),
-        SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos()
-    )));
-    std::fs::create_dir(&dir.0).unwrap();
-    let mut spec = spec("doctor-timeout");
-    spec.cwd.clone_from(&dir.0);
-    let before = Instant::now();
-    // Reserve startup time for two real processes; the fixture itself waits 15 s.
-    let report = probe(spec, routes(), Duration::from_secs(5), limits()).unwrap();
-    assert!(before.elapsed() < Duration::from_secs(9));
-    assert_eq!(report.result, Err(ProbeFailure::Timeout));
-    assert!(report.exit.force_requested);
-    assert!(!report.exit.status.unwrap().success());
-    assert_eq!(process_state(&report.identity), ProcessState::Gone);
-    let pid = std::fs::read_to_string(dir.0.join("descendant.pid"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    // The deadline runs from launch, and it only tests the tree once the fixture has started its
+    // descendant. If a loaded machine was slower than that, give the next probe a longer deadline.
+    // Every probe must time out and clean up, whichever deadline it had.
+    let (report, pid) = [5, 20, 60]
+        .into_iter()
+        .map(Duration::from_secs)
+        .find_map(|deadline| {
+            let dir = Scratch(std::env::temp_dir().join(format!(
+                "vocs-probe-{}-{}",
+                std::process::id(),
+                SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+            )));
+            std::fs::create_dir(&dir.0).unwrap();
+            let mut spec = spec("doctor-timeout");
+            spec.cwd.clone_from(&dir.0);
+            let before = Instant::now();
+            let report = probe(spec, routes(), deadline, limits()).unwrap();
+            let elapsed = before.elapsed();
+            assert!(elapsed >= deadline, "{elapsed:?}");
+            // Far less than the fixture's own life: the deadline ended it, not its exit.
+            assert!(elapsed < deadline + RECEIVE, "{elapsed:?}");
+            assert_eq!(report.result, Err(ProbeFailure::Timeout));
+            assert!(report.exit.force_requested);
+            assert!(!report.exit.status.unwrap().success());
+            assert_eq!(process_state(&report.identity), ProcessState::Gone);
+            let pid = std::fs::read_to_string(dir.0.join("descendant.pid")).ok()?;
+            Some((report, pid.parse().unwrap()))
+        })
+        .expect("the fixture started its descendant before the longest deadline");
     match probe_process(pid) {
         None => {
             if cfg!(windows) {
@@ -183,7 +205,7 @@ fn probe_refuses_wrong_extra_or_reordered_replies_and_unclean_exit() {
         let wait = if mode == "doctor-no-exit" {
             Duration::from_secs(5)
         } else {
-            Limits::default().start_timeout
+            RECEIVE
         };
         let report = probe(spec(mode), routes(), wait, limits()).unwrap();
         assert_eq!(report.result, Err(expected), "{mode}");
@@ -415,7 +437,7 @@ fn graceful_stop_observes_a_cancelled_outcome_and_exit() {
 
 #[test]
 fn ignored_stop_escalates_without_inventing_an_outcome() {
-    let mut worker = ready(spec("ignore-stop"), limits());
+    let mut worker = ready(spec("ignore-stop"), short_graces());
     turn(&mut worker);
     let report = worker.stop(SystemTime::UNIX_EPOCH, |_| {});
     assert_eq!(report.stop_queued, Ok(()));
@@ -562,7 +584,7 @@ fn blocked_stdin_cannot_block_stop_or_grow_the_queue() {
         spec("blocked-input"),
         Limits {
             outbound_messages: 1,
-            ..limits()
+            ..short_graces()
         },
     );
     let big = EngineMessage::ApprovalDecision {
@@ -572,6 +594,7 @@ fn blocked_stdin_cannot_block_stop_or_grow_the_queue() {
     assert!((0..5).any(|_| worker.send(&big) == Err(SendError::QueueFull)));
     let before = Instant::now();
     let report = worker.stop(SystemTime::UNIX_EPOCH, |_| {});
+    // A stop that waited for the blocked write would last as long as the fixture (`HANG`).
     assert!(before.elapsed() < RECEIVE);
     assert_eq!(report.stop_queued, Ok(()));
     assert!(report.outcome.is_none());

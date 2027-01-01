@@ -77,6 +77,7 @@ export interface SessionDispatchHost {
   acquireTurnLeaseSync(meta: SessionMeta, override?: boolean): void;
   acquireTurnLease(meta: SessionMeta, override?: boolean): Promise<void>;
   releaseLeaseIfIdle(id: string, reason: string, allowPending?: boolean): void;
+  compactBeforeTurn(id: string): Promise<void>;
   ensureActive(id: string, beforeStart?: () => void): Promise<ActiveSession>;
   stopOrdinary(id: string): Promise<void>;
   interrupt(id: string): Promise<void>;
@@ -472,7 +473,9 @@ export class SessionDispatchController {
 
   /** Ends the turn under way if an urgent message waits. */
   cutShort(id: string): void {
-    if (!this.held.get(id)?.[0]?.urgent || !this.host.getActive(id)?.adapter.busy) return;
+    const active = this.host.getActive(id);
+    // A compaction is no turn, and the message goes out right after it.
+    if (!this.held.get(id)?.[0]?.urgent || !active?.adapter.busy || active.compactionInFlight) return;
     void this.host
       .interrupt(id)
       .catch((error: unknown) => this.host.log('warn', `[${id}] could not end the turn for a new message: ${errorMessage(error)}`));
@@ -493,7 +496,7 @@ export class SessionDispatchController {
     const active = this.host.getActive(id);
     if (
       this.host.configDispatchCount(id) > 0 ||
-      (active && (active.starting || active.adapter.busy || active.turnPending || active.approvals.size || active.tearingDown))
+      (active && (active.starting || active.adapter.busy || active.turnPending || active.approvals.size || active.tearingDown || active.compactionInFlight))
     ) {
       return false;
     }
@@ -618,6 +621,8 @@ export class SessionDispatchController {
     const meta = this.host.getSession(id);
     const active = this.host.getActive(id);
     if (!meta || active?.botRevision === undefined || active.botRevision === this.host.bots?.revision(meta)) return;
+    // What a job left running would end with its harness. It is told the next time.
+    if (meta.bot?.role === 'job' && meta.ongoing?.length) return;
     if (active.starting || active.adapter.busy || active.turnPending || active.approvals.size || active.compactionInFlight) return;
     await this.host.stopOrdinary(id);
     this.showHeld(id);
@@ -651,6 +656,8 @@ export class SessionDispatchController {
     // Compaction can run without marking an adapter busy. Keep a new turn from reading or
     // mutating its context until that operation has settled.
     if (active.compactionInFlight) await this.compacted(id, active);
+    // Whatever waited goes out after it. A command says itself what is to happen to the context.
+    if (!input.text.startsWith('/')) await this.host.compactBeforeTurn(id);
     const assertCurrent = () => {
       if (this.host.getActive(id) !== active || active.tearingDown || active.uncertain) throw new Error('Session stopped before the message could be sent.');
     };

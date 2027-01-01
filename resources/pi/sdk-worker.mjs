@@ -102,6 +102,10 @@ function launchRequest(text) {
   try {
     const request = JSON.parse(text);
     if ('appendSystemPrompt' in request) throw new Error();
+    // A review takes no saved conversation, no other extension, no added prompt, and names its model.
+    if (request.review !== undefined && (request.mode !== 'session' || !Array.isArray(request.review?.tools) || !request.review.tools.length ||
+        !request.review.tools.every((tool) => typeof tool === 'string') || !request.model?.provider ||
+        [request.sessionFile, request.extensionPaths, request.appendSystemPromptFiles].some((value) => value !== undefined))) throw new Error();
     if (request.mode === 'catalog' && request.appendSystemPromptFiles === undefined &&
         (request.supplement === undefined || (Array.isArray(request.supplement) && request.supplement.every((ref) =>
           typeof ref?.provider === 'string' && typeof ref.model === 'string')))) return request;
@@ -145,6 +149,12 @@ function resolveExactModel(sdk, modelRuntime, { provider, model: modelId }, thin
   return resolved?.provider === provider && resolved.id === modelId ? resolved : undefined;
 }
 
+/** The profile's settings without what names code or text to load, and in memory: a missing package isn't installed for a review, and nothing is written back. */
+function reviewSettings(sdk, globalSettings) {
+  const { packages: _packages, extensions: _extensions, skills: _skills, prompts: _prompts, themes: _themes, ...rest } = globalSettings.getGlobalSettings();
+  return sdk.SettingsManager.inMemory(rest, { projectTrusted: false });
+}
+
 async function start() {
   const [, , root, text] = process.argv;
   const request = launchRequest(text);
@@ -176,9 +186,10 @@ async function start() {
 
   const trustStore = new sdk.ProjectTrustStore(agentDir);
   const createServices = async (cwd) => {
-    const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+    const settingsManager = request.review ? reviewSettings(sdk, globalSettings) : sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: false });
     let trustResolved = false;
-    const reloadOptions = catalog ? undefined : {
+    // Asking about trust loads the profile's extensions first. A review trusts nothing, so it never asks.
+    const reloadOptions = catalog || request.review ? undefined : {
       resolveProjectTrust: async ({ extensionsResult }) => {
         trustResolved = true;
         // Pi owns headless precedence: unprotected cwd, then pre-trust global/explicit
@@ -197,13 +208,14 @@ async function start() {
       cwd, agentDir, settingsManager, modelRuntimeSignal: deadline(), resourceLoaderReloadOptions: reloadOptions,
       resourceLoaderOptions: {
         // The CLI passes these to the loader; the SDK does not install them by default.
-        extensionFactories: builtInExtensions.map((entry) => !catalog && entry.name === 'mcp'
+        extensionFactories: request.review ? [] : builtInExtensions.map((entry) => !catalog && entry.name === 'mcp'
           ? { ...entry, factory: withSdkMcpUi(entry.factory) }
           : entry),
         additionalExtensionPaths: extensionPaths,
         // Child processes can write to inherited stdout even when Pi guards JS writes.
         packageCommandOutput: 'capture',
-        ...(catalog ? {
+        ...(request.review ? { noExtensions: true } : {}),
+        ...(catalog || request.review ? {
           disabledBuiltinExtensions: CATALOG_DISABLED_BUILTINS,
           noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         } : {}),
@@ -217,6 +229,9 @@ async function start() {
             extensionPath === requiredApprovals && handlers.get('tool_call')?.length && handlers.get('session_start')?.length)) {
             throw new StartupError('Vocs Code’s required Pi approvals extension did not load. No prompt was accepted. Reinstall Vocs Code.');
           }
+          if (request.review && result.extensions.length !== 1) {
+            throw new StartupError('Pi loaded more than the app’s own limits for a reviewer. No prompt was accepted.');
+          }
           if (result.errors.length) {
             throw new StartupError(`A Pi extension could not load. Check the Pi profile or required Vocs Code extensions. ${MODE_HINT}`);
           }
@@ -224,7 +239,7 @@ async function start() {
         },
       },
     });
-    if ((!catalog && !trustResolved) || services.diagnostics.some(({ type }) => type === 'error')) {
+    if ((reloadOptions && !trustResolved) || services.diagnostics.some(({ type }) => type === 'error')) {
       throw new StartupError(`Pi could not initialize its resources or providers. ${MODE_HINT}`);
     }
     if (reloadOptions) {
@@ -255,14 +270,14 @@ async function start() {
   if (request.sessionFile && !(await stat(request.sessionFile).catch(() => undefined))?.isFile()) {
     throw new StartupError('The saved Pi session file is missing or not a file.');
   }
-  const sessionManager = request.sessionFile
+  const sessionManager = request.review ? sdk.SessionManager.inMemory(startupCwd) : request.sessionFile
     ? sdk.SessionManager.open(request.sessionFile, request.sessionDir)
     : sdk.SessionManager.create(startupCwd, request.sessionDir);
   const createRuntime = async ({ cwd, sessionManager: manager, sessionStartEvent }) => {
     if (!(await stat(cwd).catch(() => undefined))?.isDirectory()) throw new StartupError('The saved Pi session working directory is missing.');
     const services = await createServices(cwd);
     const { settingsManager, modelRuntime } = services;
-    const patterns = settingsManager.getEnabledModels();
+    const patterns = request.review ? undefined : settingsManager.getEnabledModels();
     const scopedModels = patterns?.length
       ? (await sdk.resolveModelScopeWithDiagnostics(patterns, modelRuntime, { signal: deadline() })).scopedModels
       : undefined;
@@ -288,7 +303,7 @@ async function start() {
     }
     const created = await sdk.createAgentSessionFromServices({
       services, sessionManager: manager, sessionStartEvent, model, thinkingLevel, scopedModels,
-      excludeTools: request.excludeTools,
+      excludeTools: request.excludeTools, ...(request.review ? { tools: request.review.tools } : {}),
     });
     if (!created.session.model) throw new StartupError('Pi has no available models. Sign in with Pi or configure a provider in the Pi profile.');
     if (thinkingLevel !== undefined) created.session.setThinkingLevel(created.session.thinkingLevel);

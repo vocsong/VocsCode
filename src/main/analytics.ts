@@ -33,7 +33,6 @@ import { ExecutionLog, type ExecutionContext, type ExecutionQuery } from './anal
 import {
   apportion,
   attribute,
-  estimateDaySlices,
   estimateLegacyDays,
   migrateClaudeFallbackSpend,
   migrateCodexCachedInput,
@@ -49,15 +48,11 @@ import type { SqliteWorkerHost } from './sqlite/host';
 import type { ForkInheritance } from './util/usage-repair';
 import { readJson, writeJson } from './util/fs';
 
-export { emptyFileUsage, emptyToolUsage };
-export { addTotals, dayKey, emptySpeed, summarize, type UsageSummary };
-export { EXECUTION_RETENTION } from './analytics-executions';
+export { dayKey, summarize, type UsageSummary };
 export {
   apportion,
   attribute,
-  estimateDaySlices,
   migrateClaudeFallbackSpend,
-  migrateCodexCachedInput,
   reconcileForkInheritedSpend,
   usageDelta,
   type AnalyticsFile
@@ -113,7 +108,7 @@ function loadPullRequests(value: unknown): StoredPullRequests | undefined {
 const RECENT_TOOL_LIMIT = 10_000;
 
 /** Synthetic tool name for a subagent's internal calls, which pi never puts in the parent transcript. */
-export const SUBAGENT_TOOL = 'subagent';
+const SUBAGENT_TOOL = 'subagent';
 
 const EMPTY_USAGE: UsageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 
@@ -709,7 +704,7 @@ export class AnalyticsStore {
         }
       }
       // Live per-harness outcomes, so the reliability table accounts for delegated work too.
-      addToolUsage(((this.data.harnessTools[meta.config.harness] ??= {})[SUBAGENT_TOOL] ??= emptyToolUsage()), { calls: uses, errors: completion.status === 'error' ? uses : 0, declined: 0, durationMs: 0 });
+      this.addHarnessTool(day, meta.config.harness, SUBAGENT_TOOL, { calls: uses, errors: completion.status === 'error' ? uses : 0, declined: 0, durationMs: 0 });
       this.executions.recordSubagent(meta.id, completion, this.executionContextOf(meta.config.harness, meta.config.projectRoot, meta.activeModel, undefined, 'live', now));
     }
     // A background run's spend never reaches the harness totals, so it enters the day here instead of
@@ -850,6 +845,17 @@ export class AnalyticsStore {
     this.executions.recordTool(sessionId, item, this.executionContextOf(session.harness, session.projectRoot, sessionModel, activeModel, 'live', now));
   }
 
+  /**
+   * The only writer of live harness/tool counts. All time reads the lifetime map and bounded ranges
+   * add up the days, so both are written together. Callers pass only a harness they know.
+   */
+  private addHarnessTool(day: UsageDay, harness: string, tool: string, usage: ToolUsage): void {
+    const by = (day.by ??= emptyDimensions());
+    for (const counts of [this.data.harnessTools, (by.harnessTool ??= {})]) {
+      addToolUsage(((counts[harness] ??= {})[tool] ??= emptyToolUsage()), usage);
+    }
+  }
+
   private rememberTool(key: string): boolean {
     if (this.recordedTools.has(key)) return false;
     this.recordedTools.add(key);
@@ -875,10 +881,7 @@ export class AnalyticsStore {
     addDay(day, { toolCalls: 1 });
     const by = (day.by ??= emptyDimensions());
     addToolUsage((by.tool[item.name] ??= emptyToolUsage()), parsed.usage);
-    if (live && session) {
-      addToolUsage(((this.data.harnessTools[session.harness] ??= {})[item.name] ??= emptyToolUsage()), parsed.usage);
-      addToolUsage((((by.harnessTool ??= {})[session.harness] ??= {})[item.name] ??= emptyToolUsage()), parsed.usage);
-    }
+    if (live && session) this.addHarnessTool(day, session.harness, item.name, parsed.usage);
     // Prefer the model captured when the call began; transcript backfills fall back to the session snapshot.
     const provider = activeModel?.provider ?? session?.provider;
     const model = activeModel?.model ?? session?.model;

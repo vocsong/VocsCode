@@ -27,7 +27,7 @@ export class Held extends Error {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const RESTORE_REFS = 'refs/vocs-code/restore/';
+const RESTORE_REFS = 'refs/vocs-code/restore/';
 export const expiry = (now: number): number => now + RESTORE_DAYS * DAY_MS;
 /** A folder on its way out sits here, so an interrupted removal is recognisable. */
 const REMOVING = '.vocs-removing-';
@@ -485,11 +485,6 @@ export async function deleteBranch(root: string, branch: string, head: string): 
   const removed = await git(root, ['update-ref', '-d', ref, head]);
   if (removed.code !== 0) throw new Held('changed', `Branch ${branch} has newer commits than the ones that were checked.`);
   await git(root, ['config', '--local', '--remove-section', `branch.${branch}`]);
-}
-
-/** The worktree a branch is checked out in, wherever it was moved to. */
-export async function worktreeOf(root: string, branch: string): Promise<WorktreeEntry | undefined> {
-  return (await listWorktrees(root))?.find((entry) => entry.branch === branch);
 }
 
 /** The bookkeeping folder Git made for a worktree. */

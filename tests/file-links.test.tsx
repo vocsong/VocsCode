@@ -733,6 +733,92 @@ describe('file mentions open the right-panel preview', () => {
   });
 });
 
+describe('file editor wrapping', () => {
+  afterEach(() => localStorage.clear());
+
+  it('handles only unmodified Alt+Z or Option+Z in source and keeps the selected draft', async () => {
+    invokeMock.mockResolvedValue({ content: 'original', truncated: false });
+    render(<><input aria-label="Outside" /><FilePreviewPane /></>);
+    openExact('notes.md');
+    const editor = await findEditor();
+    changeEditor(editor, 'draft text');
+    act(() => editor.dispatch({ selection: { anchor: 2, head: 6 } }));
+    const shortcut = { key: 'z', code: 'KeyZ', altKey: true };
+    expect(fireEvent.keyDown(screen.getByLabelText('Outside'), shortcut)).toBe(true);
+    for (const extra of [{ altKey: false }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { isComposing: true }, { key: 'x', code: 'KeyX' }]) {
+      expect(fireEvent.keyDown(editor.contentDOM, { ...shortcut, ...extra })).toBe(true);
+    }
+    const toggle = screen.getByRole('button', { name: 'Wrap lines', pressed: false });
+    expect(fireEvent.keyDown(editor.contentDOM, { ...shortcut, key: 'Ω' })).toBe(false);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(fireEvent.keyDown(editor.contentDOM, { ...shortcut, repeat: true })).toBe(false);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(fireEvent.keyDown(toggle, shortcut)).toBe(false);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(await findEditor()).toBe(editor);
+    expect(editor.state.selection.main).toMatchObject({ anchor: 2, head: 6 });
+    expect(editor.state.doc.toString()).toBe('draft text');
+    expect(saveButton().disabled).toBe(false);
+    expect(writes()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Show markdown preview' }));
+    expect(screen.queryByRole('button', { name: 'Wrap lines' })).toBeNull();
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Show source' }), shortcut)).toBe(true);
+  });
+
+  it('keeps wrapping usable after a failed preference write and remembers the next successful choice', async () => {
+    invokeMock.mockResolvedValue({ content: 'original', truncated: false });
+    render(<FilePreviewPane />);
+    openExact('notes.ts');
+    const editor = await findEditor();
+    const toggle = screen.getByRole('button', { name: 'Wrap lines', pressed: false });
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+    try {
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      expect(editor.contentDOM.classList.contains('cm-lineWrapping')).toBe(true);
+      expect(useStore.getState().toasts.at(-1)).toMatchObject({ kind: 'error', text: 'Could not remember Wrap lines for next time.' });
+    } finally {
+      write.mockRestore();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    openExact('notes.ts');
+    fireEvent.click(await screen.findByRole('button', { name: 'Wrap lines', pressed: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    openExact('notes.ts');
+    expect(await screen.findByRole('button', { name: 'Wrap lines', pressed: true })).toBeTruthy();
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('wraps source without editing and remembers the choice for read-only files in another session', async () => {
+    const content = 'const prompt = "a long sentence";\n';
+    invokeMock.mockImplementation(async (_channel, { path }) => ({ content, truncated: false, readOnly: path === 'other.ts' }));
+    const first = render(<FilePreviewPane />);
+    openExact('prompts.ts');
+    const editor = await findEditor();
+    const button = screen.getByRole('button', { name: 'Wrap lines', pressed: false });
+    expect(editor.contentDOM.classList.contains('cm-lineWrapping')).toBe(false);
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(editor.contentDOM.classList.contains('cm-lineWrapping')).toBe(true);
+    expect(editor.state.doc.toString()).toBe(content);
+    expect(saveButton().disabled).toBe(true);
+    first.unmount();
+
+    const other = { ...session, id: 's_other' };
+    useStore.setState({ sessions: [other], activeId: other.id, layout: singlePaneLayout(other.id) });
+    render(<FilePreviewPane />);
+    act(() => useStore.getState().revealFile(other.id, 'other.ts', undefined, { exact: true }));
+    const readOnly = await findEditor();
+    expect(readOnly.state.readOnly).toBe(true);
+    expect(readOnly.contentDOM.classList.contains('cm-lineWrapping')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Wrap lines', pressed: true }));
+    expect(readOnly.contentDOM.classList.contains('cm-lineWrapping')).toBe(false);
+    expect(writes()).toHaveLength(0);
+  });
+});
+
 describe('file editor saves', () => {
   it('writes only on Ctrl+S and preserves the BOM and CRLF in both IPC strings', async () => {
     const path = 'docs/guide.md';

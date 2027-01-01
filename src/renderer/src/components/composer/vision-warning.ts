@@ -1,7 +1,7 @@
 /** Text-only model warning for attached images, shared by the composer and question cards. */
-import { HARNESS_BY_ID } from '../../../../shared/harness-meta';
-import { modelName } from '../../../../shared/model-names';
-import type { ModelInfo, SessionMeta } from '../../../../shared/types';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { modelName } from '@shared/model-names';
+import type { ModelInfo, SessionMeta } from '@shared/types';
 import { invoke } from '../../api';
 import { useSessionModels } from '../../models';
 import { useStore } from '../../store';

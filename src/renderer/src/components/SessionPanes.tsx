@@ -8,13 +8,14 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { resizeObserver } from '../resize-observer';
-import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
-import { sessionTitleText } from '../../../shared/session-title';
+import { hasLiveWork, isParkedStatus } from '@shared/ongoing';
+import { sessionTitleText } from '@shared/session-title';
 import { extractDroppedFiles, isFileDrag } from '../attachments';
 import { MIN_PANE_PX, SESSION_DRAG_TYPE, dropZoneAt, visiblePaneSessions, type DropZone, type PaneLayout, type SessionPane } from '../panes';
 import { useLiveBuilders } from '../live-builders';
 import { sortSessionRows } from '../sessionOrder';
 import { toastError, useStore } from '../store';
+import { BotDecisions } from './bots/BotDecisions';
 import { Composer } from './Composer';
 import { Header } from './Header';
 import { SessionTitle } from './SessionTitle';
@@ -151,13 +152,16 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
       {session ? (
         <>
           <Header session={session} paneId={pane.id} />
-          <Transcript session={session} active={active} />
+          {/* A session opens at its end, whatever the one before it was scrolled to. Keys here must differ. */}
+          <Transcript key={`transcript-${session.id}`} session={session} active={active} />
+          {/* Its own key: with the composer’s, React leaves old copies of both behind. */}
+          <BotDecisions key={`decisions-${session.id}`} session={session} />
           {session.config.harness === 'native' ? (
             <div className="composer"><div className="composer-handoff" role="status">
               Native loop is retired. Choose another harness in the header to continue. You can discard the handoff before sending.
             </div></div>
           ) : session.bot?.role === 'review' ? (
-            <div className="composer"><div className="composer-handoff" role="status">This reviewer only reads. Its result is on the job’s card, and nobody can write to it.</div></div>
+            <div className="composer"><div className="composer-handoff" role="status">This reviewer only reads. Its result is where the review was started, and nobody can write to it.</div></div>
           ) : <Composer key={session.id} session={session} attachRef={attach} />}
         </>
       ) : split ? (

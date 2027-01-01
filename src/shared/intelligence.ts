@@ -14,6 +14,7 @@
  *                       from an unauthorized project and filtered afterwards.
  */
 import type { KnowledgeConfidence, KnowledgeSource } from './knowledge';
+import { byCodeUnit } from './compare';
 
 /* ------------------------------------------------------------------ */
 /* Memory type, scope and state                                       */
@@ -179,7 +180,7 @@ export function promotionProblem(record: Pick<MemoryRecord, 'state' | 'scope' | 
 }
 
 /** True once `expiresAt` has passed; expiry is evaluated at read time so nothing needs a sweeper. */
-export function isExpired(record: Pick<MemoryRecord, 'expiresAt' | 'state'>, now: number = Date.now()): boolean {
+export function isExpired(record: Pick<MemoryRecord, 'expiresAt' | 'state'>, now: number): boolean {
   if (record.state === 'expired') return true;
   if (!record.expiresAt) return false;
   const at = Date.parse(record.expiresAt);
@@ -710,7 +711,7 @@ export function resolveIntelligenceSettings(stored: Partial<IntelligenceSettings
       // Keep a saved off switch (including from the pilot); never use a saved executable override.
       enabled: graphify === undefined ? DEFAULT_INTELLIGENCE_SETTINGS.graphify.enabled : graphify?.enabled === true,
       excludedProjects: Array.isArray(graphify?.excludedProjects)
-        ? [...new Set(graphify.excludedProjects.filter((p): p is string => typeof p === 'string' && !!p))].sort()
+        ? [...new Set(graphify.excludedProjects.filter((p): p is string => typeof p === 'string' && !!p))].sort(byCodeUnit)
         : []
     }
   };

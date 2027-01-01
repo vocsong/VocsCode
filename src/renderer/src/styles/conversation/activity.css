@@ -1,0 +1,155 @@
+.thinking {
+  margin: 2px 0 6px;
+}
+.thinking-toggle {
+  border: none;
+  background: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+.thinking-body {
+  white-space: pre-wrap;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  border-left: 2px solid var(--border-strong);
+  padding: 4px 10px;
+  margin-top: 4px;
+  max-height: 320px;
+  overflow: auto;
+}
+.info-line {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  color: var(--fg-muted);
+  font-size: 12px;
+  padding: 2px 0;
+}
+/* Command reports (/doctor) arrive as one multi-line note: keep their line breaks and indentation. */
+.info-line > span {
+  white-space: pre-wrap;
+}
+.info-warn {
+  color: var(--amber);
+}
+.info-error {
+  color: var(--red);
+}
+/* The end of a turn: a quiet line, with token detail on hover; the space below separates turns. */
+.turn-footer {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--fg-faint);
+  padding: 2px 0 14px;
+}
+.turn-footer > .icon {
+  color: var(--green);
+}
+.turn-detail {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.turn-footer:hover .turn-detail {
+  opacity: 1;
+}
+.turn-failed,
+.turn-failed > .icon {
+  color: var(--red);
+}
+.turn-interrupted,
+.turn-interrupted > .icon {
+  color: var(--amber);
+}
+/* A plan as a checklist with progress; finished steps dim but stay readable. */
+.plan-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 14px 10px 12px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+}
+.plan-title {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+.plan-title > .icon {
+  color: var(--purple);
+}
+.plan-progress {
+  margin-left: 4px;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+.plan-bar {
+  margin-left: 2px;
+  width: 64px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+.plan-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  border-radius: 2px;
+}
+.plan-card ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.plan-card li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+.plan-completed {
+  color: var(--fg-muted);
+}
+.plan-in_progress {
+  color: var(--fg);
+  font-weight: 600;
+}
+.plan-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+}
+.plan-completed .plan-check {
+  border-color: var(--green);
+  background: var(--green);
+  color: var(--bg-elev);
+}
+.plan-completed .plan-check .icon {
+  stroke-width: 3;
+}
+.plan-in_progress .plan-check {
+  border-color: var(--accent);
+}
+.plan-live {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}

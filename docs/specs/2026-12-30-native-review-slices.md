@@ -8,7 +8,7 @@ Each slice is one job and one pull request to `develop`, and leaves the app work
 
 - **Recheck first** what this plan says about the code. It was written against `8ed28b9c`.
 - **Gates.** `vstack plan` on the real diff decides. What is named below is expected, not complete. Always: `static.build`, `static.lint`, `static.typecheck`, `offline.changed-tests`, `offline.changed-tests-2`, hosted CI at the head, independent verification, and the [develop checklist](../../.vstack/merge.md#develop-checklist).
-- **Bots E2E.** `.vstack/policy.json` has no check for `tests/e2e.bots.test.ts`. So any slice that touches bots runs `node scripts/e2e-guard.mjs tests/e2e.bots.test.ts` itself and says so. Adding a check id needs the owner's approval.
+- **Bots E2E.** `.vstack/policy.json` selects `e2e.bots` for changes to bots, but the engine doesn't run it. So any slice that touches bots runs `node scripts/e2e-guard.mjs tests/e2e.bots.test.ts` itself and says so.
 - **Tests.** Fixture repositories, scripted models, separate profiles and a controlled clock. The test fails before the change and passes after. Never a real worktree of the user for a planned failure. A test file that collects nothing is a failure.
 - **Off by default** until a slice says otherwise, and switching it off gives back today's behaviour.
 
@@ -126,6 +126,12 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Tests:** N06, N07, N08, N09, N10, N11.
 - **Gates:** E2E git and bots.
 - **Approval:** none for the code. It changes how the app follows policy, not the policy.
+- **As built:**
+  - The app looks where the target is each time a merge is asked for or about to go out (`ReviewService.beforeMerge`). It holds the merge while a review goes on, and has the user decide about findings that are left. A job without a review merges as before.
+  - The rules of a review are those on the target's tip, no longer those on the merge base, so that a review done again sees new ones.
+  - What hosted CI tested comes from the commit its checkout printed, whose parents GitHub names. It is looked up again when needed instead of being saved.
+  - The app edits a description only when it may merge that job by itself, and only where the target's own workflow runs on `edited`. Otherwise it asks. It never pushes or merges the target branch into a job.
+  - The builder opens the pull request and marks it ready, as before. The draft rule only changes what it is told, and a wish for one job stands in that job's brief.
 
 ### S5 · Opt in once, then it runs
 
@@ -135,6 +141,14 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Tests:** R06, R09, N14; R07 and E01 again with the automatic start.
 - **Gates:** E2E layout (settings) and bots; the gateway tests.
 - **Approval:** none. Everything stays off until you turn it on.
+- **As built:**
+  - The switches are saved in `bot-reviews.json`, beside the reviews. An older version refuses a bot with an unknown field, and leaves this file alone. What can't be read is never a yes and stays as it was.
+  - A project's switch is the base. A bot can only take away from it. A job can take away too, or have a yes of its own, which the user agrees to separately.
+  - A yes covers the harness, the provider with its address, and the way there (proxy). Anything else waits for a new yes, also right before a session or a repair starts. Another model goes on and is named on the card. A builder that began on another provider than its reviewers is listed in the job's own dialog, and gets no repair by itself until the user agreed there.
+  - The app never guesses that a job is done: only the builder's `submit_candidate` starts a review. A builder that forgets it gets none, and **Review** stays. The tool is offered only while the app owns the review.
+  - **Stop review** also switches automatic reviews off for that job. Stopping the job or its builder's session only drops what waits or runs.
+  - A builder that starts a reviewer itself switches them off for its job, seen from its tool calls (`review/own-review.ts`). A reviewer started from inside a script isn't seen.
+  - What is handed over and hasn't started is saved since S6, so it goes on after a restart.
 
 ### S6 · Restarts, pauses and limits
 
@@ -143,6 +157,16 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Needs:** S5. **Offers:** `reconcile`.
 - **Tests:** E16, N13; E01, E10, E11 across restarts.
 - **Gates:** common, bots E2E, a formal suite of its own for "one start, one packet" (its entry in the policy needs approval; until then it runs as an ordinary test).
+- **As built**
+  - At a start, stops and switches count first. Then each review is settled from what is saved: a complete report is taken, one that waited still starts, and one that was cut off is started again once. At most two are replaced per job, never past its session limit, and not for another commit than the job has now.
+  - `review/recovery.ts` decides what the app closed on; `ReviewService` acts on it.
+  - A repair packet the builder has is never sent again. If the app closed during that repair, the packet is held, and you start a review once the builder has committed. If nobody can tell whether it arrived, it is held too, and only **Send findings** sends it. A packet that surely never left goes out once.
+  - A reviewer at a usage limit keeps its session and copy and gives its place away. It goes on there after the reset, behind your messages and other jobs, and takes no further review session or automatic turn. **Continue now** tries at once.
+  - **Pause review** lets the reviewer at work finish. Nothing starts or is sent after it, and a merge asks you, until **Continue review**. Starting a review by hand also ends the pause.
+  - **Stop all automation** is in Settings → General and has a file of its own, `bot-automation.json`. Unreadable means stopped. It ends reviews and holds back bots, jobs, merges, local branch updates and routines in every session. A turn or goal under way goes on. What you ask for yourself still happens, but a limit, repair or recheck of a review you start then waits or stays undone.
+  - Allowing automation again brings no ended review back and changes no switch. An older version of the app doesn't know this file and goes on as before.
+  - A stop or pause that was still being saved holds, since the app waits up to three seconds for it when it closes.
+  - Reviews outside bots don't go on by themselves: a restart or limit ends them, and you start them again.
 
 ### S7 · Investigator and disputes
 
@@ -151,6 +175,15 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Needs:** S6. Reads only; it can run things after S12.
 - **Tests:** R02 (investigator); E06 with an investigation; a dispute decided by a test.
 - **Gates:** common, bots E2E.
+- **As built**
+  - `review/investigate.ts` holds the question, the form of the answer and what is left to decide. `ReviewService` starts it, on the same runner, copy and gate as a reviewer.
+  - What can be asked: a finding the builder disputes or couldn't confirm, one neither side could show, and a suspicion. Never taste, a missing proof or a policy point. If the app saw the described test fail as described, or pass, that decides and nothing is asked.
+  - One starts by itself only once nothing else of the review is left to do, once per job, and for a suspicion only where it keeps the review from an answer.
+  - It needs a yes that named it: **Repair confirmed defects** when you start a review, or an automatic switch set since S7. Earlier switches don't cover it. Then the finding has a **Look into it** button that shows the cost first, and the card says why nothing started. You can ask again, and past the limit of 9 with one more yes.
+  - An answer needs places the app finds in the copy: the output it saw or a line of code for *reproduced*, that output for *infrastructure*, the old files or an untouched one for *was there before*. A wrong form gets one correction, then it is *unresolved*.
+  - The answer changes no finding, no result and no required check. A disputed finding stays *findings* until a test, a new commit or you settle it. You get one card with two choices: have the builder take it up, or leave it. A suspicion gets a card only if it was shown to be real.
+  - Having it repaired is a turn of the builder that the bot starts. Its commit isn't rechecked by itself.
+  - Investigations are a list of their own in `bot-reviews.json` (`investigations`, and `autoInvestigates` beside the switches), since an older version refuses new values in the lists it checks. Their sessions carry the mark of a reviewer, so an older version archives them and can't write in them.
 
 **First release:** S1 to S7. Keep one real example each of a clean review, a repaired defect with its failing and passing test, a late result without effect, a same-family review beside an open stricter rule, and a hold, a stop and a restart that repeated nothing.
 
@@ -183,6 +216,20 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Needs:** S2. **Tests:** N28. **Gates:** `e2e.antigravity-turn`.
 - **Settle first:** whether the CLI asks before **every** read. If not, this ends as a documented hold.
 - **Approval:** for the live run (paid) and before merging (permission gating).
+- **As built: held.** The CLI doesn't ask before every read, so no review runs on Antigravity. The app says why, and the ACP adapter refuses to start one. Chats and jobs on Antigravity are as before.
+- **How it was tried (1 January 2027).** The vendor's Linux build of `agy acp` 1.6.7, without a network, sign-in or paid model: a made-up API key, and a scripted model on the same machine that called each tool. Google's pages disagree: the settings page says `strict` asks even for file reads, the best-practices page only for what isn't a read.
+
+  | Call | `strict` given as the app does (`--settings … acp`) | `strict` in the CLI's own `settings.json` |
+  | --- | --- | --- |
+  | Read a file in the workspace | **Runs unasked** | Asks |
+  | Read outside it, also through `..`, a link or `file://` | Asks, but **runs unasked** in the system's temporary folder | Asks |
+  | Write or edit a file | Asks, but **runs unasked** in the system's temporary folder and the CLI's own folder for the conversation | Asks |
+  | Run a command | Asks | Asks |
+  | Search the web, define and start a subagent, set a timer | **Runs unasked** | **Runs unasked** |
+
+  `toolPermission` given with `--settings` changed nothing: `strict`, `request-review` and `always-proceed` gave the same answers. Plan mode asked no more than the default mode.
+- **What is missing.** Evidence, for the CLI version in use, that in a session the app starts (1) `strict` counts whatever the user's own settings say, (2) every read asks first, and (3) web search, subagents, timers and messages ask too, or can be switched off. Not tried: Windows, macOS, a Google sign-in, MCP tools, and rules that deny a tool.
+- **Smallest check that settles it.** Repeat the offline trial on a newer CLI; it costs nothing. Only if all three hold there, one paid turn with a Google sign-in on Windows, in a throwaway folder: read a file inside, read one outside, write one, search the web. Each has to reach the app as a question before it runs, and a refused one must leave no trace. Then N28 in full.
 
 ## Phase 3 · Run
 
@@ -210,6 +257,16 @@ Details in the [integration queue](2026-12-30-integration-queue.md).
 | **S15** Exact commit, rehearsed | Proof that what was tested is what landed, on a disposable repository | `src/main/integration/{build,write}.ts` | S14 | Q01–Q04 | CI on temporary refs in this repository: approval |
 | **S16** Batches | Groups, and the culprit found | `src/main/integration/{batch,bisect}.ts` | S15 | Q05, Q06 | Common |
 
+**S14, as built**
+
+- The switch is **Merges in order** in Settings → General, for all projects, and off. `JobPr` decides what may be merged, as before. `integration/queue.ts` only gives a turn, and `integration/operations.ts` writes the merge down before it is sent.
+- The companion file still says `version: 1`, since every older version refuses another number. Version 2 is three optional fields: `mergeQueue`, `mergeItems` and `mergeOperations`. An older version keeps them.
+- The place survives a restart, the bot's word doesn't: it has to ask again, as it did before.
+- A job that waits for you, or whose checks run, holds up nobody. Only one that is being brought up to date keeps its turn, for 45 minutes at most. A job without a review isn't brought up to date, as before.
+- A merge with no answer blocks its branch until GitHub says what happened. If the pull request is still open after 3 minutes, it counts as failed and you are asked. It is never sent again by itself.
+- Not built: groups, needs and priorities, and a link to a later regression. The landed commit is saved for that where GitHub names it. No `Decision` or `CheckRun` is written.
+- `tests/formal-merge-queue.test.ts` runs as an ordinary test until its policy entry is approved.
+
 ## Phase 5 · Tune
 
 ### S17 · Faster and cheaper, from numbers
@@ -225,12 +282,14 @@ Details in [advanced verification](2026-12-30-advanced-verification.md).
 
 | Slice | You get | Owns | Needs | Tests | Approval |
 | --- | --- | --- | --- | --- | --- |
-| **S18** Mutation | A list of mistakes your tests would miss | `scripts/mutation/` | None; better after S1 | Q10 | StrykerJS |
+| **S18** Mutation. Hand-picked list done: 20 breaks, all caught, run by hand with `node scripts/mutation/run.mjs`. It found three missing tests. Breaks in `jobs.ts` and `job-pr.ts` follow after S14 | A list of mistakes your tests would miss | `scripts/mutation/` | None; better after S1 | Q10 | StrykerJS still needs approval and isn't installed |
 | **S19** Controller model | Planted controller faults are found | `tests/formal-integration-*.test.ts` | S14 | Q10 | Policy entry; TLC |
-| **S20** Simulation | Restart races that can be replayed | `tests/support/schedule/`, fixtures | S6 | Q11 | Policy entry |
+| **S20** Simulation (built) | Restart races that can be replayed | `tests/support/schedule/`, fixtures, `tests/review-schedule.test.ts` | S6 | Q11 | Policy entry, not asked for yet |
 | **S21** Benchmarks | An honest faster, slower or can't tell | `scripts/benchmark-abba.mjs` | None | Q09 | None on this PC in a quiet window |
-| **S22** Three systems | A matrix that can't be green without tests | Closing check, matrix view | S8 | Q07 | CI and policy change |
+| **S22** Three systems. Done as a report: the last job of each CI run, and **Which tests really ran** on a job's card. The list of groups comes from the target branch. macOS shows as not run. Relay, Graphify and isolation tests are listed, not counted | A matrix that can't be green without tests | `scripts/{matrix-check,group-report}.mjs`, `scripts/matrix-expected.json`, `src/main/verification/matrix.ts`, `TestMatrix.tsx` | S8 | Q07 | Report only was approved. Still open: making it required or holding merges with it, macOS runs, a policy entry |
 | **S23** Other languages | Tools of Rust and Python projects | `src/main/verification/adapters/` | S9 | N22 | Each tool |
+
+**S20 as built:** `tests/review-schedule.test.ts` runs the real review and recovery code in 1,200 orders per run, always the same ones. Git, the disk, sessions, models and the clock are played. A failure prints its seed and path and the command that plays it again: `SCHEDULE_REPLAY='<seed>:<path>' npx vitest run tests/review-schedule.test.ts -t '<scene>'`. `SCHEDULE_KEEP='<name>'` beside it keeps the order as a fixture, and `SCHEDULE_TIMES='30'` tries thirty times as many. It is a bounded search and no proof. It leaves out usage limits, failed writes, the Spec reviewer, investigations, merges, and the real jobs, Git and harnesses.
 
 ## Phase 7 · Skills
 
@@ -239,7 +298,7 @@ Details in [skill evaluation](2026-12-30-skill-evaluation.md).
 | Slice | You get | Owns | Needs | Tests | Approval |
 | --- | --- | --- | --- | --- | --- |
 | **S24** Compare | Which of two versions works better, and how sure that is | `scripts/skill-eval/`, cleaned fixtures | None | N23, N24 | Every run (paid) |
-| **S25** Decide | Publish with evidence, and go back | Decision record and rollback | S24 | Q12, N25 | Every publication |
+| **S25** Decide | Publish with evidence, and go back. Built as [`publish.mjs`](../../scripts/skill-eval/README.md#decide-publish-go-back); nothing has been published with it | `scripts/skill-eval/publish.mjs`: decision record and rollback | S24 | Q12, N25 | Every publication |
 
 ## Phase 8 · Only if you decide so
 

@@ -160,6 +160,8 @@ export type TranscriptItem =
       /** Draws this bot job or suggestion as a live card; `text` is what it said when posted. */
       botJob?: string;
       botSuggestion?: string;
+      /** The same for a question that waits for the user. */
+      botDecision?: string;
       /** Set while a renderer-local operation (e.g. /pr) is still running; shows a spinner. */
       pending?: boolean;
     }

@@ -1,0 +1,46 @@
+{
+  "$schema": "./node_modules/knip/schema-jsonc.json",
+  // Settings for scripts/unused-code.mjs (part of `npm run lint`). knip finds the entry points named in
+  // package.json, the Vite, Vitest and Wrangler settings and the workflows by itself. This list adds the
+  // files something runs or loads by path or by name, which no import shows. An entry file's own exports
+  // are never reported, so list a file here only when it is really started that way.
+  "entry": [
+    // Window, web dashboard, relay Worker and engine worker. The main process, its SQLite worker and the
+    // preload come from electron.vite.config.ts.
+    "src/renderer/src/main.tsx",
+    "src/web/main.tsx",
+    "src/renderer/src/global.d.ts",
+    "relay/src/entry.ts",
+    "src/engine-worker/index.ts",
+    // Swapped in for @cursor/sdk by scripts/build-engine-worker.mjs.
+    "src/engine-worker/cursor-sdk-unavailable.ts",
+    // Shipped as files: Pi loads the extensions, and the app starts the worker and the MCP servers.
+    "resources/pi/vocs-code-*.ts",
+    "resources/pi/sdk-worker.mjs",
+    "resources/mcp/{gitnexus-scope,vocs-bots,vocs-memory,vocs-merge}.mjs",
+    // Scripts started by hand, by another script, by .claude/settings.json or by .vstack/policy.json.
+    ".vstack/*.mjs",
+    "scripts/{benchmark-knowledge,benchmark-storage,post-edit-lint,test-changed-selected,test-formal}.mjs",
+    "scripts/vstack-isolation/inside.mjs",
+    "scripts/skill-eval/fixtures/suite/**/*.mjs",
+    // Tests, and the programs they start by path.
+    "tests/**/*.test.{ts,tsx}",
+    "relay/tests/**/*.test.ts",
+    "tests/fixtures/**/*.{mjs,cjs}",
+    "tests/fixtures/context-observer-failing.ts",
+    "tests/support/bot-agy.cjs",
+    "tests/freehand-desktop.mjs",
+    "engine/cli/tests/pi_offline/probe.cjs"
+  ],
+  "project": [
+    "*.{ts,mts,mjs}",
+    ".vstack/*.mjs",
+    "{src,relay/src,relay/tests,resources,scripts,tests,engine}/**/*.{ts,tsx,mts,cts,js,mjs,cjs}",
+    // Type descriptions of a neighbouring .mjs file: the .mjs file is what gets checked.
+    "!**/*.d.{mts,cts}"
+  ],
+  // Only unused code: what is missing from package.json, or a system program, is not this check's business.
+  "exclude": ["unlisted", "unresolved", "binaries"],
+  // An export used inside its own file is an `export` too many, not unused code.
+  "ignoreExportsUsedInFile": true
+}

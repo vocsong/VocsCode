@@ -24,6 +24,8 @@ const ALL_PAGES = [
   { id: 'general', label: 'General', icon: 'settings', group: 'Workspace', description: 'Your everyday preferences. Make this workspace work for you.', saveHint: AUTO, topics: [
     { label: 'Desktop notifications', description: 'Native notification banners while the app is unfocused.', keywords: 'notification alert desktop unfocused background', anchor: 'general-notifications' },
     { label: 'External editor', description: 'Choose the command used by Open in editor.', keywords: 'vscode code editor command', anchor: 'general-editor' },
+    { label: 'Merges in order', description: 'Merge bot jobs into the same branch one after the other.', keywords: 'merge queue order turn pull request bots line wait', anchor: 'general-merges' },
+    { label: 'Stop all automation', description: 'Stop everything Vocs Code starts by itself, until you allow it again.', keywords: 'automatic bots reviews repair merge routines pause halt emergency off', anchor: 'general-automation' },
   ] },
   { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'Workspace', description: 'Find your focus with a layout and a theme that feel right.', saveHint: 'Interface and theme changes apply immediately', topics: [
     { label: 'Interface', description: 'Standard, or the minimalist Zen layout.', keywords: 'layout minimal minimalist zen focus compact clean simple distraction ui ux chrome', anchor: 'appearance-interface' },

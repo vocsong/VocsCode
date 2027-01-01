@@ -120,6 +120,12 @@ describe('windowed transcript', () => {
     const rows = container.querySelectorAll('.transcript-row');
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.length).toBeLessThan(400);
+    // A session opens at its end, so those are the rows drawn first.
+    expect(screen.getByText('message 399')).toBeTruthy();
+    expect(screen.queryByText('message 0')).toBeNull();
+    const el = container.querySelector('.transcript') as HTMLElement;
+    el.scrollTop = 0;
+    fireEvent.scroll(el);
     expect(screen.getByText('message 0')).toBeTruthy();
     expect(screen.queryByText('message 399')).toBeNull();
     expect(container.querySelector('.transcript')?.classList.contains('virtual')).toBe(true);
@@ -212,6 +218,17 @@ describe('windowed transcript', () => {
     useStore.setState({ transcripts: { s1: messages(5) }, loaded: { s1: true }, transcriptStarts: { s1: 3 }, showThinking: false, searchJump: null, loadEarlier });
     render(<Transcript session={session} />);
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }));
+    expect(loadEarlier).toHaveBeenCalledWith('s1');
+  });
+
+  it('loads earlier messages by itself only near the top, not for opening at the end', () => {
+    const loadEarlier = vi.fn().mockResolvedValue(undefined);
+    useStore.setState({ transcripts: { s1: messages(400) }, loaded: { s1: true }, transcriptStarts: { s1: 3 }, showThinking: false, searchJump: null, loadEarlier });
+    const { container } = render(<Transcript session={session} />);
+    expect(loadEarlier).not.toHaveBeenCalled();
+    const el = container.querySelector('.transcript') as HTMLElement;
+    el.scrollTop = 100;
+    fireEvent.scroll(el);
     expect(loadEarlier).toHaveBeenCalledWith('s1');
   });
 

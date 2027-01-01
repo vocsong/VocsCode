@@ -119,7 +119,7 @@ describe('task-oriented settings navigation', () => {
     render(<SettingsView />);
     fireEvent.click(nav('Session defaults'));
     expect(within(screen.getByRole('region', { name: 'New sessions' })).getByText('These defaults do not change existing sessions. Each project keeps its remembered New Session choices.')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: 'Context management' })).getByText(/also applies to existing sessions at their next idle boundary/)).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Context management' })).getByText(/also applies to existing sessions from their next turn/)).toBeTruthy();
     expect(within(screen.getByRole('region', { name: 'Goal defaults' })).getByText('Auto-continue and iteration defaults apply to new goals. The /goal preference also updates existing sessions.')).toBeTruthy();
   });
 

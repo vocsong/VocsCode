@@ -9,7 +9,6 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppInstructions, BUILTIN_APP_PROMPT, TRANSCRIPT_LINK_PROMPT, TRANSCRIPT_VISUALS_PROMPT } from '../src/main/app-instructions';
 import { sessionAppendPrompt } from '../src/main/harness/system-prompt';
-import { buildSystemPrompt } from '../src/main/harness/native/prompt';
 import { APP_INSTRUCTION_MAX_CHARS } from '../src/shared/app-instructions';
 import type { SessionMeta } from '../src/shared/types';
 import { injectDiskFull } from './support/disk-full';
@@ -137,11 +136,6 @@ describe('composing a session prompt', () => {
   it('leaves the prompt untouched when the layer is empty', () => {
     expect(sessionAppendPrompt(meta({ appendSystemPrompt: 'Session specific.' }), undefined)).toBe('Session specific.');
     expect(sessionAppendPrompt(meta({}), '   ')).toBeUndefined();
-  });
-
-  it('reaches the native loop, which rebuilds its prompt every step', async () => {
-    const system = await buildSystemPrompt(os.tmpdir(), { planMode: false, append: sessionAppendPrompt(meta({}), 'App layer.'), model: { provider: 'anthropic', model: 'claude-sonnet-4-5' } });
-    expect(system).toContain('App layer.');
   });
 
   it('prepends built-in transcript link guidance for every harness, ahead of user instructions', async () => {

@@ -1,0 +1,362 @@
+{
+ "complete": {
+  "verdict": "complete",
+  "expected": 4,
+  "arrived": 4,
+  "groups": [
+   {
+    "suite": "offline",
+    "title": "Offline tests",
+    "system": "linux",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 3,
+    "job": "offline tests (ubuntu 1/3)",
+    "artifact": "test-group-offline-1",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "offline",
+    "title": "Offline tests",
+    "system": "linux",
+    "arch": "x64",
+    "shard": 2,
+    "shards": 3,
+    "job": "offline tests (ubuntu 2/3)",
+    "artifact": "test-group-offline-2",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "offline",
+    "title": "Offline tests",
+    "system": "linux",
+    "arch": "x64",
+    "shard": 3,
+    "shards": 3,
+    "job": "offline tests (ubuntu 3/3)",
+    "artifact": "test-group-offline-3",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "builders",
+    "title": "Builder lifecycle",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows Builder lifecycle (offline)",
+    "artifact": "test-group-builders-1",
+    "tests": null,
+    "state": "not-applicable",
+    "reason": "no-builder-code",
+    "problems": []
+   },
+   {
+    "suite": "bots-e2e",
+    "title": "Bots E2E",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows bots E2E (offline)",
+    "artifact": "test-group-bots-e2e-1",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 1/4)",
+    "artifact": "test-group-e2e-1",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 2,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 2/4)",
+    "artifact": "test-group-e2e-2",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 3,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 3/4)",
+    "artifact": "test-group-e2e-3",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 4,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 4/4)",
+    "artifact": "test-group-e2e-4",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "windows-offline",
+    "title": "Ownership and recovery",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows ownership and recovery (offline)",
+    "artifact": "test-group-windows-offline-1",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "packaged",
+    "title": "Packaged app start",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows packaged-app smoke (offline)",
+    "artifact": "test-group-packaged-1",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   }
+  ],
+  "uncounted": [
+   {
+    "title": "Relay, Graphify runtime and isolation launch",
+    "system": "linux",
+    "job": "typecheck · lint · build (ubuntu)",
+    "state": "uncounted",
+    "problems": []
+   }
+  ],
+  "unexpected": [],
+  "systemsNotRun": [
+   "macos"
+  ]
+ },
+ "incomplete": {
+  "verdict": "incomplete",
+  "expected": 4,
+  "arrived": 3,
+  "groups": [
+   {
+    "suite": "offline",
+    "title": "Offline tests",
+    "system": "linux",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 3,
+    "job": "offline tests (ubuntu 1/3)",
+    "artifact": "test-group-offline-1",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "offline",
+    "title": "Offline tests",
+    "system": "linux",
+    "arch": "x64",
+    "shard": 2,
+    "shards": 3,
+    "job": "offline tests (ubuntu 2/3)",
+    "artifact": "test-group-offline-2",
+    "tests": null,
+    "state": "problem",
+    "problems": [
+     {
+      "code": "missing"
+     }
+    ]
+   },
+   {
+    "suite": "offline",
+    "title": "Offline tests",
+    "system": "linux",
+    "arch": "x64",
+    "shard": 3,
+    "shards": 3,
+    "job": "offline tests (ubuntu 3/3)",
+    "artifact": "test-group-offline-3",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "builders",
+    "title": "Builder lifecycle",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows Builder lifecycle (offline)",
+    "artifact": "test-group-builders-1",
+    "tests": null,
+    "state": "not-applicable",
+    "reason": "no-builder-code",
+    "problems": []
+   },
+   {
+    "suite": "bots-e2e",
+    "title": "Bots E2E",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows bots E2E (offline)",
+    "artifact": "test-group-bots-e2e-1",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 1/4)",
+    "artifact": "test-group-e2e-1",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 2,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 2/4)",
+    "artifact": "test-group-e2e-2",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 3,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 3/4)",
+    "artifact": "test-group-e2e-3",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "e2e",
+    "title": "E2E without provider credit",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 4,
+    "shards": 4,
+    "job": "e2e, no provider credit (windows 4/4)",
+    "artifact": "test-group-e2e-4",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "windows-offline",
+    "title": "Ownership and recovery",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows ownership and recovery (offline)",
+    "artifact": "test-group-windows-offline-1",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   },
+   {
+    "suite": "packaged",
+    "title": "Packaged app start",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 1,
+    "shards": 1,
+    "job": "Windows packaged-app smoke (offline)",
+    "artifact": "test-group-packaged-1",
+    "tests": null,
+    "state": "other-run",
+    "problems": []
+   }
+  ],
+  "uncounted": [
+   {
+    "title": "Relay, Graphify runtime and isolation launch",
+    "system": "linux",
+    "job": "typecheck · lint · build (ubuntu)",
+    "state": "uncounted",
+    "problems": []
+   }
+  ],
+  "unexpected": [],
+  "systemsNotRun": [
+   "macos"
+  ]
+ }
+}

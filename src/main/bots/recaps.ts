@@ -9,6 +9,7 @@ function milestones(old: BotJob | undefined, job: BotJob): string[] {
   if (old?.ended && !job.ended) lines.push('Reopened');
   if (job.stopped && !old?.stopped) lines.push('Stopped');
   if (old?.stopped && !job.stopped && !job.ended) lines.push('Resumed');
+  if (job.hold && old?.hold?.at !== job.hold.at) lines.push('Put on hold');
   if (!!old?.paused !== !!job.paused && !job.ended) lines.push(job.paused ? 'Paused at usage limit' : 'Usage pause ended');
   if (job.autoTurns > (old?.autoTurns ?? 0)) lines.push('Follow-up sent');
   const pr = job.pr;
@@ -63,6 +64,8 @@ export function collectRecaps(previous: BotState, draft: BotState): void {
  */
 function rowState(draft: BotState, sessionId: string, old: BotJob | undefined, job: BotJob, turnOver: boolean): BotJobStatus {
   const status = jobStatus(job, []);
+  // Only a job at rest can be held.
+  if (job.hold && (status === 'deciding' || status === 'review')) return 'on-hold';
   if (turnOver || job.stopped || (status !== 'deciding' && status !== 'idle' && status !== 'review')) return status;
   const began = job.sessionIds.length > (old?.sessionIds.length ?? 0) || job.autoTurns > (old?.autoTurns ?? 0) ||
     !!old?.stopped || !!old?.paused || !!old?.ended;

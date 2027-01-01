@@ -94,6 +94,7 @@ export class BotLimits {
 
   /** Nothing on that account is sent anywhere by itself right now. */
   blocksSession(meta: SessionMeta): boolean { return this.isBlocked(this.ofSession(meta)); }
+  blocksModel(harness: HarnessId, model: ModelRef | undefined): boolean { return this.isBlocked(this.runner(harness, model ?? this.ctx.deps.settings().defaultModelByHarness[harness])); }
   blocksJob(job: BotJob): boolean { return this.isBlocked(this.ofJob(job)); }
   blocksChat(bot: Bot): boolean { return this.isBlocked(this.ofChat(bot)); }
 
@@ -110,11 +111,31 @@ export class BotLimits {
   }
 
   takeJob(job: BotJob): boolean { return this.take(this.ofJob(job), isPaused(job)); }
+  /**
+   * A review goes last: after every job that the same limit stopped and that could go on now, and for a while after what
+   * the user wrote and a limit cut off. `meta`: its own session, if it was at work when the limit came. It then also lets
+   * those go first that its bot has yet to start. Under a stop of everything none of these goes on, so nobody is waited for.
+   */
+  takeReview(job: BotJob, meta?: SessionMeta): boolean {
+    const runner = meta ? this.ofSession(meta) : this.ofJob(job);
+    const shares = (other: Runner) => other.account === runner.account && !this.isBlocked(other);
+    const isOpen = (bot: Bot | undefined): bot is Bot => !!bot && !bot.archived && !bot.restored;
+    if (this.ctx.automation.stopped) return this.take(runner, !!meta);
+    if (meta && this.ctx.state.jobs.some((other) => other.botId === job.botId && this.isToStart(other) && shares(this.ofJob(other)))) return false;
+    if (this.ctx.state.jobs.some((other) => this.goesOn(other) && isOpen(this.ctx.state.bots.find(({ id }) => id === other.botId)) && shares(this.ofJob(other)))) return false;
+    const owed = new Set(this.ctx.state.events.flatMap((event) => (event.owed ? [event.botId] : [])));
+    if (this.isJustOver(runner) && this.ctx.state.bots.some((bot) => owed.has(bot.id) && isOpen(bot) && !bot.held && shares(this.ofChat(bot)))) return false;
+    return this.take(runner, !!meta);
+  }
+
+  private isJustOver(runner: Runner): boolean {
+    const now = this.ctx.now();
+    return this.pausesOf(runner).some(({ nextAt = now }) => now - Math.max(nextAt, this.started) < JOBS_FIRST_MS);
+  }
+
   takeChat(bot: Bot): boolean {
     const runner = this.ofChat(bot);
-    const now = this.ctx.now();
-    const justOver = this.pausesOf(runner).some(({ nextAt = now }) => now - Math.max(nextAt, this.started) < JOBS_FIRST_MS);
-    if (justOver && this.ctx.state.jobs.some((job) => job.botId === bot.id && this.goesOn(job) && this.ofJob(job).account === runner.account)) return false;
+    if (this.isJustOver(runner) && this.ctx.state.jobs.some((job) => job.botId === bot.id && this.goesOn(job) && this.ofJob(job).account === runner.account)) return false;
     return this.take(runner);
   }
 
@@ -173,10 +194,13 @@ export class BotLimits {
     return { since, at, tries, ...(credits ? { credits } : {}), ...(at - since < LIMIT_GIVE_UP ? { nextAt: at + wait + between(LIMIT_GAP) } : {}) };
   }
 
-  /** The user wants this bot's account tried now. What waits there still goes one at a time. */
-  async tryNow(bot: Bot): Promise<void> {
-    const mine = this.pausesOf(this.ofChat(bot));
-    this.slots.set(this.ofChat(bot).account, this.ctx.now());
+  /** The user wants this account tried now. What waits there still goes one at a time. */
+  tryNow(bot: Bot): Promise<void> { return this.tryRunner(this.ofChat(bot)); }
+  trySession(meta: SessionMeta): Promise<void> { return this.tryRunner(this.ofSession(meta)); }
+
+  private async tryRunner(runner: Runner): Promise<void> {
+    const mine = this.pausesOf(runner);
+    this.slots.set(runner.account, this.ctx.now());
     if (mine.length) await this.ctx.update((draft) => {
       for (const pause of draft.pauses) if (mine.some((entry) => same(entry, pause))) { pause.nextAt = this.ctx.now(); delete pause.resetsAt; }
     });
@@ -192,6 +216,9 @@ export class BotLimits {
 
   /** A usage limit stopped it, and it needs nobody to go on. */
   private goesOn(job: BotJob): boolean { return isPaused(job) && !job.paused?.off && !job.attention; }
+
+  /** Nothing but a place or a limit keeps it from its first turn. */
+  private isToStart(job: BotJob): boolean { return !job.ended && !job.sessionIds.length && !job.attention && !job.stopped && (!job.after || !!this.ctx.findJob(job.after)?.ended); }
 
   private isWaiting(): boolean {
     return !!this.ctx.state.pauses.length || !!this.slots.size || this.ctx.state.jobs.some((job) => this.goesOn(job));
@@ -246,6 +273,9 @@ export class BotLimits {
     if (job.ended || !job.paused && !(queued && this.blocksJob(job))) return job;
     return { ...job, limit: this.viewOf(this.ofJob(job), job.paused?.off) ?? {} };
   }
+
+  /** What a reviewer that was cut off waits for. */
+  shownSession(meta: SessionMeta): BotLimit { return this.viewOf(this.ofSession(meta), undefined) ?? {}; }
 
   shownBot(bot: Bot): Bot {
     if (bot.archived || !bot.held && !this.blocksChat(bot)) return bot;

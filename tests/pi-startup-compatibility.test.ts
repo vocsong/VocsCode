@@ -318,6 +318,17 @@ describe('Pi adapter startup capability boundary', () => {
     expect(appends[1]).toContain('timeout_ms explicitly means milliseconds');
     await adapter.dispose();
   });
+  it('keeps instructions as long as a bot’s brief off the command line, which Windows limits, also without a .cmd', async () => {
+    const prompt = 'x'.repeat(16_000);
+    const { adapter, root } = await setup(['approvals', 'tools', 'subagents'], false, { appendSystemPrompt: prompt });
+    await adapter.send({ text: 'accepted' });
+    const args = spawn.spawnTool.mock.calls[0][1] as string[];
+    expect(args.join(' ').length).toBeLessThan(8_000);
+    const file = args[args.indexOf('--append-system-prompt') + 1]!;
+    expect(file).toBe(path.join(root, 'pi', 'append-system-prompt.txt'));
+    expect(await fs.readFile(file, 'utf8')).toBe(prompt);
+    await adapter.dispose();
+  });
   it('runs Pi as a plain child, stops it with a graceful stdin-EOF shutdown, and starts a fresh runtime after Stop', async () => {
     const { adapter, commands, children } = await setup(['approvals', 'tools', 'subagents']);
     await adapter.send({ text: 'First' });

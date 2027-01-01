@@ -9,6 +9,7 @@
 # waits on the release tier after a develop push; the develop release-tier signal tracks a red develop in one issue. Paid/live tiers remain manual.
 # The serial suites are split across machines (scripts/test-shard.mjs; each shard stays serial), and
 # the `gate` and `e2e` jobs keep the required check names by passing only when every shard passed.
+# Last, `test-matrix` reports whether every expected test group really ran. It decides nothing.
 name: CI
 
 on:
@@ -179,6 +180,22 @@ jobs:
           path: tests/artifacts/*-metrics.json
           if-no-files-found: ignore
           retention-days: 7
+      # For the `test-matrix` job. Neither step can fail this job.
+      - name: Report test group
+        if: always() && steps.documents.outputs.document_only != 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scripts/group-report.mjs --suite offline --shard "${{ matrix.shard }}/3" --results "${{ runner.temp }}/${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && 'pr' || 'full' }}-report.json" --out "${{ runner.temp }}/test-group/test-group.json"
+      - name: Upload test group
+        if: always() && steps.documents.outputs.document_only != 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-group-offline-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-group/
+          if-no-files-found: warn
+          retention-days: 7
 
   # The required check: passes only when the scope job, the static job and every offline shard passed.
   # A document-only answer lets a job pass without running anything, so unless the scope job gave that
@@ -244,6 +261,21 @@ jobs:
           path: tests/artifacts/
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report test group
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scripts/group-report.mjs --suite e2e --shard "${{ matrix.shard }}/4" --results "${{ runner.temp }}/e2e-report.json" --out "${{ runner.temp }}/test-group/test-group.json"
+      - name: Upload test group
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-group-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-group/
+          if-no-files-found: warn
+          retention-days: 7
 
   # The required check: passes only when every E2E shard passed (always(), as for `gate`).
   e2e:
@@ -287,11 +319,27 @@ jobs:
         run: node scripts/e2e-guard.mjs tests/e2e.packaged.test.ts
         env:
           HARNESS_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Vocs Code.exe
+          VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/packaged-report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: packaged-smoke-failure
           path: tests/artifacts/packaged-smoke/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Report test group
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scripts/group-report.mjs --suite packaged --results "${{ runner.temp }}/packaged-report.json" --package dist/win-unpacked/resources/app.asar --out "${{ runner.temp }}/test-group/test-group.json"
+      - name: Upload test group
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-group-packaged-1
+          path: ${{ runner.temp }}/test-group/
           if-no-files-found: warn
           retention-days: 7
 
@@ -326,6 +374,21 @@ jobs:
           name: windows-offline-test-report
           path: tests/artifacts/windows-offline-metrics.json
           if-no-files-found: ignore
+          retention-days: 7
+      - name: Report test group
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scripts/group-report.mjs --suite windows-offline --results "${{ runner.temp }}/windows-offline-report.json" --out "${{ runner.temp }}/test-group/test-group.json"
+      - name: Upload test group
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-group-windows-offline-1
+          path: ${{ runner.temp }}/test-group/
+          if-no-files-found: warn
           retention-days: 7
 
   windows-builders:
@@ -367,6 +430,21 @@ jobs:
           # Run serially so the suites' Windows process probes do not contend with each other.
           npx vitest run "${suites[@]}" --no-file-parallelism --reporter=default --reporter=json --outputFile="$report"
           node scripts/test-report-check.mjs "$report" "${suites[@]}"
+      - name: Report test group
+        if: always() && steps.scope.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scripts/group-report.mjs --suite builders --results "${{ runner.temp }}/windows-builders-report.json" --out "${{ runner.temp }}/test-group/test-group.json"
+      - name: Upload test group
+        if: always() && steps.scope.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-group-builders-1
+          path: ${{ runner.temp }}/test-group/
+          if-no-files-found: warn
+          retention-days: 7
 
   # The bots E2E test before merge, for develop PRs that can break it. It has no job condition: the
   # release tag gate accepts no skipped job but the Builder one. Other runs only print a line here,
@@ -413,6 +491,8 @@ jobs:
       - name: Run the bots E2E test
         if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
         run: node scripts/e2e-guard.mjs tests/e2e.bots.test.ts
+        env:
+          VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/bots-e2e-report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
@@ -420,3 +500,70 @@ jobs:
           path: tests/artifacts/
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report test group
+        if: always() && steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node scripts/group-report.mjs --suite bots-e2e --results "${{ runner.temp }}/bots-e2e-report.json" --out "${{ runner.temp }}/test-group/test-group.json"
+      - name: Upload test group
+        if: always() && steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-group-bots-e2e-1
+          path: ${{ runner.temp }}/test-group/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The closing check: did every expected test group really run, on this commit and system, with tests
+  # in it? Report only. No job needs it and it is not a required check. Every step may fail without
+  # failing the job, and it is never skipped in a run that finished, because the release tag gate and
+  # the develop release-tier signal accept neither. It runs the target branch's script and list
+  # of groups, and reads the groups' reports only as data.
+  test-matrix:
+    name: test matrix (report only)
+    needs: [static, offline-tests, e2e-shards, packaged-smoke, windows-offline, windows-builders, windows-bots]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          # The merge base needs history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          pattern: test-group-*
+          path: ${{ runner.temp }}/test-groups
+      # On a pull request HEAD is its merge commit, whose first parent is the target branch.
+      - name: Compare what ran with what was expected
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base=$(git rev-parse HEAD^1); source=target; else base=$(git rev-parse HEAD); source=commit; fi
+          git worktree add -q --detach "$RUNNER_TEMP/trusted" "$base"
+          trusted="$RUNNER_TEMP/trusted"
+          # Only until the target branch has the check itself. The report says so.
+          if [ ! -f "$trusted/scripts/matrix-check.mjs" ]; then trusted="$GITHUB_WORKSPACE"; source=change; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/jobs.json" || echo "The jobs of this run could not be read."
+          node "$trusted/scripts/matrix-check.mjs" --checkout "$GITHUB_WORKSPACE" --base "$base" --source "$source" \
+            --reports "$RUNNER_TEMP/test-groups" --jobs "$RUNNER_TEMP/jobs.json" --out "$RUNNER_TEMP/test-matrix/test-matrix.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          name: test-matrix-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-matrix/
+          if-no-files-found: warn
+          retention-days: 30

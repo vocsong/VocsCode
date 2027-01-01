@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnalyticsStore } from '../src/main/analytics';
 import { CodexUsageTracker } from '../src/main/harness/codex-usage';
 import { PiUsageAndFastMode } from '../src/main/harness/pi-usage';
+import { SearchIndex } from '../src/main/search';
 import { SessionManager } from '../src/main/session-manager';
 import { defaultSettings, type SettingsStore } from '../src/main/settings';
 import { SessionStore } from '../src/main/store';
@@ -117,6 +118,30 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
 }
 
 describe('SessionManager.switchHarness', () => {
+  it('opens, reads and searches a chat saved by the retired Native loop, and says why it cannot continue', async () => {
+    const { dir, store, manager } = await rig();
+    const { id } = await manager.create({ config: { harness: 'claude', projectRoot: '/repo', permissionMode: 'ask' } });
+    const row = store.get(id)!;
+    await store.upsert({ ...row, config: { ...row.config, harness: 'native' }, harnessRef: { nativeHistory: true } });
+    await store.appendTranscript(id, { kind: 'user', id: 'u1', text: 'where is the walrus parser', ts: 1 });
+    await store.appendTranscript(id, { kind: 'assistant', id: 'a1', text: 'In parser.ts', ts: 2 });
+    await manager.flushPendingPersists();
+
+    // A restart: a new store reads what is on disk.
+    const reopened = new SessionStore(dir);
+    expect((await reopened.load()).find((meta) => meta.id === id)?.config.harness).toBe('native');
+    expect((await reopened.readTranscript(id)).map((item) => item.id)).toEqual(['u1', 'a1']);
+    const index = new SearchIndex(dir, { store: reopened, log: () => undefined });
+    try {
+      await index.init();
+      await expect.poll(async () => (await index.search({ q: 'walrus' })).results.map((hit) => hit.itemId), { timeout: 10_000 }).toEqual(['u1']);
+    } finally {
+      await index.close();
+    }
+    await expect(manager.send(id, { text: 'continue' })).rejects.toThrow('Native loop is retired. Choose another harness to continue.');
+    expect(await store.readTranscript(id)).toHaveLength(2);
+  });
+
   it('keeps retired Native history read-only until an explicit text handoff, never inheriting Full access', async () => {
     const { manager, store } = await rig();
     const config = { harness: 'native', projectRoot: '/repo', permissionMode: 'full-auto', appendSystemPrompt: 'old secret rule' } as const;
@@ -272,7 +297,6 @@ describe('SessionManager.switchHarness', () => {
       const beforeStart = vi.fn(async () => undefined);
       await Promise.all([
         expect(manager.send(id, { text: 'retry me', mode: 'queue' })).rejects.toThrow(denied),
-        expect(manager.moveTo(id, path.resolve('another-workspace'))).rejects.toThrow(denied),
         expect(manager.setArchived(id, true)).rejects.toThrow(denied),
         expect(manager.setPermissionMode(id, 'plan')).rejects.toThrow(denied),
         expect(manager.setModel(id, { provider: 'anthropic', model: 'other' })).rejects.toThrow(denied),

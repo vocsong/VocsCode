@@ -857,6 +857,8 @@
   pointer-events: none;
   z-index: 200;
 }
+/* What a review costs is agreed to at the bottom of its dialog, so nothing may lie over those buttons. */
+:root:has(.review-costs) .toast-area { inset: 16px 16px auto; }
 .toasts,
 .notification-banners,
 .notification-banners > * {

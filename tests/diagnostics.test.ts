@@ -323,7 +323,6 @@ describe('redacted diagnostics bundle & app:exportDiagnostics', () => {
       notify: async () => undefined,
       toggleFullScreen: () => undefined,
       reload: () => undefined,
-      toggleDevTools: () => undefined,
       zoom: () => null,
       edit: () => undefined
     };

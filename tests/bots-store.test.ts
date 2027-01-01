@@ -1,6 +1,5 @@
 /** Saved bots: failed writes, unreadable files, the v0.4 preview format, and the owner's actions on them. */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordDecision } from '../src/main/bots/recaps';
@@ -8,28 +7,23 @@ import { BotStore, COPY_EVERY_MS, emptyState, profileSchema } from '../src/main/
 import type { BotProfile } from '../src/shared/bots';
 import { closeWorlds, git, makeWorld, there, withJob } from './support/bots';
 import { injectDiskFull } from './support/disk-full';
+import { createTempDirs } from './support/temp-dir';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 
-const dirs: string[] = [];
-async function home(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bot-store-'));
-  dirs.push(dir);
-  return dir;
-}
+const home = createTempDirs('vocs-bot-store-');
 const addSchedule = (store: BotStore, id: string) => store.update((draft) => { draft.schedules.push(id); });
 
 afterEach(async () => {
   vi.restoreAllMocks();
   await closeWorlds();
-  await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
 describe('the saved file', () => {
   it('serializes interleaved job recaps independently of wake delivery, cleanup and restart', async () => {
     const world = await makeWorld();
     const bot = await world.service.create(world.profile());
-    const dir = await home();
+    const dir = home();
     const store = new BotStore(dir);
     const job = { botId: bot.id, brief: 'private', projectRoot: dir, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} };
     await store.update((draft) => {
@@ -64,7 +58,7 @@ describe('the saved file', () => {
   it('records a job that was set going as working until a turn of it ends', async () => {
     const world = await makeWorld();
     const bot = await world.service.create(world.profile());
-    const store = new BotStore(await home());
+    const store = new BotStore(home());
     await store.update((draft) => {
       draft.bots.push(bot);
       draft.jobs.push({ id: 'a', botId: bot.id, title: 'Alpha', brief: 'x', projectRoot: 'x', createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} });
@@ -81,7 +75,7 @@ describe('the saved file', () => {
   });
 
   it('shows a change only once it is on disk, and recovers after a failed write', async () => {
-    const dir = await home();
+    const dir = home();
     const store = new BotStore(dir);
     await addSchedule(store, 'r_1');
     const before = await fs.readFile(store.file, 'utf8');
@@ -97,7 +91,7 @@ describe('the saved file', () => {
   });
 
   it.each([['not json', '{oops'], ['a newer format', '{"version":9}'], ['a wrong shape', '{"version":2,"bots":[{}]}']])('refuses to replace a file holding %s', async (_name, text) => {
-    const dir = await home();
+    const dir = home();
     await fs.writeFile(path.join(dir, 'bots.json'), text);
     const store = new BotStore(dir);
     await store.load();
@@ -112,7 +106,7 @@ describe('the saved file', () => {
     const copyOf = async (dir: string) => JSON.parse(await fs.readFile(path.join(dir, 'bots.json.last-good.tmp'), 'utf8')) as { savedAt: number; schedules: string[] };
     /** A saved file and a copy of an hour ago, then whatever happened to the file. */
     async function damaged(text: string, copy?: string): Promise<{ dir: string; store: BotStore; log: ReturnType<typeof vi.fn> }> {
-      const dir = await home();
+      const dir = home();
       await fs.writeFile(path.join(dir, 'bots.json'), text);
       await fs.writeFile(path.join(dir, 'bots.json.last-good.tmp'), copy ?? JSON.stringify({ ...emptyState(), schedules: ['r_old'], savedAt: Date.now() - 60 * minute }));
       const log = vi.fn();
@@ -120,7 +114,7 @@ describe('the saved file', () => {
     }
 
     it('follows the file at most every few minutes, and once more when the app closes', async () => {
-      const dir = await home();
+      const dir = home();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
         const store = new BotStore(dir);
@@ -139,7 +133,7 @@ describe('the saved file', () => {
     });
 
     it('never holds a state that could not be saved, and survives a write that fails', async () => {
-      const dir = await home();
+      const dir = home();
       const store = new BotStore(dir);
       await addSchedule(store, 'r_1');
       await injectDiskFull();
@@ -227,7 +221,7 @@ describe('the saved file', () => {
   });
 
   it('takes a job that an earlier version saved as stopped for stopped', async () => {
-    const dir = await home();
+    const dir = home();
     const job = { botId: 'ada', title: 'Fix it', brief: 'Fix it', projectRoot: dir, createdAt: 1, updatedAt: 1, sessionIds: [], extras: [], autoTurns: 0, checkFailures: 0, sentBack: 0, seenTurns: {} };
     await fs.writeFile(path.join(dir, 'bots.json'), JSON.stringify({ ...emptyState(), jobs: [{ ...job, id: 'job_a', halted: true }, { ...job, id: 'job_b' }] }));
     const store = new BotStore(dir);
@@ -236,7 +230,7 @@ describe('the saved file', () => {
   });
 
   it('carries over who a v0.4 preview bot was and what it was told, and nothing that granted anything', async () => {
-    const dir = await home();
+    const dir = home();
     const revision = (name: string, extra = {}) => ({ name, instructions: 'Check changes.', skills: [], harness: 'pi', model: 'x', hostOverrideId: null, version: 1, createdAt: 5, archived: false, ...extra });
     await fs.writeFile(path.join(dir, 'bots.json'), JSON.stringify({
       schemaVersion: 1, previewEnabled: true, owner: {}, host: {}, conversations: [], jobs: [{ grants: [{ access: 'write' }] }], receipts: [], audit: [],
@@ -276,7 +270,7 @@ describe('what the owner can change', () => {
     const world = await makeWorld();
     const legacy = await world.service.create(world.profile());
     const custom = await world.service.create({ ...world.profile(), name: 'Custom', maxWorkingJobs: 20 });
-    const dir = await home();
+    const dir = home();
     const store = new BotStore(dir);
     await fs.writeFile(store.file, JSON.stringify({ ...emptyState(), bots: [legacy, custom] }));
     await store.load();

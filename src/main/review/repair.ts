@@ -1,11 +1,11 @@
 /** What goes back to the builder, and what the app itself can see of it afterwards. The builder's own summary proves nothing. */
 import path from 'node:path';
-import { criterionId, type DescribedTest, type FindingProof, type ReviewAxis, type ReviewFinding } from '../../shared/review';
-import type { TranscriptItem } from '../../shared/types';
+import { canReview, criterionId, TEST_PASSED, type DescribedTest, type FindingProof, type ReviewAxis, type ReviewFinding } from '../../shared/review';
+import type { HarnessId, TranscriptItem } from '../../shared/types';
 import { redactSecrets } from '../log';
 import { truncate } from '../util/async';
+import { COMMANDS_ARE_DOUBT, KEEPS_FOLDER, LOADS, readTool, type SeenTool, type ToolItem } from './seen-tools';
 
-type ToolItem = Extract<TranscriptItem, { kind: 'tool' }>;
 type Finding = Pick<ReviewFinding, 'ref' | 'classification' | 'impact' | 'location' | 'expected' | 'observed' | 'path' | 'test' | 'fails'> & { axis?: ReviewAxis };
 
 /** Finds the packet again in the builder's conversation. */
@@ -63,7 +63,7 @@ const nothingRan = (output: string): boolean => EMPTY_RUN.test(output) || output
 const squeeze = (text: string): string => text.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
 const lines = (text: string): string[] => text.split('\n').map(squeeze).filter(Boolean);
 /** Without what loads it, which the builder may adapt. */
-const core = (text: string): string[] => lines(text).filter((entry) => !/^(?:import\b|from\s+\S+\s+import\b|(?:const|let|var)\b.*\brequire\()/.test(entry));
+const core = (text: string): string[] => lines(text).filter((entry) => !LOADS.test(entry));
 
 /** The described test is in it, line after line with nothing between, and nothing there is switched off. */
 export const keepsChecks = (described: string, actual: string): boolean => {
@@ -97,10 +97,6 @@ function runs(command: string, file: string, cwd: string, home: boolean): boolea
 
 /** The same run again, as far as its words tell. */
 const sameCommand = (one: string, other: string): boolean => { const plain = (text: string) => text.trim().replace(/\s+2>&1$/, ''); return plain(one) === plain(other); };
-const exitCode = (output: string): number | undefined => {
-  const [, code] = /^\s*(?:Error: )?Exit code:? (\d+)/i.exec(output) ?? [];
-  return code === undefined ? undefined : Number(code);
-};
 const excerpt = (output: string, around?: string): string => {
   const text = redactSecrets(output.replace(/\u001b\[[0-9;]*m/g, ''));
   const at = around ? text.indexOf(around) : -1;
@@ -139,9 +135,12 @@ export interface RepairSeen {
   early: string[];
 }
 
-/** `items`: the builder's conversation from the packet on. `cwd`: its folder. */
-export function seenRepair(items: readonly TranscriptItem[], findings: readonly Pick<ReviewFinding, 'ref' | 'test'>[], cwd: string): RepairSeen {
-  const tools = items.flatMap((item) => (item.kind === 'tool' && item.status !== 'running' ? [item] : []));
+/** `items`: the builder's conversation from the packet on. `cwd`: its folder. `harness`: the one it runs on, whose own names and exit messages are the only ones that count. */
+export function seenRepair(items: readonly TranscriptItem[], findings: readonly Pick<ReviewFinding, 'ref' | 'test'>[], cwd: string, harness: HarnessId): RepairSeen {
+  const read = canReview(harness) ? readTool[harness] : undefined;
+  const seen = items.flatMap((item) => (read && item.kind === 'tool' && item.status !== 'running' ? [read(item)] : []));
+  const tools = seen.map(({ item }) => item);
+  const keepsFolder = canReview(harness) && KEEPS_FOLDER[harness];
   const nameOf = (target: unknown): string | undefined => {
     if (typeof target !== 'string') return undefined;
     const relative = path.relative(cwd, path.resolve(cwd, target)).replaceAll(path.sep, '/');
@@ -153,32 +152,41 @@ export function seenRepair(items: readonly TranscriptItem[], findings: readonly 
   const tests = new Set(findings.flatMap(({ test }) => (test ? [key(test.file)] : [])));
   // Where each command begins.
   let home = true;
-  const homes = tools.map((item) => { const before = home; if (SHELLS.has(item.name) && !shellWrites(commandOf(item)).some(({ text }) => text !== undefined)) home = staysIn(cwd, home, commandOf(item)); return before; });
+  const homes = tools.map((item) => { const before = home; if (keepsFolder && SHELLS.has(item.name) && !shellWrites(commandOf(item)).some(({ text }) => text !== undefined)) home = staysIn(cwd, home, commandOf(item)); return before; });
   const edits = tools.flatMap((item, at): (Edit & { name: string })[] => {
     // One that failed, or can't be read for sure, leaves nobody knowing what is in the file.
-    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text }) => { const name = nameOf(file); return name ? [{ at, name, sure: item.status === 'done' && text !== undefined && homes[at] === true, apply: () => text }] : []; });
+    if (SHELLS.has(item.name)) return shellWrites(commandOf(item)).flatMap(({ file, text }) => { const name = nameOf(file); return name ? [{ at, name, sure: item.status === 'done' && text !== undefined && homes[at] === true, whole: text !== undefined, apply: () => text }] : []; });
     const name = EDITS.has(item.name) && item.status === 'done' ? nameOf((item.input as Record<string, unknown> | undefined)?.file_path) : undefined;
-    return name ? [{ at, name, sure: true, apply: (before) => edited(item, before) }] : [];
+    const { unreadable, apply } = seen[at] ?? {};
+    return name ? [{ at, name, sure: !unreadable, whole: item.name === 'Write', apply: apply ?? ((before) => edited(item, before)) }] : [];
   });
   const firstChange = edits.find(({ name }) => !tests.has(name))?.at ?? Infinity;
-  const proofs = new Map(findings.map(({ ref, test }) => [ref, test ? prove(test, tools.map((item, at) => ({ item, at, ran: SHELLS.has(item.name) && runs(commandOf(item), test.file, cwd, homes[at] === true) })), edits.filter(({ name }) => name === key(test.file)), firstChange) : { state: 'unseen', detail: 'No test was described, so the app can’t confirm it.' } satisfies FindingProof]));
+  const proofs = new Map(findings.map(({ ref, test }) => {
+    if (!test) return [ref, { state: 'unseen', detail: 'No test was described, so the app can’t confirm it.' } satisfies FindingProof];
+    const steps = seen.map(({ item, code, cut }, at) => ({ item, at, code, cut, ran: SHELLS.has(item.name) && runs(commandOf(item), test.file, cwd, homes[at] === true) }));
+    const own = edits.filter(({ name }) => name === key(test.file));
+    const began = own[0]?.at ?? Infinity;
+    const doubts = steps.flatMap(({ item, at, ran }) => (at > began && (seen[at]?.blind || canReview(harness) && COMMANDS_ARE_DOUBT[harness] && SHELLS.has(item.name) && !ran && !findings.some((other) => other.test && runs(commandOf(item), other.test.file, cwd, true))) && !own.some((edit) => edit.at === at) ? [at] : []));
+    return [ref, prove(test, steps, own, firstChange, doubts)];
+  }));
   const confirmed = [...proofs.values()].some(({ state }) => state === 'confirmed');
   return { proofs, early: confirmed ? [] : [...new Set(edits.flatMap(({ name }) => (tests.has(name) ? [] : [name])))] };
 }
 
 /** One change of a file, as a step from what it held before. Not `sure`: it may have happened, with whatever text. */
-interface Edit { at: number; sure: boolean; apply: (before: string | undefined) => string | undefined }
+interface Edit { at: number; sure: boolean; /** Its text is all of the file. */ whole: boolean; apply: (before: string | undefined, whole: boolean) => string | undefined }
 const commandOf = ({ input }: ToolItem): string => { const { command } = (input ?? {}) as { command?: unknown }; return typeof command === 'string' ? command : ''; };
 
-function prove(test: DescribedTest, tools: readonly { item: ToolItem; at: number; ran: boolean }[], edits: readonly Edit[], firstChange: number): FindingProof {
-  const attempts = tools.flatMap(({ item, at, ran }) => (ran ? [{ item, at, output: item.output ?? '' }] : []));
-  const written = (until: number) => edits.filter(({ at }) => at < until).reduce<string | undefined>((text, { sure, apply }) => (sure ? apply(text) : undefined), '');
+function prove(test: DescribedTest, tools: readonly (Pick<SeenTool, 'item' | 'code' | 'cut'> & { at: number; ran: boolean })[], edits: readonly Edit[], firstChange: number, doubts: readonly number[]): FindingProof {
+  const attempts = tools.flatMap(({ item, at, code, cut, ran }) => (ran ? [{ item, at, code, cut, output: item.output ?? '' }] : []));
+  const steps = [...edits, ...doubts.map((at): Edit => ({ at, sure: false, whole: false, apply: () => undefined }))].sort((one, other) => one.at - other.at);
+  const written = (until: number) => steps.filter(({ at }) => at < until).reduce<{ text: string | undefined; whole: boolean }>(({ text, whole }, step) => ({ text: step.sure ? step.apply(text, whole) : undefined, whole: whole || step.whole }), { text: '', whole: false }).text;
   const first = edits.find(({ sure }) => sure);
   if (!first) return { state: 'unseen', detail: 'The app did not see the builder add the described test.' };
   const early = attempts.filter(({ at }) => at > first.at && at < firstChange);
   if (!early.length) return { state: 'unseen', detail: attempts.length ? 'The test was only run after other files had been changed.' : 'The app saw no run of the test.' };
-  const shown = ({ item, output }: (typeof attempts)[number]) => { const code = exitCode(output); return { command: truncate(redactSecrets(commandOf(item)), 500), ...(code === undefined ? {} : { exitCode: code }), output: excerpt(output, test.failsWith) }; };
-  const asDescribed = early.find(({ item, output }) => item.status === 'error' && (exitCode(output) ?? 0) !== 0 && squeeze(output).includes(squeeze(test.failsWith)) && names(output, test.name) && !BROKEN.test(output));
+  const shown = ({ item, code, output }: (typeof attempts)[number]) => ({ command: truncate(redactSecrets(commandOf(item)), 500), ...(code === undefined ? {} : { exitCode: code }), output: excerpt(output, test.failsWith) });
+  const asDescribed = early.find(({ item, code, cut, output }) => !cut && item.status === 'error' && (code ?? 0) !== 0 && squeeze(output).includes(squeeze(test.failsWith)) && names(output, test.name) && !BROKEN.test(output));
   const run = asDescribed ?? early.at(-1);
   if (!run) return { state: 'unseen', detail: 'The app saw no run of the test.' };
   const actual = written(run.at);
@@ -186,12 +194,13 @@ function prove(test: DescribedTest, tools: readonly { item: ToolItem; at: number
   const changedTest = keepsChecks(test.body, actual) ? undefined : { described: test.body, actual: truncate(redactSecrets(actual), 6_000) };
   const seen = { run: shown(run), ...(changedTest ? { changedTest } : {}) };
   if (!asDescribed) {
+    if (run.cut) return { state: 'unseen', detail: 'Part of that run’s output is missing, so the app can’t tell how it ended.', ...seen };
     if (run.item.status === 'error') return { state: 'not-failing', detail: BROKEN.test(run.output) ? 'The test could not be run, which confirms nothing.' : 'The test failed in another way than described.', ...seen };
-    return { state: 'not-failing', detail: nothingRan(run.output) ? 'The command ran no test, which confirms nothing.' : 'The described test passed, so there is nothing to repair.', ...seen };
+    return { state: 'not-failing', detail: nothingRan(run.output) ? 'The command ran no test, which confirms nothing.' : TEST_PASSED, ...seen };
   }
   if (changedTest) return { state: 'unseen', detail: 'The builder ran another check than the one described.', ...seen };
   const lastEdit = edits.at(-1)?.at ?? 0;
-  const passed = attempts.findLast(({ at, item, output }) => at > Math.max(run.at, lastEdit) && item.status === 'done' && !nothingRan(output) && sameCommand(commandOf(item), commandOf(run.item)));
+  const passed = attempts.findLast(({ at, item, cut, output }) => !cut && at > Math.max(run.at, lastEdit) && item.status === 'done' && !nothingRan(output) && sameCommand(commandOf(item), commandOf(run.item)));
   return { state: 'confirmed', detail: passed ? 'It failed as described, and passed after the repair.' : 'It failed as described. The app saw no passing run after the repair.', ...seen, ...(passed ? { passed: { command: truncate(redactSecrets(commandOf(passed.item)), 500), output: excerpt(passed.output) } } : {}) };
 }
 

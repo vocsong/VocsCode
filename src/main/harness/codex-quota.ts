@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { byCodeUnit } from '../../shared/compare';
 import type { SubscriptionLimitGroup, SubscriptionLimits } from '../../shared/subscription-usage';
 import type { RuntimeResolver } from '../runtime';
 import { deferred, LineSplitter, type Deferred } from '../util/async';
@@ -82,7 +83,7 @@ export function parseCodexQuota(result: unknown): SubscriptionLimits | undefined
   const groups: SubscriptionLimitGroup[] = [];
   const names = new Set<string>();
   // rateLimits mirrors the main entry (or the first additional entry when there is no main entry).
-  for (const id of ['codex', ...[...snapshots.keys()].filter((id) => id !== 'codex').sort()]) {
+  for (const id of ['codex', ...[...snapshots.keys()].filter((id) => id !== 'codex').sort(byCodeUnit)]) {
     const snapshot = snapshots.get(id);
     let buckets = parseBuckets(snapshot);
     if (!buckets.length && id === legacyId) buckets = parseBuckets(legacy);

@@ -51,6 +51,8 @@ if (command === 'pr create') {
   const wanted = (option('--state') ?? 'open').toUpperCase();
   const head = option('--head');
   print(state.prs.filter((pr) => (wanted === 'ALL' || pr.state === wanted) && (!head || pr.headRefName === head)).map(view).reverse());
+} else if (command === 'pr checks') {
+  fail(`no required checks reported on the '${find(args[2])?.headRefName}' branch`);
 } else if (command === 'issue list') {
   print(state.issues);
 } else if (command === 'auth status') {
@@ -59,6 +61,14 @@ if (command === 'pr create') {
   print(find(/\/pulls\/(\d+)\/comments$/.exec(args.find((arg) => arg.endsWith('/comments')))[1])?.lineComments ?? []);
 } else if (args[0] === 'api' && /^repos\/[^/]+\/[^/]+\/commits\//.test(args[1])) {
   print(remote('rev-parse', `refs/heads/${decodeURIComponent(args[1].split('/commits/')[1])}`));
+} else if (args[0] === 'api' && /\/pulls\/\d+$/.test(args[1])) {
+  print({ head: { sha: view(find(/\d+$/.exec(args[1])[0])).headRefOid } });
+} else if (args[0] === 'api' && args[1].includes('/actions/workflows/ci.yml/runs?')) {
+  print({ workflow_runs: state.matrix ? [{ id: 1, run_attempt: 1, status: 'completed', head_sha: /head_sha=(\w+)/.exec(args[1])[1], html_url: 'https://github.com/acme/desktop/actions/runs/1' }] : [] });
+} else if (args[0] === 'api' && args[1].endsWith('/actions/runs/1/artifacts?name=test-matrix-1')) {
+  print({ artifacts: [{ name: 'test-matrix-1', expired: false, size_in_bytes: 1000 }] });
+} else if (command === 'run download') {
+  fs.writeFileSync(path.join(option('--dir'), 'test-matrix.json'), JSON.stringify(state.matrix));
 } else if (args[0] === 'api' && args.at(-1) === 'user') {
   print({ login: 'octocat', id: 1 });
 } else if (args[0] === 'api' && args.includes('graphql')) {

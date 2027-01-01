@@ -4,18 +4,19 @@
  * When `autoUpdateEnabled()` is true, strictly updates `app-runtime` binaries installed by
  * Vocs Code itself (never overwriting `system`, `bundled`, or `settings`-pinned binaries).
  */
+import { HARNESSES } from '../shared/harness-meta';
+import { npmInstallId, type NpmHarnessId } from '../shared/harness-setup';
 import type { HarnessAvailability, HarnessId, HarnessUpdate } from '../shared/types';
-import { HARNESS_UPDATE_PACKAGES, type InstallableHarness } from './runtime';
 import { errorMessage } from './util/async';
 
 export const HARNESS_UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const HARNESS_UPDATE_INITIAL_DELAY_MS = 30_000;
 
-export function harnessesUsingPackage(pkg: InstallableHarness): HarnessId[] {
-  return (Object.keys(HARNESS_UPDATE_PACKAGES) as HarnessId[]).filter((id) => HARNESS_UPDATE_PACKAGES[id] === pkg);
+export function harnessesUsingPackage(pkg: NpmHarnessId): HarnessId[] {
+  return HARNESSES.map((h) => h.id).filter((id) => npmInstallId(id) === pkg);
 }
 
-export function modelRefreshTargets(packages: readonly InstallableHarness[]): HarnessId[] {
+export function modelRefreshTargets(packages: readonly NpmHarnessId[]): HarnessId[] {
   const affected = new Set<HarnessId>();
   for (const pkg of packages) {
     for (const id of harnessesUsingPackage(pkg)) affected.add(id);
@@ -28,12 +29,12 @@ export function modelRefreshTargets(packages: readonly InstallableHarness[]): Ha
 export interface HarnessUpdateSchedulerDeps {
   checkUpdates: () => Promise<Partial<Record<HarnessId, HarnessUpdate>>>;
   availability: () => Promise<Partial<Record<HarnessId, HarnessAvailability>>>;
-  install: (id: InstallableHarness) => Promise<{ ok: boolean; log: string }>;
+  install: (id: NpmHarnessId) => Promise<{ ok: boolean; log: string }>;
   autoUpdateEnabled: () => boolean;
   /** Returns true when a live session is using `pkg` so unattended installs defer instead of racing a running binary. */
-  hasActiveSession?: (pkg: InstallableHarness) => boolean;
+  hasActiveSession?: (pkg: NpmHarnessId) => boolean;
   /** Runs after one or more managed binaries finish updating so open windows get fresh model catalogs. */
-  onInstalled?: (packages: InstallableHarness[]) => Promise<void> | void;
+  onInstalled?: (packages: NpmHarnessId[]) => Promise<void> | void;
   push: (updates: Partial<Record<HarnessId, HarnessUpdate>>) => void;
   log?: (level: 'debug' | 'info' | 'warn', message: string) => void;
   initialDelayMs?: number;
@@ -90,16 +91,16 @@ export class HarnessUpdateScheduler {
 
         // Deduplicate by npm package (e.g. codex and codex-exec share @openai/codex) and strictly
         // require `source === 'app-runtime'` so user-managed system binaries are never touched.
-        const toInstall = new Set<InstallableHarness>();
+        const toInstall = new Set<NpmHarnessId>();
         for (const [rawId, update] of Object.entries(updates) as [HarnessId, HarnessUpdate | undefined][]) {
           if (!update?.newer || !update.updatable) continue;
           if (av[rawId]?.source !== 'app-runtime') continue;
-          const pkg = HARNESS_UPDATE_PACKAGES[rawId];
+          const pkg = npmInstallId(rawId);
           if (pkg) toInstall.add(pkg);
         }
         if (!toInstall.size) return;
 
-        const installed: InstallableHarness[] = [];
+        const installed: NpmHarnessId[] = [];
         for (const pkg of toInstall) {
           if (this.stopped) return;
           if (this.deps.hasActiveSession?.(pkg)) {

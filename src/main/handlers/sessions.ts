@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { HARNESSES } from '../../shared/harness-meta';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../shared/housekeep';
 import { PUSH_CHANNELS } from '../../shared/ipc';
 import { transcriptPage } from '../../shared/transcript-page';
@@ -238,7 +239,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   });
   handle('sessions:editAndResend', ({ id, userItemId, input }) => sessions.editAndResend(id, userItemId, input));
   handle('sessions:interrupt', ({ id }) => sessions.interrupt(id));
-  handle('sessions:stop', ({ id }) => sessions.stop(id));
   handle('sessions:setModel', ({ id, model }) => sessions.setModel(id, model));
   handle('sessions:setEffort', ({ id, effort }) => sessions.setEffort(id, effort));
   handle('sessions:setFastMode', (input) => {
@@ -269,7 +269,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:switchHarness', async (input) => {
     const parsed = z.strictObject({
       id: sessionIdSchema,
-      harness: z.enum(['claude', 'codex', 'codex-exec', 'cursor', 'pi', 'acp', 'antigravity', 'freehand', 'vocs-harness']),
+      harness: z.enum(HARNESSES.map((h) => h.id)),
       model: z.strictObject({ provider: z.string().min(1).max(200), model: z.string().min(1).max(400) }).optional(),
       acpAgent: z.string().min(1).max(120).optional()
     }).parse(input);
@@ -283,7 +283,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     sessionFor(id);
     return sessions.discardPendingHandoff(id);
   });
-  handle('sessions:moveTo', ({ id, cwd }) => sessions.moveTo(id, cwd));
   handle('sessions:goal', ({ id, action, objective, autoContinue, maxIterations }) => sessions.goal(id, action, { objective, autoContinue, maxIterations }));
   handle('approvals:respond', ({ sessionId, requestId, decision }) => sessions.respondApproval(sessionId, requestId, decision));
 

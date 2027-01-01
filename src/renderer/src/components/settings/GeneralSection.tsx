@@ -1,11 +1,13 @@
 /** Settings → General & Housekeep sections. */
 import { useState } from 'react';
-import { HARNESSES } from '../../../../shared/harness-meta';
-import { DEFAULT_HOUSEKEEP_RECENT_DAYS, MAX_HOUSEKEEP_RECENT_DAYS, normalizeHousekeepRecentDays } from '../../../../shared/housekeep';
-import { DEFAULT_PALETTE, THEME_MODES, findPalette } from '../../../../shared/themes';
-import type { AppSettings } from '../../../../shared/types';
-import { UI_MODES } from '../../../../shared/ui-modes';
+import { HARNESSES } from '@shared/harness-meta';
+import { DEFAULT_HOUSEKEEP_RECENT_DAYS, MAX_HOUSEKEEP_RECENT_DAYS, normalizeHousekeepRecentDays } from '@shared/housekeep';
+import { DEFAULT_PALETTE, THEME_MODES, findPalette } from '@shared/themes';
+import type { AppSettings } from '@shared/types';
+import { UI_MODES } from '@shared/ui-modes';
 import { SETTINGS_PAGES, type SettingsSection } from '../../settings-catalog';
+import { AutomationGroup } from '../bots/Automation';
+import { MergeQueueGroup } from '../bots/MergeQueue';
 import { SettingsGroup } from '../SettingsPrimitives';
 import { Field, Icon, Toggle } from '../ui';
 
@@ -78,5 +80,7 @@ export function GeneralSection({ settings, update, navigate }: { settings: AppSe
         <input value={settings.binaries.editor ?? ''} placeholder="code" onChange={(e) => update({ binaries: { ...settings.binaries, editor: e.target.value } })} />
       </Field>
     </SettingsGroup>
+    <MergeQueueGroup />
+    <AutomationGroup />
   </div>;
 }

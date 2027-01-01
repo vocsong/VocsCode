@@ -2,23 +2,30 @@
  * Reviews of a bot's jobs: the records the app keeps of them, and what the job's card shows. Shared by main and
  * renderer; keep it free of Node, Electron and DOM imports.
  */
+import type { BotLimit } from './bot-limits';
 import type { BotJob } from './bots';
 import type { EffortLevel, HarnessId, ModelRef } from './harness-types';
+import type { OwnFacts } from './own-review';
 
 /** What a session of a job is for. A bot's own `role` text is something else. */
-export type SessionRole = 'builder' | ReviewAxis;
+export type SessionRole = 'builder' | ReviewAxis | 'investigator';
 /** The question a reviewer answers. Standards: correct, and by the project's rules. Spec: what was asked, no less and no more. In the order they run. */
 export const REVIEW_AXES = ['standards', 'spec'] as const;
 export type ReviewAxis = (typeof REVIEW_AXES)[number];
 /** `harness`: a preference in the harness's own settings file. */
-export type SettingSource = 'call' | 'job' | 'bot' | 'app' | 'harness' | 'none';
+export type SettingSource = 'call' | 'session' | 'job' | 'bot' | 'app' | 'harness' | 'none';
 export type ModelFamily = 'claude' | 'gpt' | 'gemini' | 'grok' | 'deepseek' | 'qwen' | 'glm' | 'kimi' | 'mistral' | 'llama' | 'minimax' | 'unknown';
 export type ReviewIndependence = 'same' | 'different' | 'unknown';
 
 /** Per job: 5 sessions are planned, and past 9 each start needs the user's word. New commits and new criteria reset neither. */
 export const REVIEW_LIMITS = { rounds: 2, planned: 5, sessions: 9 } as const;
+/** What the app does by itself when the target branch moves, before it asks: reviews done again for a job, and moves it goes along with. */
+export const BASE_LIMITS = { redone: 2, moves: 3 } as const;
 export const CRITERIA_LIMITS = { count: 30, length: 1_000 } as const;
-export const REVIEW_HARNESS: HarnessId = 'claude';
+/** The harnesses the app can keep a reviewer inside its copy on. `src/main/review/harnesses.ts` says how for each. */
+export const REVIEW_HARNESSES = ['claude', 'pi'] as const satisfies readonly HarnessId[];
+export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
+export const canReview = (harness: HarnessId): harness is ReviewHarness => (REVIEW_HARNESSES as readonly HarnessId[]).includes(harness);
 
 /** What the user allowed for one job, and what its reviews are measured against. Holds the builder too, since an older app version drops that from the bots' own file. */
 export interface DeliveryScope {
@@ -42,8 +49,18 @@ export interface DeliveryScope {
   briefs: { revision: number; text: string; at: number; criteria?: string[] }[];
   /** Sessions the user allowed beyond the limit. */
   granted?: number;
+  /** What is allowed comes from a switch, not from a start of the user's own. Every step then asks that switch again. */
+  auto?: boolean;
+  /** The user agreed that one unclear or disputed finding of it may be looked into by itself. Absent in what was allowed before the app asked for that. */
+  investigates?: boolean;
   /** The user wants the findings sent although one of the reviews gave no answer. */
   partial?: boolean;
+  /** GitHub was last asked to test this commit again together with this tip of the target. Saved before it is asked, so it is asked once. */
+  refreshed?: { head: string; base: string; at: number };
+  /** The user asked for it outside a bot's job. Only in the file of those reviews. */
+  own?: OwnFacts;
+  /** The user paused it: nothing of it starts or is sent until they go on, and nothing of the job is merged. */
+  paused?: { at: number };
   createdAt: number;
   updatedAt: number;
 }
@@ -56,13 +73,17 @@ export interface ReviewCandidate {
   head: string;
   /** Tip of the target branch at that time, and where the job left it. */
   target: { name: string; sha: string };
+  /** Its reviewers get what changed on the target up to that tip and matters here. */
+  shown?: boolean;
   mergeBase: string;
   patchId: string;
   brief: number;
-  /** Of the rules as they are on the merge base. */
+  /** Of the rules as they are on the target's tip. */
   rulesDigest: string;
   by: 'you' | 'app';
   at: number;
+  /** The job had been stopped before, and the user wanted it reviewed all the same. */
+  afterStop?: boolean;
   /** Axes that were left out for it and why. `attemptId`: the earlier review that still stands for it. */
   notRun?: { axis: ReviewAxis; why: string; attemptId?: string }[];
 }
@@ -91,8 +112,8 @@ export interface ReviewAttempt {
   candidateId: string;
   axis: ReviewAxis;
   round: number;
-  /** `criteria`: the user changed the criteria, on the same round. */
-  why: 'first' | 'recheck' | 'replacement' | 'criteria';
+  /** `criteria`: the user changed the criteria, on the same round. `base`: the target branch moved in a way that matters, also on the same round. */
+  why: 'first' | 'recheck' | 'replacement' | 'criteria' | 'base';
   generation: number;
   sessionId?: string;
   settings?: ReviewSettings;
@@ -110,6 +131,10 @@ export interface ReviewAttempt {
   criteria?: CriterionResult[];
   /** It was asked once to correct the form of its report. */
   corrected?: boolean;
+  /** A usage limit cut it off. It waits, and goes on in the same session. */
+  limited?: boolean;
+  /** The review that the app closed on, which this one was started for by itself. One of these is not replaced again. */
+  replaces?: string;
   createdAt: number;
   startedAt?: number;
   endedAt?: number;
@@ -153,6 +178,75 @@ export interface ReviewFinding {
   answer?: { said: 'fixed' | 'not-confirmed' | 'disputed'; reason: string };
 }
 
+/** The described test passed as it was described, so it shows no defect. Kept word for word with the proof, since an older version drops any new field of one. */
+export const TEST_PASSED = 'The described test passed, so there is nothing to repair.';
+/** What the described test decided, as far as the app saw it run. That goes before what any session says. */
+export function decidedByTest(proof: FindingProof | undefined): 'real' | 'not-confirmed' | undefined {
+  if (proof?.state === 'confirmed') return 'real';
+  return proof?.state === 'not-failing' && proof.detail === TEST_PASSED && !proof.changedTest ? 'not-confirmed' : undefined;
+}
+
+/** `disputed`: the builder says it is wrong, or could not confirm it. `unclear`: nobody could show it either way. `suspicion`: the reviewer itself could not show it. */
+export const QUESTION_KINDS = ['disputed', 'unclear', 'suspicion'] as const;
+export type QuestionKind = (typeof QUESTION_KINDS)[number];
+/** `existing`: it was there before the change. `interaction`: two changes together. */
+export const DIAGNOSES = ['reproduced', 'infrastructure', 'existing', 'interaction', 'unresolved'] as const;
+export type DiagnosisResult = (typeof DIAGNOSES)[number];
+export const INVESTIGATION_STATUSES = ['queued', 'running', 'answered', 'interrupted', 'stopped', 'stale'] as const;
+export type InvestigationStatus = (typeof INVESTIGATION_STATUSES)[number];
+
+/** What an investigator makes of its question. An opinion with evidence: it settles nothing and lifts no required check. */
+export interface Diagnosis {
+  result: DiagnosisResult;
+  because: string;
+  /** What "reproduced" rests on. The investigator itself runs nothing. */
+  basis?: 'output' | 'code';
+  /** The steps that lead there. */
+  path: string[];
+  evidence: { place: string; shows: string }[];
+  notChecked: string[];
+}
+
+/** One question about one finding, answered by a session of its own that only reads. Kept beside the reviews, never among them. */
+export interface Investigation {
+  v: 1;
+  /** Made like that of a review, so an older version takes its session for a review that is over. */
+  id: string;
+  scopeId: string;
+  candidateId: string;
+  findingId: string;
+  kind: QuestionKind;
+  question: string;
+  by: 'you' | 'app';
+  /** What it is bound to besides the commit. Under another one its answer is only history. */
+  generation: number;
+  brief: number;
+  /** Who gets the code, and a digest of the address, as it was agreed to. */
+  sendsTo: string;
+  route: string;
+  status: InvestigationStatus;
+  detail?: string;
+  diagnosis?: Diagnosis;
+  sessionId?: string;
+  settings?: ReviewSettings;
+  builderModel?: string;
+  independence?: ReviewIndependence;
+  manifest?: string;
+  limitations?: string[];
+  /** Its answer as sent, by hash. */
+  report?: string;
+  corrected?: boolean;
+  limited?: boolean;
+  /** The one the app closed on, which this was started for by itself. */
+  replaces?: string;
+  /** The job had been stopped before, and the user asked all the same. */
+  afterStop?: boolean;
+  createdAt: number;
+  startedAt?: number;
+  endedAt?: number;
+}
+export const isLiveInvestigation = ({ status }: Pick<Investigation, 'status'>): boolean => status === 'queued' || status === 'running';
+
 /** Saved before anything is started or sent. */
 export interface ReviewOperation {
   v: 1;
@@ -172,6 +266,33 @@ export interface ReviewOperation {
   settledAt?: number;
 }
 
+/** Whether what was found for one candidate still holds at `head`, once it lands on `to`. Made before a merge, each time the target moved. */
+export interface BaseCheck {
+  v: 1;
+  id: string;
+  scopeId: string;
+  candidateId: string;
+  head: string;
+  from: { name: string; sha: string };
+  to: string;
+  /** The revision of the task that counted then. */
+  brief: number;
+  /** What moved there and matters to the change. */
+  files: string[];
+  /** The reviews that have to be done again. None: it survives. */
+  redo: ReviewAxis[];
+  /** Why, in a few words. */
+  reason: string;
+  /** They can't be merged as they are. */
+  conflict?: boolean;
+  /** The job has commits of its own since, so this is no question of the target any more. */
+  newer?: boolean;
+  at: number;
+}
+
+/** The last commit a job handed over. `over`: nothing comes of it any more, for the reason in `note`, if there is one to tell. */
+export interface HandedOver { v: 1; jobId: string; head: string; at: number; over?: boolean; note?: string }
+
 export interface ReviewState {
   version: 1;
   scopes: DeliveryScope[];
@@ -179,11 +300,25 @@ export interface ReviewState {
   attempts: ReviewAttempt[];
   findings: ReviewFinding[];
   operations: ReviewOperation[];
+  /** Absent in a file from before there were any. */
+  baseChecks?: BaseCheck[];
+  /** Absent as long as there was none. An older version keeps them unread. */
+  investigations?: Investigation[];
+  /** Switches the user agreed to with an investigation. Beside `auto`, which an older version refuses with a field it doesn't know. Only `src/main/review/auto.ts` reads them. */
+  autoInvestigates?: unknown;
+  /** The switches of `review-auto.ts`, as they were saved. Only `src/main/review/auto.ts` reads them. */
+  auto?: unknown;
+  /** Commits that were handed over, one per job, as `HandedOver`. Only `src/main/review/recovery.ts` reads them. */
+  handed?: unknown;
+  /** Version 2 of this file: the switch, places and merges of `merge-queue.ts`. Only `src/main/integration/operations.ts` reads them. */
+  mergeQueue?: unknown;
+  mergeItems?: unknown;
+  mergeOperations?: unknown;
 }
 
 /** What the user can do about a job's review. `start` names the commit they were shown. */
-/** `criteria`: absent keeps those the job has. `more`: they saw that this goes past the limit. */
-export type ReviewAction = { action: 'start'; head: string; agreement: string; repair: boolean; criteria?: string[]; more?: boolean } | { action: 'stop' | 'repair' | 'no-repair' };
+/** `criteria`: absent keeps those the job has. `more`: they saw that this goes past the limit. `investigate`: they were told that a dispute after the repair may cost one more session. */
+export type ReviewAction = { action: 'start'; head: string; agreement: string; repair: boolean; investigate?: boolean; criteria?: string[]; more?: boolean } | { action: 'investigate'; finding: string; agreement: string; more?: boolean } | { action: 'stop' | 'pause' | 'resume' | 'repair' | 'no-repair' };
 
 /** What pressing Review would do, shown before it does. */
 export interface ReviewQuote {
@@ -208,12 +343,23 @@ export interface ReviewQuote {
   /** Those the job has, or `suggested` ones taken from its task. */
   criteria: string[];
   suggested?: boolean;
+  /** Why a reviewer that passed before would look again. */
+  again?: string[];
   /** The criteria Spec has judged this commit by. */
   judged?: string[];
   /** It is only held because nothing is left to check: other criteria can still be. */
   revisable?: boolean;
   /** Findings can still go to the builder. */
   repairable: boolean;
+}
+
+/** What looking into one finding would do, shown before it does. */
+export interface InvestigationQuote extends Pick<ReviewQuote, 'jobId' | 'held' | 'head' | 'harness' | 'model' | 'effort' | 'sendsTo' | 'agreement' | 'used' | 'sessions'> {
+  finding: string;
+  ref: string;
+  question: string;
+  /** This question has been looked into already. */
+  again?: boolean;
 }
 
 export const sameCriteria = (one: readonly string[], other: readonly string[]): boolean => one.length === other.length && one.every((text, at) => text === other[at]);
@@ -249,31 +395,58 @@ export interface JobReviewRound extends Pick<ReviewAttempt, 'id' | 'axis' | 'rou
   head: string;
   /** What it rests on is gone or was changed. */
   unverifiable?: boolean;
+  /** It waits for this, and then goes on in its session. */
+  limit?: BotLimit;
   target: { name: string; sha: string };
   /** With their words as they were for this review. */
   criteria?: (CriterionResult & { text: string })[];
-  findings: Omit<ReviewFinding, 'v' | 'attemptId'>[];
+  /** `earlier`: what the builder said to it, and what the app saw, before this recheck named it again. */
+  findings: (Omit<ReviewFinding, 'v' | 'attemptId'> & { earlier?: Pick<ReviewFinding, 'proof' | 'answer'> })[];
+}
+
+export interface JobInvestigation extends Pick<Investigation, 'id' | 'findingId' | 'kind' | 'question' | 'by' | 'status' | 'detail' | 'diagnosis' | 'sessionId' | 'settings' | 'independence' | 'limitations'> {
+  limit?: BotLimit;
+  /** About another commit or other criteria than count now. */
+  outdated?: boolean;
+  unverifiable?: boolean;
 }
 
 /** One job's reviews, as its card shows them. */
 export interface JobReview {
   jobId: string;
   repair: boolean;
+  /** By the user, until they go on. */
+  paused?: boolean;
   used: number;
   most: number;
   rounds: JobReviewRound[];
-  /** What stands for each axis now. `id`: its review. `why`: it was left out for this commit. Neither one's result ever speaks for the other. */
-  axes: { axis: ReviewAxis; id?: string; why?: string }[];
+  /** What stands for each axis now. `id`: its review. `why`: it was left out for this commit. `base`: what a moved target branch means for it. Neither one's result ever speaks for the other. */
+  axes: { axis: ReviewAxis; id?: string; why?: string; base?: string }[];
   /** The findings are with the builder, or could not be sent. */
   repairing?: { state: 'waiting' | 'sent' | 'held' | 'answered'; detail?: string };
   /** The builder's commits since are not part of any review. */
   outdated?: boolean;
+  /** The commit it still counts for although it is not the reviewed one: only the target branch was taken in. */
+  covers?: string;
+  investigations?: JobInvestigation[];
+  /** Findings that can be looked into. `waits`: why the app doesn't do it by itself although reviews are automatic. */
+  questions?: { findingId: string; kind: QuestionKind; again?: boolean }[];
+  questionsWait?: string;
 }
 
 export const STATUS_WORDS: Record<ReviewStatus, string> = {
   queued: 'Waiting to start', running: 'Reviewing', passed: 'Nothing found', changes: 'Changes needed', inconclusive: 'Inconclusive', interrupted: 'Interrupted', stopped: 'Stopped', stale: 'Out of date'
 };
 export const INDEPENDENCE_WORDS: Record<ReviewIndependence, string> = { same: 'Same model family', different: 'Different model family', unknown: 'Model family unknown' };
+
+export const DIAGNOSIS_WORDS: Record<DiagnosisResult, string> = {
+  reproduced: 'Reproduced', infrastructure: 'Only the computer or its setup', existing: 'Was there before', interaction: 'Two changes together', unresolved: 'Unresolved'
+};
+/** What a diagnosis rests on and leaves open, in the app's own words. */
+export function diagnosisBasis({ result, basis }: Pick<Diagnosis, 'result' | 'basis'>): string {
+  const rests = result !== 'reproduced' ? '' : basis === 'output' ? ' It rests on output the app saw in the builder’s session.' : ' It rests on a path in the code.';
+  return `Nothing was run for this: the investigator only read.${rests}${result === 'existing' ? ' Every required check still has to pass.' : ''} It is an opinion and settles nothing.`;
+}
 
 export const AXIS_WORDS: Record<ReviewAxis, string> = { standards: 'Standards', spec: 'Spec' };
 
@@ -293,9 +466,9 @@ export function missingForPullRequest(job: Pick<BotJob, 'pr' | 'plain'>, review:
   const { pr } = job;
   const open = pr?.state === 'open';
   return [
-    ...(overallStatus(review) === 'passed' && !review.outdated ? [] : ['A clean review of the latest commit, as advice: it holds nothing back']),
+    ...(overallStatus(review) === 'passed' && !review.outdated && !currentRounds(review).some(({ unverifiable }) => unverifiable) ? [] : ['A clean review of the latest commit, as advice: it holds nothing back']),
     ...(open ? [] : ['An open pull request']),
-    ...(open && pr.head !== last.head ? ['The reviewed commit in the pull request'] : []),
+    ...(open && pr.head !== last.head && pr.head !== review.covers ? ['The reviewed commit in the pull request'] : []),
     ...(open && pr.checks !== 'passed' ? [pr.checks === 'failed' ? 'Passing checks (they failed)' : pr.checks === 'running' ? 'Checks, which are still running' : 'Checks'] : []),
     'Independent verification, where the project asks for it: a reviewer only reads',
     ...(mergesItself ? [] : ['Your merge decision'])

@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { resizeObserver } from '../resize-observer';
-import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
-import { HARNESS_BY_ID } from '../../../shared/harness-meta';
-import type { SessionMeta, TranscriptItem } from '../../../shared/types';
+import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '@shared/github-pull-request';
+import { HARNESS_BY_ID } from '@shared/harness-meta';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';
@@ -12,6 +12,7 @@ import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '..
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { OngoingActivityStrip } from './OngoingActivityStrip';
+import { OwnReviewCard } from './OwnReviews';
 import { TranscriptFind } from './TranscriptFind';
 import { BotStatus, usePlainChat } from './bots/BotChat';
 import { ApprovalCard } from './transcript/ApprovalCard';
@@ -21,24 +22,21 @@ import {
   chunkDeltaStart,
   groupCommands,
   groupTranscript,
-  imageSrc,
-  isRunningEntry,
   isTerminalEventTarget,
-  isWorkItem,
   pinnedPromptIndex,
   PROMPT_JUMP_MARGIN
 } from './transcript/grouping';
 import { ToolGroup, TranscriptRow, WorkGroup } from './transcript/Groups';
 import { PinnedPrompt, UserMessage } from './transcript/MessageViews';
-import { Stamp, TranscriptSessionContext, type OnImageExpand } from './transcript/shared';
+import { TranscriptSessionContext, type OnImageExpand } from './transcript/shared';
 import { Button, Icon, Spinner } from './ui';
 import './transcript-links.css';
 
-export { ApprovalCard, groupCommands, groupTranscript, imageSrc, isRunningEntry, isTerminalEventTarget, isWorkItem, Stamp, ToolGroup, UserMessage, WorkGroup };
+export { ApprovalCard, groupCommands, groupTranscript, isTerminalEventTarget, ToolGroup, UserMessage, WorkGroup };
 export type { OnImageExpand };
 
 interface ImageLightboxState {
-  /** One transcript instance serves every session its pane shows; the viewer belongs to just one. */
+  /** The viewer belongs to just the session it was opened in. */
   sessionId: string;
   images: LightboxImage[];
   index: number;
@@ -46,6 +44,9 @@ interface ImageLightboxState {
 
 /** Stable fallback so zustand selectors never return a fresh array (React #185 infinite loop). */
 const EMPTY: never[] = [];
+
+/** While following, only the app moves the view: the browser keeping a row in place would look like the reader scrolling. */
+const FOLLOWING: React.CSSProperties = { overflowAnchor: 'none' };
 
 /** Below this many chunks the reconciliation cost is small enough to skip windowing entirely. */
 const VIRTUALIZE_MIN = 150;
@@ -125,7 +126,8 @@ function countPendingApprovals(items: readonly TranscriptItem[]): number {
   return count;
 }
 
-/** `active` is false for a split pane the user is not working in: it keeps streaming, but window-wide keys skip it. */
+/** One instance per session: the pane keys it, so scrolling and following always start over at the end.
+ * `active` is false for a split pane the user is not working in: it keeps streaming, but window-wide keys skip it. */
 export function Transcript({ session, active = true }: { session: SessionMeta; active?: boolean }) {
   const items = useStore((s) => s.transcripts[session.id] ?? EMPTY);
   // If a transcript snapshot was replaced outside `sessions-slice` (e.g. direct store updates),
@@ -195,6 +197,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const userChunksCache = useRef<{ chunks: RenderChunk[]; indices: number[] } | null>(null);
   const rowObserver = useRef<ResizeObserver | null>(null);
   const scrollFrame = useRef(0);
+  /** Where the view last was. Only a move up from here is the reader's: following only goes down. */
+  const lastTop = useRef(0);
   /** The reader's distance from the bottom, so prepending older items does not move the view. */
   const anchor = useRef<{ firstId: string | null; fromBottom: number }>({ firstId: null, fromBottom: 0 });
   const onImageExpand = useCallback((images: LightboxImage[], index: number) => {
@@ -244,24 +248,32 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     return running && last?.kind === 'work' ? last.id : null;
   }, [chunks, running]);
 
+  const jumpHere = !!jump && jump.sessionId === session.id;
+  // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
+  const following = stick && !findOpen && !jumpHere;
+  const followingRef = useRef(following);
+  followingRef.current = following;
+  const followEnd = useCallback(() => {
+    const el = ref.current;
+    if (!el || !followingRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  }, []);
+
   // Track the viewport so the window can be sized. jsdom reports 0 and simply disables windowing.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const update = () => setViewportH(el.clientHeight);
+    const update = () => {
+      setViewportH(el.clientHeight);
+      followEnd();
+    };
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = resizeObserver('transcriptViewport', update);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  useEffect(() => {
-    heights.current.clear();
-    dirtyMeasuredKeys.current.clear();
-    topsCache.current = null;
-    userChunksCache.current = null;
-  }, [session.id]);
 
   useEffect(() => {
     if (heights.current.size <= chunks.length + 128) return;
@@ -288,7 +300,10 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
             changed = true;
           }
         }
-        if (changed) setMeasureVersion((v) => v + 1);
+        if (!changed) return;
+        // Before this frame is painted; the next render draws the rows that now fit.
+        followEnd();
+        setMeasureVersion((v) => v + 1);
       });
     }
     rowObserver.current?.observe(el);
@@ -346,12 +361,12 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     return list;
   }, [chunks, measureVersion]);
 
-  const jumpHere = !!jump && jump.sessionId === session.id;
   // Windowing stays off while the find bar or a deep-search jump needs every row in the DOM.
   // Until the viewport is measured, assume a screenful so a long transcript never mounts whole.
   const effectiveViewport = viewportH > 0 ? viewportH : 600;
   const virtual = chunks.length > VIRTUALIZE_MIN && !findOpen && !jumpHere;
-  const range = virtual ? windowRange(tops, scrollTop, effectiveViewport, 600) : { start: 0, end: chunks.length };
+  // While following, the rows at the end are the ones to draw, wherever the view was a moment ago.
+  const range = virtual ? windowRange(tops, following ? Math.max(0, (tops[chunks.length] ?? 0) - effectiveViewport) : scrollTop, effectiveViewport, 600) : { start: 0, end: chunks.length };
   const visible = virtual ? chunks.slice(range.start, range.end) : chunks;
 
   useEffect(() => {
@@ -380,11 +395,6 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     return installMarkdownHandlers(el, openLink, openFile);
   }, [openFile, session]);
 
-  // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
-  useEffect(() => {
-    if (stick && !findOpen && !jumpHere && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [items, session.ongoing, sessionProcesses, jobsHeight, pullRequest, stick, findOpen, jumpHere, measureVersion]);
-
   // Prepending older items must not move what the reader is looking at: restore the distance from
   // the bottom captured before the prepend. Only runs `some` when the head actually changed.
   useLayoutEffect(() => {
@@ -398,12 +408,15 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     anchor.current = { firstId, fromBottom: el.scrollHeight - el.scrollTop };
   }, [items]);
 
+  // Before paint, so neither opening a session nor new content shows a frame away from the end.
+  useLayoutEffect(followEnd, [followEnd, following, items, session, sessionProcesses, jobsHeight, measureVersion, viewportH]);
+
   // Near the top of a paged transcript, fetch the previous page automatically (the desktop loads
   // the whole file at once, so this only runs in a web shell with `transcriptStart > 0`).
   const earlierBusy = useRef(false);
   const lastAutoLoad = useRef(0);
   useEffect(() => {
-    if (!loaded || transcriptStart <= 0 || scrollTop > 160 || earlierBusy.current) return;
+    if (!loaded || transcriptStart <= 0 || (ref.current?.scrollTop ?? 0) > 160 || earlierBusy.current) return;
     if (Date.now() - lastAutoLoad.current < 500) return;
     lastAutoLoad.current = Date.now();
     earlierBusy.current = true;
@@ -416,7 +429,17 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     const el = ref.current;
     if (!el) return;
     anchor.current = { firstId: items[0]?.id ?? null, fromBottom: el.scrollHeight - el.scrollTop };
-    setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const movedUp = el.scrollTop < lastTop.current - 1;
+    lastTop.current = el.scrollTop;
+    // Content growing, or room taken below by a question to the user, is no scrolling away from the end.
+    if (following ? movedUp && below > 2 : below >= 80) {
+      setStick(false);
+      // A row measured before the next render must not pull the view back.
+      followingRef.current = false;
+      // The rows to draw were counted from the end until now.
+      if (following) setScrollTop(el.scrollTop);
+    } else if (below < 80 && (below <= 2 || !movedUp)) setStick(true);
     if (typeof requestAnimationFrame !== 'function') {
       setScrollTop(el.scrollTop);
       return;
@@ -607,7 +630,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   return (
     <div className="transcript-wrap">
       <TranscriptSessionContext.Provider value={sessionCtx}>
-        <div className={`transcript ${virtual ? 'virtual' : ''} ${plain ? 'bot-chat' : ''}`} ref={ref} onScroll={onScroll} onContextMenu={onContextMenu}>
+        <div className={`transcript ${virtual ? 'virtual' : ''} ${plain ? 'bot-chat' : ''}`} ref={ref} style={following ? FOLLOWING : undefined} onScroll={onScroll} onContextMenu={onContextMenu}>
           {!loaded && !transcriptError && <div className="transcript-loading"><Spinner /> Loading…</div>}
           {!loaded && transcriptError && (
             <div className="transcript-error callout warn" role="alert">
@@ -642,6 +665,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
               <Spinner size={12} /> {session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…'}
             </div>
           )}
+          <OwnReviewCard session={session} />
           <OngoingActivityStrip session={session} pullRequest={pullRequest} plain={plain} onJobsHeight={setJobsHeight} />
         </div>
       </TranscriptSessionContext.Provider>

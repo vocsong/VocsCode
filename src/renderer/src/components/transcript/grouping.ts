@@ -1,6 +1,6 @@
 /** Pure transcript grouping, chunk comparison, link-kind routing, and scroll-pinning helpers. */
-import { imageMimeType } from '../../../../shared/image-files';
-import type { SessionMeta, TranscriptItem } from '../../../../shared/types';
+import { imageMimeType } from '@shared/image-files';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { platform } from '../../api';
 import { workspaceRelativePath } from '../../file-refs';
 import { findCachedTranscriptAncestor } from '../../transcript-delta';
@@ -86,7 +86,7 @@ export const isStep = (item: TranscriptItem): boolean =>
 export function isWorkItem(item: TranscriptItem): boolean {
   if (isStep(item)) return true;
   // Warnings and errors are signals, not work: they stay on screen when the group is collapsed.
-  if (item.kind === 'info') return item.level === 'info' && !item.mergeRequest && !item.botJob && !item.botSuggestion;
+  if (item.kind === 'info') return item.level === 'info' && !item.mergeRequest && !item.botJob && !item.botSuggestion && !item.botDecision;
   return isThinkingOnly(item);
 }
 

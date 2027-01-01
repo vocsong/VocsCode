@@ -1,18 +1,12 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { ApprovalOption, FileChange, PermissionMode } from '../../shared/types';
-import type { ApprovalDraft } from './types';
+import type { ApprovalOption, PermissionMode } from '../../shared/types';
 import { isDangerousCommand } from './types';
 
 /** Standard option sets for approval cards. */
 export const OPTIONS_ALLOW_DENY: ApprovalOption[] = [
   { id: 'allow', label: 'Allow once', kind: 'allow' },
   { id: 'allow_session', label: 'Allow for session', kind: 'allow_session', description: 'Do not ask again for this tool in this session.' },
-  { id: 'deny', label: 'Deny', kind: 'deny' }
-];
-
-export const OPTIONS_ALLOW_DENY_NO_SESSION: ApprovalOption[] = [
-  { id: 'allow', label: 'Allow', kind: 'allow' },
   { id: 'deny', label: 'Deny', kind: 'deny' }
 ];
 
@@ -79,40 +73,6 @@ export async function requiresPathApproval(cwd: string, target: string): Promise
       return outside(root, path.join(await fs.realpath(ancestor), ...missing));
     }
   } catch { return true; }
-}
-
-export function commandApproval(command: string, cwd?: string, extra?: Partial<ApprovalDraft>): ApprovalDraft {
-  return {
-    kind: 'command',
-    title: 'Run command?',
-    command,
-    cwd,
-    options: OPTIONS_ALLOW_DENY,
-    ...extra
-  };
-}
-
-export function fileChangeApproval(changes: FileChange[], extra?: Partial<ApprovalDraft>): ApprovalDraft {
-  const names = changes.map((c) => c.path);
-  return {
-    kind: 'file_change',
-    title: changes.length === 1 ? `Apply change to ${names[0]}?` : `Apply changes to ${changes.length} files?`,
-    changes,
-    options: OPTIONS_ALLOW_DENY,
-    ...extra
-  };
-}
-
-export function toolApproval(toolName: string, input: unknown, summary?: string, extra?: Partial<ApprovalDraft>): ApprovalDraft {
-  return {
-    kind: 'tool',
-    title: `Allow ${toolName}?`,
-    toolName,
-    input,
-    description: summary,
-    options: OPTIONS_ALLOW_DENY,
-    ...extra
-  };
 }
 
 export const CONVERSATION_DENIAL = 'This conversation is read-only. Start a job, or message one, to change files or run commands.';

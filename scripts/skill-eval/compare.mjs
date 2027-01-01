@@ -153,7 +153,8 @@ async function digests(planFile, plan) {
   return {
     plan: sha256(await readFile(planFile)),
     current: await folderDigest(plan.current), proposed: await folderDigest(plan.proposed), suite: await folderDigest(plan.suite),
-    scoring: await folderDigest(here, (file) => /^[^/]+\.mjs$/.test(file)),
+    // publish.mjs runs after a comparison and scores nothing.
+    scoring: await folderDigest(here, (file) => /^[^/]+\.mjs$/.test(file) && file !== 'publish.mjs'),
   };
 }
 

@@ -1,5 +1,5 @@
 /** Lightweight terminal actions kept separate from xterm.js so eager views never bundle xterm. */
-import type { ShellKind, TerminalInfo } from '../../../shared/terminal';
+import type { ShellKind, TerminalInfo } from '@shared/terminal';
 import { invoke } from '../api';
 import { useStore } from '../store';
 

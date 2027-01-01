@@ -30,8 +30,21 @@ interface mode (Standard, or the minimalist Zen layout), the live theme preview 
 catalogue; the interface and the color theme are independent, and every theme works in both. See
 [Interface modes](INTERFACE-MODES.md). Session defaults owns new-session defaults, compaction, goals, and worktree branch prefixes. Remembered per-project choices still take precedence for
 new-session harness, permission and effort defaults. Compaction is app-wide and can affect existing
-sessions at an idle boundary; the harness-native `/goal` preference updates existing sessions too.
+sessions from their next turn; bots have context limits of their own in their settings; the harness-native `/goal` preference updates existing sessions too.
 Auto-continue and iteration defaults are copied when a new goal is created.
+
+**General → Merges in order** is off by default. Switched on, bot jobs that are ready for the same branch of a
+repository merge one after the other, in the order they asked. It only sets the order: whose yes a merge needs
+stays as it is. A job keeps its place over a restart, and its bot has to ask again after one, as before. A job that
+waits for you holds up no other, and one that is being brought up to date keeps its turn for at most 45 minutes.
+If GitHub's answer to a merge is lost, nothing else goes to that branch until GitHub has said what happened.
+
+**General → Stop all automation** stops everything Vocs Code starts by itself, also after a restart, until
+you allow it again there or above the list of bots. It ends reviews and repairs of bot jobs and own reviews, holds back bots, jobs,
+automatic merges and local branch updates, and skips routines in every session. A turn or goal that is
+under way finishes, nothing that was done is undone, your other switches stay as they are, and what you ask
+for yourself still happens. Reviews it ended don't come back when you allow automation again. If the saved
+switch can't be read, automation stays stopped.
 
 **General → Stay in the loop → Desktop notifications** controls operating-system banners.
 **Sound → Notifications** controls **Notification sounds** and **In-app banners** separately.

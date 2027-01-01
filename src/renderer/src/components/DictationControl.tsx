@@ -5,7 +5,7 @@
  * and the local one, so a GPU busy with something else (a game) never has to be touched.
  */
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { DEFAULT_DICTATION, localModel } from '../../../shared/dictation';
+import { DEFAULT_DICTATION, localModel } from '@shared/dictation';
 import { invoke } from '../api';
 import { MAX_DICTATION_SECONDS, bytesToBase64, startRecording, type Recording } from '../dictation';
 import { LiveDictationSession } from '../live-dictation';

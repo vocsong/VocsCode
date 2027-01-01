@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { resizeObserver } from '../resize-observer';
-import type { GitSummary, SessionMeta } from '../../../shared/types';
-import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
+import type { GitSummary, SessionMeta } from '@shared/types';
+import { hasLiveWork, isParkedStatus } from '@shared/ongoing';
 import { invoke } from '../api';
 import { basename } from '../format';
 import { archiveSession } from '../sessionActions';

@@ -18,6 +18,8 @@ function holdJob(job: BotJob, now: number): string {
   delete job.discard;
   delete job.agreed;
   if (job.ended) {
+    // The branch may have moved since, and nothing goes on by itself.
+    if (job.sync && job.sync.state !== 'done') delete job.sync;
     // One that keeps its work does so until the user says otherwise.
     if (job.cleanup && job.cleanup.state !== 'done' && !(job.cleanup.state === 'blocked' && holdsWork(job.cleanup.why))) {
       job.cleanup = { state: 'blocked', why: 'files', reason: 'Its clean-up was loaded from an older copy, so it did not go on by itself. Choose whether to keep or remove what it still has.', at: now };
@@ -67,8 +69,14 @@ export function holdOldState(old: BotState, savedAt: number, now: number): BotSt
     say({ botId, ...(jobId ? { jobId } : {}), key: `unread:${item}`, title: 'A message from the user', text: `${OLD}\nThe user wrote this ${jobId ? 'to the job' : 'to you'}:\n${text}` });
   }
   state.unread = [];
+  // Whether the user has answered one since is unknown, and an old answer allows nothing any more.
+  for (const decision of state.decisions) {
+    if (decision.state !== 'open') continue;
+    decision.state = 'withdrawn';
+    say({ botId: decision.botId, key: `restored:${decision.id}`, title: 'A question to the user', text: `${OLD}\nThis waited for the user, and was taken back: ${decision.question}` });
+  }
   // Those a finished turn was given are still found in the transcript, and go.
-  const told = state.events.map(({ owed: _, ...event }): BotEvent => ({ ...event, quiet: true, text: `${OLD}\n${event.text}` }));
+  const told = state.events.map(({ owed: _, answers: _answers, ...event }): BotEvent => ({ ...event, quiet: true, text: `${OLD}\n${event.text}` }));
   state.events = [...news, ...told];
   // It may have been extended since, and what goes with it can't be brought back.
   for (const point of state.restore) point.expiresAt = Math.max(point.expiresAt, expiry(now));

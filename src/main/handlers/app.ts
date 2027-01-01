@@ -5,7 +5,6 @@ import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { TEXT_EXPORT_MAX_BYTES } from '../../shared/ipc';
 import { HARNESSES } from '../../shared/harness-meta';
 import type { DoctorReport, HarnessAvailability, HarnessId, UpdateState } from '../../shared/types';
 import { isOutsideWorkspace, requiresPathApproval } from '../harness/permissions';
@@ -218,26 +217,9 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     await deps.desktop.notify(title.slice(0, 200), body.slice(0, 200));
   });
 
-  handle('app:fileSaveAs', async (input) => {
-    const { content, suggestedName } = z
-      .strictObject({
-        content: z.string().max(TEXT_EXPORT_MAX_BYTES).refine((text) => Buffer.byteLength(text, 'utf8') <= TEXT_EXPORT_MAX_BYTES, 'Text export exceeds the 1 MiB limit.'),
-        suggestedName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\.md$/, 'Choose a Markdown filename, not a path.')
-      })
-      .parse(input);
-    const res = await deps.desktop.showSaveDialog({
-      defaultPath: path.join(deps.desktop.documentsPath(), suggestedName),
-      filters: [{ name: 'Markdown', extensions: ['md'] }]
-    });
-    if (res.canceled || !res.filePath) return { path: null };
-    if (!path.isAbsolute(res.filePath)) throw new Error('Save As did not return an absolute destination.');
-    await fs.writeFile(res.filePath, content, 'utf8');
-    return { path: res.filePath };
-  });
 
   handle('window:toggleFullScreen', () => deps.desktop.toggleFullScreen());
   handle('window:reload', () => deps.desktop.reload());
-  handle('window:toggleDevTools', () => deps.desktop.toggleDevTools());
   handle('window:zoom', ({ direction }) => {
     const r = deps.desktop.zoom(direction);
     return { zoomFactor: r ?? 1 };

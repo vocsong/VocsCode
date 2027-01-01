@@ -167,8 +167,10 @@ async function fakeHub() {
 type Hub = Awaited<ReturnType<typeof fakeHub>>;
 
 function broker(hub: Hub, vault: ReturnType<typeof memoryVault> | undefined, extra: Partial<VocsHubOptions> = {}) {
-  const b = createVocsHub({ realm: 'staging', fetch: hub.shim as typeof fetch, openExternal: hub.browser, timeoutMs: 3000, vault: vault as VocsAccountVault | undefined, ...extra });
-  cleanup.push(() => b.dispose(50));
+  const b = createVocsHub({ realm: 'staging', fetch: hub.shim as typeof fetch, openExternal: hub.browser, timeoutMs: 3000, vault: vault as VocsAccountVault | undefined, changed: () => { told = JSON.stringify(b.states()); }, ...extra });
+  // Whatever a test did, the page was told of the last change.
+  let told = JSON.stringify(b.states());
+  cleanup.push(() => b.dispose(50), () => expect(told).toBe(JSON.stringify(b.states())));
   return b;
 }
 async function setup(extra: Partial<VocsHubOptions> = {}) {

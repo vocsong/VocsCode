@@ -1,8 +1,10 @@
 /** Making and changing a bot: who it is, what it runs on, where it works and how far it goes alone. */
 import { useEffect, useState } from 'react';
-import { BOT_COLORS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotProfile } from '../../../../shared/bots';
-import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '../../../../shared/harness-meta';
-import type { AppSettings, EffortLevel, PermissionMode } from '../../../../shared/types';
+import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_LIMITS, BOT_PROACTIVITY, DEFAULT_CONTEXT_LIMITS, PROACTIVITY_LABELS, WORKING_JOBS, type Bot, type BotContextLimit, type BotProfile } from '@shared/bots';
+import { autoCompactionThresholdLabel } from '@shared/compaction';
+import { closestPermissionMode, effortOptionsFor, HARNESS_BY_ID, permissionModeHint, PERMISSION_MODE_LABELS } from '@shared/harness-meta';
+import type { IpcResponse } from '@shared/ipc';
+import type { AppSettings, EffortLevel, PermissionMode } from '@shared/types';
 import { canInvoke, invoke, invokeErrorMessage } from '../../api';
 import { basename } from '../../format';
 import { addProjectFolder } from '../../sessionActions';
@@ -11,6 +13,7 @@ import { openBot, useBots } from '../../store/bots';
 import { modelCatalogKey } from '../../store/types';
 import { ModelPicker } from '../ModelPicker';
 import { askConfirm, Button, Field, Modal, Spinner } from '../ui';
+import { AutoReviews } from './AutoReview';
 import './bots.css';
 
 const HOURS = Array.from({ length: 25 }, (_, hour) => hour);
@@ -27,8 +30,49 @@ function fresh(settings: AppSettings, count: number): BotProfile {
 }
 
 function profileOf(bot: Bot): BotProfile {
-  const { name, role, color, harness, model, effort, projects, permissionMode, merge, proactivity, hours } = bot;
-  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), projects, permissionMode, merge, proactivity, hours };
+  const { name, role, color, harness, model, effort, contextLimit, jobContextLimit, projects, permissionMode, merge, afterMerge, proactivity, hours } = bot;
+  return { name, role, color, harness, ...(bot.jobHarness ? { jobHarness: bot.jobHarness } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(contextLimit ? { contextLimit } : {}), ...(jobContextLimit ? { jobContextLimit } : {}), projects, permissionMode, merge, ...(afterMerge ? { afterMerge } : {}), proactivity, hours };
+}
+
+function ContextLimit({ label, hint, harness, value, standard, onChange }: { label: string; hint: string; harness: BotProfile['harness']; value: BotContextLimit | undefined; standard: BotContextLimit; onChange: (next: BotContextLimit) => void }) {
+  return <Field label={label} hint={harness === 'antigravity' ? 'Antigravity decides this by itself.' : hint}>
+    <select value={value ?? standard} disabled={harness === 'antigravity'} onChange={(e) => onChange(e.target.value as BotContextLimit)}>
+      {BOT_CONTEXT_LIMITS.map((limit) => <option key={limit} value={limit}>{limit === 'app' ? 'Same as the app setting' : `${autoCompactionThresholdLabel(limit)}${limit === standard ? ' (default)' : ''}`}</option>)}
+    </select>
+  </Field>;
+}
+
+/** Per project, and saved at once: every bot goes by it. */
+function PullRequests({ settings, roots }: { settings: AppSettings; roots: readonly string[] }) {
+  const [rules, setRules] = useState<IpcResponse<'bots:draftRules'>>([]);
+  useEffect(() => { void invoke('bots:draftRules', undefined).then(setRules, toastError); }, []);
+  if (!roots.length) return null;
+  const save = (root: string, value: string) => {
+    const { pullRequests: _old, ...rest } = settings.folderSessionDefaults?.[root] ?? {};
+    void invoke('settings:update', { folderSessionDefaults: { ...settings.folderSessionDefaults, [root]: { ...rest, ...(value === 'draft' || value === 'ready' ? { pullRequests: value } : {}) } } }).catch(toastError);
+  };
+  return (
+    <div className="field wide" data-testid="bot-pull-requests">
+      <span className="field-label">Pull requests</span>
+      <div className="bot-pull-requests">{roots.map((root) => {
+        const chosen = settings.folderSessionDefaults?.[root]?.pullRequests;
+        const rule = rules.find((entry) => entry.root === root);
+        return (
+          <div key={root} className="bot-pull-request">
+            <label title={root}><span>{basename(root)}</span>
+              <select value={chosen ?? ''} onChange={(e) => save(root, e.target.value)}>
+                <option value="">Ready for review (default)</option>
+                <option value="ready">Always ready for review</option>
+                <option value="draft">Draft until its proof is complete</option>
+              </select>
+            </label>
+            {rule && !chosen && <div className="field-hint">{rule.file} says: “{rule.says}” <Button size="sm" variant="ghost" onClick={() => save(root, 'draft')}>Use drafts</Button></div>}
+          </div>
+        );
+      })}</div>
+      <span className="field-hint">For all bots, saved at once. What you ask for in one job wins.</span>
+    </div>
+  );
 }
 
 export function BotEditor({ bot, onClose }: { bot?: Bot; onClose: () => void }) {
@@ -130,6 +174,8 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           </div>}
           {canInvoke('app:pickFolder') && <Button variant="ghost" size="sm" icon="plus" style={{ alignSelf: 'flex-start' }} onClick={() => void addProject()}>Add project</Button>}
         </div>
+        <PullRequests settings={settings} roots={projects === 'all' ? settings.folders : projects} />
+        <AutoReviews roots={projects === 'all' ? settings.folders : projects} {...(bot ? { bot } : {})} />
         <div className="field">
           <span className="field-label">Harness</span>
           <div className="segmented" role="group" aria-label="Harness" style={{ alignSelf: 'flex-start' }}>
@@ -160,6 +206,8 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
         <div className="wide"><Field label="Maximum concurrent jobs" hint={validLimit ? 'Extra jobs wait for a free slot. Lowering this limit won’t stop running jobs.' : `Enter a whole number from ${WORKING_JOBS.min} to ${WORKING_JOBS.max}.`}>
           <input type="number" min={WORKING_JOBS.min} max={WORKING_JOBS.max} step={1} required aria-invalid={!validLimit} value={limit} onChange={(e) => setLimit(e.target.value)} />
         </Field></div>
+        <ContextLimit label="Context limit, chat" hint="At this size, older messages are summarised: details can get lost, and each turn uses less." harness={harness} value={profile.contextLimit} standard={DEFAULT_CONTEXT_LIMITS.chat} onChange={(contextLimit) => patch({ contextLimit })} />
+        <ContextLimit label="Context limit, jobs" hint="The same for each of its jobs. Running ones follow a change from their next turn." harness={runtime} value={profile.jobContextLimit} standard={DEFAULT_CONTEXT_LIMITS.job} onChange={(jobContextLimit) => patch({ jobContextLimit })} />
         <Field label="On its own" hint={PROACTIVITY_LABELS[profile.proactivity].description}>
           <select value={profile.proactivity} onChange={(e) => patch({ proactivity: e.target.value as BotProfile['proactivity'] })}>
             {BOT_PROACTIVITY.map((level) => <option key={level} value={level}>{PROACTIVITY_LABELS[level].label}</option>)}
@@ -169,6 +217,12 @@ function Form({ bot, settings, initial, onClose }: { bot?: Bot; settings: AppSet
           <select value={profile.merge} onChange={(e) => patch({ merge: e.target.value as BotProfile['merge'] })}>
             <option value="ask">Always ask me</option>
             <option value="auto">Merge when checks pass</option>
+          </select>
+        </Field>
+        <Field label="After a merge" hint={profile.afterMerge ? 'Each job works in its own copy. Your folder stays as it is until you pull.' : 'Each job works in its own copy, and your folder stays on its branch. After a merge, that branch is brought up to date, never over your own changes.'}>
+          <select value={profile.afterMerge ?? ''} onChange={(e) => { const { afterMerge: _old, ...rest } = profile; setProfile(e.target.value ? { ...rest, afterMerge: 'leave' } : rest); }}>
+            <option value="">Update my local branch (default)</option>
+            <option value="leave">Leave my folder alone</option>
           </select>
         </Field>
         <Field label="What its jobs may do" hint={permissionModeHint(runtime, permissionMode)}>

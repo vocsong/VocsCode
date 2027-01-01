@@ -4,10 +4,10 @@
  * incidents and recovery are measured, and each failure signature drills down to real executions.
  */
 import React, { useEffect, useState } from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
-import type { ExecutionRecord } from '../../../../shared/analytics/records';
-import type { Rate, RegressionFlag, ReliabilityReport, ReliabilityRow, SignatureRow, TrendPoint } from '../../../../shared/analytics/reliability';
-import { CATEGORY_LABEL, OPERATION_LABEL, OUTCOME_LABEL, SOURCE_LABEL, type ErrorSource, type LogicalOperation, type OutcomeClass } from '../../../../shared/analytics/taxonomy';
+import type { AnalyticsSummary } from '@shared/types';
+import type { ExecutionRecord } from '@shared/analytics/records';
+import type { Rate, RegressionFlag, ReliabilityReport, ReliabilityRow, SignatureRow, TrendPoint } from '@shared/analytics/reliability';
+import { CATEGORY_LABEL, OPERATION_LABEL, OUTCOME_LABEL, SOURCE_LABEL, type ErrorSource, type LogicalOperation, type OutcomeClass } from '@shared/analytics/taxonomy';
 import { invoke } from '../../api';
 import { harnessShort, relTime } from '../../format';
 import { Badge, Button } from '../ui';
@@ -94,7 +94,7 @@ function table(rows: ReliabilityRow[], header: string, columns: Column[], label:
       <span key="label" className="mono" title={r.key}>
         {label(r)}
       </span>,
-      ...columns.map((c, i) => <React.Fragment key={i}>{c.cell(r)}</React.Fragment>)
+      ...columns.map((c) => <React.Fragment key={c.label}>{c.cell(r)}</React.Fragment>)
     ])
   };
 }

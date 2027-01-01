@@ -12,27 +12,23 @@
  * cap on its way to the subprocess — the same trap the subagent model variables sit behind (see
  * `claude-subagent-model.test.ts`).
  */
-import os from 'node:os';
-import path from 'node:path';
-import { promises as fs } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import type { SessionMeta } from '../src/shared/types';
 import { makeTestHarnessContext } from './support/harness-context';
+import { createTempDirs } from './support/temp-dir';
 
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 
-const tempDirs: string[] = [];
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+const tempDir = createTempDirs('vocs-claude-subagent-cap-');
+afterEach(() => {
   delete process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS;
   delete process.env.CLAUDE_CODE_ENTRYPOINT;
 });
 
 /** The environment the adapter would hand the CLI it starts. */
 async function envFor(): Promise<Record<string, string | undefined>> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-claude-subagent-cap-'));
-  tempDirs.push(dir);
+  const dir = tempDir();
   const meta: SessionMeta = {
     id: 's1',
     title: 't',

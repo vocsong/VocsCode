@@ -43,9 +43,10 @@ it.each([
   { label: 'older CLI without auth status', code: 2, stdout: 'unknown command: auth', authenticated: 'unknown' },
 ])('Claude availability: $label', async ({ code, stdout, hangs, authenticated, authMethod }) => {
   if (hangs) vi.useFakeTimers();
-  const runtime = new RuntimeResolver({ appRuntimeDir: dir, resourcesDir: dir, appRoot: dir }, defaultSettings);
+  const settings = { ...defaultSettings(), binaries: { claude: binary } };
+  const runtime = new RuntimeResolver({ appRuntimeDir: dir, resourcesDir: dir, appRoot: dir }, () => settings);
   vi.spyOn(runtime, 'resolve').mockReturnValue({ path: binary, source: 'settings' });
-  vi.mocked(spawnTool).mockReturnValueOnce(child(0, '2.1.322\n')).mockImplementationOnce(() => child(code, stdout, hangs));
+  vi.mocked(spawnTool).mockImplementationOnce(() => child(0, '2.1.322\n')).mockImplementationOnce(() => child(code, stdout, hangs));
 
   const pending = runtime.availability('claude');
   if (hangs) await vi.runAllTimersAsync();

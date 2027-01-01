@@ -128,7 +128,7 @@ describe('checking in', () => {
         answers.remember = (await call('remember', { text: 'x' })).text;
         answers.status = (await call('project_status', { project: 'repo' })).text;
         answers.suggest = (await call('suggest', { project: 'repo', title: 'Fix issue 9', reason: 'It is new.', brief: 'Fix it.' })).text;
-        answers.second = (await call('suggest', { project: 'repo', title: 'Another', reason: 'Also new.', brief: 'Do it.' })).text;
+        answers.second = (await call('suggest', { project: 'repo', title: 'Fix issue 9', reason: 'Also new.', brief: 'Do it.' })).text;
       } else answers.after = (await call('start_job', { project: 'repo', title: 'Asked for', brief: 'x' })).text;
     };
     const bot = await known(world);
@@ -579,7 +579,7 @@ describe('what a turn may do', () => {
     for (const tool of ['start_job', 'add_session', 'message_job', 'stop_job', 'request_merge', 'finish_job', 'remember', 'forget', 'follow_up', 'schedule'] as const) {
       expect(refusal(tool, 'checkin')).toContain('A check-in');
     }
-    for (const tool of ['list_jobs', 'read_job', 'project_status', 'nothing_to_report', 'suggest'] as const) expect(refusal(tool, 'checkin')).toBeUndefined();
+    for (const tool of ['list_jobs', 'read_job', 'project_status', 'nothing_to_report', 'suggest', 'ask_decision', 'withdraw_decision'] as const) expect(refusal(tool, 'checkin')).toBeUndefined();
   });
 
   it('lists only own repeating routines and deletes one exact duplicate across restart', async () => {

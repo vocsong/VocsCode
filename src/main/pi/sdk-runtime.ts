@@ -26,6 +26,8 @@ export type PiSdkRequest = { mode: 'check' } | {
   /** Absolute paths to private, host-selected UTF-8 files. The worker snapshots them in order before starting RPC. */
   appendSystemPromptFiles?: readonly string[];
   excludeTools?: readonly string[];
+  /** A review: these tools, the bundled approvals extension, and nothing of the profile but its models and sign-in. */
+  review?: { tools: readonly string[] };
 };
 
 function file(p: string, executable = false): boolean {
@@ -243,6 +245,7 @@ const SDK_DIAGNOSTICS = [
   'A requested Pi system prompt file is missing, unreadable, or not a regular file. No prompt was accepted.',
   'Vocs Code’s required Pi approvals extension is missing. No prompt was accepted. Reinstall Vocs Code.',
   'Vocs Code’s required Pi approvals extension did not load. No prompt was accepted. Reinstall Vocs Code.',
+  'Pi loaded more than the app’s own limits for a reviewer. No prompt was accepted.',
   `A Pi extension could not load. Check the Pi profile or required Vocs Code extensions. ${SDK_HINT}`,
   `Pi could not initialize its resources or providers. ${SDK_HINT}`,
   'The saved Pi session file is missing or not a file.',

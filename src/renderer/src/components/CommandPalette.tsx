@@ -1,9 +1,9 @@
 /** Command palette for slash commands and quick navigation. */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HARNESSES } from '@shared/harness-meta';
-import { projectOf } from '../../../shared/bots';
-import { sessionTitleText } from '../../../shared/session-title';
-import type { SessionMeta } from '../../../shared/types';
+import { projectOf } from '@shared/bots';
+import { sessionTitleText } from '@shared/session-title';
+import type { SessionMeta } from '@shared/types';
 import { canInvoke, invoke } from '../api';
 import { harnessShort } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
@@ -15,7 +15,7 @@ import { canSplit, sessionPanes } from '../panes';
 import { Icon } from './ui';
 import { SessionTitle } from './SessionTitle';
 import { setUiMode } from '../ui-mode';
-import { UI_MODES } from '../../../shared/ui-modes';
+import { UI_MODES } from '@shared/ui-modes';
 
 
 interface Cmd {

@@ -5,7 +5,7 @@
  * reserves that space; on macOS the traffic lights sit in the padded left edge instead.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { sessionTitleText } from '../../../shared/session-title';
+import { sessionTitleText } from '@shared/session-title';
 import { invoke, isMac, modKey } from '../api';
 import { useActiveSession, useStore } from '../store';
 import type { PanelTab } from '../store';
@@ -18,7 +18,7 @@ import { SessionTitle } from './SessionTitle';
 import { openSettings } from '../settings-nav';
 import { VestaLauncher } from './VestaLauncher';
 import { setUiMode, useMinimalUi, useUiMode } from '../ui-mode';
-import { UI_MODES } from '../../../shared/ui-modes';
+import { UI_MODES } from '@shared/ui-modes';
 
 const REPO = 'https://github.com/vocsong/VocsCode';
 

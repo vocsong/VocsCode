@@ -2,13 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_COLORS, BOT_HARNESSES, BOT_HELD, BOT_JOB_STATUSES, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
+import { BOT_COLORS, BOT_CONTEXT_LIMITS, BOT_HARNESSES, BOT_HELD, BOT_JOB_STATUSES, BOT_LIMITS, BOT_PROACTIVITY, WORKING_JOBS, type Bot, type BotDecision, type BotJob, type BotRestorePoint, type BotSuggestion, type JobRecap } from '../../shared/bots';
 import type { BotPause } from '../../shared/bot-limits';
 import type { PermissionMode } from '../../shared/types';
 import type { Logger } from '../log';
 import { errorMessage } from '../util/async';
 import { writeJson } from '../util/fs';
 import { explainOld } from './cleanup';
+import { closeDecisions } from './decisions';
 import { holdOldState } from './last-good';
 import { collectRecaps } from './recaps';
 import { BOT_STORE_FILENAME } from './private-files';
@@ -27,6 +28,10 @@ export interface BotEvent {
   turnStatus?: 'completed' | 'interrupted' | 'failed';
   /** The user or a routine asked for it, so it is told even to a bot whose updates are off. */
   owed?: boolean;
+  /** The question the user answered with this. Such an event is the user's word, and goes out in a turn of its own. */
+  answers?: string;
+  /** It went out before, in a turn that did not end well, so the bot may have acted on it. */
+  again?: boolean;
   /** The message it went out with, and the last turn that had ended by then. It is gone once the message's own turn ended well. */
   given?: { item: string; after?: string };
   at: number;
@@ -37,6 +42,7 @@ export interface BotState {
   bots: Bot[];
   jobs: BotJob[];
   suggestions: BotSuggestion[];
+  decisions: BotDecision[];
   restore: BotRestorePoint[];
   events: BotEvent[];
   recaps?: JobRecap[];
@@ -67,9 +73,12 @@ export const profileSchema = z.strictObject({
   jobHarness: z.enum(BOT_HARNESSES).optional(),
   model: model.optional(),
   effort: effort.optional(),
+  contextLimit: z.enum(BOT_CONTEXT_LIMITS).optional(),
+  jobContextLimit: z.enum(BOT_CONTEXT_LIMITS).optional(),
   projects: z.union([z.literal('all'), z.array(z.string().min(1)).min(1).max(100)]),
   permissionMode,
   merge: z.enum(['ask', 'auto']),
+  afterMerge: z.literal('leave').optional(),
   proactivity: z.enum(BOT_PROACTIVITY),
   hours: z.strictObject({ from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) }).refine(({ from, to }) => from < to)
 });
@@ -80,31 +89,39 @@ const place = z.object({ path: z.string(), branch: z.string() });
 const job = z.object({
   id: z.string().min(1), botId: z.string().min(1), title: z.string(), brief: z.string(), projectRoot: z.string().min(1), effort: effort.optional(),
   jobHarness: profileSchema.shape.jobHarness,
-  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), builderSessionId: z.string().optional(), briefs: z.record(z.string(), z.string()).optional(),
+  createdAt: time, updatedAt: time, after: z.string().optional(), from: z.string().optional(), sessionIds: z.array(z.string()), builderSessionId: z.string().optional(), briefs: z.record(z.string(), z.string()).optional(), ownBriefs: z.record(z.string(), z.string()).optional(),
   outbox: z.array(z.object({ text: z.string(), effort: effort.optional() })).optional(), plain: z.boolean().optional(),
   worktree: place.extend({ base: z.string().nullable() }).optional(), extras: z.array(place), moved: z.array(z.string()).optional(),
   pr: z.object({
     url: z.string(), number: z.number(), state: z.enum(['open', 'merged', 'closed']), head: z.string().optional(), base: z.string().optional(),
     checks: z.enum(['running', 'passed', 'failed', 'none', 'unknown']), merge: z.enum(['ready', 'blocked', 'unknown']), openedAt: time.optional(), headAt: time.optional(), incomplete: z.boolean().optional()
   }).optional(),
-  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional() }).optional(), mayMerge: z.boolean().optional(),
+  mergeRequest: z.object({ head: z.string(), base: z.string(), summary: z.string(), at: time, asOf: z.string().optional(), cardId: z.string().optional(), reason: z.string().optional() }).optional(), mayMerge: z.boolean().optional(), ownWord: z.boolean().optional(),
   background: z.record(z.string(), z.array(z.object({ id: z.string(), label: z.string() }))).optional(), cutOff: z.record(z.string(), z.array(z.string())).optional(),
   paused: z.object({ at: time, sessions: z.array(z.string()), off: z.boolean().optional() }).optional(),
-  halted: z.boolean().optional(), stopped: z.boolean().optional(), stalls: z.array(z.object({ key: z.string(), at: time })).optional(), attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup', 'closed']), text: z.string(), at: time }).optional(),
+  halted: z.boolean().optional(), stopped: z.boolean().optional(), hold: z.object({ why: z.string(), at: time }).optional().catch(undefined), stalls: z.array(z.object({ key: z.string(), at: time })).optional(), attention: z.object({ kind: z.enum(['limit', 'start', 'merge', 'cleanup', 'closed']), text: z.string(), at: time }).optional(),
   autoTurns: z.number(), checkFailures: z.number(), sentBack: z.number(), seenTurns: z.record(z.string(), z.string()),
   reported: z.array(z.string()).optional(), seenReview: z.object({ comments: z.array(z.string()), decision: z.string().optional() }).optional(),
   ended: z.object({ outcome: z.enum(['landed', 'finished', 'dropped']), summary: z.string(), at: time }).optional(),
   // A reason that this version does not know reads as none, and the sentence saved with it still says what it was.
   cleanup: z.object({ state: z.enum(['pending', 'blocked', 'done']), why: z.enum(BOT_HELD).optional().catch(undefined), calm: z.boolean().optional(), reason: z.string().optional(), at: time }).optional(),
+  sync: z.object({ branch: z.string(), state: z.enum(['todo', 'held', 'done', 'skipped', 'failed']), reason: z.string().optional(), restart: z.boolean().optional() }).optional().catch(undefined),
   keep: z.boolean().optional(), kept: z.boolean().optional(), discard: z.boolean().optional(), agreed: z.array(z.string()).optional(),
   mergedBy: z.enum(['you', 'bot']).optional()
 });
+const savedLimit = z.enum(BOT_CONTEXT_LIMITS).optional().catch(undefined);
 const stateSchema = z.object({
-  version: z.literal(2), bots: z.array(bot), jobs: z.array(job),
+  version: z.literal(2), bots: z.array(bot), jobs: z.array(job), contextLimits: z.record(z.string(), z.object({ chat: savedLimit, job: savedLimit })).optional(), leaveFolder: z.array(z.string()).optional(),
   suggestions: z.array(z.object({
     id: z.string(), botId: z.string(), title: z.string(), reason: z.string(), projectRoot: z.string(), brief: z.string(),
     state: z.enum(['open', 'started', 'later', 'never']), at: time
   })),
+  decisions: z.array(z.object({
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), question: z.string(), why: z.string(),
+    options: z.array(z.object({ label: z.string(), does: z.string(), starts: z.object({ projectRoot: z.string(), title: z.string() }).optional(), effort: effort.optional(), goesOn: z.boolean().optional() })),
+    recommended: time, many: z.boolean().optional(), state: z.enum(['open', 'answered', 'dismissed', 'withdrawn', 'replaced', 'over']),
+    answer: z.object({ chosen: z.array(time), words: z.string().optional() }).optional(), started: z.array(time).optional(), at: time
+  })).default([]),
   restore: z.array(z.object({
     id: z.string(), jobId: z.string().optional(), root: z.string(), ref: z.string(), sha: z.string(), branch: z.string(), uncommitted: z.boolean(), landed: z.boolean().optional(), label: z.string(), at: time, expiresAt: time
   })),
@@ -114,7 +131,7 @@ const stateSchema = z.object({
   })).optional(),
   events: z.array(z.object({
     turnStatus: z.enum(['completed', 'interrupted', 'failed']).optional(),
-    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
+    id: z.string(), botId: z.string(), jobId: z.string().optional(), key: z.string(), title: z.string(), text: z.string(), quiet: z.boolean().optional(), owed: z.boolean().optional(), answers: z.string().optional(), again: z.boolean().optional(), given: z.object({ item: z.string(), after: z.string().optional() }).optional(), at: time
   })),
   checkIns: z.record(z.string(), z.object({ at: time, seen: z.array(z.string()) })),
   schedules: z.array(z.string()),
@@ -136,7 +153,7 @@ const previewSchema = z.object({
   }))
 });
 
-export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [], pauses: [] });
+export const emptyState = (): BotState => ({ version: 2, bots: [], jobs: [], suggestions: [], decisions: [], restore: [], events: [], checkIns: {}, schedules: [], unread: [], pauses: [] });
 
 /** `desktop-dev-k3f9ab`: readable in a folder name or a log, and never reused. */
 export function newBotId(name: string, taken: readonly Bot[]): string {
@@ -167,10 +184,24 @@ function fromPreview(raw: unknown): BotState | undefined {
   return state;
 }
 
+/** Earlier versions refuse a whole file over one unknown field in a bot, and skip one beside the bots. So its context limits go there, and whether it leaves the user's folder alone. */
+function toFile({ bots, ...state }: BotState) {
+  const contextLimits = Object.fromEntries(bots.flatMap(({ id, contextLimit: chat, jobContextLimit: job }) => chat || job ? [[id, { ...(chat ? { chat } : {}), ...(job ? { job } : {}) }]] : []));
+  const leaveFolder = bots.flatMap(({ id, afterMerge }) => afterMerge ? [id] : []);
+  return { ...state, bots: bots.map(({ contextLimit: _chat, jobContextLimit: _job, afterMerge: _after, ...bot }) => bot), ...(Object.keys(contextLimits).length ? { contextLimits } : {}), ...(leaveFolder.length ? { leaveFolder } : {}) };
+}
+
 /** Reads what any version so far saved. */
 function readState(raw: unknown): BotState | undefined {
   const current = stateSchema.safeParse(raw);
-  const state = current.success ? current.data : fromPreview(raw);
+  const { contextLimits = {}, leaveFolder = [], ...saved } = current.success ? current.data : {};
+  const state = current.success ? saved as BotState : fromPreview(raw);
+  for (const entry of state?.bots ?? []) {
+    const { chat, job } = contextLimits[entry.id] ?? {};
+    if (chat) entry.contextLimit = chat;
+    if (job) entry.jobContextLimit = job;
+    if (leaveFolder.includes(entry.id)) entry.afterMerge = 'leave';
+  }
   for (const entry of state?.jobs ?? []) {
     // Earlier versions forgot a stop once it was on file. Nobody is to be told that such a job stands still.
     if (entry.halted) entry.stopped ??= true;
@@ -257,7 +288,7 @@ export class BotStore {
         await handle.chmod(0o600);
         await handle.sync();
       } finally { await handle.close(); }
-      await writeJson(this.file, state, { mode: 0o600 });
+      await writeJson(this.file, toFile(state), { mode: 0o600 });
       this.saved(state, now);
       this.log('warn', `bots: ${this.file} was damaged and is kept as ${aside}. Loaded the copy from ${new Date(savedAt).toISOString()}`);
       return true;
@@ -284,7 +315,7 @@ export class BotStore {
     const { state, savedAt } = this;
     if (savedAt === undefined || state === this.copied) return;
     try {
-      await writeJson(this.copy, { ...state, savedAt }, { mode: 0o600 });
+      await writeJson(this.copy, { ...toFile(state), savedAt }, { mode: 0o600 });
       this.copied = state;
     } catch (error) {
       this.log('warn', `bots: ${this.copy} could not be written: ${errorMessage(error)}`);
@@ -313,8 +344,9 @@ export class BotStore {
       if (this.problem) throw new Error(this.problem);
       const draft = structuredClone(this.state);
       const result = change(draft);
+      closeDecisions(draft);
       collectRecaps(this.state, draft);
-      await writeJson(this.file, draft, { mode: 0o600 });
+      await writeJson(this.file, toFile(draft), { mode: 0o600 });
       this.saved(draft, Date.now());
       return result;
     });

@@ -7,10 +7,10 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { isPrMergeChannel, type IpcChannel, type IpcRequest, type IpcResponse } from '../shared/ipc';
+import type { IpcChannel, IpcRequest, IpcResponse } from '../shared/ipc';
+import { ownerOperation } from './desktop-owner';
 import { incidents } from './incidents';
 import { SharedSkillsStore } from './shared-skills';
-import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
 import { spawnTool } from './harness/spawn';
 import type { GitnexusIndexReason } from './mcp';
@@ -31,7 +31,6 @@ import {
   type SaveDialogOptions
 } from './handlers/context';
 import { registerGitFsHandlers } from './handlers/git-fs';
-import { isBotsChannel } from '../shared/bots';
 import { registerBotHandlers } from './handlers/bots';
 import { registerHarnessHandlers } from './handlers/harnesses';
 import { registerKnowledgeTerminalHandlers } from './handlers/knowledge-terminal';
@@ -41,34 +40,6 @@ import { registerSharedSkillHandlers } from './handlers/shared-skills';
 import { registerSettingsProviderHandlers } from './handlers/settings-providers';
 
 export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, SaveDialogOptions };
-
-/**
- * The actor half of desktop ownership: operations only the `desktop` actor may run, never an agent
- * tool, a paired browser or another default caller. Returns the refusal message, or undefined.
- * The frame half is `frameOwnerRefusal` in ipc.ts; tests/owner-gating-lockstep.test.ts keeps the
- * two classifications in step.
- */
-export function desktopOwnerRefusal(channel: string, req: unknown): string | undefined {
-  if (isPrMergeChannel(channel)) return 'PR merges require the local desktop owner.';
-  if (channel.startsWith('connectors:')) return 'Connector setup requires the local desktop owner.';
-  if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
-  if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
-  if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
-  if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner.';
-  if (channel.startsWith('sharedSkills:')) return 'Shared skills require the local desktop owner.';
-  // The playbook pack writes into the user's harness homes: the desktop owner only.
-  if (channel.startsWith('skillPack:')) return 'Playbook skill sync requires the local desktop owner.';
-  if (isIntelligenceOwnerRequest(channel, req)) return 'Intelligence settings and memory management require the local desktop owner.';
-  if (channel === 'analytics:refreshPullRequests') return 'PR analytics refresh requires the local desktop owner.';
-  if (channel === 'pi:firstPromptCommands') return 'Local Pi command discovery requires the local desktop owner.';
-  if (channel === 'harness:login') return 'Harness sign-in requires the local desktop owner.';
-  if (channel.startsWith('subscriptions:')) return 'Subscription usage requires the local desktop owner.';
-  if (channel === 'fs:writeText') return 'Saving workspace text requires the local desktop owner.';
-  if (channel === 'app:exportDiagnostics') return 'Exporting diagnostics requires the local desktop owner.';
-  if (channel === 'desktop:setFocus' || channel === 'desktop:setVisible') return 'Updating desktop focus requires the local desktop owner.';
-  if (channel.startsWith('closing:')) return 'Closing Vocs Code requires the local desktop owner.';
-  return undefined;
-}
 
 export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   const { settings, sessions } = deps;
@@ -155,9 +126,8 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     deps.gitnexusIndexer?.schedule({ cwd: session.cwd, projectRoot: session.config.projectRoot, reason });
   };
 
-  /** Agent tools cannot export through the desktop chooser, and Antigravity takes direct user prompts only. */
+  /** Antigravity takes direct user prompts only, and an agent tool cannot override a writer lease. */
   function guardAgentBoundary(channel: string, input: unknown): void {
-    if (channel === 'app:fileSaveAs') throw new Error('User export cannot originate from an agent tool.');
     const req = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
     if (channel === 'sessions:send' && typeof req.id === 'string' && sessionMeta(req.id)?.config.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');
@@ -178,8 +148,9 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   }
 
   async function invokeChannel(channel: string, req: unknown, actor: 'user' | 'agent' | 'desktop' = 'user'): Promise<unknown> {
-    const ownerRefusal = actor === 'desktop' ? undefined : desktopOwnerRefusal(channel, req);
-    if (ownerRefusal) throw new Error(ownerRefusal);
+    // The caller's role, whatever window it came from. ipc.ts checks the sender on its own.
+    const owned = actor === 'desktop' ? undefined : ownerOperation(channel, req);
+    if (owned) throw new Error(owned.refusal);
     const fn = handlers.get(channel as IpcChannel);
     if (!fn) {
       deps.log('warn', `ipc: unknown channel ${channel}`);

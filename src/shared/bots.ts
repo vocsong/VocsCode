@@ -2,10 +2,13 @@
  * Vocs Bots: named teammates above sessions. A bot has one conversation and owns jobs; a job owns
  * the sessions, worktree, branch and pull request behind one outcome. Shared by main and renderer.
  */
-import { background, backgroundLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
+import { background, backgroundLine, holdLine, idleLine, inTurn, lastActivity, leftLine, line, livePhase, type BotJobLive } from './bot-activity';
 import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits';
 import type { JobReview } from './review';
-import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
+import type { OwnReview } from './own-review';
+import type { AutoView } from './review-auto';
+import type { MergeQueueView } from './merge-queue';
+import type { AutoCompactionThreshold, EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
 
@@ -33,7 +36,13 @@ export const WORKING_JOBS = { min: 1, default: 3, max: 20 } as const;
 export const MAX_AUTO_TURNS = 10;
 export const MAX_CHECK_FAILURES = 3;
 export const RESTORE_DAYS = 30;
-export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000 } as const;
+export const BOT_LIMITS = { name: 60, role: 16_000, memory: 1_000, memories: 100, title: 120, brief: 16_000, decisions: 5, suggestions: 3, question: 300, why: 600, option: 80, does: 500, words: 4_000, hold: 200 } as const;
+
+/** How large a bot's chat, or one of its jobs, may grow before older messages are summarised. `app`: whatever Settings says. */
+export const BOT_CONTEXT_LIMITS = ['100k', '150k', '200k', '250k', '300k', '500k', '50%', '75%', '90%', 'app'] as const satisfies readonly (AutoCompactionThreshold | 'app')[];
+export type BotContextLimit = (typeof BOT_CONTEXT_LIMITS)[number];
+/** Also what a bot has that was saved without one. */
+export const DEFAULT_CONTEXT_LIMITS = { chat: '250k', job: '300k' } as const satisfies Record<'chat' | 'job', BotContextLimit>;
 
 /** What the user chooses. */
 export interface BotProfile {
@@ -49,11 +58,16 @@ export interface BotProfile {
   model?: ModelRef;
   /** For its chat and its jobs; see `botEffort`. */
   effort?: EffortLevel;
+  /** Absent: `DEFAULT_CONTEXT_LIMITS`. */
+  contextLimit?: BotContextLimit;
+  jobContextLimit?: BotContextLimit;
   /** Project folders it may work in; `all` follows the sidebar's folder list. */
   projects: 'all' | string[];
   /** What its jobs may do unasked. Its conversation is read-only whatever this says. */
   permissionMode: PermissionMode;
   merge: 'ask' | 'auto';
+  /** Absent: once a pull request is merged, the user's own copy of its target branch is brought up to date. */
+  afterMerge?: 'leave';
   proactivity: BotProactivity;
   /** Local hours in which it may check in. */
   hours: { from: number; to: number };
@@ -107,6 +121,8 @@ export interface BotMergeRequest {
   asOf?: string;
   /** The card that asks, once it is posted. */
   cardId?: string;
+  /** What that card says about why the user is asked. */
+  reason?: string;
 }
 
 export interface BotRestorePoint {
@@ -148,9 +164,31 @@ export interface BotJobCleanup {
   why?: BotHeld;
   /** Nobody has to do anything about it. Without it, a blocked one needs the user. */
   calm?: boolean;
-  /** One sentence, the same for the user and the bot. It says what to do, unless it is calm. */
+  /** What the user reads, and the bot too. It says what to do, unless it is calm. While `pending`: which program has to close before the next try. */
   reason?: string;
   at: number;
+}
+
+/** How bringing the user's own copy of the target branch up to date goes, once the pull request was merged. */
+export interface BotJobSync {
+  branch: string;
+  /** `todo`: about to, or it waits for a session. `held`: until this app closes. `skipped`: there is nothing to update. `failed`: tried again after the next merge and at the next start. */
+  state: 'todo' | 'held' | 'done' | 'skipped' | 'failed';
+  /** What it waits for, or why it was not done, as the end of a sentence. */
+  reason?: string;
+  /** This app runs from that folder, still as it was before. */
+  restart?: boolean;
+}
+
+/** The line on an ended job's card. The bot reads the same words. */
+export function syncText({ branch, state, reason, restart }: BotJobSync): string {
+  const local = `Merged. Your local ${branch}`;
+  switch (state) {
+    case 'todo': return reason ? `${local} is updated ${reason}.` : `${local} is being updated.`;
+    case 'held': return `${local} is updated when you close Vocs Code, because it runs from that folder.`;
+    case 'done': return `${local} is up to date.${restart ? ' Restart Vocs Code to use the new version.' : ''}`;
+    default: return `${local} was not updated: ${reason ?? 'Git could not do it'}.`;
+  }
 }
 
 /** What an ended job still holds, and so what removing it takes away. */
@@ -189,6 +227,8 @@ export interface BotJob {
   builderSessionId?: string;
   /** What each of its sessions is to start on, until that has reached it. */
   briefs?: Record<string, string>;
+  /** What a session added later was opened for. Unlike `briefs` it stays, because a compaction can take the message away. */
+  ownBriefs?: Record<string, string>;
   /** The project is a plain folder: its jobs work in it directly, one at a time. */
   plain?: boolean;
   /** Absent until it starts, and for a plain folder. */
@@ -201,6 +241,8 @@ export interface BotJob {
   mergeRequest?: BotMergeRequest;
   /** What the user decided for this job alone: merge without asking once it is ready, or ask. Absent, it goes by the bot's own setting. */
   mayMerge?: boolean;
+  /** The bot wants the user's own word for this one, so they are asked even if merges are let through. Only the user's button takes it away. */
+  ownWord?: boolean;
   /** Someone stopped it, and nothing of it has worked since. */
   halted?: boolean;
   /** A usage limit stopped it. Ask `isPaused`. */
@@ -209,6 +251,8 @@ export interface BotJob {
   limit?: BotLimit;
   /** Someone stopped it, and nobody has carried it on since. Unlike `halted` it stays once the stop is on file. */
   stopped?: boolean;
+  /** Its bot leaves it at rest on purpose, and why. Only set at rest, and gone as soon as anything goes on in it. */
+  hold?: { why: string; at: number };
   /** What the app has told its bot about it standing still since its last turn began or ended, each once. `key`: what kind, and in which session. */
   stalls?: { key: string; at: number }[];
   /** What each of its sessions has running in the background right now, saved so that a restart can tell what was cut off. */
@@ -230,6 +274,8 @@ export interface BotJob {
   seenTurns: Record<string, string>;
   ended?: { outcome: BotJobOutcome; summary: string; at: number };
   cleanup?: BotJobCleanup;
+  /** Absent unless its pull request was merged and its bot updates the user's branch after that. */
+  sync?: BotJobSync;
   /** What it has that is not merged or committed stays on purpose. Its bot or the user said so. */
   keep?: boolean;
   /** The same from before it was carried on, so a build that Git leaves out is not lost with its next end. */
@@ -255,6 +301,47 @@ export interface BotSuggestion {
   at: number;
 }
 
+/** One answer the user can give, with everything it allows. */
+export interface BotDecisionOption {
+  label: string;
+  /** What happens then, in full. */
+  does: string;
+  /** It lets the bot start this one job, once. */
+  starts?: { projectRoot: string; title: string };
+  /** The level that job may run at; without one to start, the job the question is about. */
+  effort?: EffortLevel;
+  /** The job the question is about may go on, past a limit or a hold. */
+  goesOn?: boolean;
+}
+
+/** A question on a card that waits, while the bot goes on. */
+export interface BotDecision {
+  id: string;
+  botId: string;
+  /** The job it is about. The question closes with it. */
+  jobId?: string;
+  question: string;
+  why: string;
+  options: BotDecisionOption[];
+  /** Index of the option the bot recommends. */
+  recommended: number;
+  /** More than one may be chosen. */
+  many?: boolean;
+  /** `replaced`: the bot asked the same again. `over`: its job ended. */
+  state: 'open' | 'answered' | 'dismissed' | 'withdrawn' | 'replaced' | 'over';
+  /** Only the user's own window writes this. */
+  answer?: { chosen: number[]; words?: string };
+  /** Chosen options whose job was started, so none is started twice. */
+  started?: number[];
+  at: number;
+}
+
+/** What a choice allows beyond what the bot may do anyway. The card and the bot read the same words. */
+export function optionEffect({ starts, effort, goesOn }: BotDecisionOption, about?: string): string | undefined {
+  if (starts) return `Starts a job in ${starts.projectRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? starts.projectRoot}: “${starts.title}”${effort ? `, at ${effort} effort` : ''}`;
+  return effort || goesOn ? `Lets ${about ? `“${about}”` : 'the job'} go on${effort ? ` at ${effort} effort` : ''}` : undefined;
+}
+
 export interface JobRecap {
   sessionId: string;
   /** The real chat message that closed this interval, absent while growing. */
@@ -263,15 +350,28 @@ export interface JobRecap {
   rows: { jobId: string; title: string; text: string; url?: string; source?: string; state?: BotJobStatus }[];
 }
 
+/** The user stopped everything the app starts by itself. `problem`: why it is stopped although nobody can tell whether they did. */
+export interface AutomationStop { at: number; problem?: string }
+
 export interface BotsSnapshot {
+  /** Absent while automation goes on. */
+  automation?: AutomationStop;
   /** Jobs that were reviewed. */
   reviews?: JobReview[];
+  /** Reviews the user asked for in sessions of their own. */
+  ownReviews?: OwnReview[];
   /** Why no job can be reviewed: the saved reviews can't be read. */
   reviewProblem?: string;
+  /** Which jobs are reviewed without a click. Absent as long as nothing was ever switched. */
+  autoReviews?: AutoView;
+  /** Absent while merges go without an order. */
+  mergeQueue?: MergeQueueView;
   recaps?: JobRecap[];
   bots: Bot[];
   jobs: BotJob[];
   suggestions: BotSuggestion[];
+  /** Questions on cards, also those that are answered. */
+  decisions?: BotDecision[];
   restore: BotRestorePoint[];
   /** Set when saved bots could not be read; nothing is changed until it is fixed. */
   problem?: string;
@@ -282,7 +382,7 @@ export interface BotsSnapshot {
 export const EMPTY_BOTS: BotsSnapshot = { bots: [], jobs: [], suggestions: [], restore: [] };
 
 /** Where a job stands, in the words the user sees. */
-export const BOT_JOB_STATUSES = ['queued', 'working', 'background', 'paused', 'deciding', 'idle', 'review', 'needs-you', 'cleaning', 'kept', 'done', 'dropped'] as const;
+export const BOT_JOB_STATUSES = ['queued', 'working', 'background', 'paused', 'deciding', 'idle', 'on-hold', 'review', 'needs-you', 'cleaning', 'kept', 'done', 'dropped'] as const;
 export type BotJobStatus = (typeof BOT_JOB_STATUSES)[number];
 
 type SessionState = Pick<SessionMeta, 'status' | 'ongoing' | 'queued' | 'archived'>;
@@ -292,7 +392,7 @@ export const LEFT_RUNNING_MS = 2 * 60_000;
 export const isServer = (item: OngoingItem, now: number): boolean => item.kind === 'task' && item.detail === 'local_bash' && now - item.startedAt > LEFT_RUNNING_MS;
 
 /** What a session left running that nobody has to wait for. */
-export const leftRunning = (session: SessionState, now = Date.now()): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
+export const leftRunning = (session: SessionState, now: number): string[] => (session.ongoing ?? []).filter((item) => isServer(item, now)).map((item) => item.label);
 
 /** A turn is running or about to, or work in the background will bring one on. */
 export const isWorking = (session: SessionState, now = Date.now()): boolean =>
@@ -318,9 +418,10 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
   // What nobody waits for, such as a server, is only named beside it.
   if (isPaused(job)) return 'paused';
   if (stopped) return 'idle';
-  if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return 'queued';
+  if (job.outbox?.length || Object.keys(job.briefs ?? {}).length) return job.live?.starting ? 'working' : 'queued';
   if (job.mergeRequest?.cardId && job.pr?.state === 'open') return 'needs-you';
   if (behind) return 'background';
+  if (job.hold && job.live?.next === 'bot') return 'on-hold';
   if (job.pr?.state === 'open') return 'review';
   return job.live?.next ? 'idle' : 'deciding';
 }
@@ -329,7 +430,7 @@ export function jobStatus(job: BotJob, sessions: readonly SessionState[]): BotJo
 export const botEffort = (bot: Pick<BotProfile, 'effort'>, appDefault: EffortLevel | undefined): EffortLevel | undefined => bot.effort ?? appDefault;
 
 /** Whether a job merges once the bot calls it ready and its checks pass, or asks the user then. */
-export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && (job.mayMerge ?? bot.merge === 'auto');
+export const mergesItself = (job: Pick<BotJob, 'mayMerge' | 'ownWord' | 'plain'>, bot: Pick<BotProfile, 'merge'>): boolean => !job.plain && !job.ownWord && (job.mayMerge ?? bot.merge === 'auto');
 
 const TO_DO = { limit: 'Tell the bot how to go on.', start: 'Choose “Try again”, or drop the job.', closed: 'Write to the bot to carry on.', merge: '', cleanup: '' } as const;
 /** What happened, and what the user can do about it. */
@@ -350,7 +451,7 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
   if (job.ended) {
     const end = job.ended.outcome === 'landed' ? 'Landed' : job.ended.outcome === 'dropped' ? 'Dropped' : 'Finished';
     if (job.cleanup?.state === 'blocked') return line(status === 'kept' && end, job.cleanup.reason ?? 'It could not be cleaned up. Choose “Clean up again”, or ask the bot.');
-    if (status === 'cleaning') return 'Cleaning up';
+    if (status === 'cleaning') return line('Cleaning up', job.cleanup?.reason);
     return `${end} · cleaned up`;
   }
   if (job.attention) return attentionText(job.attention);
@@ -358,13 +459,14 @@ function detailOf(job: BotJob, status: BotJobStatus, sessions: readonly SessionS
   const pr = job.pr ? `PR ${job.pr.number}` : '';
   const running = backgroundLine(background(sessions), now);
   if (isPaused(job) && status !== 'working') return line(limitText(job.limit, now, sessions.some((session) => isWorking(session, now))), running);
-  if (status === 'needs-you') return line('Ready to merge', pr, running, 'confirm or dismiss it on its card in the chat');
+  if (status === 'needs-you') return line('Ready to merge', pr, running, 'confirm or dismiss it above the message box in the chat');
   const then = merges ? 'merges when ready' : '';
   switch (status) {
-    case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, undefined, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
+    case 'queued': return line(job.limit ? `Queued · usage limit · ${limitWhen(job.limit, now, 'starts')}` : job.after ? 'Starts when the job before it is done' : 'Queued', running, then);
     case 'working': return line('Working', pr, then, lastActivity(job, now));
     case 'background': return line(running, lastActivity(job, now), pr, job.pr?.state === 'open' && (job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), then);
     case 'idle': return line(idleLine(job), leftLine(job.live), lastActivity(job, now), then);
+    case 'on-hold': return line(holdLine(job), job.pr?.state === 'open' && line(pr, job.pr.checks === 'failed' ? 'checks failed' : job.pr.checks === 'running' && 'checks running'), leftLine(job.live), lastActivity(job, now), then);
     case 'review': {
       if (job.pr?.checks === 'failed') return line(pr, 'checks failed');
       // The bot called it ready, so only its checks are missing.

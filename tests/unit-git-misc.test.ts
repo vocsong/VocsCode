@@ -1,15 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { timed, watchEventLoop } from '../src/main/diag';
-import { gitBranches, gitCheckout, gitWorktrees, removeWorktree, restoreWorktree, WorktreeDirtyError } from '../src/main/git';
+import { gitBranches, gitWorktrees, removeWorktree, restoreWorktree, WorktreeDirtyError } from '../src/main/git';
 import { createLogger } from '../src/main/log';
 import { piHasCredentials } from '../src/main/runtime';
+import { createTempDirs } from './support/temp-dir';
 
 describe('git branch/worktree plumbing', () => {
-  const tmpRoot = path.join(os.tmpdir(), `vocs-code-git-test-${Date.now()}-${process.pid}`);
+  const tmpRoot = createTempDirs('vocs-code-git-test-', { keep: 'all' })();
   const repo = path.join(tmpRoot, 'repo');
   const wtDir = path.join(tmpRoot, 'wt');
 
@@ -19,11 +19,7 @@ describe('git branch/worktree plumbing', () => {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
     });
 
-  afterAll(async () => {
-    await fs.rm(tmpRoot, { recursive: true, force: true });
-  });
-
-  it('lists branches and checks out another branch', async () => {
+  it('lists branches and follows a checkout', async () => {
     await fs.mkdir(repo, { recursive: true });
     execFileSync('git', ['init'], { cwd: repo });
     g('commit', '--allow-empty', '-m', 'init');
@@ -32,8 +28,7 @@ describe('git branch/worktree plumbing', () => {
     expect(branches.map((b) => b.name).sort()).toEqual(expect.arrayContaining(['feature']));
     const head = branches.find((b) => b.current)!;
     expect(current).toBe(head.name);
-    expect(await gitCheckout(repo, '-evil')).toMatchObject({ ok: false });
-    expect(await gitCheckout(repo, 'feature')).toMatchObject({ ok: true });
+    g('checkout', 'feature');
     expect((await gitBranches(repo)).current).toBe('feature');
   });
 
@@ -84,50 +79,52 @@ describe('git branch/worktree plumbing', () => {
 });
 
 describe('diagnostics', () => {
-  const diagRoot = path.join(os.tmpdir(), `vocs-diag-${Date.now()}`);
-  afterAll(async () => {
-    await fs.rm(diagRoot, { recursive: true, force: true }).catch(() => undefined);
-  });
+  const diagDir = createTempDirs('vocs-diag-', { keep: 'all' });
+  afterEach(() => { vi.useRealTimers(); });
+  /** The log file, once this line is in it. Lines are written in order, so any before it would be there too. */
+  const written = (file: string, line: string) => vi.waitFor(async () => {
+    const text = await fs.readFile(file, 'utf8');
+    expect(text).toContain(line);
+    return text;
+  }, { timeout: 10_000, interval: 5 });
 
   it('writes every level to the log file and gates debug behind the flag', async () => {
-    const dir = path.join(diagRoot, 'logs-quiet');
+    const dir = path.join(diagDir(), 'logs-quiet');
     const quiet = createLogger(dir, false);
     quiet.log('debug', 'hidden');
     quiet.log('info', 'shown');
     quiet.log('warn', 'careful');
-    await new Promise((r) => setTimeout(r, 50));
-    const text = await fs.readFile(path.join(dir, 'main.log'), 'utf8');
+    const text = await written(path.join(dir, 'main.log'), 'WARN careful');
     expect(quiet.file).toBe(path.join(dir, 'main.log'));
     expect(text).not.toContain('hidden');
     expect(text).toContain('INFO shown');
-    expect(text).toContain('WARN careful');
 
-    const loud = createLogger(path.join(diagRoot, 'logs-debug'), true);
+    const loudDir = path.join(diagDir(), 'logs-debug');
+    const loud = createLogger(loudDir, true);
     loud.log('debug', 'visible');
-    await new Promise((r) => setTimeout(r, 50));
-    expect(await fs.readFile(path.join(diagRoot, 'logs-debug', 'main.log'), 'utf8')).toContain('DEBUG visible');
+    await written(path.join(loudDir, 'main.log'), 'DEBUG visible');
   });
 
   it('reports an event loop stall and stays quiet while the loop is free', async () => {
     const lines: string[] = [];
+    vi.useFakeTimers();
     const w = watchEventLoop((level, message) => lines.push(`${level} ${message}`), 10, 60);
-    await new Promise((r) => setTimeout(r, 60));
+    vi.advanceTimersByTime(60);
     expect(lines).toHaveLength(0);
-    const until = Date.now() + 150;
-    while (Date.now() < until) {
-      /* block the loop the way a synchronous main-process call would */
-    }
-    await new Promise((r) => setTimeout(r, 30));
+    // The clock goes on while no timer runs, as in a synchronous main-process call.
+    vi.setSystemTime(Date.now() + 150);
+    vi.advanceTimersByTime(10);
     w.stop();
     expect(lines.some((l) => l.startsWith('warn') && /main event loop stalled \d+ms/.test(l))).toBe(true);
   });
 
   it('timed logs only past the threshold and passes the value through', async () => {
+    vi.useFakeTimers();
     const lines: string[] = [];
     const log = (level: 'debug' | 'info' | 'warn' | 'error', message: string) => lines.push(`${level} ${message}`);
     expect(await timed(log, 'fast op', 1000, () => 7)).toBe(7);
     expect(lines).toHaveLength(0);
-    await timed(log, 'slow op', 10, () => new Promise((r) => setTimeout(r, 40)));
+    await timed(log, 'slow op', 10, () => { vi.advanceTimersByTime(40); });
     expect(lines[0]).toMatch(/^warn slow slow op: \d+ms$/);
   });
 });
@@ -166,11 +163,10 @@ describe('renderer dialogs', () => {
 
 describe('pi credential detection', () => {
   const savedEnv = { ...process.env };
-  const dirs: string[] = [];
+  const agentDir = createTempDirs('pi-auth-', { keep: 'all' });
 
   const withAgentDir = async (auth: string | null) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-auth-'));
-    dirs.push(dir);
+    const dir = agentDir();
     process.env.PI_CODING_AGENT_DIR = dir;
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.OPENAI_API_KEY;
@@ -179,10 +175,7 @@ describe('pi credential detection', () => {
     return piHasCredentials();
   };
 
-  afterAll(async () => {
-    process.env = savedEnv;
-    for (const dir of dirs) await fs.rm(dir, { recursive: true, force: true });
-  });
+  afterAll(() => { process.env = savedEnv; });
 
   it('detects a stored login in auth.json', async () => {
     expect(await withAgentDir(JSON.stringify({ anthropic: { type: 'oauth', token: 'x' } }))).toBe(true);

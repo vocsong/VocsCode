@@ -1,20 +1,20 @@
 /** The MCP server editor, shared by the global MCP page and the per-repo right-panel tab. */
 import { useEffect, useMemo, useState } from 'react';
-import type { HarnessId, McpInspectResult, McpServerDef, McpTransport } from '../../../shared/types';
-import { HARNESSES } from '../../../shared/harness-meta';
-import { mcpIdProblem } from '../../../shared/mcp-ids';
+import type { HarnessId, McpInspectResult, McpServerDef, McpTransport } from '@shared/types';
+import { HARNESSES } from '@shared/harness-meta';
+import { mcpIdProblem } from '@shared/mcp-ids';
 import { invoke } from '../api';
-import { Badge, Button, Field, Icon, Spinner } from './ui';
+import { Badge, Button, Field, Icon } from './ui';
 
 /** Harnesses that can actually be handed a server; the rest read their own store or have no seam. */
-export const MCP_TARGET_HARNESSES = HARNESSES.filter((h) => h.capabilities.mcp === 'inject' || h.capabilities.mcp === 'client');
+const MCP_TARGET_HARNESSES = HARNESSES.filter((h) => h.capabilities.mcp === 'inject' || h.capabilities.mcp === 'client');
 
 export function emptyServer(): McpServerDef {
   return { id: '', transport: 'stdio', command: '', args: [] };
 }
 
 /** `KEY=value` lines, the shape both env and headers are edited in. */
-export function parsePairs(text: string): Record<string, string> | undefined {
+function parsePairs(text: string): Record<string, string> | undefined {
   const out: Record<string, string> = {};
   for (const line of text.split(/\r?\n/)) {
     const t = line.trim();
@@ -27,14 +27,14 @@ export function parsePairs(text: string): Record<string, string> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-export function formatPairs(rec: Record<string, string> | undefined): string {
+function formatPairs(rec: Record<string, string> | undefined): string {
   return Object.entries(rec ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join('\n');
 }
 
 /** Every `${VAR}` the definition references, in the order they appear. */
-export function referencedVars(def: McpServerDef): string[] {
+function referencedVars(def: McpServerDef): string[] {
   const out: string[] = [];
   const scan = (v: string | undefined) => {
     for (const m of (v ?? '').matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) if (!out.includes(m[1])) out.push(m[1]);
@@ -265,19 +265,6 @@ function ProbeResult({ result }: { result: McpInspectResult }) {
         ))}
         {result.tools.length > 40 && <div className="muted small">…and {result.tools.length - 40} more.</div>}
       </div>
-    </div>
-  );
-}
-
-export function ProbeBadge({ result }: { result: McpInspectResult | null }) {
-  if (!result) return null;
-  return result.ok ? <Badge tone="green">{result.tools.length} tools</Badge> : <Badge tone="red">failed</Badge>;
-}
-
-export function Loading({ label }: { label: string }) {
-  return (
-    <div className="mcp-loading">
-      <Spinner size={14} /> {label}
     </div>
   );
 }

@@ -9,6 +9,7 @@ on:
       - 'scripts/graphify-runtime.mjs'
       - 'scripts/graphify-smoke.mjs'
       - 'src/main/index.ts'
+      - 'src/main/boot/intelligence.ts'
       - 'src/main/intelligence/graphify.ts'
       - 'electron-builder.yml'
       - 'electron.vite.config.ts'

@@ -100,6 +100,27 @@ describe('OngoingActivityStrip', () => {
     expect(screen.queryAllByTestId('ongoing-item')).toHaveLength(0);
   });
 
+  it('counts the seconds of each row without drawing the strip again', () => {
+    vi.useFakeTimers({ now: NOW });
+    try {
+      useStore.setState({ processSummary: { count: 1, orphaned: 0, bySession: { s1: [{ pid: 1, startedAt: NOW - 9_000, name: 'node.exe', label: 'vite' }] } } });
+      const labels = vi.fn(() => 'Check tests');
+      const first = { id: 'a', kind: 'subagent' as const, get label() { return labels(); }, turns: 2, startedAt: NOW - 500 };
+      const view = render(<OngoingActivityStrip session={makeSession({ ongoing: [first] })} />);
+      const metas = () => [...view.container.querySelectorAll('.ongoing-meta')].map((el) => el.textContent);
+      expect(metas()).toEqual(['2 turns', '9.0s']);
+      labels.mockClear();
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(metas()).toEqual(['2 turns · 10.5s', '19.0s']);
+      expect(labels).not.toHaveBeenCalled();
+      // Several rows: the head counts from the oldest, and unknown starts say nothing.
+      view.rerender(<OngoingActivityStrip session={makeSession({ ongoing: [{ ...first, label: 'x' }, { id: 'b', kind: 'hook', label: 'lint', startedAt: 0 }] })} />);
+      expect(metas()).toEqual(['10.5s', '2 turns · 10.5s', '19.0s']);
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('shows inline PID, hides foreground harness children while running, surfaces detached/terminal processes immediately, and supports Processes/End actions', async () => {
     useStore.setState({
       processSummary: {

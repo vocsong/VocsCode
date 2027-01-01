@@ -1,7 +1,7 @@
 /** Provider token usage and cache hit rates, alongside a separate estimate of submitted user text. */
 import { useState } from 'react';
-import type { AnalyticsSummary, UsageBucket } from '../../../../shared/types';
-import { totalTokens } from '../../../../shared/usage-rollup';
+import type { AnalyticsSummary, UsageBucket } from '@shared/types';
+import { totalTokens } from '@shared/usage-rollup';
 import { fmtTokens, harnessShort } from '../../format';
 import { Button } from '../ui';
 import { ChartCard, ColumnChart, Legend, Meter, Segmented, seriesTable, StackedBar } from './charts';

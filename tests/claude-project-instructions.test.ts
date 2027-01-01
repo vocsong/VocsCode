@@ -3,7 +3,6 @@
  *  where no Claude document claims the directory. Regression coverage for "using the Claude harness
  *  only takes CLAUDE.md, not AGENTS.md". */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { AppSettings, SessionMeta } from '../src/shared/types';
 import type { HarnessContext } from '../src/main/harness/types';
@@ -14,16 +13,15 @@ const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
 
 import { ClaudeAdapter } from '../src/main/harness/claude';
+import { createTempDirs } from './support/temp-dir';
 
-const dirs: string[] = [];
-afterEach(async () => {
-  for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true });
+const tempDir = createTempDirs('claude-instructions-');
+afterEach(() => {
   queryMock.mockReset();
 });
 
 async function project(files: Record<string, string>): Promise<string> {
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'claude-instructions-'));
-  dirs.push(cwd);
+  const cwd = tempDir();
   for (const [name, body] of Object.entries(files)) {
     const file = path.join(cwd, name);
     await fs.mkdir(path.dirname(file), { recursive: true });

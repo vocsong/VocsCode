@@ -41,7 +41,7 @@ import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
 import type { TranscriptPage } from '../shared/transcript-page';
 import type { LimitedTurn } from '../shared/usage-limit';
-import { generateSessionTitle, titleFromPrompt } from './session-title';
+import { generateSessionTitle } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { SessionCompactionController } from './session-compaction';
 import { ControlledStartRefused, SessionControlledController } from './session-controlled';
@@ -64,10 +64,10 @@ import {
   type SessionManagerDeps,
   type SharedSkillResolver
 } from './session-types';
+import { canReview } from '../shared/review';
 import type { Routine } from '../shared/routines';
 import type { RoutineDelivery, RoutineSessionState } from './routines/scheduler';
 
-export { titleFromPrompt };
 export type { ControlledTurnResult, SessionActivity, SessionManagerDeps };
 
 /** An ordinary Stop gives a disposing adapter this long (above every adapter's own shutdown
@@ -143,6 +143,9 @@ export class SessionManager {
       getActive: (id) => this.active.get(id),
       getSession: (id) => this.get(id),
       settings: () => this.settings(),
+      contextLimit: (meta) => meta.bot ? this.deps.bots?.contextLimit?.(meta) : undefined,
+      outOfUsage: (meta) => !!meta.bot && this.deps.bots?.outOfUsage?.(meta) === true,
+      settled: (id) => { if (!this.dispatch.releaseHeld(id)) this.pushSessions(); },
       note: (id, text, level) => this.note(id, text, level),
       log: (level, message) => this.deps.log(level, message)
     });
@@ -304,6 +307,7 @@ export class SessionManager {
       acquireTurnLeaseSync: (meta, override) => this.acquireTurnLeaseSync(meta, override),
       acquireTurnLease: (meta, override) => this.acquireTurnLease(meta, override),
       releaseLeaseIfIdle: (id, reason, allowPending) => this.releaseLeaseIfIdle(id, reason, allowPending),
+      compactBeforeTurn: (id) => this.compaction.beforeTurn(id),
       ensureActive: (id, beforeStart) => this.ensureActive(id, beforeStart),
       stopOrdinary: (id) => this.stopOrdinary(id),
       interrupt: (id) => this.interrupt(id),
@@ -575,7 +579,7 @@ export class SessionManager {
 
   /** Nobody writes to a reviewer or changes it: it would no longer be the review that was started. */
   private assertNoReview(id: string): void {
-    if (this.get(id)?.bot?.role === 'review') throw new Error('This is a review. It can be read here, and stopped on its job’s card.');
+    if (this.get(id)?.bot?.role === 'review') throw new Error('This is a review. It can be read here, and stopped where it was started.');
   }
 
   /** Stops a bot's session and files it away, or brings a conversation back. Its folder is the bot's to clean up. */
@@ -605,7 +609,7 @@ export class SessionManager {
   }
 
   /** Posts a card the host authored, whether or not a runtime is up. */
-  postCard(id: string, card: Pick<Extract<TranscriptItem, { kind: 'info' }>, 'text' | 'mergeRequest' | 'botJob' | 'botSuggestion'>): string {
+  postCard(id: string, card: Pick<Extract<TranscriptItem, { kind: 'info' }>, 'text' | 'mergeRequest' | 'botJob' | 'botSuggestion' | 'botDecision'>): string {
     const item: TranscriptItem = { id: shortId(card.mergeRequest ? 'merge_' : 'i_'), kind: 'info', ts: Date.now(), level: 'info', ...card };
     this.emit(id, { type: 'item.upsert', item });
     return item.id;
@@ -784,7 +788,7 @@ export class SessionManager {
     const review = meta.bot?.role === 'review' ? this.deps.bots?.review?.(meta) : undefined;
     if (meta.bot?.role === 'review' && !review) throw new Error('This review is over.');
     // No other adapter knows the gate.
-    if (review && meta.config.harness !== 'claude') throw new Error('This harness can’t keep a reviewer inside its copy.');
+    if (review && !canReview(meta.config.harness)) throw new Error('This harness can’t keep a reviewer inside its copy.');
     return {
       sessionId: id,
       session,
@@ -835,7 +839,7 @@ export class SessionManager {
         );
         if (!available()) throw new Error('Session runtime is no longer current');
         // A job's bot asks for the merge, in its own conversation.
-        return m.bot ? servers.filter(({ def }) => def.id !== 'vocs-merge') : servers;
+        return m.bot ? [...await this.deps.bots?.tools(id, available) ?? [], ...servers.filter(({ def }) => def.id !== 'vocs-merge')] : servers;
       },
       ownedMcpIds: () => builtinServerIds(),
       emit: (event) => { if (current()) this.emit(id, event, runtime?.()); },
@@ -916,7 +920,7 @@ export class SessionManager {
     const adapter = ownedAdapter(createAdapter(meta.config.harness, ctx), { sessionId: id });
     const active: ActiveSession = {
       adapter,
-      ...(meta.bot?.role === 'chat' ? { botRevision: this.deps.bots?.revision(meta) } : {}),
+      ...(meta.bot && meta.bot.role !== 'review' ? { botRevision: this.deps.bots?.revision(meta) } : {}),
       startupDispatched: false,
       tearingDown: false,
       uncertain: false,
@@ -1265,6 +1269,7 @@ export class SessionManager {
     return this.withConfigDispatch(id, async () => {
       this.deps.log('info', `[${id}] interrupt requested`);
       this.cancelApprovals(id, active, 'Interrupted');
+      this.compaction.turnEnded(active, 'interrupted');
       await active.adapter.interrupt();
     });
   }
@@ -1584,7 +1589,10 @@ export class SessionManager {
           if (streaming) this.stream.checkpointStream(sessionId, active, item);
           else active.checkpoints?.delete(item.id);
         }
-        if (item.kind === 'turn' && active) active.turnPending = undefined;
+        if (item.kind === 'turn' && active) {
+          active.turnPending = undefined;
+          this.compaction.turnEnded(active, item.status);
+        }
         if (item.kind === 'turn' && meta) this.onTurnFinished(meta, item);
         if (item.kind === 'user' && meta) this.deps.analytics.recordUserMessage(meta, item);
         if (item.kind === 'tool') {
@@ -1853,7 +1861,7 @@ export class SessionManager {
     const skipFollowup = this.controlled.has(meta.id) || !!active?.sharedSkillTurn;
     const handoff = active?.mergeHandoffText;
     if (active) active.mergeHandoffText = undefined;
-    if (handoff && !skipFollowup && turn.status === 'completed' && (meta.config.harness === 'cursor' || meta.config.harness === 'codex-exec')) {
+    if (handoff && !skipFollowup && turn.status === 'completed' && HARNESS_BY_ID[meta.config.harness].capabilities.mergeByReply) {
       const request = handoffSuggestion(handoff);
       if (request) {
         const posted = this.postMergeRequest(meta.id, request, 'handoff');
@@ -1945,14 +1953,6 @@ export class SessionManager {
 
   private applyGoalDriver(meta: SessionMeta, current = () => true): Promise<boolean> {
     return this.goals.applyDriver(meta, current);
-  }
-
-  /**
-   * Relocates a session to another directory (worktree switch). A running harness is stopped;
-   * provider resume state is tied to the old directory, so it is dropped (the app transcript stays).
-   */
-  moveTo(id: string, cwd: string): Promise<SessionMeta> {
-    return this.lifecycle.moveTo(id, cwd);
   }
 
   /**

@@ -1,5 +1,5 @@
-import type { SessionListDelta } from '../../../shared/ipc';
-import type { SessionMeta } from '../../../shared/types';
+import type { SessionListDelta } from '@shared/ipc';
+import type { SessionMeta } from '@shared/types';
 import { invoke } from '../api';
 import type { Getter, StoreRuntime } from './types';
 

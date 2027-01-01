@@ -13,6 +13,7 @@ import { BOT_STORE_FILENAME } from '../src/main/bots/private-files';
 import { canonicalJson, sha256 } from '../src/main/verification/records';
 import type { BotJob } from '../src/shared/bots';
 import { samplePng } from './support/sample-image';
+import testMatrix from './fixtures/test-matrix.json';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
 import type { ModelAnswer, ModelTurn } from './support/scripted-model';
 
@@ -88,6 +89,29 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
+  it('opens each bot\'s chat at its latest message, however the chat before it was scrolled', async () => {
+    const { win } = await open({ answer: ({ prompt }) => ({ text: Array.from({ length: prompt.includes('Everything') ? 150 : 50 }, (_, i) => `Point ${i + 1}.`).join('\n\n') }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Long talker');
+    await say(win, 'Everything, please');
+    await win.getByText('Point 150.', { exact: true }).waitFor(soon);
+    await makeBot(win, 'Short talker');
+    await say(win, 'Only a little, please');
+    await win.getByText('Point 50.', { exact: true }).waitFor(soon);
+    const view = win.locator('.transcript.bot-chat');
+    const below = () => view.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+    for (const [name, last] of [['Long talker', 'Point 150.'], ['Short talker', 'Point 50.'], ['Long talker', 'Point 150.']] as const) {
+      await expect.poll(below).toBeLessThanOrEqual(2);
+      await view.hover();
+      await win.mouse.wheel(0, -500);
+      await win.locator('.jump-bottom').waitFor();
+      await win.getByTestId('bot-row').filter({ hasText: name }).click();
+      await win.getByText(last, { exact: true }).waitFor(soon);
+      await expect.poll(below, { message: `${name} opens at its latest message` }).toBeLessThanOrEqual(2);
+      expect(await win.locator('.jump-bottom').count()).toBe(0);
+    }
+  }, 120_000);
+
   it('delegates from a read-only Antigravity conversation through the bot MCP server', async () => {
     const harness = pi ? 'pi' : 'claude';
     const { win, dir, shot, invoke } = await open({ harness, scriptedAgy: true, settings: { defaultHarness: 'antigravity' }, answer: () => ({ text: 'Reviewed.' }) });
@@ -261,7 +285,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await list.waitFor({ state: 'detached' });
   }, 120_000);
 
-  it('B-01 to B-03, B-05, B-07, B-11, B-14: takes a request from the chat to a merged pull request and cleans up after itself', async () => {
+  it('B-01 to B-03, B-05, B-07, B-11, B-14, B-55: takes a request from the chat to a merged pull request, cleans up after itself and updates the local branch', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const { win, shot } = await open({
@@ -307,7 +331,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     // Inspect what the harness actually sent. The scripted model doesn't decide when to ask.
     const questionTool = pi ? 'ask_user' : 'AskUserQuestion';
     const chat = world!.model.turns.find((turn) => isBot(turn) && turn.step === 1)!;
-    expect(chat.system).toContain(`must call ${questionTool}`);
+    expect(chat.system).toContain(`call ${questionTool} if your next step depends on the answer`);
     expect(chat.tools).toContain(questionTool);
     const results = chat.results;
     expect(results).toHaveLength(3);
@@ -337,7 +361,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       await shot(`effort-${theme}`);
     }
     await strip.getByText('desktop · Started just now').waitFor();
-    expect(await strip.locator('.bot-card-actions button').allTextContents()).toEqual(await card.getByRole('button').allTextContents());
+    // The card also has the switch for automatic reviews.
+    expect(await strip.locator('.bot-card-actions button').allTextContents()).toEqual((await card.getByRole('button').allTextContents()).filter((name) => name !== 'Review automatically'));
     await strip.getByRole('button', { name: 'Open session' }).focus();
     await win.keyboard.press('Enter');
     await win.getByTitle('Back to Desktop Dev').waitFor();
@@ -371,6 +396,8 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await win.keyboard.press('Escape');
     await win.getByTitle('Back to Desktop Dev').click();
 
+    // Something of yours that the merge would have to go over.
+    await fs.appendFile(path.join(world!.project, 'sidebar.ts'), '// mine\n');
     await merge.click();
     await card.and(win.locator('[data-status="done"]')).waitFor(soon);
     await win.getByText('Merged and cleaned up.', { exact: true }).waitFor(soon);
@@ -388,6 +415,30 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       .rejects.toThrow(/archived.*new job from the bot chat/i);
     expect(await world!.invoke('sessions:transcript', { id: session!.id })).toEqual(archivedTranscript);
     expect(world!.model.turns).toHaveLength(turnsBeforeRetry);
+    const synced = card.getByTestId('bot-sync');
+    await synced.getByText('Merged. Your local main was not updated: you have changes in sidebar.ts.', { exact: true }).waitFor(soon);
+    expect(await fs.readFile(path.join(world!.project, 'sidebar.ts'), 'utf8')).toBe('export const redrawOnFocus = true;\n// mine\n');
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await world!.invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await shot(`${name}-${theme}`);
+      }
+    };
+    expect(await win.locator('.bot-decisions').count(), 'one place for decisions').toBe(1);
+    expect(await win.getByTestId('bot-decisions').count(), 'the merge no longer waits for you').toBe(0);
+    await both('sync-failed');
+    git(world!.project, 'checkout', '-q', '--', 'sidebar.ts');
+    await card.getByRole('button', { name: 'Update now' }).click();
+    await synced.getByText('Merged. Your local main is up to date.', { exact: true }).waitFor(soon);
+    expect(await fs.readFile(path.join(world!.project, 'sidebar.ts'), 'utf8')).toBe('export const redrawOnFocus = false;\n');
+    await both('sync-done');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const settings = win.getByRole('dialog');
+    await settings.getByLabel(/After a merge/).scrollIntoViewIfNeeded();
+    await both('sync-setting');
+    await win.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
     await shot('done');
     // One wake for the finished work and one for the merge, however many events stood behind them.
     expect(world!.model.turns.filter((turn) => isBot(turn) && turn.step === 0 && turn.prompt.includes('Updates from Vocs Code'))).toHaveLength(2);
@@ -532,6 +583,318 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(world!.model.turns.slice(asked).filter(({ prompt }) => /Review packet|in this folder/.test(prompt))).toEqual([]);
   }, 240_000);
 
+  it('S7: has a disputed finding looked into once by a session that only reads, and then asks one question on a card', async () => {
+    const wrong = 'export const add = (a, b) => a - b;\n';
+    const block = (value: object) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, ...value })}\n\`\`\``;
+    const { win, shot, model } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 1100 } },
+      answer: (turn) => {
+        if (isBot(turn)) {
+          if (!turn.prompt.includes('Tidy the sums')) return { text: 'All right.' };
+          return turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Tidy the sums', brief: 'Tidy add.mjs.' } }] };
+        }
+        if (turn.prompt.includes('Review the commit in this folder')) return { text: block({ axis: 'standards', outcome: 'changes_requested', inspected: ['add.mjs'], limitations: [], findings: [{ id: 'F1', classification: 'defect', impact: 'Every sum is wrong: it subtracts.', location: 'add.mjs:1', expected: 'add(1, 2) is 3', observed: 'add(1, 2) is -1', path: ['Call add(1, 2)'], test: { file: 'tests/add.test.mjs', name: 'adds', body: "test('adds', () => assert.equal(add(1, 2), 3));\n", failsWith: '-1 !== 3' } }] }) };
+        if (turn.prompt.includes('Answer the question in input/question.md')) return turn.step === 0
+          ? { calls: [{ tool: 'Read', args: { file_path: 'input/question.md' } }, { tool: 'Read', args: { file_path: 'source/add.mjs' } }] }
+          : { text: block({ answer: 'reproduced', because: 'The function is called add, but it takes the second number away from the first. It added them before this change.', path: ['add(1, 2) is called', 'It returns 1 - 2, which is -1'], evidence: [{ place: 'source/add.mjs:1', shows: 'a - b' }, { place: 'input/base/add.mjs:1', shows: 'a + b before the change' }], notChecked: ['Whether any other part of the app relies on the new result'] }) };
+        if (turn.prompt.includes('Review packet')) return { text: 'F1: disputed, the task asked for it to subtract.' };
+        if (!turn.prompt.includes('Tidy add.mjs')) return { text: 'Sums' };
+        return turn.step ? { text: 'Tidied.' } : { calls: [{ tool: 'Bash', args: { command: `printf '%s\\n' '${wrong.trim()}' > add.mjs && git commit -qam 'Tidy the sums'`, description: 'Tidy and commit' } }] };
+      }
+    });
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Tidy the sums, please');
+    const card = win.getByTestId('bot-job').last();
+    await card.getByRole('button', { name: 'Review', exact: true }).waitFor(soon);
+    const [job] = await jobs();
+    const head = git(world!.project, 'rev-parse', job!.worktree!.branch);
+    await expect.poll(async () => (await world!.invoke('bots:reviewQuote', { id: job!.id })).held, soon).toBeUndefined();
+    await card.getByRole('button', { name: 'Review', exact: true }).click();
+    await win.getByTestId('review-costs').getByRole('checkbox').check();
+    await win.getByRole('button', { name: 'Start review' }).click();
+    const panel = card.getByTestId('review-panel');
+    await panel.getByText('Investigation: Reproduced').waitFor(soon);
+    expect(await panel.getByTestId('review-dispute').innerText()).toContain('the reviewer and the builder disagree');
+    expect(await panel.getByTestId('review-diagnosis').innerText()).toMatch(/Nothing was run for this[\s\S]*settles nothing[\s\S]*Not checked/);
+    await win.getByRole('button', { name: /Leave it as it is/ }).first().waitFor(soon);
+    const { reviews, decisions } = await world!.invoke('bots:snapshot', undefined);
+    expect(reviews).toMatchObject([{ used: 2, rounds: [{ status: 'changes', findings: [{ answer: { said: 'disputed' } }] }], investigations: [{ by: 'app', status: 'answered' }] }]);
+    expect(decisions).toHaveLength(1);
+    // It read both sides from its copy, and changed nothing.
+    const [asked] = model.turns.filter(({ prompt, step }) => prompt.includes('Answer the question in input/question.md') && step === 1);
+    // Both reads run at the same time, so either can answer first.
+    expect(asked!.results).toHaveLength(2);
+    expect(asked!.results).toEqual(expect.arrayContaining([expect.stringMatching(/Claim of the reviewer[\s\S]*Claim of the builder/), expect.stringMatching(/^\s*1\texport const add = \(a, b\) => a - b;/)]));
+    expect(git(world!.project, 'rev-parse', job!.worktree!.branch)).toBe(head);
+    await panel.getByTestId('review-diagnosis').getByText('Evidence', { exact: true }).click();
+    await panel.getByTestId('review-dispute').scrollIntoViewIfNeeded();
+    await shot('review-dispute');
+  }, 240_000);
+
+  it('E15: reviews a session’s own change and files of a plain folder after one click each, and passes nothing on by itself', async () => {
+    const held = Promise.withResolvers<void>();
+    const report = (over: object) => `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'], ...over })}\n\`\`\``;
+    const { win, shot, project, invoke, model, dir } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n' },
+      settings: { uiMode: 'standard', theme: 'light', panelOpen: true, windowBounds: { width: 1360, height: 900 } },
+      answer: async (turn) => {
+        if (!turn.prompt.includes('Review the commit in this folder')) return { text: 'All right.' };
+        if (turn.step === 0) return { calls: [{ tool: 'Read', args: { file_path: 'input/brief.md' } }] };
+        if (turn.results.join(' ').includes('plain folder')) return { text: report({ inspected: ['plan.md'] }) };
+        await held.promise;
+        return { text: report({ outcome: 'changes_requested', findings: [{ id: 'F1', classification: 'defect', impact: 'Every sum is wrong: it subtracts.', location: 'add.mjs:1', expected: 'add(1, 2) is 3', observed: 'add(1, 2) is -1', path: ['Call add(1, 2)'], test: { file: 'tests/add.test.mjs', name: 'adds', body: "import { add } from '../add.mjs';\n", failsWith: '-1 !== 3' } }] }) };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await win.waitForTimeout(400);
+        await shot(`own-review-${name}-${theme}`);
+      }
+    };
+    // Claude Code also has each session named, by its first line alone and without tools.
+    const reviewTurns = () => model.turns.filter(({ prompt, tools }) => tools.length && prompt.includes('Review the commit in this folder')).length;
+    git(project, 'switch', '-qc', 'sums');
+    await fs.writeFile(path.join(project, 'add.mjs'), 'export const add = (a, b) => a - b;\n');
+    git(project, 'commit', '-qam', 'Tidy the sums');
+    const mine = await invoke('sessions:create', { title: 'Sums', config: { harness: 'claude', projectRoot: project, permissionMode: 'ask', useWorktree: false } });
+    await win.getByText('Sums', { exact: true }).first().click();
+    const panel = win.getByTestId('own-reviews');
+    await panel.getByRole('button', { name: 'Review this change…' }).click();
+    const start = win.getByRole('button', { name: 'Start review' });
+    await expect.poll(() => start.isEnabled(), soon).toBe(true);
+    expect(await win.getByTestId('own-review-costs').innerText()).toMatch(/1 extra session[\s\S]*Goes to Scripted \(127\.0\.0\.1:\d+\)/);
+    await both('before');
+    expect(reviewTurns()).toBe(0);
+    await start.click();
+    await panel.getByText('Review: Reviewing').waitFor(soon);
+    held.resolve();
+    await panel.getByText('Every sum is wrong: it subtracts.').waitFor(soon);
+    const card = win.getByTestId('own-review').filter({ has: win.getByRole('button', { name: 'Put away' }) });
+    await card.waitFor();
+    await both('result');
+    expect(await invoke('sessions:transcript', { id: mine.id })).toEqual([]);
+    expect(git(project, 'status', '--porcelain')).toBe('');
+    await card.getByRole('button', { name: 'Send findings to the session' }).click();
+    await expect.poll(async () => (await invoke('sessions:transcript', { id: mine.id })).filter((item) => item.kind === 'user' && item.text.includes('it subtracts')).length, soon).toBe(1);
+
+    const notes = path.join(dir, 'notes');
+    await fs.mkdir(notes);
+    await fs.writeFile(path.join(notes, 'plan.md'), '# Plan\n');
+    await fs.writeFile(path.join(notes, '.env'), 'KEY=fixture\n');
+    await invoke('sessions:create', { title: 'Notes', config: { harness: 'claude', projectRoot: notes, permissionMode: 'ask', useWorktree: false } });
+    await win.getByText('Notes', { exact: true }).first().click();
+    await panel.getByRole('button', { name: 'Review this change…' }).click();
+    await win.getByRole('group', { name: 'Files' }).getByText('plan.md').click();
+    expect(await start.isEnabled()).toBe(false);
+    await win.getByLabel('Run it on').selectOption('session');
+    await expect.poll(() => start.isEnabled(), soon).toBe(true);
+    await win.getByTestId('own-review-left-out').locator('summary').click();
+    await win.getByTestId('own-review-left-out').getByText('may hold a password or key').waitFor();
+    await both('folder-before');
+    await start.click();
+    await panel.getByText('Report: Nothing found').waitFor(soon);
+    expect(await panel.innerText()).not.toMatch(/commit|merge/i);
+    await both('folder-result');
+    expect((await fs.readdir(notes)).sort()).toEqual(['.env', 'plan.md']);
+    expect(reviewTurns()).toBe(4);
+  }, 240_000);
+
+  it('B-60: collects a question and a merge above the message box, and starts what the user clicks', async () => {
+    const { win, shot, invoke } = await open({
+      ...(pi ? { harness: 'pi' as const } : {}),
+      answer: (turn) => {
+        if (!isBot(turn)) return turn.prompt.includes('Fix the flicker') ? fix(turn, 'sidebar.ts', 'export const redrawOnFocus = false;', 'Stop the flicker') : { text: 'Done. Nothing to merge.' };
+        if (turn.prompt.includes('The user answered your question')) return turn.step === 0 ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Cache the icons', brief: 'Look at the icons.' } }] } : { text: 'Started.' };
+        if (told(turn, 'github.com') && turn.step === 0) return { calls: [
+          { tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'The sidebar no longer redraws when the window gets focus.', ask: true } },
+          { tool: 'ask_decision', args: { question: 'Should the icons be cached next?', why: 'They are read from disk on every redraw, which takes most of the time that is left.', recommended: 1, options: [
+            { label: 'Cache them', does: 'I start a job that keeps the icons in memory and opens a pull request.', start_job: { project: 'desktop', title: 'Cache the icons' }, effort: 'high' },
+            { label: 'Leave them', does: 'Nothing changes. The sidebar stays a little slower.' }
+          ] } }
+        ] };
+        if (turn.prompt.includes('Please fix the sidebar') && turn.step === 0) return { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Stop the flicker', brief: 'Fix the flicker and open a pull request.' } }] };
+        return { text: told(turn, 'github.com') ? 'Two decisions wait for you above the message box.' : 'On it.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Please fix the sidebar');
+    const place = win.getByTestId('bot-decisions');
+    await place.getByText('2 decisions wait for you').waitFor(soon);
+    await place.getByRole('button', { name: 'Confirm squash and merge' }).waitFor(soon);
+    await win.getByTestId('bot-row').getByText('Needs you: Should the icons be cached next?').waitFor();
+    const [cards, composer] = [(await place.boundingBox())!, (await win.locator('.composer').boundingBox())!];
+    expect(cards.y + cards.height, 'right above the message box').toBeLessThanOrEqual(composer.y);
+    expect(composer.y - cards.y - cards.height).toBeLessThan(24);
+    for (const theme of ['light', 'dark'] as const) {
+      await invoke('settings:update', { theme });
+      await win.locator(`html[data-theme="${theme}"]`).waitFor();
+      await shot(`decisions-${theme}`);
+    }
+    await win.getByText('Two decisions wait for you above the message box.').waitFor(soon);
+    await expect.poll(() => win.getByRole('button', { name: /Jump to latest/ }).count(), { message: 'the end of the chat stays in view above them' }).toBe(0);
+    await invoke('settings:update', { uiMode: 'zen' });
+    await win.locator('html[data-ui="zen"]').waitFor();
+    await shot('decisions-zen');
+    await invoke('settings:update', { uiMode: 'standard' });
+    await win.getByRole('button', { name: 'Close panel' }).click();
+    await win.getByRole('button', { name: 'Hide sidebar' }).click();
+    const size = await win.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    await win.setViewportSize({ width: 640, height: 700 });
+    expect(await place.evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing is cut off when narrow').toBe(true);
+    await shot('decisions-narrow');
+    await win.setViewportSize(size);
+    await win.getByRole('button', { name: 'Show sidebar' }).click();
+
+    const choice = place.getByRole('button', { name: 'Cache them Recommended' });
+    await choice.focus();
+    await win.keyboard.press('Enter');
+    await place.getByText('1 decision waits for you').waitFor(soon);
+    await expect.poll(async () => (await jobs()).map(({ title, effort }) => [title, effort]), soon).toContainEqual(['Cache the icons', 'high']);
+    await win.getByTestId('bot-decision-card').getByText('You chose “Cache them”.').waitFor(soon);
+    expect((await world!.github()).prs, 'the answer merged nothing').toMatchObject([{ state: 'OPEN' }]);
+    await shot('decisions-answered');
+  }, 120_000);
+
+  it('R07: once a project is switched on, reviews what a builder hands over by itself, and stops for one job at a click', async () => {
+    const report = `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['add.mjs'], limitations: ['Nothing was run.'] })}\n\`\`\``;
+    const handed: string[] = [];
+    const { win, shot, project, invoke } = await open({
+      files: { 'add.mjs': 'export const add = (a, b) => a + b;\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 900 } },
+      answer: (turn) => {
+        if (isBot(turn)) return !turn.prompt.includes('Tidy the sums') ? { text: 'All right.' } : turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Tidy the sums', brief: 'Tidy add.mjs without changing what it does.\n\nAcceptance criteria:\n1. It still adds two numbers.' } }] };
+        if (turn.prompt.includes('Review the commit in this folder')) return turn.step ? { text: report } : { calls: [{ tool: 'Read', args: { file_path: 'input/diff.patch' } }] };
+        if (!turn.prompt.includes('Tidy add.mjs')) return { text: 'Sums' };
+        if (turn.step === 0) return { calls: [{ tool: 'Bash', args: { command: "echo '// Sums.' >> add.mjs && git commit -qam 'Tidy the sums' && git rev-parse HEAD", description: 'Tidy and commit' } }] };
+        if (turn.step === 1) return { calls: [{ tool: 'submit_candidate', args: { commit: /[0-9a-f]{40}/.exec(turn.results.join(' '))?.[0] ?? 'none' } }] };
+        handed.push(turn.results.join(' '));
+        return { text: 'Tidied.' };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await win.waitForTimeout(400);
+        await shot(`auto-${name}-${theme}`);
+      }
+    };
+    await makeBot(win, 'Desktop Dev');
+    expect(await invoke('bots:snapshot', undefined)).not.toHaveProperty('autoReviews');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const pick = win.getByLabel(/^Automatic reviews in /);
+    await pick.scrollIntoViewIfNeeded();
+    expect(await pick.inputValue()).toBe('off');
+    await pick.selectOption('repair');
+    const terms = win.getByTestId('auto-terms');
+    await terms.waitFor();
+    expect(await terms.innerText()).toMatch(/Up to 5 extra sessions per job, 9 at most[\s\S]*Code and task go to Scripted \(127\.0\.0\.1:\d+\)\. Desktop Dev: [\s\S]*API bill[\s\S]*never merges/);
+    expect(await terms.getByRole('checkbox').isChecked(), 'repair was picked').toBe(true);
+    await both('project-dialog');
+    await win.getByRole('button', { name: 'Switch on' }).click();
+    await expect.poll(() => pick.inputValue(), soon).toBe('repair');
+    await both('settings');
+    await win.getByRole('button', { name: 'Cancel' }).click();
+
+    // Nobody clicks anything from here on.
+    await say(win, 'Tidy the sums, please');
+    await expect.poll(async () => (await invoke('bots:snapshot', undefined)).reviews?.[0]?.rounds.map(({ status }) => status), soon).toEqual(['passed']);
+    expect(handed.join()).toContain('is handed over');
+    const [job] = await jobs();
+    const { reviews } = await invoke('bots:snapshot', undefined);
+    expect(reviews).toMatchObject([{ used: 1, rounds: [{ axis: 'standards', head: git(project, 'rev-parse', job!.worktree!.branch) }] }]);
+    expect((await world!.github()).prs).toEqual([]);
+    const card = win.getByTestId('bot-job').last();
+    const line = card.getByTestId('auto-review');
+    await line.getByText('Automatic reviews on, with one repair').waitFor(soon);
+    await line.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await both('card-on');
+
+    await card.getByRole('button', { name: 'Stop automatic reviews' }).click();
+    await line.getByText('You switched them off for this job.').waitFor(soon);
+    await both('card-off');
+    await card.getByRole('button', { name: 'Review automatically' }).click();
+    await terms.waitFor();
+    expect(await terms.getByLabel(/Your criteria/).inputValue()).toBe('It still adds two numbers.');
+    expect(await terms.getByRole('checkbox').isChecked()).toBe(false);
+    await both('job-dialog');
+    // Unfolded, with a notice on screen, in a small window: the buttons can still be reached.
+    await terms.getByText('More details').click();
+    for (const size of [{ width: 1280, height: 900 }, { width: 620, height: 520 }]) {
+      await win.setViewportSize(size);
+      expect(await win.locator('.toast').count()).toBeGreaterThan(0);
+      for (const name of ['Cancel', 'Switch on']) await win.getByRole('dialog').getByRole('button', { name, exact: true }).click({ trial: true, timeout: 5000 });
+      await shot(`auto-job-dialog-open-${size.width}`);
+    }
+    await win.getByRole('button', { name: 'Cancel' }).click();
+    expect((await invoke('bots:snapshot', undefined)).autoReviews?.jobs).toMatchObject([{ mode: 'off', from: 'job' }]);
+  }, 240_000);
+
+  it('N06, N11: keeps a review valid when somebody else merges, and takes a project’s draft rule once the user confirms it', async () => {
+    const report = `\`\`\`json\n${JSON.stringify({ schemaVersion: 1, axis: 'standards', outcome: 'pass', findings: [], inspected: ['title.txt'], limitations: ['Nothing was run.'] })}\n\`\`\``;
+    const { win, shot, project, origin, invoke } = await open({
+      files: { 'AGENTS.md': 'Keep the PR a draft while required proof is missing.\n' },
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 900 } },
+      answer: (turn) => {
+        if (isBot(turn)) {
+          if (turn.prompt.includes('Is it ready')) return turn.step ? { text: 'I asked you with a card.' } : { calls: [{ tool: 'request_merge', args: { job: jobIn(turn.prompt), summary: 'The title is right.' } }] };
+          return !turn.prompt.includes('Fix the title') ? { text: 'All right.' } : turn.step ? { text: 'On it.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Fix the title', brief: 'Correct title.txt and open a pull request.' } }] };
+        }
+        if (turn.prompt.includes('Review the commit in this folder')) return turn.step ? { text: report } : { calls: [{ tool: 'Read', args: { file_path: 'input/diff.patch' } }] };
+        return turn.prompt.includes('Correct title.txt') ? fix(turn, 'title.txt', 'Title', 'Fix the title') : { text: 'Title' };
+      }
+    });
+    const both = async (name: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await invoke('settings:update', { theme });
+        await win.locator(`html[data-theme="${theme}"]`).waitFor();
+        await win.waitForTimeout(400);
+        await shot(`${name}-${theme}`);
+      }
+    };
+    await makeBot(win, 'Desktop Dev');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const rules = win.getByTestId('bot-pull-requests');
+    await rules.getByText('AGENTS.md says:').waitFor(soon);
+    await rules.scrollIntoViewIfNeeded();
+    await both('draft-rule');
+    await rules.getByRole('button', { name: 'Use drafts' }).click();
+    await expect.poll(async () => Object.values((await invoke('settings:get', undefined)).folderSessionDefaults ?? {}).map(({ pullRequests }) => pullRequests), soon).toEqual(['draft']);
+    await win.getByRole('button', { name: 'Cancel' }).click();
+
+    await say(win, 'Fix the title, please');
+    await expect.poll(async () => (await jobs())[0]?.pr?.number, soon).toBe(1);
+    const [job] = await jobs();
+    await expect.poll(async () => (await invoke('bots:reviewQuote', { id: job!.id })).held, soon).toBeUndefined();
+    await win.getByTestId('bot-job').last().getByRole('button', { name: 'Review', exact: true }).click();
+    await win.getByRole('button', { name: 'Start review' }).click();
+    await expect.poll(async () => (await invoke('bots:snapshot', undefined)).reviews?.[0]?.rounds.map(({ status }) => status), soon).toEqual(['passed']);
+
+    // Somebody else's change lands, in a file this one has nothing to do with.
+    const other = path.join(world!.dir, 'other');
+    git(world!.dir, 'clone', '-q', origin, other);
+    await fs.mkdir(path.join(other, 'docs'));
+    await fs.writeFile(path.join(other, 'docs', 'far.md'), 'Far away.\n');
+    git(other, 'add', '-A');
+    git(other, '-c', 'user.name=Mika', '-c', 'user.email=mika@example.invalid', 'commit', '-qm', 'Far away');
+    git(other, 'push', '-q', 'origin', 'HEAD:main');
+    const tip = git(other, 'rev-parse', 'HEAD');
+    await say(win, `Is it ready, ${job!.id}?`);
+    const base = win.getByTestId('bot-job').last().getByTestId('review-base');
+    await base.waitFor(soon);
+    expect(await base.textContent()).toMatch(new RegExp(`^Reviewed on main [0-9a-f]{8}\\. Still valid on ${tip.slice(0, 8)}: no shared files\\.$`));
+    await base.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await both('review-still-valid');
+    // One reviewer, and nothing was merged or pushed for it.
+    expect((await invoke('bots:snapshot', undefined)).reviews?.[0]).toMatchObject({ used: 1 });
+    expect(git(origin, 'rev-parse', 'main')).toBe(tip);
+    expect(git(project, 'rev-parse', job!.worktree!.branch)).toBe(git(origin, 'rev-parse', job!.worktree!.branch));
+  }, 240_000);
+
   it('shows what exactly holds a job’s pull request, from the engine’s records, the target’s rules, CI and people', async () => {
     const check = (id: string, over: object) => ({ id, description: id, kinds: ['lint'], source: 'run', report: 'exit', ...over });
     const checks = [
@@ -582,6 +945,18 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const text = await panel.innerText();
     for (const part of [/Engine outcome\s+FAIL\s+No test failed\. It says FAIL because tests were skipped\.\s+41 tests run, 1 skipped/, /Develop checklist\s+Evidence needed\s+Nothing is blocked\./, /Hosted CI\s+Running/, /People’s decisions\s+0 of 2 given/,
       /Who can act: a separate reviewer \(1\)/, /Who can act: the repository’s owner \(1\)[\s\S]*Live approval check[\s\S]*NOT_RUN/, /Who can act: GitHub \(1\)/, /Who can act: nobody in the app yet \(1\)[\s\S]*Tests this change affects/]) expect(text).toMatch(part);
+    // Which tests really ran: first with a shard that never reported, then with all of them.
+    const ran = panel.getByTestId('test-matrix-section');
+    await ran.locator('> summary').click();
+    await ran.getByText('CI has not run for commit').waitFor(soon);
+    for (const [saved, verdict, said] of [['incomplete', 'Incomplete', /3 of 4 expected[\s\S]*Offline tests 2 of 3\s+unknown\s+Not confirmed\s+No report arrived\./], ['complete', 'Complete', /4 of 4 expected[\s\S]*Bots E2E\s+10 run, 0 skipped\s+Ran[\s\S]*macOS\s+All tests\s+–\s+Not run/]] as const) {
+      await setGithub((state) => { state.matrix = { schemaVersion: 1, repository: 'acme/desktop', kind: 'develop-pr', commit: 'c'.repeat(40), head, runId: 1, attempt: 1, source: 'target', ...testMatrix[saved] }; });
+      await ran.getByRole('button', { name: 'Read tests again' }).click();
+      await ran.getByText(`Which tests really ran: ${verdict}`).waitFor(soon);
+      expect(await ran.innerText()).toMatch(said);
+      await ran.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+      await shot(`tests-${saved}`);
+    }
     // Unfolding it in the conversation leaves the strip above the composer as it was.
     expect(await win.getByTestId('ongoing-jobs').getByTestId('verification-sources').count()).toBe(0);
     for (const theme of ['light', 'dark'] as const) {
@@ -715,6 +1090,57 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await risky.getByRole('button', { name: 'Restore branch' }).click();
     await expect.poll(() => git(world!.project, 'branch', '--list', dropped.worktree!.branch), soon).not.toBe('');
     expect(git(world!.project, 'show', '--name-only', '--format=', dropped.worktree!.branch)).toBe('risky.txt');
+  }, 240_000);
+
+  it('N20: once switched on, merges two jobs for one branch in their order, shows whose turn it is, and keeps it over a restart', async () => {
+    const files: Record<string, string> = { 'Cache the icons': 'icons.ts', 'Speed up the tests': 'speed.ts' };
+    const { win, shot } = await open({
+      answer: async (turn) => {
+        if (!isBot(turn)) {
+          const title = Object.keys(files).find((name) => turn.prompt.includes(`Do this: ${name}`));
+          // The stand-in for GitHub gives two that are opened in one moment the same number.
+          if (title === 'Speed up the tests' && !turn.step) await expect.poll(async () => (await world!.github()).prs.length, soon).toBe(1);
+          return title ? fix(turn, files[title]!, 'export {};', title) : { text: 'Title' };
+        }
+        if (turn.prompt.endsWith('Do both')) return turn.step === 0 ? { calls: Object.keys(files).map((title) => ({ tool: 'start_job', args: { project: 'desktop', title, brief: `Do this: ${title}` } })) } : { text: 'Both are on their way.' };
+        if (turn.prompt.includes('Updates from Vocs Code') && turn.step === 0) return { calls: [...new Set(turn.prompt.match(/job_[a-f0-9]{6}/g))].map((job) => ({ tool: 'request_merge', args: { job, summary: 'Checked by hand.' } })) };
+        return { text: 'Noted.' };
+      }
+    });
+    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
+    await win.getByText('Merge bot jobs into the same branch in the order they asked').click();
+    await expect.poll(async () => (await world!.invoke('bots:snapshot', undefined)).mergeQueue, soon).toEqual({ on: true, waiting: [] });
+    await win.getByRole('heading', { name: 'Merges in order' }).scrollIntoViewIfNeeded();
+    await shot('merge-order-setting');
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Helper');
+    await win.getByRole('button', { name: 'Bot settings' }).click();
+    const settings = win.getByRole('dialog', { name: 'Helper settings' });
+    await settings.getByLabel('Merging').selectOption('auto');
+    await settings.getByRole('button', { name: 'Save' }).click();
+    await settings.waitFor({ state: 'detached' });
+    await world!.setGithub((state) => { state.checking = true; });
+    await say(win, 'Do both');
+    await win.getByRole('button', { name: 'Jobs', exact: true }).click();
+    const lines = () => world!.win.getByTestId('bot-jobs').getByTestId('merge-turn').allInnerTexts().then((all) => all.map((line) => line.split(' · ')[0]).sort());
+    await expect.poll(lines, soon).toEqual(['1st in line to merge into main', '2nd in line to merge into main']);
+    await shot('merge-order');
+    const line = async () => (await world!.invoke('bots:snapshot', undefined)).mergeQueue!.waiting.map(({ jobId }) => jobId);
+    const order = await line();
+
+    await world!.app.close();
+    const saved = async () => JSON.parse(await fs.readFile(path.join(world!.dir, 'data', 'bot-reviews.json'), 'utf8')) as { mergeItems: { jobId: string; at: number }[]; mergeOperations?: { jobId: string; state: string }[] };
+    const kept = await saved();
+    expect(kept.mergeItems.sort((a, b) => a.at - b.at).map(({ jobId }) => jobId)).toEqual(order);
+    expect(kept.mergeOperations).toBeUndefined();
+    // Before it starts: otherwise its first look can be over, and the next one takes a minute.
+    await world!.setGithub((state) => { state.checking = false; });
+    await world!.relaunch({ closed: true });
+    await expect.poll(async () => (await jobs()).map(({ mergedBy, ended }) => [mergedBy, ended?.outcome]), { timeout: 120_000 }).toEqual([['bot', 'landed'], ['bot', 'landed']]);
+    const { mergeOperations = [] } = await saved();
+    expect(mergeOperations, 'each was sent once').toHaveLength(2);
+    expect(Object.fromEntries(mergeOperations.map(({ jobId, state }) => [jobId, state]))).toEqual(Object.fromEntries(order.map((id) => [id, 'landed'])));
+    expect(git(world!.origin, 'log', '--format=', '--name-only', 'main', '-2').split('\n').filter(Boolean).sort()).toEqual(['icons.ts', 'speed.ts']);
   }, 240_000);
 
   it('B-07, B-13: merges nothing past a message its job has not answered, whether that waited for a turn or cut one short', async () => {
@@ -1004,6 +1430,44 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await shot('background-stopped');
   }, 240_000);
 
+  it('B-64: says that the bot holds a job and why, in every list, and waits for the user again once nobody holds it', async () => {
+    const title = 'Move the settings page';
+    const why = 'waits until the sidebar change has landed';
+    const { win, shot } = await open({
+      settings: { uiMode: 'standard', theme: 'light', sidebarView: 'bots', windowBounds: { width: 1280, height: 820 } },
+      answer: (turn) => {
+        if (!isBot(turn)) return { text: turn.prompt.includes('Move it') ? 'The page is ready to move.' : 'Moved.' };
+        if (turn.prompt.endsWith('Move the page')) return turn.step ? { text: 'It is on its way.' } : { calls: [{ tool: 'start_job', args: { project: 'desktop', title, brief: 'Move it.' } }] };
+        if (turn.prompt.endsWith('Wait for the sidebar')) {
+          return turn.step === 0 ? { calls: [{ tool: 'list_jobs', args: {} }] } : turn.step === 1 ? { calls: [{ tool: 'message_job', args: { job: jobIn(turn.results.join(' ')), hold: why } }] } : { text: 'I will go on with it once the sidebar change is in.' };
+        }
+        if (turn.prompt.endsWith('It is in')) {
+          return turn.step === 0 ? { calls: [{ tool: 'list_jobs', args: {} }] } : turn.step === 1 ? { calls: [{ tool: 'message_job', args: { job: jobIn(turn.results.join(' ')), text: 'Go on now.' } }] } : { text: 'It goes on.' };
+        }
+        return { text: 'OK.' };
+      }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    await say(win, 'Move the page');
+    const places = [win.locator('.transcript').getByTestId('bot-job'), win.getByTestId('ongoing-job'), win.getByTestId('bot-job-row')];
+    for (const place of places) await place.getByText('Waits for you', { exact: true }).waitFor(soon);
+    await say(win, 'Wait for the sidebar');
+    for (const place of places) await place.getByText('On hold', { exact: true }).waitFor(soon);
+    await win.getByText('I will go on with it once the sidebar change is in.').waitFor(soon);
+    for (const place of places.slice(0, 2)) expect(await place.textContent()).toContain(`On hold by the bot: ${why}`);
+    expect(await places[2]!.getAttribute('title')).toContain(`On hold by the bot: ${why}`);
+    expect(await win.getByTestId('ongoing-jobs').getAttribute('data-needs')).toBeNull();
+    for (const theme of ['light', 'dark'] as const) {
+      await world!.invoke('settings:update', { theme });
+      await win.locator('.composer-box').hover();
+      await shot(`on-hold-${theme}`);
+    }
+    await say(win, 'It is in');
+    await expect.poll(async () => (await jobs())[0]?.hold, soon).toBeUndefined();
+    for (const place of places) await place.getByText('Waits for you', { exact: true }).waitFor(soon);
+  }, 180_000);
+
   it('B-52: Stop ends what a job started in the background, with its children, and leaves the same program of yours alone', async () => {
     const work = `const { spawn } = require('node:child_process'); const { writeFileSync } = require('node:fs');
       const child = spawn(process.execPath, ['-e', 'setTimeout(process.exit, 300000)'], { stdio: 'ignore' });
@@ -1263,8 +1727,9 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await line.getByText('Thinking…').waitFor(soon);
     expect(await states(strip, '.ongoing-desc', '.bot-pill'), 'its jobs stand where they stood').toEqual(above);
     expect(await states(tree.getByTestId('bot-job-row'), '.bot-job-title', '.bot-job-state')).toMatchObject(above);
-    const [status, jobsBox] = [(await line.boundingBox())!, (await win.locator('.ongoing-jobs').boundingBox())!];
-    expect(status.y + status.height).toBeLessThanOrEqual(jobsBox.y);
+    // Both at one moment: the chat scrolls on when the merge above the message box grows.
+    const [statusBottom, jobsTop] = await line.evaluate((el) => [el.getBoundingClientRect().bottom, document.querySelector('[data-testid="ongoing-jobs"]')!.getBoundingClientRect().top] as const);
+    expect(statusBottom).toBeLessThanOrEqual(jobsTop);
     await shot('tree-strip-chat');
     answer();
     await win.locator('.transcript').getByText('The flicker, once you say so.').waitFor(soon);

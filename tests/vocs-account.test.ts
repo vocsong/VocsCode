@@ -9,7 +9,16 @@ const account = (id = 'a'.repeat(64), T: { identityIssuer: string; hub: string }
   policy: { authorizationRequiredPerResource: true, localServersSynced: false, offlineCloudAccess: false }
 });
 const brokers: ReturnType<typeof createVocsAccount>[] = [];
-afterEach(async () => { vi.useRealTimers(); for (const broker of brokers.splice(0)) await broker.dispose(); });
+/** What `get` returned when the page was last told of a change: whatever a test did, that is the final state. */
+const told = new Map<(typeof brokers)[number], string>();
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const broker of brokers.splice(0)) {
+    const last = JSON.stringify(broker.get());
+    if (told.has(broker)) expect(told.get(broker)).toBe(last);
+    await broker.dispose();
+  }
+});
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => resolve = r); return { promise, resolve }; }
 function fixture(tokenOptions: Record<string, unknown> = {}, realm: VocsAccountRealm | null = 'staging', extra: Partial<Parameters<typeof createVocsAccount>[0]> = {}) {
   const T = VOCS_REALMS[realm ?? 'production'];
@@ -56,7 +65,8 @@ function fixture(tokenOptions: Record<string, unknown> = {}, realm: VocsAccountR
     callback.searchParams.set('code', 'synthetic-code'); callback.searchParams.set('state', browserUrl.searchParams.get('state')!);
     expect((await fetch(callback)).status).toBe(200);
   });
-  const broker = createVocsAccount({ ...(realm ? { realm } : {}), fetch: network as typeof fetch, openExternal, timeoutMs: 2000, ...extra }); brokers.push(broker);
+  const broker = createVocsAccount({ ...(realm ? { realm } : {}), fetch: network as typeof fetch, openExternal, timeoutMs: 2000, changed: () => { told.set(broker, JSON.stringify(broker.get())); }, ...extra }); brokers.push(broker);
+  told.set(broker, JSON.stringify(broker.get()));
   return { broker, network, calls, catalog, revoke, exchange, openExternal };
 }
 describe('staging account broker: actual SDK and loopback boundary', () => {

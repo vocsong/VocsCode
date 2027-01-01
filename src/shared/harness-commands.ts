@@ -90,6 +90,58 @@ export function sameHarnessCommands(a: readonly HarnessCommand[] | undefined, b:
   });
 }
 
+/**
+ * Who answers which slash name on one prompt surface. Suggestions, Enter, `/help` and sending all read
+ * the same value, so they cannot disagree. Names match in any case; text for the harness keeps its own.
+ */
+export interface SlashScope {
+  /** The app commands this surface answers. */
+  app: readonly { name: string; description: string; args?: string }[];
+  /** App commands this surface refuses. They still own their name, so the harness's is `//name`. */
+  refused?: readonly string[];
+  harness: readonly HarnessCommand[];
+  /** App commands that forward to the harness's command of the same name (`/compact`), so its duplicate is not listed. */
+  delegated?: readonly string[];
+  /** The command the session hands to the harness (shared/goal-driver.ts); the app's own is then out of play. */
+  nativeGoal?: string | null;
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Who answers an exact name. A prefix is a suggestion's business (`slashEntries`), never a match here. */
+function slashOwner(name: string, scope: SlashScope): { owner: 'app' | 'refused' | 'native'; name: string } | null {
+  const refused = scope.refused?.find((c) => sameName(c, name));
+  if (refused) return { owner: 'refused', name: refused };
+  if (scope.nativeGoal && sameName(scope.nativeGoal, name)) return { owner: 'native', name: scope.nativeGoal };
+  const app = scope.app.find((c) => sameName(c.name, name));
+  return app ? { owner: 'app', name: app.name } : null;
+}
+
+export type SlashRoute =
+  /** `line` is the typed line with the command in its own spelling and its arguments untouched. */
+  | { to: 'app'; name: string; args: string[]; line: string }
+  | { to: 'refused'; name: string }
+  /** `native` names the command when the session has handed it to the harness. */
+  | { to: 'harness'; text: string; native?: string };
+
+/** Where a trimmed line goes when it is sent. Anything the app does not own is the harness's, as typed. */
+export function slashRoute(line: string, scope: SlashScope): SlashRoute {
+  const typed = /^\/(\S+)/.exec(line)?.[1];
+  const match = typed ? slashOwner(typed, scope) : null;
+  if (!typed || !match) return { to: 'harness', text: harnessRoutedText(line, [...scope.app.map((c) => c.name), ...(scope.refused ?? [])]) ?? line };
+  const { owner, name } = match;
+  if (owner === 'refused') return { to: 'refused', name };
+  if (owner === 'native') return { to: 'harness', text: line, native: name };
+  const rest = line.slice(typed.length + 1);
+  return { to: 'app', name, args: rest.trim() ? rest.trim().split(/\s+/) : [], line: `/${name}${rest}` };
+}
+
+/** True when Enter runs the typed name as it stands; otherwise it takes the highlighted suggestion. */
+export function slashNameRuns(name: string, scope: SlashScope): boolean {
+  const match = slashOwner(name, scope);
+  return match ? match.owner !== 'refused' : harnessCommandNames(scope.harness).includes(name.toLowerCase());
+}
+
 /** One row of the composer's `/` popover. */
 export interface SlashEntry {
   /** What the row inserts after the leading slash: `review`, or `/pr` for a shadowed harness command. */
@@ -109,31 +161,20 @@ export interface SlashEntry {
  * `/model`), then the harness's own — the other way round for a bare `/`. A harness row matches on a prefix of its name, an alias, or a
  * `:`-separated segment (`/pdf` finds Pi's `skill:pdf`), and then on any substring, in that order.
  *
- * `delegated` names app commands that already forward to the harness's command of the same name
- * (`/compact`), so the harness duplicate adds nothing and is left out. `nativeGoal` is the command
- * the session hands to the harness (shared/goal-driver.ts): the harness row is then the real one and
- * the app row is dropped.
+ * This only ranks and lists. Who answers a name, and so which rows need a doubled slash, is `slashOwner`'s.
  */
-export function slashEntries(input: {
-  query: string;
-  app: readonly { name: string; description: string; args?: string }[];
-  harness: readonly HarnessCommand[];
-  delegated?: readonly string[];
-  nativeGoal?: string | null;
-}): SlashEntry[] {
+export function slashEntries(input: SlashScope & { query: string }): SlashEntry[] {
   const q = input.query.toLowerCase();
-  const native = input.nativeGoal?.toLowerCase();
-  const appNames = new Set(input.app.map((c) => c.name.toLowerCase()));
   const appRows: SlashEntry[] = input.app
-    .filter((c) => c.name.toLowerCase().startsWith(q) && c.name.toLowerCase() !== native)
+    .filter((c) => c.name.toLowerCase().startsWith(q) && slashOwner(c.name, input)?.owner === 'app')
     .map((c) => ({ insert: c.name, label: `/${c.name}`, description: c.description, args: c.args, source: 'app' }));
   const ranked: { rank: number; entry: SlashEntry }[] = [];
   for (const c of input.harness) {
-    const lower = c.name.toLowerCase();
-    if (input.delegated?.some((d) => d.toLowerCase() === lower)) continue;
+    if (input.delegated?.some((d) => sameName(d, c.name))) continue;
     const rank = matchRank(c, q);
     if (rank < 0) continue;
-    const shadowed = appNames.has(lower) && lower !== native;
+    const owner = slashOwner(c.name, input)?.owner;
+    const shadowed = owner === 'app' || owner === 'refused';
     ranked.push({
       rank,
       entry: { insert: shadowed ? `/${c.name}` : c.name, label: `/${c.name}`, description: c.description, args: c.argumentHint, source: 'harness', kind: c.kind, shadowed: shadowed || undefined }
@@ -162,7 +203,7 @@ function matchRank(c: HarnessCommand, q: string): number {
  * app owns are rewritten — a message that merely begins with `//` (a code comment) is left alone.
  */
 export function harnessRoutedText(line: string, appCommands: readonly string[]): string | null {
-  const m = /^\/\/([\w][\w:.\-/]*)(?=\s|$)/.exec(line);
-  if (!m || !appCommands.some((c) => c.toLowerCase() === m[1].toLowerCase())) return null;
+  const name = /^\/\/([\w][\w:.\-/]*)(?=\s|$)/.exec(line)?.[1];
+  if (!name || !appCommands.some((c) => sameName(c, name))) return null;
   return line.slice(1);
 }

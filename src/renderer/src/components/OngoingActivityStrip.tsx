@@ -13,9 +13,9 @@
  *   in their own sessions, so they show whether or not the bot itself is doing anything.
  */
 import { useEffect, useState } from 'react';
-import type { OngoingItem, SessionMeta } from '../../../shared/types';
-import { ongoingStripHeadline } from '../../../shared/ongoing';
-import { isBuilderSupervisor, type SessionOngoingProcess } from '../../../shared/processes';
+import type { OngoingItem, SessionMeta } from '@shared/types';
+import { ongoingStripHeadline } from '@shared/ongoing';
+import { isBuilderSupervisor, type SessionOngoingProcess } from '@shared/processes';
 import { canInvoke, invoke } from '../api';
 import { fmtDuration } from '../format';
 import { useStore } from '../store';
@@ -37,7 +37,7 @@ function itemIcon(item: OngoingItem): string {
   return 'activity';
 }
 
-function itemMeta(item: OngoingItem, now: number): string {
+function itemMeta(item: OngoingItem): string {
   const parts: string[] = [];
   if (item.kind === 'subagent') {
     if (item.turns) parts.push(`${item.turns} ${item.turns === 1 ? 'turn' : 'turns'}`);
@@ -49,9 +49,21 @@ function itemMeta(item: OngoingItem, now: number): string {
   } else if (item.kind === 'task' && item.detail && item.detail !== 'wakeup') {
     parts.push(item.detail.replace(/_/g, ' '));
   }
-  const elapsed = item.startedAt > 0 ? Math.max(0, now - item.startedAt) : 0;
-  if (elapsed >= 1_000) parts.push(fmtDuration(elapsed));
   return parts.join(' · ');
+}
+
+/** What is known about running work and how long it has run. It alone draws again each second. */
+function OngoingMeta({ text = '', since }: { text?: string; since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!(since > 0)) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const elapsed = since > 0 && now - since >= 1_000 ? fmtDuration(now - since) : '';
+  const shown = [text, elapsed].filter(Boolean).join(' · ');
+  return shown ? <span className="ongoing-meta muted small">{shown}</span> : null;
 }
 
 /** `plain` leaves out background work and processes: a bot's chat says so in its own status line. Its jobs stay. */
@@ -74,16 +86,7 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
   const [expanded, setExpanded] = useState(true);
   const [procsExpanded, setProcsExpanded] = useState(false);
   const [stopping, setStopping] = useState<Set<string>>(() => new Set());
-  const [now, setNow] = useState(() => Date.now());
   const toast = useStore((s) => s.toast);
-
-  // Tick elapsed durations once per second while anything is live.
-  useEffect(() => {
-    if (!hasAutonomous && !hasProcesses) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [hasAutonomous, hasProcesses]);
 
   if (!hasAutonomous && !hasProcesses && !jobs.length && !limited && !pullRequest) return null;
 
@@ -108,7 +111,8 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
     setStopping((prev) => new Set(prev).add(key));
     try {
       const res = await invoke('processes:end', { targets: [{ pid: proc.pid, startedAt: proc.startedAt }] });
-      if (res.failed.length) toast(res.failed[0]!.error, 'error');
+      const [failed] = res.failed;
+      if (failed) toast(failed.error, 'error');
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), 'error');
     } finally {
@@ -124,10 +128,11 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
   const canStopSubagent = canInvoke('subagents:stop');
   const canManageProcesses = canInvoke('processes:end');
 
-  const earliestAutonomous = hasAutonomous ? Math.min(...autonomous.map((i) => i.startedAt || now)) : 0;
-  const autonomousElapsed = earliestAutonomous > 0 && now - earliestAutonomous >= 1_000 ? fmtDuration(now - earliestAutonomous) : '';
+  const starts = autonomous.map((i) => i.startedAt).filter((at) => at > 0);
+  const earliestAutonomous = starts.length ? Math.min(...starts) : 0;
 
   const single = autonomous.length === 1 ? autonomous[0] : undefined;
+  const singleProcess = processes.length === 1 ? processes[0] : undefined;
   const singleRunId = single?.kind === 'subagent' ? single.runId : undefined;
   const willReport = !parentRunning && (single
     ? single.kind !== 'hook' && single.kind !== 'builder' && single.detail !== 'wakeup'
@@ -143,7 +148,7 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
               {single.label && single.detail !== 'wakeup' && (
                 <span className="ongoing-desc" title={single.label}>{single.label}</span>
               )}
-              {itemMeta(single, now) && <span className="ongoing-meta muted small">{itemMeta(single, now)}</span>}
+              <OngoingMeta text={itemMeta(single)} since={single.startedAt} />
               <span className="spacer" />
               {willReport && (
                 <span className="ongoing-hint muted small">Will report back</span>
@@ -182,46 +187,49 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
               >
                 <Spinner size={12} />
                 <span className="ongoing-headline">{ongoingStripHeadline(autonomous)}</span>
-                {autonomousElapsed && <span className="ongoing-meta muted small">{autonomousElapsed}</span>}
+                <OngoingMeta since={earliestAutonomous} />
                 <span className="spacer" />
                 {willReport && <span className="ongoing-hint muted small">Will report back</span>}
                 <Icon name={expanded ? 'chevron' : 'chevronRight'} size={12} />
               </button>
               {expanded && (
                 <ul className="ongoing-list">
-                  {autonomous.map((item) => (
-                    <li key={item.id} className="ongoing-row" data-testid="ongoing-item" data-kind={item.kind}>
-                      <Icon name={itemIcon(item)} size={12} />
-                      <span className="ongoing-row-name">
-                        {item.agent ? <span className="ongoing-agent">{item.agent}</span> : null}
-                        <span className="ongoing-desc" title={item.label}>{item.label}</span>
-                      </span>
-                      {itemMeta(item, now) && <span className="ongoing-meta muted small">{itemMeta(item, now)}</span>}
-                      <span className="spacer" />
-                      {canInspectSubagent && item.kind === 'subagent' && item.runId && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => useStore.getState().revealSubagentRun(session.id, item.runId!)}
-                          data-testid="ongoing-inspect"
-                        >
-                          Inspect
-                        </Button>
-                      )}
-                      {canStopSubagent && item.kind === 'subagent' && item.canStop && item.runId && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          icon="stop"
-                          disabled={stopping.has(item.runId)}
-                          onClick={() => void stopSubagent(item.runId!)}
-                          data-testid="ongoing-stop"
-                        >
-                          Stop
-                        </Button>
-                      )}
-                    </li>
-                  ))}
+                  {autonomous.map((item) => {
+                    const { runId } = item;
+                    return (
+                      <li key={item.id} className="ongoing-row" data-testid="ongoing-item" data-kind={item.kind}>
+                        <Icon name={itemIcon(item)} size={12} />
+                        <span className="ongoing-row-name">
+                          {item.agent ? <span className="ongoing-agent">{item.agent}</span> : null}
+                          <span className="ongoing-desc" title={item.label}>{item.label}</span>
+                        </span>
+                        <OngoingMeta text={itemMeta(item)} since={item.startedAt} />
+                        <span className="spacer" />
+                        {canInspectSubagent && item.kind === 'subagent' && runId && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => useStore.getState().revealSubagentRun(session.id, runId)}
+                            data-testid="ongoing-inspect"
+                          >
+                            Inspect
+                          </Button>
+                        )}
+                        {canStopSubagent && item.kind === 'subagent' && item.canStop && runId && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="stop"
+                            disabled={stopping.has(runId)}
+                            onClick={() => void stopSubagent(runId)}
+                            data-testid="ongoing-stop"
+                          >
+                            Stop
+                          </Button>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </>
@@ -231,16 +239,14 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
 
       {hasProcesses && (
         <div className="ongoing-strip ongoing-processes" role="status" data-testid="ongoing-processes">
-          {processes.length === 1 ? (
-            <div className="ongoing-head" data-pid={processes[0]!.pid}>
-              <Icon name={processes[0]!.terminalId ? 'terminal' : 'activity'} size={12} />
+          {singleProcess ? (
+            <div className="ongoing-head" data-pid={singleProcess.pid}>
+              <Icon name={singleProcess.terminalId ? 'terminal' : 'activity'} size={12} />
               <span className="ongoing-headline">Background process running</span>
-              <span className="ongoing-desc mono" title={processes[0]!.command ?? processes[0]!.name}>{processes[0]!.label}</span>
-              <span className="ongoing-pid mono muted small" data-testid="ongoing-process-pid">PID {processes[0]!.pid}</span>
-              {processes[0]!.detached && <span className="process-flag">detached</span>}
-              {processes[0]!.startedAt > 0 && now - processes[0]!.startedAt >= 1_000 && (
-                <span className="ongoing-meta muted small">{fmtDuration(now - processes[0]!.startedAt)}</span>
-              )}
+              <span className="ongoing-desc mono" title={singleProcess.command ?? singleProcess.name}>{singleProcess.label}</span>
+              <span className="ongoing-pid mono muted small" data-testid="ongoing-process-pid">PID {singleProcess.pid}</span>
+              {singleProcess.detached && <span className="process-flag">detached</span>}
+              <OngoingMeta since={singleProcess.startedAt} />
               <span className="spacer" />
               <Button size="sm" variant="ghost" onClick={() => useStore.getState().setPanelBottomTab('processes')} data-testid="ongoing-open-processes">
                 Processes
@@ -250,9 +256,9 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
                   size="sm"
                   variant="ghost"
                   icon="x"
-                  disabled={stopping.has(`proc:${processes[0]!.pid}:${processes[0]!.startedAt}`)}
-                  onClick={() => void endProcess(processes[0]!)}
-                  aria-label={`End ${processes[0]!.label}`}
+                  disabled={stopping.has(`proc:${singleProcess.pid}:${singleProcess.startedAt}`)}
+                  onClick={() => void endProcess(singleProcess)}
+                  aria-label={`End ${singleProcess.label}`}
                   title="End this process and everything it started"
                   data-testid="ongoing-end-process"
                 />
@@ -287,9 +293,7 @@ export function OngoingActivityStrip({ session, pullRequest, plain = false, onJo
                         <span className="ongoing-desc mono" title={proc.command ?? proc.name}>{proc.label}</span>
                         <span className="ongoing-pid mono muted small" data-testid="ongoing-process-pid">PID {proc.pid}</span>
                         {proc.detached && <span className="process-flag">detached</span>}
-                        {proc.startedAt > 0 && now - proc.startedAt >= 1_000 && (
-                          <span className="ongoing-meta muted small">{fmtDuration(now - proc.startedAt)}</span>
-                        )}
+                        <OngoingMeta since={proc.startedAt} />
                         <span className="spacer" />
                         {canManageProcesses && (
                           <Button

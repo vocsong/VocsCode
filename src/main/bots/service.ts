@@ -1,15 +1,20 @@
 /** Vocs Bots in the main process: the owner's actions, and what the session manager asks about bot sessions. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { BOT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan, userTurnsOnly } from '../../shared/bots';
+import { BOT_LIMITS, DEFAULT_CONTEXT_LIMITS, WORKING_JOBS, botProjects, EMPTY_BOTS, isOpenJob, isOverJob, lateNote, type Bot, type BotContextLimit, type BotJobWork, type BotProfile, type BotsSnapshot, type LeftoverResult, type LeftoverScan, userTurnsOnly } from '../../shared/bots';
 import { leftLine } from '../../shared/bot-activity';
 import type { BotSessionTag, McpServerDef, SessionEventEnvelope, SessionMeta } from '../../shared/types';
 import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
-import type { ReviewAction, ReviewQuote } from '../../shared/review';
+import type { ReviewAction, InvestigationQuote, ReviewQuote } from '../../shared/review';
+import { OWN_REVIEWS } from '../../shared/own-review';
+import type { AutoChange, AutoQuote } from '../../shared/review-auto';
+import type { JobTestMatrix } from '../../shared/test-matrix';
 import type { JobVerification } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
+import { draftRule } from '../review/base';
 import { ReviewService } from '../review/service';
+import { OwnReviews } from '../review/standalone';
 import { SessionEndpoints } from '../mcp/session-endpoints';
 import { which } from '../runtime';
 import type { SessionBots } from '../session-types';
@@ -17,32 +22,45 @@ import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
 import { jobVerification } from '../verification/job';
+import { jobTestMatrix } from '../verification/matrix';
 import { holdsWork } from './cleanup';
+import { BotDecisions } from './decisions';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
 import { BotJobs, type TurnEnd } from './jobs';
 import { Leftovers } from './leftovers';
 import { BotLimits } from './limits';
+import { LocalSync } from './local-sync';
 import { recordDecision } from './recaps';
-import { chatInstructions, jobInstructions, stateText } from './prompts';
-import { newBotId, type BotState } from './store';
+import { asksForReply, chatInstructions, jobInstructions, stateText } from './prompts';
+import { newBotId, profileSchema, type BotState } from './store';
 import { BotTools } from './tools';
 import { BotWakes } from './wakes';
-import { dropRestorePoint, restoreBranch } from './worktrees';
+import { dropRestorePoint, projectBase, restoreBranch } from './worktrees';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+function setLimits(bot: Bot, { contextLimit, jobContextLimit }: BotProfile): void {
+  if (contextLimit) bot.contextLimit = contextLimit; else delete bot.contextLimit;
+  if (jobContextLimit) bot.jobContextLimit = jobContextLimit; else delete bot.jobContextLimit;
+}
+
+const CARD_REMINDER = 'card-reminder';
 /** How long a finished job stays listed. */
 const KEEP_ENDED_MS = 90 * DAY_MS;
 
-export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove';
+export type JobAction = 'stop' | 'drop' | 'clean' | 'start' | 'merge' | 'ask' | 'continue' | 'hold' | 'keep' | 'remove' | 'sync';
 
 export class BotService implements SessionBots {
   private readonly ctx: BotContext;
   private readonly limits: BotLimits;
   private readonly wakes: BotWakes;
   private readonly jobs: BotJobs;
+  private readonly decisions: BotDecisions;
   private readonly tool: BotTools;
   private readonly spare: Leftovers;
   private readonly reviews: ReviewService;
+  private readonly sync: LocalSync;
+  /** Those the user asks for outside a job. */
+  readonly own: OwnReviews;
   private readonly lanes = new Lanes();
   /** How often the owner edited each bot since the app started. */
   private readonly edits = new Map<string, number>();
@@ -62,8 +80,11 @@ export class BotService implements SessionBots {
     this.limits = new BotLimits(this.ctx, () => this.goOn());
     this.wakes = new BotWakes(this.ctx, this.limits, (event) => this.jobs.holdsBack(event));
     this.jobs = new BotJobs(this.ctx, (news, change) => this.wakes.tell(news, change), (botId) => this.wakes.pending(botId), (botId) => !!this.unread.get(botId)?.size, (botId) => this.outdated.has(botId), (botId) => this.wakes.checkInSoon(botId), (botId) => this.wakes.isDeaf(botId), this.limits);
-    this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news));
-    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, (botId) => this.changed(botId));
+    this.reviews = this.jobs.reviews = new ReviewService(this.ctx, this.limits, this.jobs, (news) => this.wakes.tell(news), (botId, ask) => this.decisions.askFor(botId, ask));
+    this.sync = this.jobs.sync = new LocalSync(this.ctx, (news, change) => this.wakes.tell(news, change));
+    this.own = new OwnReviews(this.ctx, this.limits, this.reviews);
+    this.decisions = new BotDecisions(this.ctx, this.jobs, this.wakes);
+    this.tool = new BotTools(this.ctx, this.jobs, this.wakes, this.decisions, (botId) => this.changed(botId), (sessionId, commit) => this.reviews.handOver(sessionId, commit));
     this.spare = new Leftovers({
       stuckMs: this.ctx.waits.stuckMs,
       inUse: () => this.ctx.inUse(), mergedHeads: (root) => deps.github.mergedHeads(root),
@@ -80,11 +101,15 @@ export class BotService implements SessionBots {
   start(): Promise<void> {
     return this.ready ??= (async () => {
       await this.deps.store.load();
+      // They need no bot, so they work without the saved ones too.
+      await this.own.start().catch(this.warn('own reviews'));
       if (this.deps.store.problem) return;
       await this.wakes.reconcile();
       await this.tellUnread();
       await this.reviews.start();
       await this.jobs.recover();
+      this.reviews.resume();
+      await this.sync.start();
       await this.prune();
       this.pruneTimer = setInterval(() => void this.prune().catch(this.warn('restore points')), DAY_MS);
       this.pruneTimer.unref?.();
@@ -97,6 +122,38 @@ export class BotService implements SessionBots {
   private goOn(): void {
     for (const bot of this.ctx.state.bots) this.jobs.launchReady(bot.id);
     this.wakes.retryAll();
+    this.reviews.soon();
+  }
+
+  /** The user stopped everything the app starts by itself. Read before the saved bots are, so it holds from the first moment. */
+  get isAutomationStopped(): boolean { return this.ctx.automation.stopped; }
+
+  /** Only the user's window comes here. Counts at once, also if it can't be saved. */
+  async stopAutomation(): Promise<string> {
+    const saving = this.ctx.automation.stopAll();
+    this.jobs.automationStopped();
+    this.deps.changed();
+    const [saved, ...ended] = await Promise.allSettled([saving, this.reviews.stopAll(), this.own.stopAll()]);
+    this.deps.changed();
+    if (saved.status === 'rejected') throw new Error(`Everything is stopped, but that could not be saved: ${errorMessage(saved.reason)} The app tries again by itself. If Vocs Code closes before that, it goes on after the next start.`);
+    for (const one of ended) if (one.status === 'rejected') throw new Error(`Everything is stopped, but that could not be saved for a review: ${errorMessage(one.reason)}`);
+    return 'All automation is stopped';
+  }
+
+  /** Only the user's window comes here. What waited goes on. Reviews that were ended stay ended. */
+  async allowAutomation(): Promise<string> {
+    await this.ctx.automation.allow();
+    this.deps.changed();
+    this.goOn();
+    this.sync.soon();
+    return 'Automation goes on';
+  }
+
+  /** Only the user's window comes here. It changes in what order merges go, never whether one may. */
+  async setMergeQueue(on: boolean): Promise<string> {
+    await this.jobs.setMergeQueue(on);
+    this.deps.changed();
+    return on ? 'Merges go one after the other' : 'Merges go as before';
   }
 
   /**
@@ -124,9 +181,13 @@ export class BotService implements SessionBots {
     this.limits.close();
     this.wakes.close();
     this.jobs.close();
-    this.reviews.close();
-    return Promise.all([this.deps.store.close(), this.reviews.store.flush()]).then(() => undefined);
+    this.sync.close();
+    this.own.close();
+    return Promise.all([this.deps.store.close(), this.reviews.close(), this.own.store.flush(), this.ctx.automation.close().catch(this.warn('automation'))]).then(() => undefined);
   }
+
+  /** The very last thing before the app is gone: what had to wait for that because it runs from that folder. */
+  updateHeld(): Promise<void> { return this.sync.finish(); }
 
   /** Windows is ending every program, in no set order: a job whose agent goes first has not finished what it had running. */
   systemEnding(): void { this.jobs.systemEnding(); }
@@ -151,18 +212,24 @@ export class BotService implements SessionBots {
       draft.jobs = draft.jobs.filter((job) => !old.some((gone) => gone.id === job.id));
     });
     await this.reviews.prune();
+    await this.jobs.tidyMergeQueue();
   }
 
   snapshot(): BotsSnapshot {
-    if (this.deps.store.problem) return { ...EMPTY_BOTS, problem: this.deps.store.problem };
-    const { bots, jobs, suggestions, restore, recaps } = this.ctx.state;
+    const own = this.own.views();
+    const automation = this.ctx.automation.view();
+    const ownReviews = { ...(own.length ? { ownReviews: structuredClone(own) } : {}), ...(automation ? { automation: { ...automation } } : {}) };
+    if (this.deps.store.problem) return { ...EMPTY_BOTS, ...ownReviews, problem: this.deps.store.problem };
+    const { bots, jobs, suggestions, decisions, restore, recaps } = this.ctx.state;
     const reviews = this.reviews.views();
     const { problem } = this.reviews.store;
+    const autoReviews = this.reviews.autoView();
+    const mergeQueue = this.jobs.mergeQueue();
     return structuredClone({
-      ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}),
+      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}), ...(autoReviews ? { autoReviews } : {}), ...(mergeQueue ? { mergeQueue } : {}),
       recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
-      jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, restore
+      jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, decisions, restore
     });
   }
 
@@ -188,12 +255,41 @@ export class BotService implements SessionBots {
       return this.chatText(bot);
     }
     const job = this.ctx.findJob(meta.bot.jobId);
-    return job && jobInstructions(bot, job);
+    if (!job) return;
+    // Antigravity gets these in front of each message from its bot, and the first of those is the brief.
+    const isFirst = meta.config.harness === 'antigravity' && job.briefs?.[meta.id] !== undefined;
+    const brief = job.ownBriefs?.[meta.id] ?? (meta.id === job.builderSessionId ? job.brief : undefined);
+    return jobInstructions(bot, job, isFirst ? undefined : brief, this.pullRequestRule(job.projectRoot), meta.id === job.builderSessionId ? this.reviews.owns(job) : undefined);
   }
 
-  review(meta: SessionMeta): ReviewContext | undefined { return this.reviews.context(meta); }
+  /** Reviewers keep the app's own setting. */
+  contextLimit(meta: SessionMeta): BotContextLimit {
+    const bot = this.botOf(meta);
+    if (!bot || !meta.bot || meta.bot.role === 'review') return 'app';
+    return (meta.bot.role === 'chat' ? bot.contextLimit : bot.jobContextLimit) ?? DEFAULT_CONTEXT_LIMITS[meta.bot.role];
+  }
 
-  private chatText(bot: Bot): string { return chatInstructions(bot, botProjects(bot, this.deps.settings().folders)); }
+  outOfUsage(meta: SessionMeta): boolean { return this.limits.blocksSession(meta); }
+
+  review(meta: SessionMeta): ReviewContext | undefined { return meta.bot?.botId === OWN_REVIEWS ? this.own.context(meta) : this.reviews.context(meta); }
+
+  /** Whether the user wants a project's pull requests to begin as drafts. Undefined: they have not said. */
+  private pullRequestRule(root: string): 'draft' | 'ready' | undefined { return this.deps.settings().folderSessionDefaults?.[root]?.pullRequests; }
+
+  private chatText(bot: Bot): string {
+    const projects = botProjects(bot, this.deps.settings().folders);
+    return chatInstructions(bot, projects, projects.filter((root) => this.pullRequestRule(root) === 'draft'));
+  }
+
+  /** What each project's own rules say about drafts, for the user to confirm. Reads only. */
+  async draftRules(): Promise<{ root: string; file: string; says: string }[]> {
+    const found = await Promise.all(this.deps.settings().folders.map(async (root) => {
+      const base = await projectBase(root);
+      const rule = base && await draftRule(root, base.sha);
+      return rule ? [{ root, ...rule }] : [];
+    }));
+    return found.flat();
+  }
 
   /** What the user changed about a bot since its harness was told who it is. Asking for it passes it on. */
   private changed(botId: string): string | undefined {
@@ -204,8 +300,13 @@ export class BotService implements SessionBots {
     return this.chatText(this.ctx.bot(botId));
   }
 
+  /** For a job only whether the app reviews it: its builder has a tool more then, and is told so. */
   revision(meta: SessionMeta): string {
     const bot = this.botOf(meta);
+    if (meta.bot?.role === 'job') {
+      const job = this.ctx.findJob(meta.bot.jobId);
+      return job && meta.id === job.builderSessionId && this.reviews.owns(job) || '';
+    }
     return JSON.stringify([bot && this.edits.get(bot.id), bot && botProjects(bot, this.deps.settings().folders)]);
   }
 
@@ -223,13 +324,15 @@ export class BotService implements SessionBots {
 
   async tools(sessionId: string, current: () => boolean): Promise<ResolvedServer[]> {
     const bot = this.deps.sessions.get(sessionId)?.bot;
-    if (bot?.role !== 'chat') return [];
-    const endpoint = await this.endpoints.open(sessionId, current, async (input) => JSON.stringify(await this.tool.call(bot.botId, input)));
+    const job = bot?.role === 'job' ? this.ctx.findJob(bot.jobId) : undefined;
+    if (!bot || bot.role !== 'chat' && !(job && sessionId === job.builderSessionId && this.reviews.owns(job))) return [];
+    const { botId } = bot;
+    const endpoint = await this.endpoints.open(sessionId, current, async (input) => JSON.stringify(await (job ? this.tool.submit(sessionId, input) : this.tool.call(botId, input))));
     if (!endpoint) throw new Error('This bot’s tools could not start.');
     const node = which('node');
     const def: McpServerDef = {
       id: 'vocs-bots', builtin: 'vocs-bots', transport: 'stdio', command: node ?? process.execPath, args: [this.deps.serverPath], timeoutMs: 110_000,
-      env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token }
+      env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), VOCS_BOTS_URL: endpoint.url, VOCS_BOTS_TOKEN: endpoint.token, ...(job ? { VOCS_BOTS_FOR: 'job' } : {}) }
     };
     return [{ def, missing: [], secretEnvKeys: ['VOCS_BOTS_TOKEN'], secretHeaderKeys: [] }];
   }
@@ -297,7 +400,7 @@ export class BotService implements SessionBots {
 
   /** Stopping a bot also stops what it was asking for, and one of its jobs is not what it called ready any more. */
   halted({ id, bot }: SessionMeta): void {
-    if (bot?.role === 'review') { this.reviews.halted(id); return; }
+    if (bot?.role === 'review') { (bot.botId === OWN_REVIEWS ? this.own : this.reviews).halted(id); return; }
     this.ctx.forgetBackground(id);
     const turn = this.turning.get(id);
     if (turn) turn.stopped = true;
@@ -314,7 +417,7 @@ export class BotService implements SessionBots {
 
   onEvent({ sessionId, event }: SessionEventEnvelope): void {
     const reviewer = this.deps.sessions.get(sessionId);
-    if (reviewer?.bot?.role === 'review') { this.reviews.onEvent(reviewer, event); return; }
+    if (reviewer?.bot?.role === 'review') { (reviewer.bot.botId === OWN_REVIEWS ? this.own : this.reviews).onEvent(reviewer, event); return; }
     this.jobs.onEvent(sessionId, event);
     if (event.type !== 'item.upsert' && event.type !== 'status' && event.type !== 'approval.request') return;
     const meta = this.deps.sessions.get(sessionId);
@@ -340,6 +443,7 @@ export class BotService implements SessionBots {
       return;
     }
     const { item } = event;
+    if (owner.role === 'job' && item.kind === 'tool') this.reviews.saw(owner.jobId, sessionId, item);
     if (owner.role === 'job' && item.kind === 'approval') {
       const resolved = !!item.decision;
       void this.ctx.update((draft) => recordDecision(draft, owner.jobId, `${sessionId}:${item.id}`, resolved)).catch(this.warn(`${owner.jobId} decision`));
@@ -365,7 +469,11 @@ export class BotService implements SessionBots {
     this.turning.delete(meta.id);
     if (turn.limit) void (owner.role === 'job' ? this.jobs.limited(owner.jobId, meta, turn.limit) : this.limits.hit(meta, turn.limit, () => undefined)).catch(this.warn(`${botId} limit`));
     if (owner.role === 'job') this.jobs.onTurn(meta.id, turn);
-    else void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id, !!turn.limit).catch(this.warn(`${botId} turn`));
+    else {
+      // Read before the turn is over: what comes next has an origin of its own.
+      const alone = turn.status === 'completed' && !['user', 'answer'].includes(this.wakes.origin(botId)) && !this.wakes.wasTold(botId, CARD_REMINDER);
+      void this.wakes.turnEnded(botId, turn.status, turn.cut ? undefined : turn.id, !!turn.limit).then(() => alone ? this.remindOfCard(botId, meta.id) : undefined).catch(this.warn(`${botId} turn`));
+    }
   }
 
   /** Not every harness ends a turn it is stopped in, crashes in, or began for a message it then refused. */
@@ -383,7 +491,9 @@ export class BotService implements SessionBots {
 
   onSessionsChanged(): void {
     this.reviews.soon();
+    this.own.soon();
     this.jobs.onSessionsChanged();
+    this.sync.look();
     this.endCutTurns();
     this.wakes.retryAll();
     // Before the window gets the sessions, so a job never looks forgotten between its turn and its report.
@@ -428,6 +538,9 @@ export class BotService implements SessionBots {
 
   async update(botId: string, profile: BotProfile): Promise<Bot> {
     const before = this.ctx.bot(botId);
+    const kept = Object.keys(profileSchema.shape).filter((key) => key !== 'contextLimit' && key !== 'jobContextLimit') as (keyof BotProfile)[];
+    // A session looks these up before each turn, so its runtime can stay.
+    if (kept.every((key) => JSON.stringify(before[key]) === JSON.stringify(profile[key]))) return this.ctx.editBot(botId, (draft) => { setLimits(draft, profile); return structuredClone(draft); });
     const moved = before.harness !== profile.harness || JSON.stringify(before.model) !== JSON.stringify(profile.model);
     const chat = before.chatSessionId ? this.deps.sessions.get(before.chatSessionId) : undefined;
     if (moved && chat && !this.ctx.settled(chat)) throw new Error('This bot is in the middle of a turn. Change its harness or model once it is idle.');
@@ -437,9 +550,12 @@ export class BotService implements SessionBots {
       if (!profile.jobHarness) delete draft.jobHarness;
       if (!profile.model) delete draft.model;
       if (!profile.effort) delete draft.effort;
+      if (!profile.afterMerge) delete draft.afterMerge;
       if (profile.maxWorkingJobs === undefined) delete draft.maxWorkingJobs;
+      setLimits(draft, profile);
     }));
     if ((profile.maxWorkingJobs ?? WORKING_JOBS.default) > (before.maxWorkingJobs ?? WORKING_JOBS.default)) this.jobs.launchReady(botId);
+    if (profile.afterMerge) await this.sync.forget(botId);
     if (chat && (moved || before.name !== profile.name)) await this.deps.sessions.reconfigureForBot(chat.id, { name: profile.name, ...(moved ? { runsOn: profile } : {}) });
     const effort = profile.effort ?? this.deps.settings().defaultEffort;
     if (chat && effort && (before.harness !== profile.harness || before.effort !== profile.effort)) await this.deps.sessions.setEffort(chat.id, effort);
@@ -477,6 +593,7 @@ export class BotService implements SessionBots {
       draft.bots = draft.bots.filter((bot) => bot.id !== botId);
       draft.jobs = draft.jobs.filter(other);
       draft.suggestions = draft.suggestions.filter(other);
+      draft.decisions = draft.decisions.filter(other);
       draft.events = draft.events.filter(other);
       draft.unread = draft.unread.filter(other);
       delete draft.checkIns[botId];
@@ -509,20 +626,45 @@ export class BotService implements SessionBots {
       const report = store.current.attempts.find(({ id }) => id === round.id)?.report;
       return report && await store.kept(report) === undefined ? { ...round, unverifiable: true } : round;
     }));
-    return jobVerification(job, review && { ...review, rounds });
+    if (!review) return jobVerification(job, undefined);
+    return jobVerification(job, { ...review, rounds }, undefined, ({ head, base, baseBranch }) => this.reviews.standsOn(jobId, { head, base, target: baseBranch }));
   }
 
+  /** Which test groups of its pull request's newest CI run really ran. Only reads. */
+  testMatrix(jobId: string): Promise<JobTestMatrix> { return jobTestMatrix(this.ctx.job(jobId)); }
+
   reviewQuote(jobId: string): Promise<ReviewQuote> { return this.reviews.quote(jobId); }
+
+  investigationQuote(jobId: string, finding: string): Promise<InvestigationQuote> { return this.reviews.questionQuote(jobId, finding); }
 
   /** `head`: the commit the user was shown before they agreed to it. */
   async reviewAction(jobId: string, input: ReviewAction): Promise<string> {
     this.ctx.job(jobId);
     switch (input.action) {
       case 'start': return this.reviews.request(jobId, input);
-      case 'stop': return this.reviews.stop(jobId);
-      case 'repair': return this.reviews.allowRepair(jobId, true);
-      case 'no-repair': return this.reviews.allowRepair(jobId, false);
+      case 'investigate': return this.reviews.requestInvestigation(jobId, input);
+      case 'stop': return this.reviews.stopByUser(jobId);
+      case 'pause': return this.reviews.pause(jobId);
+      case 'resume': return this.reviews.goOnByUser(jobId);
+      case 'repair': return this.reviews.repairByUser(jobId, true);
+      case 'no-repair': return this.reviews.repairByUser(jobId, false);
     }
+  }
+
+  autoReviewQuote(scope: 'project' | 'job', key: string): Promise<AutoQuote> { return this.reviews.autoQuote(scope, key); }
+
+  /** Only the user's window comes here. */
+  async setAutoReview(change: AutoChange): Promise<string> {
+    if (change.scope === 'bot') this.ctx.bot(change.key);
+    await this.reviews.setAuto(change);
+    if (change.scope === 'bot' && change.mode === 'repair') return 'It goes by what each project says';
+    return change.mode === 'off' ? 'Nothing is reviewed by itself here any more' : change.mode === 'review' ? 'Reviewed by itself, without repair' : 'Reviewed and repaired by itself';
+  }
+
+  /** The project was taken out of the app. If it comes back, it begins without a switch. */
+  async forgetProject(root: string): Promise<void> {
+    await this.start();
+    if (!this.reviews.store.problem) await this.reviews.auto.forget(({ scope, key }) => scope === 'project' && samePath(key, root));
   }
 
   async jobAction(jobId: string, action: JobAction, agreed?: string[]): Promise<string> {
@@ -537,7 +679,7 @@ export class BotService implements SessionBots {
       }
       case 'merge':
         await this.jobs.letThrough(jobId);
-        return 'It merges once it’s ready and its checks pass';
+        return this.isAutomationStopped ? 'You stopped all automation, so it asks you once it’s ready' : 'It merges once it’s ready and its checks pass';
       case 'ask': {
         const late = this.jobs.isSending(jobId);
         await this.jobs.askFirst([this.ctx.job(jobId)], true);
@@ -564,6 +706,7 @@ export class BotService implements SessionBots {
       case 'start':
         await this.jobs.retryStart(jobId);
         return 'Starting';
+      case 'sync': return this.sync.now(jobId);
       case 'continue': return this.jobs.continueNow(jobId);
       case 'hold': return this.jobs.hold(jobId);
     }
@@ -600,6 +743,22 @@ export class BotService implements SessionBots {
     if (!bot || !bot.held && !bot.restored && !this.limits.blocksChat(bot)) return false;
     await this.wakes.oweRoutine(bot.id, routine, routine.prompt, bot.restored ? 'you were on hold, because the saved bots had been damaged' : undefined);
     return true;
+  }
+
+  /** Only the user's window comes here. Without an answer the question was dismissed. */
+  async answerDecision(id: string, answer?: { chosen: number[]; words?: string | undefined }): Promise<void> {
+    await this.decisions.answer(id, answer && { chosen: answer.chosen, ...(answer.words ? { words: answer.words } : {}) });
+  }
+
+  /** It asked in its text for a reply, by itself, and nothing is on a card. It is reminded once, and not of what it says to that. */
+  private async remindOfCard(botId: string, chat: string): Promise<void> {
+    const open = () => this.decisions.open(botId).length > 0 || this.ctx.state.jobs.some((job) => job.botId === botId && !job.ended && (!!job.mergeRequest?.cardId || this.ctx.sessionsOf(job).some(({ status }) => status === 'awaiting')));
+    if (open()) return;
+    const items = await this.deps.sessions.transcript(chat);
+    const from = items.findLastIndex((item) => item.kind === 'user');
+    const said = items.slice(from + 1).findLast((item) => item.kind === 'assistant');
+    if (said?.kind !== 'assistant' || !asksForReply(said.text) || open()) return;
+    await this.wakes.tell({ botId, key: CARD_REMINDER, title: 'Put it on a card', text: 'Your last message asked the user to reply with something, but nothing waits for them on a card, and they may never find it. If you need their decision, call ask_decision now, or request_merge with ask for a merge. Otherwise call nothing_to_report. Do nothing else.' });
   }
 
   async answerSuggestion(id: string, answer: 'started' | 'later' | 'never'): Promise<void> {

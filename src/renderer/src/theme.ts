@@ -45,15 +45,9 @@ export function applyTheme(mode: ThemeMode, palette: PaletteId = DEFAULT_PALETTE
 }
 
 /** The mode currently on `<html>`, for code that reads the DOM rather than the store. */
-export function activeThemeMode(): ThemeMode {
+function activeThemeMode(): ThemeMode {
   const mode = document.documentElement.getAttribute('data-theme');
   return isThemeMode(mode) ? mode : DEFAULT_THEME_MODE;
-}
-
-/** The palette currently on `<html>`. */
-export function activePalette(): PaletteId {
-  const id = document.documentElement.getAttribute('data-palette');
-  return isPaletteId(id) ? id : DEFAULT_PALETTE;
 }
 
 /** The scheme the window paints right now: the mode, with System resolved against the OS. */

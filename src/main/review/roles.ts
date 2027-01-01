@@ -11,6 +11,7 @@ import { botEffort, type Bot, type BotJob } from '../../shared/bots';
 import type { ModelFamily, ReviewAxis, ReviewIndependence, SessionRole, SettingSource } from '../../shared/review';
 import type { AppSettings, EffortLevel, HarnessId, ModelRef } from '../../shared/types';
 import { claudeRoute } from '../harness/claude-provider';
+import { claudeStateFiles, reviewEnvHold, reviewRoute } from '../harness/claude-review';
 
 export interface RoleSession {
   harness: HarnessId;
@@ -51,8 +52,8 @@ export function independence(builder: string | undefined, reviewer: string | und
   return one === 'unknown' || other === 'unknown' ? 'unknown' : one === other ? 'same' : 'different';
 }
 
-const SIGN_IN = /^(?:apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|forceLogin\w+)$/;
-const SIGN_IN_ENV = /^(?:ANTHROPIC_|AWS_|GOOGLE_|GCLOUD_|CLOUD_ML_|VERTEX_|AZURE_|CLAUDE_CODE_(?:USE_|SKIP_|OAUTH_|API_|CLIENT_))/;
+const SIGN_IN = /^(?:apiKeyHelper|proxyAuthHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|forceLogin\w+)$/;
+const SIGN_IN_ENV = /^(?:ANTHROPIC_|AWS_|GOOGLE_|GCLOUD_|CLOUD_ML_|VERTEX_|AZURE_|CLAUDE_CODE_(?:USE_|SKIP_|OAUTH_|API_|CLIENT_)|(?:HTTPS?|ALL)_PROXY$|NODE_EXTRA_CA_CERTS$|USE_BUILTIN_RIPGREP$|RIPGREP_CONFIG_PATH$)/i;
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export interface HarnessFileSettings { held?: string; model?: string; effort?: EffortLevel }
@@ -62,6 +63,8 @@ export interface HarnessFileSettings { held?: string; model?: string; effort?: E
  * hold hooks and rules. Model and effort are passed on by value; a sign-in can't be, so it holds the review.
  */
 export async function claudeFileSettings(sources: readonly string[], projectRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<HarnessFileSettings> {
+  const variable = reviewEnvHold(env);
+  if (variable) return { held: variable };
   const home = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
   const files = [
     ...(sources.includes('user') ? [path.join(home, 'settings.json')] : []),
@@ -69,10 +72,12 @@ export async function claudeFileSettings(sources: readonly string[], projectRoot
     ...(sources.includes('local') ? [path.join(projectRoot, '.claude', 'settings.local.json')] : [])
   ];
   const found: HarnessFileSettings = {};
-  for (const file of files) {
+  // Claude Code sets the variables in this one whatever settings it is told to load.
+  const state = claudeStateFiles(env);
+  for (const file of [...state, ...files]) {
     let settings: unknown;
     try {
-      settings = JSON.parse(await fs.readFile(file, 'utf8'));
+      settings = JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       return { held: `Claude Code’s settings file ${file} can’t be read, so the app can’t tell how you sign in.` };
@@ -80,8 +85,10 @@ export async function claudeFileSettings(sources: readonly string[], projectRoot
     if (!settings || typeof settings !== 'object') continue;
     const { env: variables, model, effortLevel } = settings as { env?: unknown; model?: unknown; effortLevel?: unknown };
     const names = variables && typeof variables === 'object' ? Object.keys(variables) : [];
-    const signIn = Object.keys(settings).find((key) => SIGN_IN.test(key)) ?? names.find((name) => SIGN_IN_ENV.test(name));
-    if (signIn) return { held: `Claude signs in or is set up through “${signIn}” in ${file}. A reviewer doesn’t load that file, because it can also hold hooks and rules.` };
+    const own = state.includes(file);
+    const signIn = (own ? undefined : Object.keys(settings).find((key) => SIGN_IN.test(key))) ?? names.find((name) => SIGN_IN_ENV.test(name));
+    if (signIn) return { held: `Claude signs in or is set up through “${signIn}” in ${file}. A reviewer doesn’t load that file, because it can also hold ${own ? 'servers and other variables' : 'hooks and rules'}.` };
+    if (own) continue;
     // Later files win, as they do in Claude Code.
     if (typeof model === 'string' && model) found.model = model;
     const level = EFFORTS.find((entry) => entry === effortLevel);
@@ -90,12 +97,18 @@ export async function claudeFileSettings(sources: readonly string[], projectRoot
   return found;
 }
 
-/** An administrator's settings reach every session of this computer, and nothing here can keep their hooks out of a reviewer. */
+/** Variables of an administrator that change neither who gets the code nor what a reviewer can reach. */
+const HARMLESS = /^(?:DISABLE_\w+|CLAUDE_CODE_DISABLE_\w+|ANTHROPIC_(?:MODEL|SMALL_FAST_MODEL|DEFAULT_\w+_MODEL))$/i;
+
+/** An administrator's settings reach every session of this computer, and nothing here can keep them out of a reviewer. */
 export async function managedHooks(): Promise<string | undefined> {
   try {
     const { resolveSettings } = await import('@anthropic-ai/claude-agent-sdk');
     const { effective } = await resolveSettings({ settingSources: [], cwd: os.tmpdir() });
-    return effective.hooks && Object.keys(effective.hooks).length && effective.disableAllHooks !== true ? 'Your administrator’s Claude Code settings run hooks in every session, so the app can’t keep a reviewer to reading only.' : undefined;
+    if (effective.hooks && Object.keys(effective.hooks).length && effective.disableAllHooks !== true) return 'Your administrator’s Claude Code settings run hooks in every session, so the app can’t keep a reviewer to reading only.';
+    // A policy helper is a program that makes up more settings as Claude Code starts.
+    const name = Object.keys(effective).find((key) => SIGN_IN.test(key) || key === 'policyHelper' || key === 'otelHeadersHelper') ?? Object.keys(effective.env ?? {}).find((key) => !HARMLESS.test(key));
+    return name ? `Your administrator’s Claude Code settings set “${name}” in every session. It can change who gets the code or how Claude signs in, so the app can’t tell who would get it.` : undefined;
   } catch {
     return 'Claude Code’s managed settings can’t be read, so the app can’t tell what would run beside a reviewer.';
   }
@@ -103,10 +116,11 @@ export async function managedHooks(): Promise<string | undefined> {
 
 /** Who gets what a Claude session reads, in words. The address itself is what a launch is held to. */
 export function sendsTo(settings: AppSettings, model: ModelRef | undefined, env?: NodeJS.ProcessEnv): { name: string; route: string } {
-  const { url: route, provider } = claudeRoute(settings, model, env);
-  if (route === ANTHROPIC_DEFAULT_BASE_URL) return { name: 'Anthropic', route };
-  const host = URL.canParse(route) ? new URL(route).host : 'an address that can’t be read';
-  return { name: provider ? `${provider.name} (${host})` : host, route };
+  const { url, provider } = claudeRoute(settings, model, env);
+  const { proxy, route } = reviewRoute(url, env);
+  const hostOf = (address: string) => URL.canParse(address) && new URL(address).host || 'an address that can’t be read';
+  const name = url === ANTHROPIC_DEFAULT_BASE_URL ? 'Anthropic' : provider ? `${provider.name} (${hostOf(url)})` : hostOf(url);
+  return { name: `${name}${proxy ? ` through the proxy ${hostOf(proxy)}` : ''}`, route };
 }
 
 const MATERIAL = `You review one commit. You did not write it, and you are not told what its author thinks of it.

@@ -5,8 +5,7 @@ import { gitRoot } from '../git/exec';
 import { errorMessage } from '../util/async';
 import { newId, type BotContext, type NewEvent } from './context';
 import type { BotLimits } from './limits';
-import { shorten } from './jobs';
-import { updateText } from './prompts';
+import { answerText, shorten, updateText } from './prompts';
 import type { BotEvent, BotState } from './store';
 import { listWorktrees, worktreeKey } from './worktrees';
 
@@ -18,8 +17,8 @@ const WAITING_MS = 24 * HOUR_MS;
 /** After a bot could not be reached, how long until the next try, in units of `retryMs`. After the last it waits for the user. */
 const RETRY_STEPS = [1, 5, 15];
 
-/** Who the bot's current turn answers to; it decides what the bot's tools may do. */
-export type TurnOrigin = 'user' | 'schedule' | 'update' | 'checkin';
+/** Who the bot's current turn answers to; it decides what the bot's tools may do. `answer`: the user answered a card, and that alone. */
+export type TurnOrigin = 'user' | 'answer' | 'schedule' | 'update' | 'checkin';
 
 /** What one message carried. It stays saved as unread until the turn it started has ended. */
 interface Handed {
@@ -40,11 +39,15 @@ export class BotWakes {
   private readonly lastTurn = new Map<string, string>();
   /** How many times in a row a bot could not answer. */
   private readonly trouble = new Map<string, number>();
+  /** When the user last wrote or answered, by bot. */
+  private readonly wordAt = new Map<string, number>();
   private readonly origins = new Map<string, TurnOrigin>();
   /** The user's message each bot's turn answers. */
   private readonly answers = new Map<string, string>();
   /** The message from the user or a routine each bot's turn is about. */
   private readonly subjects = new Map<string, string>();
+  /** The questions whose answers each bot's turn is about. */
+  private readonly decided = new Map<string, readonly string[]>();
   private readonly silent = new Set<string>();
   private readonly checking = new Set<string>();
   /** Bots to look in on once they have dealt with the news they are getting now. */
@@ -76,6 +79,26 @@ export class BotWakes {
   /** The user's message this turn answers, by its transcript item. */
   answering(botId: string): string | undefined { return this.origin(botId) === 'user' ? this.answers.get(botId) : undefined; }
 
+  /** Whether the user's word that this turn goes by is older than their stop of everything. */
+  isOutdated(botId: string, stoppedAt: number): boolean { return !['user', 'answer'].includes(this.origin(botId)) || (this.wordAt.get(botId) ?? 0) < stoppedAt; }
+
+  /** The questions the user answered with this turn, and nothing in any other. */
+  answered(botId: string): readonly string[] { return this.origin(botId) === 'answer' ? this.decided.get(botId) ?? [] : []; }
+
+  /** Whether the turn that is ending was given news of this kind. */
+  wasTold(botId: string, key: string): boolean {
+    const given = new Set(this.handed.get(botId)?.flatMap((batch) => [...batch.events]));
+    return this.ctx.state.events.some((event) => given.has(event.id) && event.key === key);
+  }
+
+  /** The user did something with this bot, so it is worth trying again, and now. */
+  userActed(botId: string): void {
+    this.trouble.delete(botId);
+    clearTimeout(this.timers.get(botId));
+    this.timers.delete(botId);
+    this.schedule(botId);
+  }
+
   /** The user's message is about to go out. Returns the unread updates to put in front of it. */
   userTurn(botId: string, item: string, withNews: boolean): BotEvent[] {
     const events = withNews ? this.pending(botId) : [];
@@ -85,6 +108,7 @@ export class BotWakes {
 
   /** It is with the bot now, and only from here on does the bot answer the user. */
   delivered(botId: string, item: string): void {
+    this.wordAt.set(botId, this.ctx.now());
     this.origins.set(botId, 'user');
     this.answers.set(botId, item);
     this.subjects.set(botId, item);
@@ -100,7 +124,7 @@ export class BotWakes {
 
   /** The bot found nothing the user needs to hear; a turn that answers them is never silent. */
   staySilent(botId: string): boolean {
-    if (this.origin(botId) === 'user') return false;
+    if (this.origin(botId) === 'user' || this.origin(botId) === 'answer') return false;
     this.silent.add(botId);
     return true;
   }
@@ -164,12 +188,16 @@ export class BotWakes {
     this.handed.delete(botId);
     const subject = this.subjects.get(botId);
     this.subjects.delete(botId);
+    // What an answer allows ends with its turn.
+    if (this.origins.get(botId) === 'answer') this.forgetAnswer(botId);
     if (limited) {
       if (subject) await this.owe(botId, subject);
+      await this.unread(over);
       return;
     }
     if (status === 'failed') {
       if (over.some((batch) => batch.events.size || batch.done)) this.retryLater(botId);
+      await this.unread(over);
       return;
     }
     this.trouble.delete(botId);
@@ -178,6 +206,17 @@ export class BotWakes {
     if (read.size) await this.ctx.update((draft) => { draft.events = draft.events.filter((event) => !read.has(event.id)); });
     for (const id of read) this.heard.delete(id);
     for (const batch of over) await batch.done?.();
+  }
+
+  private forgetAnswer(botId: string): void {
+    this.origins.delete(botId);
+    this.decided.delete(botId);
+  }
+
+  /** The turn these went out with did not end well. No later turn can say that they were heard. */
+  private async unread(over: readonly Handed[]): Promise<void> {
+    const ids = new Set(over.flatMap((batch) => [...batch.events]));
+    if (ids.size) await this.ctx.update((draft) => { for (const event of draft.events) if (ids.has(event.id)) { delete event.given; event.again = true; } });
   }
 
   /** The bot could not deal with something the user or a routine wrote, so it gets that once the usage limit is over. */
@@ -213,7 +252,7 @@ export class BotWakes {
     }
     await this.ctx.update((draft) => {
       draft.events = draft.events.filter((event) => !heard.has(event.id));
-      for (const event of draft.events) delete event.given;
+      for (const event of draft.events) if (event.given) { delete event.given; event.again = true; }
     });
   }
 
@@ -246,11 +285,12 @@ export class BotWakes {
   /** Nothing reaches it until the user writes. */
   isDeaf(botId: string): boolean {
     const bot = this.ctx.state.bots.find((entry) => entry.id === botId);
-    return !!bot && (bot.proactivity === 'off' || userTurnsOnly(bot)) || !!bot?.held || !!bot?.restored || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
+    return this.ctx.automation.stopped || !!bot && (bot.proactivity === 'off' || userTurnsOnly(bot)) || !!bot?.held || !!bot?.restored || (this.trouble.get(botId) ?? 0) > RETRY_STEPS.length;
   }
 
   private reachable(bot: Bot | undefined): bot is Bot & { chatSessionId: string } {
     if (!bot || bot.archived || bot.held || bot.restored || !bot.chatSessionId || this.delivering.has(bot.id) || this.limits.blocksChat(bot)) return false;
+    if (this.ctx.automation.stopped && !this.pending(bot.id).some((event) => event.answers)) return false;
     if (bot.proactivity === 'off' && !this.pending(bot.id).some((event) => event.owed)) return false;
     if ((this.trouble.get(bot.id) ?? 0) > RETRY_STEPS.length) return false;
     const state = this.ctx.deps.sessions.routineState(bot.chatSessionId);
@@ -270,19 +310,29 @@ export class BotWakes {
     }
     // What waited for a usage limit goes one after the other, and is looked at again until it is its turn.
     if (!this.limits.takeChat(bot)) return;
-    const events = this.pending(botId);
+    const pending = this.pending(botId);
+    // An answer goes alone: that turn is the user's word, and nothing a job or a pull request says may come with it.
+    const answers = pending.filter((event) => event.answers);
+    if (answers.length) {
+      await this.deliver(bot, answerText(answers), 'answer', 'Your answer', { events: new Set(answers.map((event) => event.id)) }, answers.flatMap((event) => event.answers ?? []));
+      return;
+    }
+    const events = pending;
     const titles = [...new Set(events.filter((event) => !event.quiet).map((event) => event.title.replace(/^\S+ · /, '')))];
     await this.deliver(bot, updateText(events, false), 'update', titles.length > 1 ? `${titles[0]} and ${titles.length - 1} more` : titles[0], { events: new Set(events.map((event) => event.id)) });
   }
 
-  private async deliver(bot: Bot & { chatSessionId: string }, text: string, origin: 'update' | 'checkin', title: string | undefined, batch: Omit<Handed, 'item'>): Promise<void> {
+  private async deliver(bot: Bot & { chatSessionId: string }, text: string, origin: 'answer' | 'update' | 'checkin', title: string | undefined, batch: Omit<Handed, 'item'>, decided: readonly string[] = []): Promise<void> {
     this.delivering.add(bot.id);
     const before = this.origins.get(bot.id);
+    const decidedBefore = this.decided.get(bot.id);
     this.origins.set(bot.id, origin);
+    if (origin === 'answer') this.wordAt.set(bot.id, this.ctx.now());
+    this.decided.set(bot.id, decided);
     this.silent.delete(bot.id);
     let handedOver = false;
     try {
-      await this.ctx.deps.sessions.deliverBot(bot.chatSessionId, text, { name: bot.name, kind: origin, ...(title ? { title } : {}) }, 'now', {
+      await this.ctx.deps.sessions.deliverBot(bot.chatSessionId, text, { name: bot.name, kind: origin === 'checkin' ? origin : 'update', ...(title ? { title } : {}) }, 'now', {
         signal: this.stopping.signal,
         // From here on it belongs to the bot's turn, whose end says whether it was heard.
         handOff: (item) => { handedOver = true; this.hand(bot.id, { ...batch, item }); }
@@ -290,7 +340,11 @@ export class BotWakes {
     } catch (error) {
       if (handedOver) await this.turnEnded(bot.id, 'failed');
       else {
-        if (this.origins.get(bot.id) === origin && before) this.origins.set(bot.id, before);
+        if (this.origins.get(bot.id) === origin) {
+          this.forgetAnswer(bot.id);
+          if (before) this.origins.set(bot.id, before);
+          if (decidedBefore) this.decided.set(bot.id, decidedBefore);
+        }
         const { sessions } = this.ctx.deps;
         const state = sessions.routineState(bot.chatSessionId);
         // Someone got there first: it hears when that turn ends. Otherwise its harness could not start, and may still be on its way out.
@@ -320,7 +374,7 @@ export class BotWakes {
 
   /** Looks at facts without a model first; the bot is woken only for something it has not seen. */
   async checkIn(botId: string): Promise<'told' | 'nothing' | 'skipped'> {
-    if (this.checking.has(botId)) return 'skipped';
+    if (this.ctx.automation.stopped || this.checking.has(botId)) return 'skipped';
     this.checking.add(botId);
     try { return await this.look(botId); } finally { this.checking.delete(botId); }
   }

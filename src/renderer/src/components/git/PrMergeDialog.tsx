@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { githubRepoFromUrl } from '../../../../shared/github-pull-request';
-import type { GitMergeMethod, GitMergePreview, GitPullRequest } from '../../../../shared/types';
+import { githubRepoFromUrl } from '@shared/github-pull-request';
+import type { GitMergeMethod, GitMergePreview, GitPullRequest } from '@shared/types';
 import { invoke } from '../../api';
 import { Button, Field, Modal, Spinner } from '../ui';
 

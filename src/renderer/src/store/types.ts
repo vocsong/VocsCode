@@ -1,13 +1,13 @@
 /**
  * Shared types and constants for the renderer Zustand store and its slices.
  */
-import type { AgentState } from '../../../shared/agent';
-import type { IpcRequest } from '../../../shared/ipc';
+import type { AgentState } from '@shared/agent';
+import type { IpcRequest } from '@shared/ipc';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
-import type { CloseState } from '../../../shared/closing';
-import type { ProcessSummary } from '../../../shared/processes';
-import type { SharedSkillReceipt } from '../../../shared/shared-skills';
-import type { TerminalInfo } from '../../../shared/terminal';
+import type { CloseState } from '@shared/closing';
+import type { ProcessSummary } from '@shared/processes';
+import type { SharedSkillReceipt } from '@shared/shared-skills';
+import type { TerminalInfo } from '@shared/terminal';
 import type {
   AppSettings,
   DesktopFocus,
@@ -21,7 +21,7 @@ import type {
   SessionMeta,
   TranscriptItem,
   UpdateState
-} from '../../../shared/types';
+} from '@shared/types';
 import type { DropZone, PaneLayout, PaneOrientation, PaneSide } from '../panes';
 import type { Pins, PinSide } from '../pins';
 

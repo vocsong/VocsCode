@@ -10,8 +10,11 @@ import { errorMessage } from '../util/async';
 import { onDisk } from '../util/disk-fs';
 import { samePath } from '../util/paths';
 import { newId, type BotContext } from './context';
-import { commentText, shorten, type BotJobs, type Said } from './jobs';
+import { commentText, type Said } from './job-pr';
+import type { BotJobs } from './jobs';
 import { mentionsMerge, normal, refusesMerge } from './merge-words';
+import type { BotDecisions } from './decisions';
+import { shorten } from './prompts';
 import type { BotWakes, TurnOrigin } from './wakes';
 import { checkoutState } from './worktrees';
 
@@ -26,9 +29,11 @@ const schemas = {
   add_session: z.strictObject({ job: jobId, brief: line(BOT_LIMITS.brief), effort }),
   list_jobs: z.strictObject({}),
   read_job: z.strictObject({ job: jobId }),
-  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief), effort, mode: delivery }),
+  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief).optional(), effort, mode: delivery, hold: line(BOT_LIMITS.hold).optional() })
+    .refine((input) => !input.text !== !input.hold, 'Give either text, or hold to leave the job as it is.')
+    .refine((input) => !input.hold || !input.effort && !input.mode, 'hold sends nothing, so it takes no effort or mode.'),
   stop_job: z.strictObject({ job: jobId }),
-  request_merge: z.strictObject({ job: jobId, summary: line(1000) }),
+  request_merge: z.strictObject({ job: jobId, summary: line(1000), ask: z.boolean().optional() }),
   finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000), keep: z.boolean().optional() }).refine((input) => !input.keep || input.outcome === 'done', 'keep goes with done: a dropped job is removed.'),
   project_status: z.strictObject({ project: line(500) }),
   remember: z.strictObject({ text: line(BOT_LIMITS.memory) }),
@@ -39,8 +44,18 @@ const schemas = {
   schedule: z.strictObject({ name: line(60), every: z.string().optional(), at: z.string().optional(), task: line(4000) })
     .refine((input) => !!input.every !== !!input.at, 'Give exactly one of every and at.'),
   suggest: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title), reason: line(1000), brief: line(BOT_LIMITS.brief) }),
+  ask_decision: z.strictObject({
+    question: line(BOT_LIMITS.question), why: line(BOT_LIMITS.why), recommended: z.number().int().min(1).max(4), many: z.boolean().optional(), job: jobId.optional(),
+    options: z.array(z.strictObject({ label: line(BOT_LIMITS.option), does: line(BOT_LIMITS.does), start_job: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title) }).optional(), effort, continue_job: z.boolean().optional() })).min(2).max(4)
+  }).refine((input) => input.recommended <= input.options.length, 'recommended is the number of one of the options.')
+    .refine((input) => new Set(input.options.map(({ label }) => normal(label))).size === input.options.length, 'Give each option a label of its own.')
+    .refine((input) => !!input.job || input.options.every((option) => !option.effort || option.start_job), 'An effort needs the job it is for: name it in job, or start one with the option.')
+    .refine((input) => input.options.every((option) => !option.continue_job || input.job && !option.start_job), 'continue_job is about the job named in job, and does not go with start_job.'),
+  withdraw_decision: z.strictObject({ decision: z.string().regex(/^dec_[a-f0-9]{6}$/, 'Use an id such as dec_ab12cd.') }),
   nothing_to_report: z.strictObject({})
 };
+/** The one tool of a job's own session: it names a commit and nothing else. */
+const submitSchema = z.strictObject({ tool: z.literal('submit_candidate'), args: z.strictObject({ commit: z.string().regex(/^[0-9a-fA-F]{7,64}$/, 'Give the commit’s id, as git rev-parse HEAD prints it.') }) });
 type ToolName = keyof typeof schemas;
 type Args<K extends ToolName> = z.output<(typeof schemas)[K]>;
 
@@ -49,19 +64,27 @@ const READS: readonly ToolName[] = ['list_jobs', 'read_job', 'project_status', '
 /** Why this turn may not make this call, or nothing. The model's own account of its authority is never used. */
 export function refusal(tool: ToolName, origin: TurnOrigin): string | undefined {
   if (READS.includes(tool) || tool === 'nothing_to_report') return;
-  if (origin === 'checkin') return tool === 'suggest' ? undefined : 'A check-in can only read, suggest one thing, or report nothing.';
-  if (tool === 'start_job' && origin === 'update') return 'Only the user starts work. Offer it with suggest, or ask.';
-  if (tool === 'delete_routine' && origin !== 'user') return 'Only the user can ask to delete repeating work.';
-  if (tool === 'schedule' && origin !== 'user') return 'Only the user sets up repeating work. Ask them first.';
+  if (origin === 'checkin') return ['suggest', 'ask_decision', 'withdraw_decision'].includes(tool) ? undefined : 'A check-in can only read, suggest one thing, ask with ask_decision, or report nothing.';
+  if (tool === 'start_job' && origin === 'update') return 'Only the user starts work. Offer it with suggest, or with ask_decision and start_job in the option.';
+  if (tool === 'delete_routine' && origin !== 'user') return 'Only the user can ask to delete repeating work, in a message of their own.';
+  if (tool === 'schedule' && origin !== 'user') return 'Only the user sets up repeating work, in a message of their own. Bring it up when they next write.';
   return undefined;
 }
 
 export class BotTools {
   constructor(
-    private readonly ctx: BotContext, private readonly jobs: BotJobs, private readonly wakes: BotWakes,
+    private readonly ctx: BotContext, private readonly jobs: BotJobs, private readonly wakes: BotWakes, private readonly decisions: BotDecisions,
     /** What the user changed about a bot since its harness was told who it is. Asking passes it on. */
-    private readonly changed: (botId: string) => string | undefined
+    private readonly changed: (botId: string) => string | undefined,
+    private readonly handOver: (sessionId: string, commit: string) => Promise<string>
   ) {}
+
+  /** From a job's session. It gets none of the bot's tools. */
+  async submit(sessionId: string, raw: unknown): Promise<{ ok: boolean; text: string }> {
+    const parsed = submitSchema.safeParse(raw);
+    if (!parsed.success) return { ok: false, text: `Not done: ${parsed.error.issues.map(({ path: at, message }) => `${at.join('.') || 'arguments'}: ${message}`).join('; ')}` };
+    try { return { ok: true, text: await this.handOver(sessionId, parsed.data.args.commit) }; } catch (error) { return { ok: false, text: errorMessage(error) }; }
+  }
 
   async call(botId: string, raw: unknown): Promise<{ ok: boolean; text: string }> {
     try {
@@ -72,6 +95,8 @@ export class BotTools {
       if (!parsed.success) return { ok: false, text: `Not done: ${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`).join('; ')}` };
       const no = refusal(name, this.wakes.origin(botId));
       if (no) return { ok: false, text: no };
+      const stop = this.ctx.automation.view();
+      if (stop && !READS.includes(name) && name !== 'nothing_to_report' && this.wakes.isOutdated(botId, stop.at)) return { ok: false, text: 'Not done: the user has stopped all automation. You can read, and do what they ask in a message of their own. Only they can allow the rest again, in Settings.' };
       const changed = READS.includes(name) ? undefined : this.changed(botId);
       if (changed) return { ok: false, text: `Not done yet, because the user has just changed how you work. This is what holds now:\n\n${changed}\n\nIf this call still makes sense, make it again.` };
       const bot = this.ctx.bot(botId);
@@ -104,30 +129,36 @@ export class BotTools {
    * The level a call asks for, if this turn may ask for it. Whether the user really wanted more can't be told here,
    * only whether the turn answers them. With no level to compare with, any counts as more.
    */
-  private level(bot: Bot, wanted: EffortLevel | undefined): { effort?: EffortLevel } {
-    if (!wanted) return {};
+  private level(bot: Bot, wanted: EffortLevel | undefined, job?: string, named?: EffortLevel): { effort?: EffortLevel } {
+    if (!wanted) return named ? { effort: named } : {};
+    if (wanted === named || this.decisions.allowsEffort(bot.id, wanted, job)) return { effort: wanted };
+    // The card named a level for this job, and that is what they agreed to.
+    if (named) throw new Error(`Not done: the user chose ${named} effort for this job. Use that, or leave effort out.`);
     const own = botEffort(bot, this.ctx.deps.settings().defaultEffort);
     if (!this.byUser(bot) && (!own || EFFORT_LEVELS.indexOf(wanted) > EFFORT_LEVELS.indexOf(own))) {
-      throw new Error(`Not done: ${own ? `${wanted} is above your own effort, ${own}` : `you have no effort of your own to compare ${wanted} with`}, and this turn does not answer the user. Leave effort out to go on without it. If the work needs more, end your turn with the reason and the question; their written answer is what allows it.`);
+      throw new Error(`Not done: ${own ? `${wanted} is above your own effort, ${own}` : `you have no effort of your own to compare ${wanted} with`}, and nothing the user said in this turn names it. Leave effort out to go on without it. If the work needs more, ask with ask_decision and give the option that effort; choosing it is what allows it.`);
     }
     return { effort: wanted };
   }
 
   private readonly actions: { [K in ToolName]: (bot: Bot, args: Args<K>) => Promise<string> } = {
     start_job: async (bot, { project, title, brief, effort: wanted, after, base }) => {
-      const level = this.level(bot, wanted);
-      const scheduled = this.wakes.origin(bot.id) === 'schedule';
-      const said = (await this.said(bot))?.text ?? '';
+      const root = this.project(bot, project);
+      const origin = this.wakes.origin(bot.id);
+      const scheduled = origin === 'schedule';
+      const answer = origin === 'answer' ? this.decisions.start(bot.id, root, title) : undefined;
+      const level = this.level(bot, wanted, undefined, answer?.effort);
+      const said = answer ? answer.said : (await this.said(bot))?.text ?? '';
       const asksFirst = refusesMerge(said);
-      const job = await this.jobs.start(bot.id, { scheduled, projectRoot: this.project(bot, project), title, brief, ...level, ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) });
+      const job = await this.jobs.start(bot.id, { scheduled, projectRoot: root, title, brief, ...level, ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) }, answer?.take);
       if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
       const hint = !asksFirst && mentionsMerge(said) && !job.plain && !mergesItself(job, bot) ? ' If they want it merged without being asked again, tell them to press “Merge when ready” on its card.' : '';
       return `${job.id} is on its way. The user sees its card, and you’ll be told when it reports.${hint}`;
     },
     add_session: async (bot, { job, brief, effort: wanted }) => {
       const target = this.own(bot, job);
-      if ((target.jobHarness ?? bot.harness) === 'antigravity' && !this.byUser(bot)) throw new Error('Only the user can request another Antigravity session. Ask in chat.');
-      await this.jobs.addSession(target.id, brief, { ...this.level(bot, wanted), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
+      if ((target.jobHarness ?? bot.harness) === 'antigravity' && !this.onTheirWord(bot, target)) throw new Error('Only the user can request another Antigravity session. Ask with ask_decision, with this job and continue_job in the option.');
+      await this.jobs.addSession(target.id, brief, { ...this.level(bot, wanted, target.id), byUser: this.onTheirWord(bot, target) || this.wakes.origin(bot.id) === 'schedule' });
       return 'The session is working. You’ll be told when it reports.';
     },
     list_jobs: async (bot) => {
@@ -136,17 +167,19 @@ export class BotTools {
       return shown.map((job) => `- ${this.jobs.line(job, bot)}`).join('\n') || 'No jobs yet.';
     },
     read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
-    message_job: async (bot, { job, text, effort: wanted, mode }) => {
+    message_job: async (bot, { job, text, effort: wanted, mode, hold }) => {
       const target = this.own(bot, job);
-      if ((this.ctx.builderOf(target)?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.byUser(bot)) throw new Error('Only the user can request an Antigravity follow-up. Ask in chat.');
-      return this.jobs.message(target.id, text, { ...this.level(bot, wanted), ...(mode ? { mode } : {}), byUser: this.byUser(bot) || this.wakes.origin(bot.id) === 'schedule' });
+      if (hold) return this.jobs.putOnHold(target.id, hold);
+      if (!text) throw new Error('Give the message in text.');
+      if ((this.ctx.builderOf(target)?.config.harness ?? target.jobHarness ?? bot.harness) === 'antigravity' && !this.onTheirWord(bot, target)) throw new Error('Only the user can request an Antigravity follow-up. Ask with ask_decision, with this job and continue_job in the option.');
+      return this.jobs.message(target.id, text, { ...this.level(bot, wanted, target.id), ...(mode ? { mode } : {}), byUser: this.onTheirWord(bot, target) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
       const job = this.own(bot, id);
       if (!job.ended && !job.sessionIds.length) throw new Error('It has not started yet. If it should not start at all, drop it with finish_job.');
       return await this.jobs.stop(id) ? 'Stopped. It won’t be merged without asking the user. Its work is still there.' : 'Stopped. Its work is still there.';
     },
-    request_merge: async (bot, { job, summary }) => this.jobs.requestMerge(this.own(bot, job).id, summary, this.said(bot)),
+    request_merge: async (bot, { job, summary, ask }) => this.jobs.requestMerge(this.own(bot, job).id, summary, this.said(bot), ask),
     finish_job: async (bot, { job, outcome, summary, keep }) => this.jobs.finish(this.own(bot, job).id, outcome, summary, this.byUser(bot), keep),
     project_status: async (bot, { project }) => {
       const root = this.project(bot, project);
@@ -209,7 +242,9 @@ export class BotTools {
       const same = (text: string) => normal(text) === normal(title);
       const open = this.ctx.state.suggestions.filter((entry) => entry.botId === bot.id);
       if (open.some((entry) => entry.state === 'never' && same(entry.title))) throw new Error('The user asked not to be offered this again.');
-      if (open.some((entry) => entry.state === 'open')) throw new Error('One suggestion is already waiting for the user.');
+      const waiting = open.filter((entry) => entry.state === 'open');
+      if (waiting.some((entry) => same(entry.title))) throw new Error('This suggestion is already waiting for the user.');
+      if (waiting.length >= BOT_LIMITS.suggestions) throw new Error(`${BOT_LIMITS.suggestions} suggestions are already waiting for the user.`);
       const id = newId('sug');
       await this.ctx.update((draft) => {
         draft.suggestions = [...draft.suggestions.slice(-199), { id, botId: bot.id, title, reason, projectRoot, brief, state: 'open', at: this.ctx.now() }];
@@ -217,6 +252,11 @@ export class BotTools {
       this.ctx.deps.sessions.postCard(this.chat(bot), { text: `Suggestion: ${title}`, botSuggestion: id });
       return 'The user sees it as a card with Start, Not now and Don’t suggest this. Don’t repeat it in words.';
     },
+    ask_decision: async (bot, { question, why, options, recommended, many, job }) => this.decisions.ask(bot, {
+      question, why, recommended: recommended - 1, ...(many ? { many } : {}), ...(job ? { jobId: this.own(bot, job).id } : {}),
+      options: options.map(({ label, does, start_job: starts, effort: at, continue_job: goesOn }) => ({ label, does, ...(goesOn ? { goesOn } : {}), ...(starts ? { starts: { projectRoot: this.project(bot, starts.project), title: starts.title } } : {}), ...(at ? { effort: at } : {}) }))
+    }),
+    withdraw_decision: async (bot, { decision }) => this.decisions.withdraw(bot, decision),
     nothing_to_report: async (bot) => {
       if (!this.wakes.staySilent(bot.id)) throw new Error('The user wrote to you, so answer them.');
       return 'Fine. End your turn now without writing anything.';
@@ -225,9 +265,12 @@ export class BotTools {
 
   private byUser(bot: Bot): boolean { return this.wakes.origin(bot.id) === 'user'; }
 
+  /** The user wrote this turn's message, or let this very job go on. */
+  private onTheirWord(bot: Bot, job: BotJob): boolean { return this.byUser(bot) || this.decisions.letsGoOn(bot.id, job.id); }
+
   /** A reminder or routine for a conversation the app may not prompt would be skipped, so none is set. */
   private canBeWoken(bot: Bot): void {
-    if (userTurnsOnly(bot)) throw new Error('Nothing can wake this conversation: Antigravity takes only the user’s own messages. Tell the user to write when they want it checked.');
+    if (userTurnsOnly(bot)) throw new Error('Nothing can wake this conversation: Antigravity takes only the user’s own messages. Say that you look again when the user next writes.');
   }
 
   /** The user's message this turn answers. */

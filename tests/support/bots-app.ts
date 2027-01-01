@@ -24,6 +24,8 @@ export interface GitHubState {
   repo: string;
   next: number;
   prs: { number: number; url: string; title: string; state: string; headRefName: string; [key: string]: unknown }[];
+  /** What the closing check of the one CI run saved. */
+  matrix?: unknown;
   issues: object[];
   /** Whether the check on every pull request is still running. */
   checking?: boolean;

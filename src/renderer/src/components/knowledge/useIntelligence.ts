@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import type { IntelligenceView } from '../../../../shared/intelligence';
+import type { IntelligenceView } from '@shared/intelligence';
 import { invoke } from '../../api';
 
 export type KnowledgeSection = 'knowledge' | 'memory' | 'collections' | 'evidence' | 'usage' | 'sources';

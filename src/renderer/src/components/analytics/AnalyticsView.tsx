@@ -5,7 +5,7 @@
  * added together).
  */
 import React, { useRef } from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
+import type { AnalyticsSummary } from '@shared/types';
 import type { AnalyticsTab } from '../../store';
 import { ActivityTab } from './ActivityTab';
 import { CodeTab } from './CodeTab';

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withRepoGitMutex } from '../src/main/git/exec';
 import { WorktreeLifecycleManager } from '../src/main/worktree-lifecycle';
-import { closeWorlds, eventually, git, makeWorld, there } from './support/bots';
+import { closeWorlds, eventually, git, makeWorld, there, type Turn } from './support/bots';
 import { aWhile, built, CHANGES, companion, file, holdSave, never, OPUS, quiet, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -66,7 +66,7 @@ describe('round one', () => {
     expect(world.jobOf(TITLE).outbox).toBeUndefined();
   });
 
-  it('E01: takes the same click twice as one, and starts nothing again after a restart', async () => {
+  it('E01: takes the same click twice as one, and starts it again once after a restart', async () => {
     let world = await makeWorld();
     const { job, head } = await built(world);
     const seen = script(world, { reviews: [never] });
@@ -76,20 +76,18 @@ describe('round one', () => {
     await aWhile();
     expect(seen.reviews).toHaveLength(1);
     const session = seen.reviews[0]!.meta;
-    world = await world.restart();
-    const again = script(world, {});
-    expect(statuses(world)).toEqual(['interrupted']);
+    const again: Turn[] = [];
+    world = await world.restart({ job: (turn) => { again.push(turn); turn.say(report(), OPUS); } });
     expect(world.manager.get(session.id)?.archived).toBe(true);
     expect(await there(session.cwd)).toBe(false);
-    await aWhile();
-    expect(again).toEqual({ reviews: [], packets: [] });
-    // The user starts it again: the same round, one more of its sessions.
-    await start(world);
+    // The same round, one more of its sessions.
     await eventually(() => expect(statuses(world)).toEqual(['interrupted', 'passed']));
+    await aWhile();
+    expect(again).toHaveLength(1);
     expect(reviewOf(world)).toMatchObject({ used: 2, rounds: [{ round: 1 }, { round: 1, why: 'replacement' }] });
   });
 
-  it('E01: a restart between saving and starting starts nothing', async () => {
+  it('E01: a restart between saving and starting starts it, once', async () => {
     let world = await makeWorld();
     const { job } = await built(world);
     script(world, {});
@@ -100,11 +98,12 @@ describe('round one', () => {
     Object.assign(saved.attempts![0]!, { status: 'queued', sessionId: undefined });
     Object.assign(saved.operations![0]!, { state: 'intent' });
     await fs.writeFile(companion(world), JSON.stringify(saved));
-    world = await makeWorld({ dir: world.dir });
-    const seen = script(world, {});
+    const seen: Turn[] = [];
+    world = await makeWorld({ dir: world.dir, job: (turn) => { seen.push(turn); turn.say(report(), OPUS); } });
+    await eventually(() => expect(statuses(world)).toEqual(['passed']));
     await aWhile();
-    expect(seen.reviews).toEqual([]);
-    expect(reviewOf(world)).toMatchObject({ jobId: job.id, used: 0, rounds: [{ status: 'interrupted' }] });
+    expect(seen).toHaveLength(1);
+    expect(reviewOf(world)).toMatchObject({ jobId: job.id, used: 1 });
   });
 
   it('E02: holds back while files are uncommitted, and refuses a commit nobody was shown', async () => {
@@ -187,10 +186,10 @@ describe('round one', () => {
 
   it('N16: holds a review on a harness it can’t bound, and never takes another', async () => {
     const world = await makeWorld();
-    const { job, head } = await built(world, TITLE, { jobHarness: 'pi' });
+    const { job, head } = await built(world, TITLE, { jobHarness: 'antigravity' });
     const quote = await quiet(world);
-    expect(quote).toMatchObject({ harness: 'pi' });
-    expect(quote.held).toMatch(/^Waiting for a supported review session\..*Not reviewed\.$/);
+    expect(quote).toMatchObject({ harness: 'antigravity' });
+    expect(quote.held).toBe('Waiting for a supported review session. This job runs on Antigravity, which can use some tools without asking the app first, so a reviewer could leave its copy. Not reviewed.');
     await expect(world.service.reviewAction(job.id, { action: 'start', head, agreement: '', repair: false })).rejects.toThrow('Waiting for a supported review session');
     expect(world.manager.list().some((meta) => meta.bot?.role === 'review')).toBe(false);
     // The job itself goes on as ever.
@@ -218,15 +217,15 @@ describe('round one', () => {
     await eventually(() => expect(statuses(world)).toEqual(['interrupted']));
   });
 
-  it('is interrupted by a usage limit and doesn’t start itself again', async () => {
+  it('waits for a usage limit in its session, and starts no other', async () => {
     const world = await makeWorld();
     await built(world);
     const seen = script(world, { reviews: [() => { throw new Error('success: You\'ve hit your limit'); }] });
     await start(world);
-    await eventually(() => expect(statuses(world)).toEqual(['interrupted']));
-    expect(reviewOf(world)?.rounds[0]?.detail).toContain('usage limit');
+    await eventually(() => expect(reviewOf(world)?.rounds).toMatchObject([{ status: 'queued', limit: {} }]));
     await aWhile();
     expect(seen.reviews).toHaveLength(1);
+    expect(world.manager.get(seen.reviews[0]!.meta.id)?.archived).toBeFalsy();
   });
 
   it('lets nobody write to a reviewer, widen it or open it again', async () => {

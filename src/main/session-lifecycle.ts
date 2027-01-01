@@ -3,7 +3,6 @@
  * deletion, directory relocation, and worktree/temp cleanup controller for SessionManager.
  */
 import { createHash } from 'node:crypto';
-import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type {
   AppSettings,
@@ -35,8 +34,7 @@ import {
   removeWorktree,
   restoreWorktree,
   slugify,
-  worktreeAddForBranch,
-  worktreeInfo
+  worktreeAddForBranch
 } from './git';
 import { emptyUsage } from './models/static-models';
 import { cleanSessionTempDir } from './session-env';
@@ -788,57 +786,6 @@ export class SessionLifecycleController {
       // Deleted and archived sessions remain ineligible even if routine storage is unavailable.
       this.host.log('warn', `[${id}] could not remove routines: ${errorMessage(error)}`);
     }
-  }
-
-  /**
-   * Relocates a session to another directory (worktree switch). A running harness is stopped;
-   * provider resume state is tied to the old directory, so it is dropped (the app transcript stays).
-   */
-  async moveTo(id: string, cwd: string): Promise<SessionMeta> {
-    this.host.assertNotBotOwned(id);
-    return this.host.withoutControlled(id, () => this.moveUncontrolled(id, cwd));
-  }
-
-  private async moveUncontrolled(id: string, cwd: string): Promise<SessionMeta> {
-    const meta = this.host.getSession(id);
-    if (!meta) throw new Error('Session not found');
-    if (!path.isAbsolute(cwd)) throw new Error('Worktree path must be absolute');
-    if (path.resolve(meta.cwd) === path.resolve(cwd)) return meta;
-    const wasRunning = !!this.host.getActive(id);
-    if (wasRunning) await this.host.stop(id);
-    this.host.leases.release(id, 'move');
-    this.host.log('info', `[${id}] session moved ${meta.cwd} → ${cwd}${wasRunning ? ' (harness was running; provider resume state dropped)' : ''}`);
-    meta.cwd = cwd;
-    const info = await worktreeInfo(cwd).catch((error) => {
-      this.host.log('debug', `[${id}] worktreeInfo lookup skipped for moved cwd: ${errorMessage(error)}`);
-      return null;
-    });
-    const managedBase = meta.config.projectRoot
-      ? path.join(path.resolve(meta.config.projectRoot), '.vocs-code', 'worktrees') + path.sep
-      : null;
-    const managed = !!managedBase && cwd.startsWith(managedBase);
-    meta.worktreeBranch = managed ? info?.branch : undefined;
-    // Keep `nativeHistory` (stored in the session dir, cwd-independent); drop provider session ids.
-    const ref = { ...meta.harnessRef };
-    delete ref.claudeSessionId;
-    delete ref.codexThreadId;
-    delete ref.piSessionFile;
-    delete ref.acpSessionId;
-    delete ref.forkOnResume;
-    meta.harnessRef = ref;
-    await this.host.store.upsert(meta);
-    this.host.pushSessions();
-    this.host.emit(id, {
-      type: 'item.upsert',
-      item: {
-        id: shortId('i_'),
-        kind: 'info',
-        ts: Date.now(),
-        level: 'info',
-        text: `Session moved to ${cwd}${wasRunning ? ' — the harness restarts on the next message.' : '.'}`
-      }
-    });
-    return meta;
   }
 
   /**

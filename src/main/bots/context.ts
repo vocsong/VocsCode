@@ -6,11 +6,12 @@ import { z } from 'zod';
 import { isOpenJob, isWorking, type Bot, type BotJob } from '../../shared/bots';
 import type { NotificationSoundEvent } from '../../shared/notification-sounds';
 import type { AppSettings, GitIssueList, GitMergePreview, GitMergeRequest, GitPullRequestList, SessionMeta } from '../../shared/types';
-import type { PrFacts } from '../git/github';
+import type { PrFacts, TestedCheck } from '../git/github';
 import type { PrResult } from '../git/exec';
 import type { Logger } from '../log';
 import type { RoutineScheduler } from '../routines/scheduler';
 import type { SessionManager } from '../session-manager';
+import { Automation } from './automation';
 import type { BotEvent, BotState, BotStore } from './store';
 
 export type BotSessions = Pick<SessionManager,
@@ -22,6 +23,10 @@ export interface BotGitHub {
   preview(url: string): Promise<GitMergePreview | { error: string }>;
   /** `wanted` is asked right before GitHub gets it, and can still call it off. */
   merge(request: GitMergeRequest, wanted: () => boolean): Promise<PrResult>;
+  /** What the required checks tested this commit with. Undefined if GitHub can't say. */
+  tested(url: string, head: string): Promise<TestedCheck[] | undefined>;
+  /** Writes the target's tip into the description, which makes GitHub test the two together. `wanted` is asked right before it is sent. */
+  retest(url: string, head: string, base: { name: string; sha: string }, wanted: () => boolean): Promise<PrResult>;
   pullRequests(root: string): Promise<GitPullRequestList>;
   issues(root: string): Promise<GitIssueList>;
 }
@@ -60,21 +65,24 @@ export interface BotsDeps {
   /** resources/mcp/vocs-bots.mjs */
   serverPath: string;
   trash?: (dir: string) => Promise<void>;
-  /** Ends what these sessions started and left running, such as a dev server. */
-  endProcesses?: (sessionIds: readonly string[]) => Promise<void>;
   /**
    * Stops these sessions one by one, then ends what they started and left running. Only what is proven to be theirs;
-   * `leftRunning` names the rest. False: what runs could not be read.
+   * `leftRunning` names the rest. False: what runs could not be read. `mayEnd` is asked once they are stopped: if it
+   * says no or throws, nothing is ended.
    */
-  endStarted?: (sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>) => Promise<boolean>;
+  endStarted?: (sessionIds: readonly string[], stop: (sessionId: string) => Promise<void>, mayEnd?: () => Promise<boolean>) => Promise<boolean>;
   /** When a session's own commands last did something, 0 if never. `clear`: they can be seen, so otherwise they are quiet. Undefined if nothing can be told right now. */
   lastSign?: (sessionId: string) => { at: number; clear: boolean } | undefined;
   /** What a session left running, as of a look after `since`, whether or not its harness knows. What outlived a stop is named in any case, and alone with `Infinity`. */
   leftRunning?: (sessionId: string, since: number) => string[];
+  /** The titles of a session's terminal tabs in which something runs. */
+  openTabs?: (sessionId: string) => string[];
   /** Profiles of other copies of the app: their sessions use worktrees of the same repositories. */
   otherProfiles?: readonly string[];
   /** Directories held by active desktop `cwd` writer/read leases so Leftovers and bot cleanup treat them as in-use. */
   leasedFolders?: () => readonly string[];
+  /** Where this app runs from. `devServer`: its window loads its source files from there, as they are right now. */
+  runsFrom?: { folder: string; devServer: boolean };
   notify: (sessionId: string, title: string, body: string, sound?: NotificationSoundEvent) => void;
   /** The saved state changed; the window gets a new snapshot. */
   changed: () => void;
@@ -86,7 +94,7 @@ export interface BotsDeps {
 
 export type NewEvent = Omit<BotEvent, 'id' | 'at'>;
 
-export const newId = (prefix: 'job' | 'mem' | 'sug' | 'ev'): string => `${prefix}_${randomBytes(3).toString('hex')}`;
+export const newId = (prefix: 'job' | 'mem' | 'sug' | 'dec' | 'ev'): string => `${prefix}_${randomBytes(3).toString('hex')}`;
 
 /** Stands first among a job's sessions when nobody can tell which of them did the work. No session has this id, and an older version keeps it in its place. */
 export const UNKNOWN_BUILDER = 'unknown-session';
@@ -106,11 +114,13 @@ async function sessionsOfProfile(profile: string): Promise<z.output<typeof saved
 /** Typed access to one saved state, shared by every bot module. */
 export class BotContext {
   readonly waits: BotWaits;
+  readonly automation: Automation;
   /** What each session had going on in the background when it last changed, and when some of that was last over. */
   private readonly background = new Map<string, { ids: readonly string[]; over?: number | undefined }>();
 
   constructor(readonly deps: BotsDeps) {
     this.waits = deps.waits ?? { settleMs: 1500, continueMs: 20_000, batchMs: 1200, pollMs: 60_000, retryMs: 60_000, pauseMs: 5000, readMs: 1000, stuckMs: 180_000, answerMs: 20_000, tidyMs: [10_000, 60_000, 300_000], limitMs: 10_000 };
+    this.automation = new Automation(deps.userData, deps.log, () => this.now(), this.waits.retryMs);
   }
 
   now(): number { return this.deps.now?.() ?? Date.now(); }
@@ -135,7 +145,7 @@ export class BotContext {
   }
 
   /** The one session that follow-ups go to. Undefined if it is gone, and then no other takes its place. */
-  builderOf(job: BotJob): SessionMeta | undefined {
+  builderOf(job: Pick<BotJob, 'builderSessionId'>): SessionMeta | undefined {
     const meta = job.builderSessionId ? this.deps.sessions.get(job.builderSessionId) : undefined;
     return meta?.archived ? undefined : meta;
   }
@@ -223,4 +233,12 @@ export class Lanes {
     void tail.then(() => { if (this.tails.get(key) === tail) this.tails.delete(key); });
     return result;
   }
+}
+
+/** What comes of it, or nothing if that takes longer. */
+export async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })]);
+  } finally { clearTimeout(timer); }
 }

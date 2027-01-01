@@ -1,7 +1,14 @@
 import type { EffortLevel, HarnessDescriptor, HarnessId, ModelInfo, PermissionMode } from './types';
 
-export const HARNESSES: HarnessDescriptor[] = [
-  {
+export const NATIVE_RETIRED = 'Native loop is retired. Choose another harness to continue.';
+
+/**
+ * Everything fixed the app knows about each harness, in the order the harnesses are offered. Leaving
+ * one out, or filing it under another's id, is a type error. What only the main process may load
+ * (adapters, model lists) is in main/harness/registry.ts.
+ */
+export const HARNESS_BY_ID: { [K in HarnessId]: HarnessDescriptor & { id: K } } = {
+  pi: {
     id: 'pi',
     name: 'Pi',
     tagline: 'Minimal, hackable, any provider',
@@ -9,6 +16,11 @@ export const HARNESSES: HarnessDescriptor[] = [
     description:
       "Runs the pi coding agent in RPC mode. Model-agnostic through pi's provider registry (Anthropic, OpenAI, Codex OAuth, Google, DeepSeek, OpenRouter, Ollama, custom). Approvals are added by a bundled pi extension.",
     docsUrl: 'https://github.com/badlogic/pi-mono',
+    chartSlot: 5,
+    instructions: 'pi',
+    binary: 'pi',
+    installId: 'pi',
+    loginId: 'pi',
     capabilities: {
       streaming: true,
       approvals: true,
@@ -29,17 +41,25 @@ export const HARNESSES: HarnessDescriptor[] = [
       mcp: 'inject',
       slashCommands: 'listed',
       permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
-      modelSource: 'harness'
+      modelSource: 'harness',
+      fastMode: true,
+      sharedSkills: true
     }
   },
-  {
+  claude: {
     id: 'claude',
     name: 'Claude Agent SDK',
+    short: 'Claude',
     tagline: 'Claude Code harness, embedded',
     vendor: 'Anthropic',
     description:
       'Runs the Claude Code agent loop through @anthropic-ai/claude-agent-sdk with the full built-in tool set, hooks, MCP, and file checkpointing. Uses your Claude Code login (system CLI), an Anthropic API key, or the Anthropic-format catalog of a configured provider — OpenRouter and DeepSeek publish one, and any vendor can be added as an Anthropic-compatible provider.',
     docsUrl: 'https://code.claude.com/docs/en/agent-sdk/typescript',
+    chartSlot: 1,
+    instructions: 'claude',
+    binary: 'claude',
+    installId: 'claude',
+    loginId: 'claude',
     capabilities: {
       streaming: true,
       approvals: true,
@@ -61,17 +81,25 @@ export const HARNESSES: HarnessDescriptor[] = [
       mcp: 'inject',
       slashCommands: 'listed',
       permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
-      modelSource: 'harness'
+      modelSource: 'harness',
+      fastMode: true,
+      sharedSkills: true
     }
   },
-  {
+  codex: {
     id: 'codex',
     name: 'Codex (app-server)',
+    short: 'Codex',
     tagline: 'Same engine as the Codex desktop app',
     vendor: 'OpenAI',
     description:
       'Drives the Codex CLI through its JSON-RPC app-server: interactive command and file-change approvals, steering, sandbox policies, reasoning effort, thread resume, and any OpenAI-compatible model provider configured for Codex.',
     docsUrl: 'https://developers.openai.com/codex',
+    chartSlot: 2,
+    instructions: 'codex',
+    binary: 'codex',
+    installId: 'codex',
+    loginId: 'codex',
     capabilities: {
       streaming: true,
       approvals: true,
@@ -92,17 +120,25 @@ export const HARNESSES: HarnessDescriptor[] = [
       // Codex's skills (`skills/list`); a picked `/name` goes out as `$name` (main/harness/codex-skills.ts).
       slashCommands: 'listed',
       permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
-      modelSource: 'harness'
+      modelSource: 'harness',
+      fastMode: true,
+      sharedSkills: true
     }
   },
-  {
+  'codex-exec': {
     id: 'codex-exec',
     name: 'Codex (exec SDK)',
+    short: 'Codex·exec',
     tagline: 'Non-interactive Codex runs',
     vendor: 'OpenAI',
     description:
       'Uses @openai/codex-sdk (codex exec). No interactive approvals: safety comes from the sandbox mode. Good for fire-and-forget tasks.',
     docsUrl: 'https://github.com/openai/codex/tree/main/sdk/typescript',
+    chartSlot: 3,
+    instructions: 'codex',
+    binary: 'codex',
+    installId: 'codex',
+    loginId: 'codex',
     capabilities: {
       streaming: true,
       approvals: false,
@@ -123,10 +159,13 @@ export const HARNESSES: HarnessDescriptor[] = [
       slashCommands: 'listed',
       permissionModes: ['plan', 'auto', 'full-auto'],
       permissionModeNotes: { auto: 'Closest match: sandboxed by Codex. It cannot ask, so a dangerous command that stays inside the sandbox runs without asking.' },
-      modelSource: 'harness'
+      modelSource: 'harness',
+      fastMode: true,
+      sharedSkills: true,
+      mergeByReply: true
     }
   },
-  {
+  cursor: {
     id: 'cursor',
     name: 'Cursor',
     tagline: 'The Cursor agent, embedded',
@@ -134,6 +173,9 @@ export const HARNESSES: HarnessDescriptor[] = [
     description:
       "Runs the Cursor agent loop through @cursor/sdk on your Cursor plan. Codebase indexing, MCP, skills and rules all apply. No interactive approvals: safety comes from Cursor's sandbox and Plan mode (a read-only tool allowlist).",
     docsUrl: 'https://cursor.com/docs/api/sdk/typescript',
+    chartSlot: 4,
+    instructions: 'cursor',
+    loginId: 'cursor',
     capabilities: {
       streaming: true,
       approvals: false,
@@ -154,16 +196,22 @@ export const HARNESSES: HarnessDescriptor[] = [
       slashCommands: 'typed',
       permissionModes: ['plan', 'auto', 'full-auto'],
       permissionModeNotes: { auto: 'Closest match: sandboxed by Cursor. It cannot ask, so a dangerous command that stays inside the sandbox runs without asking.' },
-      modelSource: 'harness'
+      modelSource: 'harness',
+      partialSpend: true,
+      mergeByReply: true
     }
   },
-  {
+  freehand: {
     id: 'freehand',
     name: 'FreeHand',
     tagline: 'Microsoft’s Bash-based coding agent',
     vendor: 'Microsoft',
     description: 'Runs FreeHand in an isolated Python environment (WSL2 on Windows). Sign in with ChatGPT or use an API key. Ask reviews each Bash command, including skill reads and MCP calls. Approved commands are not sandboxed.',
     docsUrl: 'https://github.com/microsoft/FreeHand',
+    chartSlot: 7,
+    instructions: 'acp',
+    installId: 'freehand',
+    loginId: 'freehand',
     capabilities: {
       streaming: true, approvals: true, steer: false, queue: true, interrupt: true,
       liveModelSwitch: false, effort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -174,22 +222,27 @@ export const HARNESSES: HarnessDescriptor[] = [
       permissionModeNotes: {
         plan: 'Chat only. Blocking Bash also blocks file reads and MCP calls.',
         ask: 'Approve each Bash command, including reads and MCP calls. Commands run without a sandbox.'
-      }
+      },
+      sharedSkills: true,
+      partialSpend: true
     }
   },
-  {
+  'vocs-harness': {
     id: 'vocs-harness',
     name: 'Vocs Harness',
     tagline: 'A small, fast coding agent in Rust',
     vendor: 'Vocs',
     description: 'Runs the vh coding agent. Works with Anthropic, OpenAI, Gemini, OpenRouter, DeepSeek and other API keys, or local models. Bash commands aren’t sandboxed.',
     docsUrl: 'https://github.com/vocsong/vocs-harness',
+    chartSlot: 8,
+    instructions: 'acp',
+    binary: 'vh',
     capabilities: {
       streaming: true, approvals: true, steer: false, queue: true, interrupt: true,
       liveModelSwitch: true, effort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
       // vh leaves images out for a model that can't see them, and says so.
       images: true, dropsUnsupportedImages: true,
-      // vh keeps no price for some models, so its spend is what was recorded (see hasSessionSpend).
+      // vh keeps no price for some models, so its spend is what was recorded (partialSpend).
       resume: true, fork: false, plan: true, costReporting: false,
       // `--append-system-prompt`. A first-message preamble would also hide its slash commands.
       systemPrompt: true,
@@ -200,16 +253,23 @@ export const HARNESSES: HarnessDescriptor[] = [
         ask: 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules, hooks or agent files allow, without asking.',
         'accept-edits': 'Closest match: vh runs commands it recognises as read-only, and anything your own vh rules, hooks or agent files allow, without asking.',
         auto: 'Closest match: anything your own vh rules or hooks allow runs without asking, even a dangerous command. A command vh can’t check, such as a loop, still asks.'
-      }
+      },
+      sharedSkills: true,
+      partialSpend: true
     }
   },
-  {
+  antigravity: {
     id: 'antigravity',
     name: 'Google Antigravity',
+    short: 'Antigravity',
     tagline: 'Gemini through your Google account',
     vendor: 'Google',
     description: 'Runs Google’s Antigravity CLI using its saved Google sign-in. Gemini models and reasoning options come from your account once the session starts.',
     docsUrl: 'https://antigravity.google/docs/cli/acp/',
+    chartSlot: 6,
+    instructions: 'acp',
+    binary: 'agy',
+    loginId: 'antigravity',
     capabilities: {
       streaming: true,
       approvals: true,
@@ -228,17 +288,23 @@ export const HARNESSES: HarnessDescriptor[] = [
       mcp: 'inject',
       slashCommands: 'listed',
       permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
-      modelSource: 'acp-config'
+      modelSource: 'acp-config',
+      sharedSkills: true
     }
   },
-  {
+  acp: {
     id: 'acp',
     name: 'ACP agent (DeepSeek Harness, ...)',
+    short: 'ACP',
     tagline: 'Any Agent Client Protocol agent',
     vendor: 'DeepSeek / Zed ecosystem',
     description:
       "Speaks the Agent Client Protocol over stdio. Presets include DeepSeek Harness (dsh --profile acp), Claude Agent ACP, Codex ACP, Pi ACP, and Gemini CLI. Model and reasoning effort come from the agent's advertised config options.",
     docsUrl: 'https://agentclientprotocol.com',
+    chartSlot: 9,
+    instructions: 'acp',
+    binary: 'dsh',
+    installId: 'dsh',
     capabilities: {
       streaming: true,
       approvals: true,
@@ -264,25 +330,24 @@ export const HARNESSES: HarnessDescriptor[] = [
       },
       modelSource: 'acp-config'
     }
-  }
-];
-
-export const NATIVE_RETIRED = 'Native loop is retired. Choose another harness to continue.';
-
-/** Retain the identity in history and saved restrictions, never in a launch list. */
-const retiredNative: HarnessDescriptor = {
-  id: 'native', name: 'Native loop', tagline: 'Retired', vendor: 'Vocs Code', description: NATIVE_RETIRED,
-  capabilities: {
-    streaming: false, approvals: false, steer: false, queue: false, interrupt: false,
-    liveModelSwitch: false, effort: false, images: false, dropsUnsupportedImages: false,
-    resume: false, fork: false, plan: false, costReporting: false, systemPrompt: false,
-    mcp: 'none', slashCommands: 'none', permissionModes: ['plan'], modelSource: 'providers'
+  },
+  /** Kept for history and saved restrictions, never in a launch list. */
+  native: {
+    id: 'native', name: 'Native loop', short: 'Native', tagline: 'Retired', vendor: 'Vocs Code', description: NATIVE_RETIRED,
+    chartSlot: 10, instructions: 'native',
+    capabilities: {
+      streaming: false, approvals: false, steer: false, queue: false, interrupt: false,
+      liveModelSwitch: false, effort: false, images: false, dropsUnsupportedImages: false,
+      resume: false, fork: false, plan: false, costReporting: false, systemPrompt: false,
+      mcp: 'none', slashCommands: 'none', permissionModes: ['plan'], modelSource: 'providers',
+      // Judged by its model, as when it ran, so an old session's Fast mode text still reads the same.
+      fastMode: true
+    }
   }
 };
 
-export const HARNESS_BY_ID = Object.fromEntries(
-  [...HARNESSES, retiredNative].map((h) => [h.id, h])
-) as Record<HarnessId, HarnessDescriptor>;
+/** The harnesses a session can run on. */
+export const HARNESSES: HarnessDescriptor[] = Object.values(HARNESS_BY_ID).filter((h) => h.id !== 'native');
 
 export function assertRunnableHarness(id: HarnessId): void {
   if (id === 'native') throw new Error(NATIVE_RETIRED);
@@ -338,7 +403,8 @@ export function closestPermissionMode(harness: HarnessId, mode: PermissionMode):
   const offered = HARNESS_BY_ID[harness].capabilities.permissionModes;
   if (offered.includes(mode)) return mode;
   for (let i = PERMISSION_TIER_ORDER.indexOf(mode) - 1; i >= 0; i--) {
-    if (offered.includes(PERMISSION_TIER_ORDER[i])) return PERMISSION_TIER_ORDER[i];
+    const tier = PERMISSION_TIER_ORDER[i];
+    if (tier && offered.includes(tier)) return tier;
   }
   return 'plan';
 }

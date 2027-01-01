@@ -1,7 +1,7 @@
 /** Overview: the headline numbers with period deltas, spend per day by model, and the top breakdowns. */
 import React from 'react';
-import type { AnalyticsSummary } from '../../../../shared/types';
-import { speedTps, totalTokens } from '../../../../shared/usage-rollup';
+import type { AnalyticsSummary } from '@shared/types';
+import { speedTps, totalTokens } from '@shared/usage-rollup';
 import { basename, fmtCost, fmtTokens } from '../../format';
 import { BarList, ChartCard, ColumnChart, seriesTable } from './charts';
 import { cacheHitRate, delta, fmtCompact, fmtPct, fmtTps, METRICS, plural, splitSeries, type Scope } from './model';

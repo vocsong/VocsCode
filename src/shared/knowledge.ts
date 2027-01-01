@@ -367,6 +367,10 @@ export function isPendingStatus(status: KnowledgeStatus): boolean {
   return status === 'draft' || status === 'proposed';
 }
 
+/**
+ * The label an agent sees beside a page. The one rule: resources/mcp/vocs-memory.mjs runs without the
+ * app and keeps a copy, which tests/knowledge-authority.test.ts holds to this one.
+ */
 export function authorityLabel(meta: Pick<KnowledgePageMeta, 'status' | 'review' | 'updatedBy' | 'verification'>): string {
   const rank = authorityOf(meta);
   if (rank <= 2) return 'human-reviewed';
@@ -553,16 +557,6 @@ function extraOf(raw: Record<string, unknown>): Record<string, KnowledgeExtraVal
     }
   }
   return Object.keys(out).length ? out : undefined;
-}
-
-/**
- * Which schema a page was written with: 2 once it carries any lifecycle field, else 1. Detection
- * only — a version-1 page is read as-is and never rewritten just for being old.
- */
-export function knowledgeSchemaVersion(raw: Record<string, unknown>): 1 | 2 {
-  for (const key of ['memory_type', 'project_id', 'verified_by', 'valid_from', 'valid_until']) if (raw[key] !== undefined) return 2;
-  if (Array.isArray(raw.sources) && raw.sources.some((s) => isRecord(s) && s.revision !== undefined)) return 2;
-  return 1;
 }
 
 /** Maps a parsed document onto the typed page; null when identity/kind are unusable. */

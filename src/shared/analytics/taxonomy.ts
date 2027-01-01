@@ -20,8 +20,6 @@ export const OUTCOME_CLASSIFIER_VERSION = 2;
  */
 export type OutcomeClass = 'success' | 'informational' | 'diagnostic' | 'failure' | 'control' | 'unknown';
 
-export const OUTCOME_CLASSES: OutcomeClass[] = ['success', 'informational', 'diagnostic', 'failure', 'control', 'unknown'];
-
 export type ErrorCategory =
   // informational: the process reported a negative answer, as designed
   | 'search_no_match'

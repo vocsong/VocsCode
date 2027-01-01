@@ -1,0 +1,8 @@
+/* First-run setup wizard */
+.onboarding-model-picker {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+}

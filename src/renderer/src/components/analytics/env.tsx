@@ -4,7 +4,7 @@
  * snapshots from several computers and can do neither (docs/WEB-DASHBOARD.md §6).
  */
 import React, { createContext, useContext } from 'react';
-import type { UsageSessionRecord } from '../../../../shared/types';
+import type { UsageSessionRecord } from '@shared/types';
 
 export interface AnalyticsEnv {
   /** Reliability signatures can load their example executions (`analytics:executions`). */
