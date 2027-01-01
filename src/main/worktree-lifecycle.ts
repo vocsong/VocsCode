@@ -28,7 +28,7 @@ import {
 } from './bots/worktrees';
 import type { DiagnosticsLogger } from './diagnostics';
 import { removeWorktree } from './git';
-import { git, gitRoot } from './git/exec';
+import { git, gitCommonDir, gitRoot } from './git/exec';
 import type { Logger } from './log';
 import { cleanSessionTempDir } from './session-env';
 import { errorMessage } from './util/async';
@@ -203,6 +203,18 @@ interface CanonicalOwners {
   branches: Set<string>;
 }
 
+/** The repository's main checkout, or the candidate's own when the Git directory is kept somewhere else. */
+async function mainCheckout(commonDir: string, candidate: string): Promise<string | null> {
+  const main = path.basename(commonDir) === '.git' ? await gitRoot(path.dirname(commonDir)) : null;
+  return main ?? gitRoot(candidate);
+}
+
+/** Whether an owner has this worktree's branch, or works in its folder or anywhere below it. */
+function isOwned(owners: CanonicalOwners, entry: { path: string; branch?: string }, entryKey: string): boolean {
+  if (entry.branch && owners.branches.has(entry.branch)) return true;
+  return [...owners.folders].some((folder) => isWithin(entryKey, folder, { allowRoot: true }) || isWithin(entry.path, folder, { allowRoot: true }));
+}
+
 export class WorktreeLifecycleManager {
   private readonly graceMs: number;
   private readonly intervalMs: number;
@@ -333,7 +345,9 @@ export class WorktreeLifecycleManager {
     const pruned: OrphanWorktreeDecision[] = [];
     const kept: OrphanWorktreeDecision[] = [];
 
+    // One per real repository: a linked worktree shares its main checkout's common Git directory.
     const seenRepos = new Set<string>();
+    let owners: CanonicalOwners | undefined;
     const rawRoots = new Set<string>();
     for (const root of this.deps.projectRoots()) {
       if (root?.trim()) rawRoots.add(root);
@@ -345,15 +359,19 @@ export class WorktreeLifecycleManager {
 
     for (const candidate of rawRoots) {
       if (this.closed) break;
-      const root = await gitRoot(candidate).catch((error: unknown) => {
+      const skipUnreadable = (error: unknown): null => {
         this.deps.log?.('debug', `worktree janitor skipped unreadable root ${candidate}: ${errorMessage(error)}`);
         return null;
-      });
-      if (!root) continue;
-      const repoKey = await canonicalCwdKey(root);
+      };
+      const commonDir = await gitCommonDir(candidate).catch(skipUnreadable);
+      if (!commonDir) continue;
+      const repoKey = pathKey(commonDir);
       if (seenRepos.has(repoKey)) continue;
+      const root = await mainCheckout(commonDir, candidate).catch(skipUnreadable);
+      if (!root) continue;
       seenRepos.add(repoKey);
-      const repoResult = await this.pruneOrphansForRepo(root);
+      owners ??= await this.collectOwners();
+      const repoResult = await this.pruneOrphansForRepo(root, owners);
       pruned.push(...repoResult.pruned);
       kept.push(...repoResult.kept);
     }
@@ -405,8 +423,9 @@ export class WorktreeLifecycleManager {
   /**
    * Evaluates and prunes clean, merged, unowned app-managed worktrees under `<root>/.vocs-code/worktrees/`
    * that have aged past `graceMs`. Dirty or unmerged orphans are never deleted and remain for Leftovers.
+   * `owners` may be a sweep old: they are collected afresh right before anything is removed.
    */
-  async pruneOrphansForRepo(projectRoot: string): Promise<{ pruned: OrphanWorktreeDecision[]; kept: OrphanWorktreeDecision[] }> {
+  private async pruneOrphansForRepo(projectRoot: string, owners: CanonicalOwners): Promise<{ pruned: OrphanWorktreeDecision[]; kept: OrphanWorktreeDecision[] }> {
     const pruned: OrphanWorktreeDecision[] = [];
     const kept: OrphanWorktreeDecision[] = [];
     const root = await gitRoot(projectRoot);
@@ -417,7 +436,6 @@ export class WorktreeLifecycleManager {
 
     const managedBase = path.join(root, '.vocs-code', 'worktrees');
     const managedBaseCanonical = await canonicalCwdKey(managedBase);
-    const owners = await this.collectOwners();
     const base = await projectBase(root, undefined, false);
     const merged = this.deps.mergedHeads
       ? await this.deps.mergedHeads(root).catch((error: unknown) => {
@@ -463,7 +481,7 @@ export class WorktreeLifecycleManager {
         continue;
       }
 
-      if (owners.folders.has(entryKey) || owners.folders.has(pathKey(entry.path)) || (entry.branch && owners.branches.has(entry.branch))) {
+      if (isOwned(owners, entry, entryKey)) {
         recordKept('in_use', 'Owned by an active session, bot job, or lease');
         continue;
       }
@@ -524,7 +542,7 @@ export class WorktreeLifecycleManager {
 
       // Recheck ownership right before removing so a session created mid-scan is never pruned.
       const freshOwners = await this.collectOwners();
-      if (freshOwners.folders.has(entryKey) || freshOwners.folders.has(pathKey(entry.path)) || (entry.branch && freshOwners.branches.has(entry.branch))) {
+      if (isOwned(freshOwners, entry, entryKey)) {
         recordKept('in_use', 'Claimed before pruning');
         continue;
       }

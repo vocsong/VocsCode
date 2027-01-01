@@ -294,6 +294,62 @@ describe('WorktreeLifecycleManager orphan janitor & 30-day restore points', () =
     await diagnostics.close();
   });
 
+  it('sweeps a repository once from its linked worktrees, and keeps everything that is not a clean merged orphan', async () => {
+    const repo = await createRepo();
+    const make = async (name: string) => ({ name, ...(await createWorktree(repo, name)) });
+    const orphan = await make('orphan');
+    const dirty = await make('dirty');
+    await fs.writeFile(path.join(dirty.path, 'wip.txt'), 'unsaved\n', 'utf8');
+    const unmerged = await make('unmerged');
+    await fs.writeFile(path.join(unmerged.path, 'feature.txt'), 'unique\n', 'utf8');
+    runGit(unmerged.path, ['add', 'feature.txt']);
+    runGit(unmerged.path, ['commit', '-m', 'unmerged work']);
+    const owned = await make('owned');
+    const ownedBelow = await make('owned-below');
+    const below = path.join(ownedBelow.path, 'sub');
+    await fs.mkdir(below);
+    const leased = await make('leased');
+    const bot = await make('bot');
+    const claimed = await make('claimed');
+    const recent = await make('recent');
+    const all = [orphan, dirty, unmerged, owned, ownedBelow, leased, bot, claimed, recent];
+
+    const now = Date.now() + 25 * 60 * 60 * 1000;
+    // Used an hour before the sweep.
+    const admin = runGit(recent.path, ['rev-parse', '--path-format=absolute', '--git-dir']);
+    await fs.utimes(path.join(admin, 'HEAD'), new Date(now - 3_600_000), new Date(now - 3_600_000));
+    let collected = 0;
+    const diagnostics = new DiagnosticsLogger(path.join(tmpRoot, `diag-linked-${++counter}`));
+    const janitor = new WorktreeLifecycleManager({
+      sessionsRoot: path.join(tmpRoot, `sessions-linked-${++counter}`),
+      // Only linked worktrees are handed in, never the main checkout.
+      projectRoots: () => [dirty.path, unmerged.path],
+      listSessions: () => [
+        ...all.map(({ name, path: cwd }) => ({ id: `old-${name}`, cwd, archived: true, status: 'idle' as const })),
+        { id: 's_owned', cwd: owned.path, status: 'idle' as const },
+        { id: 's_below', cwd: below, status: 'idle' as const }
+      ],
+      leasedFolders: () => [leased.path],
+      // `claimed` gets its owner during the sweep: only the check right before a removal can see it.
+      botInUse: async () => ({ folders: collected++ ? [bot.path, claimed.path] : [bot.path], branches: [] }),
+      now: () => now,
+      diagnostics
+    });
+    const sweep = await janitor.runSweep();
+
+    expect(sweep.pruned.map((d) => path.basename(d.path))).toEqual(['orphan']);
+    expect(Object.fromEntries(sweep.kept.map((d) => [path.basename(d.path), d.reason]))).toEqual({
+      dirty: 'dirty', unmerged: 'unmerged', owned: 'in_use', 'owned-below': 'in_use', leased: 'in_use', bot: 'in_use', claimed: 'in_use', recent: 'recent'
+    });
+    for (const { name, path: folder } of all) expect(await exists(folder), name).toBe(name !== 'orphan');
+    // Once for the sweep, then once before each removal: the orphan and the claimed one.
+    expect(collected).toBe(3);
+    const swept = (await readDiagnosticEvents(diagnostics)).find((e) => e.event === 'worktree.janitor_sweep');
+    expect(swept?.meta).toMatchObject({ repos: 1, pruned: 1, kept: 8 });
+    await janitor.close();
+    await diagnostics.close();
+  });
+
   it('saves a 30-day Git restore point when force-dropping a dirty worktree and can restore its files', async () => {
     const repo = await createRepo();
     const recorded: BotRestorePoint[] = [];

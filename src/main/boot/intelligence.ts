@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { PUSH_CHANNELS } from '../../shared/ipc';
 import { gitIdentityFacts, gitResolveCommit } from '../git';
+import { git } from '../git/exec';
 import { pushToRenderer } from '../ipc';
 import { KnowledgeService } from '../knowledge/service';
 import { createKnowledgeCompleter } from '../knowledge/llm';
@@ -17,7 +18,7 @@ import { normalizeRoot, ProjectRegistry } from '../intelligence/registry';
 import { IntelligenceService } from '../intelligence/service';
 import { KnowledgeUsage } from '../intelligence/usage';
 import { resolveIntelligenceSettings } from '../../shared/intelligence';
-import { GITNEXUS_SERVER_ID, gitnexusSharedRoots, isGitnexusIndexed, readGitnexusRegistry, realGitnexusHome, visibleGitnexusEntries } from '../mcp/gitnexus';
+import { GITNEXUS_SERVER_ID, gitnexusSharedRoots, readGitnexusRegistry, realGitnexusHome, visibleGitnexusEntries } from '../mcp/gitnexus';
 import { GitnexusIndexer } from '../mcp/indexer';
 import { describeError } from '../log';
 import { SharedGitnexusServer } from '../mcp/shared-server';
@@ -94,8 +95,14 @@ export function startIntelligence({ userData, log, diagnostics, currentWindow, s
       if ((current.mcpDisabledBuiltins ?? []).includes(GITNEXUS_SERVER_ID)) return false;
       return !(current.mcpProjectState?.[projectRoot]?.disabledBuiltin ?? []).includes(GITNEXUS_SERVER_ID);
     },
-    indexed: async ({ cwd, projectRoot }) =>
-      isGitnexusIndexed(await readGitnexusRegistry(realGitnexusHome()), { projectRoot, cwd }),
+    indexed: async (checkout) => {
+      const [entry] = visibleGitnexusEntries(await readGitnexusRegistry(realGitnexusHome()), { projectRoot: checkout, cwd: checkout, sharedRoots: [] });
+      return entry ? { ...(typeof entry.lastCommit === 'string' ? { commit: entry.lastCommit } : {}) } : null;
+    },
+    head: async (checkout) => {
+      const { code, stdout } = await git(checkout, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+      return code === 0 ? stdout.trim() || null : null;
+    },
     log
   });
 
