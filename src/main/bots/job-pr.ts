@@ -396,6 +396,8 @@ export class JobPr {
           held = await this.host.reviews()?.beforeMerge(id, { url: pr.url, ...request }, () => this.leave(id, again) === 'merge');
           // Another wait doesn't say that it is done with that.
           if (held?.keeps || !held?.wait) await inOrder?.prepares(!!held?.keeps);
+          // It can have waited long for its turn. What is taken back by now is not even written down.
+          if (inOrder && !held?.wait && !held?.ask && this.leave(id, again) !== 'merge') return 'Something changed meanwhile.';
           return held?.wait ?? held?.ask ?? this.sendMerge(id, again, ready, inOrder);
         });
         failure = await (inOrder ? inOrder.run(merge).catch(errorMessage) : merge());

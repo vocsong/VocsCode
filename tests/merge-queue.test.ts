@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MergeItem, MergeOperation } from '../src/shared/merge-queue';
 import type { PrFacts } from '../src/main/git/github';
 import { closeWorlds, eventually, git, makeWorld, quiet, type World } from './support/bots';
-import { companion, file, OPUS, report, reviewOf, says, script, start, statuses } from './support/review';
+import { companion, file, never, OPUS, report, reviewOf, says, script, start, statuses } from './support/review';
 import { openWithAppBeforeS14 } from './support/review-store-4033ad1d';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
@@ -273,6 +273,33 @@ it('approves nothing: a bot that asks still asks, and Stop all automation holds 
   expect((await cardsIn(world, chat)).map(({ reason }) => reason)).toEqual(['This job asks before it is merged.', 'You stopped all automation, so nothing is merged by itself.']);
   expect(sent(world)).toEqual([]);
   expect((await file(world))['mergeOperations']).toBeUndefined();
+});
+
+it.each(['stop', 'pause'] as const)('merges nothing that the user holds back with %s while it waits its turn', async (how) => {
+  const world = await makeWorld();
+  await world.service.setMergeQueue(true);
+  const { chat, prs } = await ready(world, ['one', 'two'], 'running');
+  await request(world, chat, ['one', 'two']);
+  const gate = Promise.withResolvers<void>();
+  world.lastLook = gate.promise;
+  for (const title of ['one', 'two']) {
+    set(world, prs[title]!.url, { checks: 'passed' });
+    await later(world, () => expect(world.github.preview).toHaveBeenCalledWith(prs[title]!.url));
+  }
+  expect(sent(world), 'the first is going out, the second waits').toEqual([1]);
+  if (how === 'stop') await world.service.stopAutomation();
+  else {
+    script(world, { reviews: [never] });
+    await start(world, false, 'two');
+    await eventually(() => expect(statuses(world, 'two')).toEqual(['running']));
+    await world.service.reviewAction(ids.get('two')!, { action: 'pause' });
+  }
+  gate.resolve();
+  const reason = how === 'stop' ? 'You stopped all automation, so nothing is merged by itself.' : 'Its review is paused and not over yet.';
+  await later(world, () => expect(world.jobOf('two').mergeRequest?.reason).toBe(reason));
+  expect(sent(world)).toEqual([1]);
+  expect(world.prs.get(prs['two']!.url)?.state).toBe('open');
+  expect((await saved(world)).mergeOperations.map(({ jobId }) => jobId), 'none was begun for it').toEqual([ids.get('one')]);
 });
 
 it('asks the user instead of merging when the merge can’t be written down first', async () => {
