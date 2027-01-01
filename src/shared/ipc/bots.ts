@@ -2,6 +2,7 @@ import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, Leftove
 import type { InvestigationQuote, ReviewAction, ReviewQuote } from '../review';
 import type { OwnQuote, OwnRequest, OwnRunner, OwnWhat } from '../own-review';
 import type { AutoChange, AutoQuote } from '../review-auto';
+import type { ProjectCorrection, ProjectVerification } from '../project-verification';
 import type { JobTestMatrix } from '../test-matrix';
 import type { JobVerification } from '../verification';
 
@@ -41,6 +42,10 @@ export interface BotsContract {
   'bots:mergeQueue': [{ on: boolean }, { message: string }];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
+  /** What checks one of the user's projects has, by reading it. Runs, changes and sends nothing. */
+  'bots:project': [{ root: string }, ProjectVerification];
+  /** Another remote or target branch than the one found, for that view alone. */
+  'bots:projectCorrect': [ProjectCorrection, ProjectVerification];
   /** Which test groups of its newest CI run really ran. Reads only, and holds nothing. */
   'bots:testMatrix': [{ id: string }, JobTestMatrix];
   /** What each project's own rules say about draft pull requests. Only a proposal: the setting is the user's. */

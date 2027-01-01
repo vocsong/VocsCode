@@ -58,6 +58,9 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
   on('bots:automation', z.strictObject({ stopped: z.boolean() }), async (bots, { stopped }) => ({ message: await (stopped ? bots.stopAutomation() : bots.allowAutomation()) }));
   on('bots:mergeQueue', z.strictObject({ on: z.boolean() }), async (bots, input) => ({ message: await bots.setMergeQueue(input.on) }));
   on('bots:verification', one, (bots, input) => bots.verification(input.id));
+  on('bots:project', z.strictObject({ root }), (bots, input) => bots.project(input.root));
+  const chosen = z.string().min(1).max(250).nullable().optional();
+  on('bots:projectCorrect', z.strictObject({ root, remote: chosen, target: chosen }), (bots, input) => bots.correctProject(input));
   on('bots:testMatrix', one, (bots, input) => bots.testMatrix(input.id));
   on('bots:draftRules', z.undefined(), (bots) => bots.draftRules());
   on('bots:jobWork', one, (bots, input) => bots.jobWork(input.id));

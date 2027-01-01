@@ -202,6 +202,14 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **You get:** what the app found in a project and what it could do, without anything being run; a project view with decisions, times, use and queues.
 - **Owns:** `src/main/verification/discover.ts`, the project's **Verification** view.
 - **Needs:** S5, S8. **Tests:** R08. **Gates:** E2E session view, layout.
+- **As built:**
+  - The view is a dialog, opened from a project's right-click menu in the sidebar or from the command palette. Nothing is read before that, and nothing on screen changes for anyone who doesn't open it. It has no settings section.
+  - Discovery reads files and asks Git questions it can answer from the disk. Git may use no transport meanwhile, because a partial clone would otherwise fetch what it lacks, and its remote can name a program.
+  - A policy counts only as it is on the target branch. A broken or unreadable one is shown as an error and gets no starter plan. A starter plan is a list in the view: nothing saves it or reads it as a rule.
+  - Folder and Git root are shown, remote and target can be corrected. A correction is kept in the app's data (`project-verification.json`) and changes only what this view reads, not where a job lands.
+  - JavaScript and TypeScript are read. Python, Rust and others are named as found, without their checks. S23 adds a language as one file in `verification/adapters/`, which gets the files of a folder and no path, shell or network.
+  - Installed, built and test-fixture folders, folders that start with a dot, links and repositories inside the project are left out, and so is what lies deeper than six levels.
+  - Jobs, reviews, queue, times and decisions come from what the app already has. Use is the number of review sessions, since costs aren't recorded per project.
 
 ### S10 · Outside bots
 

@@ -8,7 +8,7 @@ import { canInvoke, invoke } from '../api';
 import { harnessShort } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
 import { useStore } from '../store';
-import { canUseBots, editBot } from '../store/bots';
+import { canUseBots, editBot, showProjectVerification } from '../store/bots';
 import { switchHarnessDisabledReason, switchSessionHarness } from './SwitchHarness';
 import { createTerminal } from '../terminal/actions';
 import { canSplit, sessionPanes } from '../panes';
@@ -60,8 +60,10 @@ export function CommandPalette() {
     if (canUseBots()) base.push({ id: 'new-bot', label: 'New bot', icon: 'robot', run: () => editBot() });
     if (canHousekeepHere()) base.push({ id: 'housekeep', label: 'Housekeep sessions', hint: '/housekeep', icon: 'archive', run: openHousekeep });
     if (activeId) {
+      const project = projectOf(st.sessions.find((x) => x.id === activeId));
       base.push(
         { id: 'new-here', label: 'New session in this folder', hint: 'Ctrl+Shift+N', icon: 'sessionPlus', run: () => void st.startNewSession(projectOf(st.sessions.find((x) => x.id === st.activeId))) },
+        ...(canUseBots() && project && !sessions.find((x) => x.id === activeId)?.bot ? [{ id: 'verification', label: 'Show the project’s verification', icon: 'check', run: () => showProjectVerification(project) }] : []),
         { id: 'new-terminal', label: 'New terminal', hint: 'Ctrl+Shift+`', icon: 'terminal', run: () => void createTerminal(activeId) },
         { id: 'stop', label: 'Interrupt current turn', hint: 'Esc', icon: 'stop', run: () => void invoke('sessions:interrupt', { id: activeId }) },
         { id: 'export', label: 'Export transcript as Markdown', icon: 'download', run: () => void invoke('sessions:export', { id: activeId }) },

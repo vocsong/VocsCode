@@ -12,13 +12,15 @@ interface BotsState extends BotsSnapshot {
   editor: { botId?: string } | null;
   /** The project whose leftovers are under review. */
   leftovers: string | null;
+  /** The project whose Verification view is open. */
+  project: string | null;
   /** Bots whose ended jobs the sidebar shows, for as long as the window is open. */
   showEnded: string[];
   /** Bots' chats show every step, as a session does. Off at every start. */
   details: boolean;
 }
 
-export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null, showEnded: [], details: false }));
+export const useBots = create<BotsState>(() => ({ ...EMPTY_BOTS, loaded: false, editor: null, leftovers: null, project: null, showEnded: [], details: false }));
 
 /** Only the desktop's own window has bots; a paired browser is refused these channels. */
 export const canUseBots = (): boolean => canInvoke('bots:snapshot');
@@ -55,6 +57,7 @@ export function connectBots(): () => void {
 
 export const editBot = (botId?: string): void => useBots.setState({ editor: botId ? { botId } : {} });
 export const showBotDetails = (details: boolean): void => useBots.setState({ details });
+export const showProjectVerification = (root: string): void => useBots.setState({ project: root });
 export const reviewLeftovers = (root: string): void => useBots.setState({ leftovers: root });
 
 /** Shows or hides a bot's jobs in the sidebar. Saved at once in this window too, so that a second one right after builds on the first. */
