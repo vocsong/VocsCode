@@ -1,0 +1,58 @@
+{
+  "about": "Stop all automation came while a click on Review was still being looked at, and that review began all the same.",
+  "rule": "A review of 1001 began after Stop all automation",
+  "jobs": 1,
+  "plan": [
+    {
+      "what": "review",
+      "job": 0,
+      "after": 0
+    },
+    {
+      "what": "stop all",
+      "job": 0,
+      "after": 12
+    }
+  ],
+  "order": [
+    "happens: review (1)",
+    "git: rev-parse HEAD (1)",
+    "git: rev-parse refs/heads/job-0 (1)",
+    "git: remote (1)",
+    "git: rev-parse refs/heads/develop (1)",
+    "git: status job-0 (1)",
+    "git: merge-base --is-ancestor 1001cccccccccccccccccccc bbbbbbbbbbbbbbbbbbbbbbbb (1)",
+    "happens: click on Review (1)",
+    "git: rev-parse refs/heads/job-0 (2)",
+    "git: rev-parse HEAD (2)",
+    "git: remote (2)",
+    "git: rev-parse refs/heads/develop (2)",
+    "git: status job-0 (2)",
+    "happens: stop all (1)",
+    "disk: save bot-automation.json (1)",
+    "disk: save bot-automation.json, answer (1)",
+    "git: merge-base --is-ancestor 1001cccccccccccccccccccc bbbbbbbbbbbbbbbbbbbbbbbb (2)",
+    "git: remote (3)",
+    "git: rev-parse refs/heads/develop (3)",
+    "git: merge-base bbbbbbbbbbbbbbbbbbbbbbbb 1001cccccccccccccccccccc (1)",
+    "git: describe the change (1)",
+    "disk: save bot-reviews.json (1)",
+    "disk: save bot-reviews.json, answer (1)",
+    "time passes (1)",
+    "git: rev-parse HEAD (3)",
+    "git: rev-parse refs/heads/job-0 (3)",
+    "git: rev-parse HEAD (4)",
+    "git: rev-parse refs/heads/job-0 (4)",
+    "copy: make (1)",
+    "copy: make, answer (1)",
+    "disk: save the bots (1)",
+    "disk: save the bots, answer (1)",
+    "sessions: open a reviewer (1)",
+    "time passes (2)",
+    "time passes (3)",
+    "sessions: open a reviewer, answer (1)",
+    "disk: save bot-reviews.json (2)",
+    "disk: save bot-reviews.json, answer (2)",
+    "sessions: write to reviewer-1 (1)"
+  ]
+}

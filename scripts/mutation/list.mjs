@@ -152,7 +152,7 @@ export const BREAKS = [
     // `goOn` looks for a pause as well, before it prepares them. Breaking only that one changes nothing: this is the last look.
     why: 'Findings would go to the builder although the user paused the review while they were being prepared.',
     file: SERVICE,
-    find: 'if (this.isPaused(job.id)) throw new AtWork();',
+    find: 'if (signal.reason instanceof AtWork) throw new AtWork();',
     replace: '',
     testFile: GAPS_TEST,
     test: 'a pause at the last moment keeps the findings from going, until the user goes on'
