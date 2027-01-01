@@ -32,10 +32,12 @@ export function countTests(report, root, declared) {
   const tests = report.testResults.flatMap((/** @type {any} */ file) => (file.assertionResults ?? []).map((/** @type {any} */ test) => ({ ...test, file: file.name })));
   const count = (/** @type {string[]} */ ...statuses) => tests.filter((/** @type {any} */ test) => statuses.includes(test.status)).length;
   const undeclared = tests.filter((/** @type {any} */ test) => SKIPPED.includes(test.status) && !OPT_IN.test(relative(test.file)) && !declared(test));
+  const ran = tests.filter((/** @type {any} */ test) => ['passed', 'failed'].includes(test.status))
+    .map((/** @type {any} */ test) => JSON.stringify([relative(test.file), ...(test.ancestorTitles ?? []), test.title])).sort();
   return {
     passed: count('passed'), failed: count('failed'), skipped: count(...SKIPPED), undeclaredSkips: undeclared.length,
     undeclaredNames: undeclared.slice(0, MOST_NAMES).map((/** @type {any} */ test) => `${path.basename(test.file)} > ${test.title}`.slice(0, 200)),
-    files: files.length, filesSha256: sha256(files.join('\n')), success: report.success === true
+    files: files.length, filesSha256: sha256(files.join('\n')), testsSha256: sha256(ran.join('\n')), success: report.success === true
   };
 }
 

@@ -42,7 +42,7 @@ export const PROBLEMS = {
   failed: '{} tests failed',
   'run-failed': 'the test run itself did not end well',
   skipped: '{} tests were skipped that should run',
-  'same-tests': 'ran the same files as {}',
+  'same-tests': 'ran the same tests as {}',
   'no-package': 'does not name the package it opened',
   'no-job': 'its job is not in this run',
   'job-not-successful': 'its job ended as {}',
@@ -66,10 +66,10 @@ export function parseReport(value) {
   if (opened !== undefined && !(text(opened?.name, /^[\w ./()-]{1,200}$/) && text(opened?.sha256, /^[a-f0-9]{64}$/))) return undefined;
   const pack = opened === undefined ? {} : { package: { name: opened.name, sha256: opened.sha256 } };
   if (tests === null) return { ...report, ...pack, tests: null };
-  const { passed, failed, skipped, undeclaredSkips, undeclaredNames, files, filesSha256, success } = tests ?? {};
-  if (![passed, failed, skipped, undeclaredSkips, files].every(whole) || undeclaredSkips > skipped || !text(filesSha256, /^[a-f0-9]{64}$/) || typeof success !== 'boolean' ||
+  const { passed, failed, skipped, undeclaredSkips, undeclaredNames, files, filesSha256, testsSha256, success } = tests ?? {};
+  if (![passed, failed, skipped, undeclaredSkips, files].every(whole) || undeclaredSkips > skipped || !text(filesSha256, /^[a-f0-9]{64}$/) || !text(testsSha256, /^[a-f0-9]{64}$/) || typeof success !== 'boolean' ||
     !Array.isArray(undeclaredNames) || undeclaredNames.length > 20 || undeclaredNames.some((name) => typeof name !== 'string' || name.length > 300)) return undefined;
-  return { ...report, ...pack, tests: { passed, failed, skipped, undeclaredSkips, undeclaredNames, files, filesSha256, success } };
+  return { ...report, ...pack, tests: { passed, failed, skipped, undeclaredSkips, undeclaredNames, files, filesSha256, testsSha256, success } };
 }
 
 /** Which groups have nothing to do for this change. Only a develop PR has any. @param {string[]} files @param {string} checkout */
@@ -132,14 +132,14 @@ export function checkMatrix({ expected, kind, exempt = {}, commit, runId, jobs, 
       if (report.platform !== PLATFORMS[/** @type {keyof typeof PLATFORMS} */ (group.system)] || report.arch !== group.arch) add('wrong-system', `${report.platform} ${report.arch}`);
       if (group.package && !report.package) add('no-package');
       if (!report.tests) { add('no-results'); continue; }
-      const { passed, failed, skipped, undeclaredSkips, success, files, filesSha256 } = report.tests;
+      const { passed, failed, skipped, undeclaredSkips, success, files, filesSha256, testsSha256 } = report.tests;
       if (passed + failed === 0) add('zero-tests');
       if (failed) add('failed', failed);
       else if (!success) add('run-failed');
       const wrong = group.skips === 'none' ? skipped : undeclaredSkips;
       if (wrong) add('skipped', wrong);
-      // Another shard's work under this shard's name: shards never share a file.
-      const twin = files ? read.find((entry) => entry.report?.tests && entry.report.suite === report.suite && entry.report.shard !== shard && entry.report.tests.filesSha256 === filesSha256) : undefined;
+      // Another shard's work under this shard's name: shards may share a file, never a test.
+      const twin = files ? read.find((entry) => entry.report?.tests && entry.report.suite === report.suite && entry.report.shard !== shard && entry.report.tests.filesSha256 === filesSha256 && entry.report.tests.testsSha256 === testsSha256) : undefined;
       if (twin) add('same-tests', `shard ${twin.report?.shard}`);
     }
     return { ...cell, ...facts, state: problems.length ? 'problem' : 'ok', problems };

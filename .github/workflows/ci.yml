@@ -8,7 +8,9 @@
 # skipped Windows Builder lifecycle (offline) job on master pushes and manual dispatches. Nothing
 # waits on the release tier after a develop push; the develop release-tier signal tracks a red develop in one issue. Paid/live tiers remain manual.
 # The serial suites are split across machines (scripts/test-shard.mjs; each shard stays serial), and
-# the `gate` and `e2e` jobs keep the required check names by passing only when every shard passed.
+# the `gate` and `e2e` jobs keep the required check names by passing only when every shard passed. The
+# bots E2E test is one file, so `windows-bots-shards` splits its tests (scripts/e2e-guard-parts.mjs)
+# and `windows-bots` keeps the required name.
 # Last, `test-matrix` reports whether every expected test group really ran. It decides nothing.
 name: CI
 
@@ -448,15 +450,27 @@ jobs:
 
   # The bots E2E test before merge, for develop PRs that can break it. It has no job condition: the
   # release tag gate accepts no skipped job but the Builder one. Other runs only print a line here,
-  # because their E2E shards run this test.
-  windows-bots:
-    name: Windows bots E2E (offline)
+  # because their E2E shards run this test. Each of the two machines reads the scope itself and runs
+  # its half of the tests, and `windows-bots` compares what they say.
+  windows-bots-shards:
+    name: bots E2E (windows ${{ matrix.shard }}/2)
     runs-on: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 30
+    # One output per shard, as in `offline-tests`. None when the shard didn't get to an answer.
+    outputs:
+      answer_1: ${{ matrix.shard == 1 && (steps.covered.outputs.answer || steps.idle.outputs.answer || steps.bots.outputs.part) || '' }}
+      answer_2: ${{ matrix.shard == 2 && (steps.covered.outputs.answer || steps.idle.outputs.answer || steps.bots.outputs.part) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Covered by the E2E shards
+        id: covered
         if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
-        run: echo "Windows bots E2E did not run here; the e2e shards of this run cover it"
+        run: |
+          echo "Windows bots E2E did not run here; the e2e shards of this run cover it"
+          echo "answer=covered by the e2e shards" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'pull_request' && github.base_ref == 'develop'
         with:
@@ -471,10 +485,12 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/bots-e2e-scope.mjs origin/develop "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
       - name: Bots E2E not applicable
+        id: idle
         if: steps.scope.outputs.run == 'false'
         shell: bash
         run: |
           echo "Windows bots E2E: not applicable"
+          echo "answer=not applicable" >> "$GITHUB_OUTPUT"
       # Anything but a clear "false" runs the test.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
@@ -487,16 +503,18 @@ jobs:
           NODE_ENV: development
       - run: npm run build
         if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
-      # The guard fails on a skipped, empty or missing run.
+      # The guard fails on a skipped, empty or missing run, and then gives no `part`.
       - name: Run the bots E2E test
+        id: bots
         if: steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
         run: node scripts/e2e-guard.mjs tests/e2e.bots.test.ts
         env:
           VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/bots-e2e-report.json
+          VOCS_CODE_TEST_PART: ${{ matrix.shard }}/2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: bots-e2e-failure
+          name: bots-e2e-failure-${{ matrix.shard }}
           path: tests/artifacts/
           if-no-files-found: ignore
           retention-days: 7
@@ -504,17 +522,37 @@ jobs:
         if: always() && steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
         continue-on-error: true
         timeout-minutes: 3
-        run: node scripts/group-report.mjs --suite bots-e2e --results "${{ runner.temp }}/bots-e2e-report.json" --out "${{ runner.temp }}/test-group/test-group.json"
+        run: node scripts/group-report.mjs --suite bots-e2e --shard "${{ matrix.shard }}/2" --results "${{ runner.temp }}/bots-e2e-report.json" --out "${{ runner.temp }}/test-group/test-group.json"
       - name: Upload test group
         if: always() && steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: test-group-bots-e2e-1
+          name: test-group-bots-e2e-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-group/
           if-no-files-found: warn
           retention-days: 7
+
+  # The required check: passes only when both halves passed and gave the same answer: covered, not
+  # applicable, or their own half of the same split. So a half that stopped early, ran the other's tests
+  # or never reported fails it. always(), as for `gate`: a skipped required check counts as passing.
+  windows-bots:
+    name: Windows bots E2E (offline)
+    needs: [windows-bots-shards]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both halves to pass
+        env:
+          RESULT: ${{ needs.windows-bots-shards.result }}
+          HALF_1: ${{ needs.windows-bots-shards.outputs.answer_1 }}
+          HALF_2: ${{ needs.windows-bots-shards.outputs.answer_2 }}
+        run: |
+          echo "Result: $RESULT, first half: $HALF_1, second half: $HALF_2"
+          [ "$RESULT" = success ] || exit 1
+          [ -n "$HALF_1" ] && [ -n "$HALF_2" ] || exit 1
+          [ "${HALF_1#1/2 }" = "${HALF_2#2/2 }" ] || exit 1
 
   # The closing check: did every expected test group really run, on this commit and system, with tests
   # in it? Report only. No job needs it and it is not a required check. Every step may fail without
@@ -523,7 +561,7 @@ jobs:
   # of groups, and reads the groups' reports only as data.
   test-matrix:
     name: test matrix (report only)
-    needs: [static, offline-tests, e2e-shards, packaged-smoke, windows-offline, windows-builders, windows-bots]
+    needs: [static, offline-tests, e2e-shards, packaged-smoke, windows-offline, windows-builders, windows-bots-shards]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:

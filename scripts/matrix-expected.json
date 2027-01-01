@@ -4,7 +4,7 @@
   "groups": [
     { "suite": "offline", "title": "Offline tests", "system": "linux", "arch": "x64", "shards": 3, "job": "offline tests (ubuntu {shard}/3)", "runner": "ubuntu-latest", "runs": ["develop-pr", "release"], "unless": "documents", "skips": "declared" },
     { "suite": "builders", "title": "Builder lifecycle", "system": "windows", "arch": "x64", "shards": 1, "job": "Windows Builder lifecycle (offline)", "runner": "windows-latest", "runs": ["develop-pr"], "unless": "no-builder-code", "skips": "declared" },
-    { "suite": "bots-e2e", "title": "Bots E2E", "system": "windows", "arch": "x64", "shards": 1, "job": "Windows bots E2E (offline)", "runner": "windows-latest", "runs": ["develop-pr"], "unless": "no-bot-code", "skips": "none" },
+    { "suite": "bots-e2e", "title": "Bots E2E", "system": "windows", "arch": "x64", "shards": 2, "job": "bots E2E (windows {shard}/2)", "runner": "windows-latest", "runs": ["develop-pr"], "unless": "no-bot-code", "skips": "none" },
     { "suite": "e2e", "title": "E2E without provider credit", "system": "windows", "arch": "x64", "shards": 4, "job": "e2e, no provider credit (windows {shard}/4)", "runner": "windows-latest", "runs": ["release"], "skips": "none" },
     { "suite": "windows-offline", "title": "Ownership and recovery", "system": "windows", "arch": "x64", "shards": 1, "job": "Windows ownership and recovery (offline)", "runner": "windows-latest", "runs": ["release"], "skips": "declared" },
     { "suite": "packaged", "title": "Packaged app start", "system": "windows", "arch": "x64", "shards": 1, "job": "Windows packaged-app smoke (offline)", "runner": "windows-latest", "runs": ["release"], "skips": "none", "package": true }

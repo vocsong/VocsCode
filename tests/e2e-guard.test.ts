@@ -154,7 +154,7 @@ describe('e2e guard: stale build', () => {
 
   it('exits before starting Vitest when the build is stale, and runs it once rebuilt', () => {
     mkdirSync(file('scripts'));
-    for (const script of ['e2e-guard.mjs', 'e2e-guard-report.mjs', 'e2e-guard-freshness.mjs', 'test-shard.mjs', 'vitest-bin.mjs']) {
+    for (const script of ['e2e-guard.mjs', 'e2e-guard-report.mjs', 'e2e-guard-freshness.mjs', 'e2e-guard-parts.mjs', 'test-shard.mjs', 'vitest-bin.mjs']) {
       copyFileSync(path.join(root, 'scripts', script), file('scripts', script));
     }
     mkdirSync(file('node_modules/vitest'), { recursive: true });
@@ -178,7 +178,7 @@ describe('e2e guard: stale build', () => {
 
   it('runs and validates only its CI shard of the named suites, without passing the shard on', () => {
     mkdirSync(file('scripts'));
-    for (const script of ['e2e-guard.mjs', 'e2e-guard-report.mjs', 'e2e-guard-freshness.mjs', 'test-shard.mjs', 'vitest-bin.mjs']) {
+    for (const script of ['e2e-guard.mjs', 'e2e-guard-report.mjs', 'e2e-guard-freshness.mjs', 'e2e-guard-parts.mjs', 'test-shard.mjs', 'vitest-bin.mjs']) {
       copyFileSync(path.join(root, 'scripts', script), file('scripts', script));
     }
     mkdirSync(file('node_modules/vitest'), { recursive: true });
