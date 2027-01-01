@@ -1,7 +1,14 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { ComputeHost, confirmPair, identity, pairingFingerprint } from '../src/main/bot-compute';
-import { parseReply } from '../src/shared/bot-compute';
+import { capabilities, parseReply } from '../src/shared/bot-compute';
+
+it('limits capability negotiation to versioned job operations', () => {
+  const { scope } = fixture();
+  const offer = { version: 1, peer: scope.peer, host: scope.host, features: ['resume', 'events'] };
+  expect(capabilities.parse(offer)).toEqual(offer);
+  expect(() => capabilities.parse({ ...offer, features: ['shell'] })).toThrow();
+});
 
 function fixture() {
   const pc = generateKeyPairSync('ed25519').privateKey;
