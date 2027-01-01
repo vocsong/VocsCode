@@ -33,6 +33,12 @@ new-session harness, permission and effort defaults. Compaction is app-wide and 
 sessions from their next turn; bots have context limits of their own in their settings; the harness-native `/goal` preference updates existing sessions too.
 Auto-continue and iteration defaults are copied when a new goal is created.
 
+**General → Merges in order** is off by default. Switched on, bot jobs that are ready for the same branch of a
+repository merge one after the other, in the order they asked. It only sets the order: whose yes a merge needs
+stays as it is. A job keeps its place over a restart, and its bot has to ask again after one, as before. A job that
+waits for you holds up no other, and one that is being brought up to date keeps its turn for at most 45 minutes.
+If GitHub's answer to a merge is lost, nothing else goes to that branch until GitHub has said what happened.
+
 **General → Stop all automation** stops everything Vocs Code starts by itself, also after a restart, until
 you allow it again there or above the list of bots. It ends reviews and repairs of bot jobs and own reviews, holds back bots, jobs,
 automatic merges and local branch updates, and skips routines in every session. A turn or goal that is

@@ -77,3 +77,14 @@ it('sets a switch only for a well-formed change, and gives a bot’s no agreemen
   expect(await call('bots:auto', good)).toEqual({ message: 'ok' });
   expect(bots.setAutoReview).toHaveBeenCalledExactlyOnceWith(good);
 });
+
+it('switches the merge queue with a plain yes or no, and nothing else', async () => {
+  const bots = { start: vi.fn(async () => undefined), setMergeQueue: vi.fn(async () => 'ok') };
+  const handlers = new Map<string, (request: unknown) => Promise<unknown>>();
+  registerBotHandlers({ deps: { bots: bots as unknown as BotService }, handle: (channel: string, run: (request: unknown) => Promise<unknown>) => { handlers.set(channel, run); } } as unknown as Context);
+  const ask = handlers.get('bots:mergeQueue')!;
+  for (const request of [undefined, {}, { on: 'yes' }, { on: true, jobId: 'job_1' }]) await expect(ask(request)).rejects.toThrow();
+  expect(bots.setMergeQueue).not.toHaveBeenCalled();
+  expect(await ask({ on: true })).toEqual({ message: 'ok' });
+  expect(bots.setMergeQueue).toHaveBeenCalledExactlyOnceWith(true);
+});

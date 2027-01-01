@@ -58,7 +58,8 @@ type Handed = HandedOver & { stops: number };
 type SentFinding = ReviewFinding & { axis: ReviewAxis };
 
 /** What a merge has to wait for, or what the user has to decide first. Neither: the review is no reason against it. */
-export interface MergeHold { wait?: string; ask?: string }
+/** `keeps`: it goes on by itself after that wait, so it keeps its turn in the merge queue. */
+export interface MergeHold { wait?: string; ask?: string; keeps?: boolean }
 
 /** The one review of a job that runs. */
 interface Run extends ReviewRun { jobId: string }
@@ -1429,7 +1430,7 @@ export class ReviewService {
         if (error instanceof ReviewHeld) return { ask: `${moved} It could not be done again: ${error.message}` };
         throw error;
       }
-      return { wait: `${moved} ${axes.map((axis) => AXIS_WORDS[axis]).join(' and ')} ${axes.length > 1 ? 'are' : 'is'} done again now, which uses no repair round. The app carries on after that.` };
+      return { wait: `${moved} ${axes.map((axis) => AXIS_WORDS[axis]).join(' and ')} ${axes.length > 1 ? 'are' : 'is'} done again now, which uses no repair round. The app carries on after that.`, keeps: true };
     }
     return this.testedTogether(scope, job, pr, tip, may, restless);
   }
@@ -1443,7 +1444,7 @@ export class ReviewService {
     const untested = `The required checks have not been seen to test this commit together with ${pr.base} ${short(tip)}.`;
     const { refreshed } = scope;
     if (refreshed?.head === pr.head && refreshed.base === tip) return this.ctx.now() - refreshed.at < RETEST_MS
-      ? { wait: `${untested} GitHub was asked to test them again, and the app carries on when they pass.` } : { ask: `${untested} GitHub was asked to, and has not.` };
+      ? { wait: `${untested} GitHub was asked to test them again, and the app carries on when they pass.`, keeps: true } : { ask: `${untested} GitHub was asked to, and has not.` };
     if (restless) return { ask: `${untested} ${restless}` };
     if (!may()) return { ask: untested };
     for (const { workflow } of old) if (!await runsOnEdit(job.projectRoot, tip, workflow)) return { ask: `${untested} In this project the app can’t have that done without a push.` };
@@ -1453,7 +1454,7 @@ export class ReviewService {
     const { ok, output } = await this.ctx.deps.github.retest(pr.url, pr.head, { name: pr.base, sha: tip }, wanted);
     if (!ok) await this.update((draft) => { for (const entry of draft.scopes) if (entry.id === scope.id) delete entry.refreshed; });
     if (!ok && !wanted()) return { wait: 'Something changed meanwhile, so nothing was merged.' };
-    return ok ? { wait: `${untested} GitHub tests them again now, and the app carries on when they pass.` } : { ask: `${untested} It could not be asked to: ${output ?? 'no reason was given'}` };
+    return ok ? { wait: `${untested} GitHub tests them again now, and the app carries on when they pass.`, keeps: true } : { ask: `${untested} It could not be asked to: ${output ?? 'no reason was given'}` };
   }
 
   // ---- repair ---------------------------------------------------------------------------------

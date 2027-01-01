@@ -310,6 +310,10 @@ export interface ReviewState {
   auto?: unknown;
   /** Commits that were handed over, one per job, as `HandedOver`. Only `src/main/review/recovery.ts` reads them. */
   handed?: unknown;
+  /** Version 2 of this file: the switch, places and merges of `merge-queue.ts`. Only `src/main/integration/operations.ts` reads them. */
+  mergeQueue?: unknown;
+  mergeItems?: unknown;
+  mergeOperations?: unknown;
 }
 
 /** What the user can do about a job's review. `start` names the commit they were shown. */

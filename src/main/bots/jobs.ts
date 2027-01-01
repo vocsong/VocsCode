@@ -9,6 +9,7 @@ import {
 } from '../../shared/bots';
 import { closestPermissionMode } from '../../shared/harness-meta';
 import { resolveNewSessionDefaults } from '../../shared/session-defaults';
+import type { MergeQueueView } from '../../shared/merge-queue';
 import type { EffortLevel, MergeCard, SessionEvent, SessionMeta, TranscriptItem } from '../../shared/types';
 import { readUsageLimit, usageLimitOf, type LimitedTurn, type UsageLimit } from '../../shared/usage-limit';
 import { git, gitRoot } from '../git/exec';
@@ -1396,6 +1397,10 @@ export class BotJobs {
 
   touch(id: string): void { this.pr.touch(id); }
   isSending(id: string): boolean { return this.pr.isSending(id); }
+  /** Whether merges into the same branch go in order, and who waits. The switch is the user's. */
+  mergeQueue(): MergeQueueView | undefined { return this.pr.queueView(); }
+  setMergeQueue(on: boolean): Promise<void> { return this.pr.queue.set(on); }
+  tidyMergeQueue(): Promise<void> { return this.pr.tidyQueue(); }
   requestMerge(id: string, summary: string, said?: Promise<Said | undefined>, card = false): Promise<string> { return this.pr.requestMerge(id, summary, said, card); }
   restoreCards(botId: string): void { this.pr.restoreCards(botId); }
   onMergeCard(cardId: string, card: MergeCard): void { this.pr.onMergeCard(cardId, card); }

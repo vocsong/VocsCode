@@ -7,6 +7,7 @@ import { limitText, limitWhen, type BotLimit, type JobPause } from './bot-limits
 import type { JobReview } from './review';
 import type { OwnReview } from './own-review';
 import type { AutoView } from './review-auto';
+import type { MergeQueueView } from './merge-queue';
 import type { AutoCompactionThreshold, EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 import type { OngoingItem } from './ongoing';
 import type { SessionMeta } from './session-types';
@@ -363,6 +364,8 @@ export interface BotsSnapshot {
   reviewProblem?: string;
   /** Which jobs are reviewed without a click. Absent as long as nothing was ever switched. */
   autoReviews?: AutoView;
+  /** Absent while merges go without an order. */
+  mergeQueue?: MergeQueueView;
   recaps?: JobRecap[];
   bots: Bot[];
   jobs: BotJob[];
