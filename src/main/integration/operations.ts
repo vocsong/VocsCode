@@ -70,7 +70,15 @@ export class QueueRecords {
 }
 
 export class MergeOperations {
-  constructor(private readonly records: QueueRecords, private readonly ask: (url: string) => Promise<PrFacts | null | undefined>, private readonly now: () => number) {}
+  /**
+   * When GitHub's time began for what this run of the app sent: once the sending was over, and never while it goes on.
+   * `at` would be too early, since the computer may have slept between saving and sending. What an earlier run left
+   * can have gone out until this one started.
+   */
+  private readonly since = new Map<string, number>();
+  private readonly started: number;
+
+  constructor(private readonly records: QueueRecords, private readonly ask: (url: string) => Promise<PrFacts | null | undefined>, private readonly now: () => number) { this.started = now(); }
 
   /** Those nobody knows the end of. */
   open(of: (operation: MergeOperation) => boolean): MergeOperation[] { return this.records.read().operations.filter((entry) => isOpen(entry) && of(entry)); }
@@ -85,8 +93,12 @@ export class MergeOperations {
       if (draft.operations.some((entry) => isOpen(entry) && sameTarget(entry, next))) throw new Error('Another merge into that branch is not settled yet.');
       draft.operations.push(next);
     });
+    this.since.set(next.id, Infinity);
     return next;
   }
+
+  /** Its sending is over, with or without an answer. */
+  over(id: string): void { this.since.set(id, this.now()); }
 
   async settle(id: string, end: Pick<MergeOperation, 'state'> & Partial<Pick<MergeOperation, 'detail' | 'sent' | 'landed'>>): Promise<void> {
     await this.records.change((draft) => {
@@ -95,7 +107,7 @@ export class MergeOperations {
   }
 
   /** What became of it, as GitHub says. `facts`: what it said just now. Never sends anything. */
-  async reconcile({ id, url, head, at, detail }: MergeOperation, facts?: PrFacts): Promise<MergeOperation['state']> {
+  async reconcile({ id, url, head, detail }: MergeOperation, facts?: PrFacts): Promise<MergeOperation['state']> {
     const found = facts ?? await this.ask(url);
     // It could not be asked, so nobody knows yet.
     if (found === undefined) return 'unclear';
@@ -104,6 +116,6 @@ export class MergeOperations {
     if (found.state === 'merged') return found.head === head ? end('landed', found.mergeCommit ? { landed: found.mergeCommit } : {}) : end('failed', { detail: 'It was merged with another commit.' });
     if (found.state === 'closed') return end('failed', { detail: 'It was closed without merging.' });
     if (found.head !== head) return end('failed', { detail: 'It has another commit by now.' });
-    return this.now() - at < SETTLES_MS ? 'unclear' : end('failed', { detail: detail ?? 'GitHub did not merge it.' });
+    return this.now() - (this.since.get(id) ?? this.started) < SETTLES_MS ? 'unclear' : end('failed', { detail: detail ?? 'GitHub did not merge it.' });
   }
 }
