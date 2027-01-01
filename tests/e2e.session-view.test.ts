@@ -368,7 +368,12 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
     const row: SessionMeta = { id: 's_shop', title: 'Shop session', cwd: project, status: 'idle', config: { projectRoot: project, harness: 'pi', permissionMode: 'ask' }, createdAt: T, updatedAt: T, lastUserMessageAt: T, usage: usage(), harnessRef: {} };
     await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([row]));
-    const win = await launch(userData);
+    // A check whose program is missing is not suggested, so the list must not depend on this computer having Cargo.
+    const bin = path.join(tmp, 'bin');
+    await fs.mkdir(bin);
+    if (process.platform === 'win32') await fs.writeFile(path.join(bin, 'cargo.cmd'), `@echo ran>"${mark}"\r\n`);
+    else await fs.writeFile(path.join(bin, 'cargo'), `#!/bin/sh\necho ran > '${mark}'\n`, { mode: 0o755 });
+    const win = await launch(userData, desktopEntry, { PATH: [bin, process.env.PATH].join(path.delimiter) });
     const open = async () => {
       await win.locator('.project-header', { hasText: 'shop' }).click({ button: 'right' });
       await win.getByRole('menuitem', { name: 'Verification' }).click();
@@ -380,7 +385,7 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await view.getByTestId('project-mode').getAttribute('data-mode')).toBe('off');
     expect(await view.getByTestId('project-mode').textContent()).toContain('Advisory');
     expect(await view.getByTestId('project-policy').getAttribute('data-state')).toBe('none');
-    expect(await view.getByTestId('project-starter').locator('li').allTextContents()).toEqual(['npm run lint', 'npm run typecheck', 'npm run build', 'npm run test']);
+    expect(await view.getByTestId('project-starter').locator('li').allTextContents()).toEqual(['npm run lint', 'npm run typecheck', 'cargo check in services/worker', 'npm run build', 'npm run test', 'cargo test in services/worker']);
     expect(await view.getByTestId('project-part').evaluateAll((parts) => parts.map((part) => part.getAttribute('data-folder')))).toEqual(['', 'packages/web', 'services/worker']);
     expect(await view.locator('[data-testid="project-part"][data-folder="packages/web"]').textContent()).toContain('npm run e2e');
     const target = view.getByLabel('Likely target');
