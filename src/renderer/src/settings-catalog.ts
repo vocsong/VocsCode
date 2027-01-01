@@ -25,6 +25,7 @@ const ALL_PAGES = [
     { label: 'Desktop notifications', description: 'Native notification banners while the app is unfocused.', keywords: 'notification alert desktop unfocused background', anchor: 'general-notifications' },
     { label: 'External editor', description: 'Choose the command used by Open in editor.', keywords: 'vscode code editor command', anchor: 'general-editor' },
     { label: 'Merges in order', description: 'Merge bot jobs into the same branch one after the other.', keywords: 'merge queue order turn pull request bots line wait', anchor: 'general-merges' },
+    { label: 'Checks and reviews', description: 'Show which earlier check results still hold, and hold back automatic reviews while the computer is busy.', keywords: 'reuse repeat verification limits processor memory disk busy schedule wait', anchor: 'general-checks' },
     { label: 'Stop all automation', description: 'Stop everything Vocs Code starts by itself, until you allow it again.', keywords: 'automatic bots reviews repair merge routines pause halt emergency off', anchor: 'general-automation' },
   ] },
   { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'Workspace', description: 'Find your focus with a layout and a theme that feel right.', saveHint: 'Interface and theme changes apply immediately', topics: [

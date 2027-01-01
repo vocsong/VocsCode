@@ -4,7 +4,7 @@
  * Set VOCS_CODE_E2E_BOTS_HARNESS=pi to run routine deletion, the first job journey, B-52 and the usage limit on an installed Pi instead.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
@@ -961,7 +961,71 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     // Looking opened no session and changed nothing.
     expect(await state()).toEqual(before);
     expect(await jobs()).toMatchObject([{ id: job!.id, pr: { state: 'open' } }]);
+
+    // Instead of this commit, one with the same files was checked an hour ago. That is shown only once it is switched on.
+    expect(await panel.getByTestId('check-uses').count()).toBe(0);
+    const twin = git(project, 'commit-tree', `${head}^{tree}`, '-p', base, '-m', 'The same files');
+    const earlier = new Date(Date.now() - 60 * 60_000).toISOString();
+    const runtime = { platform: process.platform, arch: process.arch, node: execFileSync('node', ['--version'], { encoding: 'utf8' }).trim(), git: git(project, '--version') };
+    await fs.writeFile(path.join(evidence, 'x.vstack-report.json'), JSON.stringify({ ...JSON.parse(report) as object, binding: { ...pins.binding, candidate: twin }, runtime, startedAt: earlier, finishedAt: earlier }));
+    await win.setViewportSize({ width: 1280, height: 1000 });
+    expect((await invoke('bots:tuning', { reuse: true })).message).toBe('Saved');
+    await panel.getByRole('button', { name: 'Read again' }).click();
+    const uses = panel.getByTestId('check-uses');
+    await uses.locator('summary').click();
+    expect(await uses.locator('li').evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset.use))).toEqual(['again', 'again', 'reused']);
+    expect(await uses.locator('[data-use="reused"]').innerText()).toMatch(new RegExp(`^static\\.lint\\s*Reused from commit ${twin.slice(0, 8)}, run 1h ago`));
+    // It settles nothing.
+    expect(await panel.locator('[data-testid="verification-item"][data-id="static.lint"]').getAttribute('data-state')).toBe('open');
+    await uses.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await shot('check-uses');
   }, 180_000);
+
+  it('shows in the project view what its checks and reviews took, from the records, and calls the rest unknown', async () => {
+    const { dir, shot, project, invoke } = await open({ answer: () => ({ text: 'Ready.' }), settings: { uiMode: 'standard', theme: 'light', sidebarView: 'folders', windowBounds: { width: 1280, height: 900 } } });
+    const evidence = path.join(project, '.vstack-state', 'evidence');
+    await fs.mkdir(evidence, { recursive: true });
+    const day = Date.parse('2026-12-01T09:00:00Z');
+    // All of it is made up.
+    for (let n = 0; n < 24; n++) {
+      const sha = n.toString(16).padStart(40, '0');
+      const check = (id: string, durationMs: number) => ({ id, source: 'run', status: 'PASS', exitCode: 0, durationMs, definitionSha256: sha256(id), inputsSha256: sha256(String(n % 6 === 5 ? n - 1 : n)) });
+      await fs.writeFile(path.join(evidence, `${n}.vstack-report.json`), JSON.stringify({
+        schemaVersion: 2, vstack: '0.3.0', profile: 'project', level: 'V1', policySource: { mode: 'base', path: '.vstack/policy.json' }, binding: { base: 'b'.repeat(40), candidate: sha, patchId: 'p', policySha256: 'c'.repeat(64), taskSha256: 'd'.repeat(64) },
+        runtime: { platform: process.platform }, startedAt: new Date(day + n * 3_600_000).toISOString(), finishedAt: new Date(day + n * 3_600_000 + 900_000).toISOString(), outcome: 'PASS', reasons: [],
+        checks: [check('static.typecheck', 40_000 + n * 500), check('static.lint', 30_000 + n * 300), check('offline.changed-tests', 200_000 + n * 9000)]
+      }));
+    }
+    const make = (title: string) => invoke('sessions:create', { title, config: { harness: 'claude', projectRoot: project, permissionMode: 'ask', useWorktree: false } });
+    const [session, silent] = [await make('Counted'), await make('Says nothing')];
+    await world!.app.close();
+    const index = path.join(dir, 'data', 'sessions.json');
+    const usage = { inputTokens: 52_000, outputTokens: 6000, cacheReadTokens: 310_000, cacheWriteTokens: 18_000, reasoningTokens: 0, costUsd: 0.84, turns: 4 };
+    await fs.writeFile(index, JSON.stringify((JSON.parse(await fs.readFile(index, 'utf8')) as { id: string }[]).map((meta) => meta.id === session.id ? { ...meta, usage } : meta)));
+    const scope = { v: 1, id: 'scope_made_up', botId: 'bot_a', jobId: 'job_a', jobTitle: 'Made up', projectRoot: project, target: 'main', builderSessionId: 's_builder', generation: 1, repair: true, briefs: [{ revision: 1, text: 'Do it', at: 1 }], createdAt: 1, updatedAt: Date.now() };
+    const attempt = (n: number, sessionId: string) => ({ v: 1, id: `rev_${n}`, scopeId: scope.id, candidateId: 'cand_a', axis: 'standards', round: 1, why: 'first', generation: 1, sessionId, status: 'passed', createdAt: day + n * 1000, startedAt: day + n * 1000 + 20_000 * n, endedAt: day + 260_000 + n * 50_000 });
+    await fs.writeFile(path.join(dir, 'data', 'bot-reviews.json'), JSON.stringify({ version: 1, scopes: [scope], candidates: [{ v: 1, id: 'cand_a', scopeId: scope.id, head: 'a'.repeat(40), target: { name: 'main', sha: 'b'.repeat(40) }, mergeBase: 'b'.repeat(40), patchId: 'p', brief: 1, rulesDigest: 'r', by: 'you', at: 1 }], attempts: [attempt(1, session.id), attempt(2, session.id), attempt(3, silent.id)], findings: [], operations: [] }));
+    await world!.relaunch({ closed: true });
+    const view = world!.win;
+    await view.locator('.project-header').first().click({ button: 'right' });
+    await view.getByTestId('context-menu').getByText('Verification', { exact: true }).click();
+    const costs = view.getByRole('dialog', { name: 'Verification · desktop' }).getByTestId('project-costs');
+    await costs.locator('> summary').click();
+    await costs.getByRole('region', { name: 'Checks' }).waitFor(soon);
+    const text = await costs.innerText();
+    for (const part of [/Tokens\s+386k, and 1 session unknown/, /Model cost\s+\$0\.84, and 1 session unknown/, /Working\s+\S+ \S+\s+Too few/, /Reports\s+24, since/, /offline\.changed-tests\s+\S+ \S+\s+\S+ \S+/, /Ran again on the same\s+12 runs/, /Not known here/]) expect(text).toMatch(part);
+    for (const theme of ['light', 'dark'] as const) {
+      await world!.invoke('settings:update', { theme });
+      await view.locator(`html[data-theme="${theme}"]`).waitFor();
+      await view.waitForTimeout(400);
+      await costs.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+      await world!.win.screenshot({ path: path.join(shots, `bots-costs-${theme}.png`) });
+    }
+    await view.setViewportSize({ width: 520, height: 900 });
+    await view.waitForTimeout(300);
+    expect(await costs.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    await shot('costs-narrow');
+  }, 120_000);
 
   it('validates and saves concurrent jobs in Bot settings', async () => {
     const { win, shot, invoke } = await open({ answer: () => ({ text: 'Ready.' }) });

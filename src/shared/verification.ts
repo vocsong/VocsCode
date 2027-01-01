@@ -87,6 +87,7 @@ export const VERIFICATION_REASONS = {
   'check-unknown': 'What this check gave can’t be read, or it checked nothing. That is not a pass.',
   'check-blocked': 'This check was blocked.',
   'check-stale': 'The result of this check is out of date.',
+  'check-reused': 'The engine reused an earlier result, from commit {}. The app can’t confirm that it still counts, so this commit needs a run of its own.',
   'check-waived-in-engine': 'The engine lists this check as waived. That is not a pass.',
   'no-tests-run': 'It ended without an error, but no test ran. That is not a pass.',
   'tests-unknown': 'It is not recorded how many tests ran.',
@@ -234,7 +235,7 @@ const REASON_ACTORS: Record<VerificationReasonCode, VerificationActor | null> = 
   'record-missing': 'job', 'record-unreadable': 'job', 'record-malformed': 'job', 'record-stale': 'job', 'record-foreign': 'job', 'record-mismatch': 'job',
   'record-incomplete': 'job', 'environment-unknown': 'job', 'pull-request-closed': 'owner', 'strict-target': 'owner', 'target-moved': 'job', 'target-unknown': 'outside',
   'policy-unreadable': 'outside', 'policy-not-from-base': 'job', 'helper-not-from-base': 'job', 'plan-problem': 'job', 'plan-incomplete': 'job',
-  'check-not-run': 'job', 'check-failed': 'job', 'check-error': 'job', 'check-unknown': 'job', 'check-blocked': 'job', 'check-stale': 'job', 'check-waived-in-engine': 'job',
+  'check-not-run': 'job', 'check-failed': 'job', 'check-error': 'job', 'check-unknown': 'job', 'check-blocked': 'job', 'check-stale': 'job', 'check-reused': 'job', 'check-waived-in-engine': 'job',
   'no-tests-run': 'job', 'tests-unknown': 'job', 'tests-skipped': 'job', 'checklist-blocks': 'job', 'checklist-needs-evidence': 'job', 'checklist-contradiction': 'job',
   'skips-unreviewed': 'outside', 'skip-list-incomplete': 'job', 'skip-other-platform': 'job', 'skip-new': 'job', 'skip-affected': 'job', 'skip-unexplained': 'job',
   'advisory-not-run': null, 'wrong-producer': 'job', 'ci-missing': 'github', 'ci-pending': 'github', 'ci-not-successful': 'job', 'ci-base-unknown': 'outside',
@@ -286,5 +287,17 @@ export function testTotals(view: VerificationView): TestTotals {
   return totals;
 }
 
-/** One job's answer. `held`: why there is nothing to show. */
-export type JobVerification = { view: VerificationView; at: number } | { held: string };
+/** What became of one check of the policy for this commit. `again`: it has to run. `left-out`: no rule asks for it. */
+export interface CheckUse {
+  check: string;
+  use: 'ran' | 'reused' | 'again' | 'left-out';
+  why: string;
+  /** The run that is reused. */
+  from?: { head: string; at: number };
+}
+
+/** Both are off until the user switches them on. `reuse`: show which earlier results still hold. `limits`: the app's own reviews wait their turn and for a computer with room. */
+export interface Tuning { reuse: boolean; limits: boolean }
+
+/** One job's answer. `held`: why there is nothing to show. `uses`: only with `Tuning.reuse`, and never a reason to call something met. */
+export type JobVerification = { view: VerificationView; at: number; uses?: CheckUse[] } | { held: string };

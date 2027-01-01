@@ -146,6 +146,9 @@ function checklistProblems(list: Checklist, input: VerificationInput, pr: PullRe
   return reasons;
 }
 
+/** The engine took it over from an earlier report. It didn't run for this commit. */
+const isCarried = ({ source, carriedFrom }: EngineCheck): boolean => source === 'carried' || carriedFrom !== undefined;
+
 /** Tests that counted; the engine calls this `pass` and `fail`. */
 function engineRun(check: EngineCheck, report: Report, pr: PullRequestFacts): CheckRun {
   const { counts, log } = check;
@@ -161,8 +164,9 @@ function engineRun(check: EngineCheck, report: Report, pr: PullRequestFacts): Ch
       expected: counts?.tests ?? null, run: counts ? counts.pass + counts.fail : null, skipped: counts?.skipped ?? null, failed: counts?.fail ?? null
     },
     result: ENGINE_RESULTS[check.status],
-    startedAt: report.startedAt,
-    finishedAt: report.finishedAt,
+    // The report doesn't say when a result it took over was made.
+    startedAt: isCarried(check) ? null : report.startedAt,
+    finishedAt: isCarried(check) ? null : report.finishedAt,
     artifacts: log?.sha256 ? [{ name: 'Log', sha256: log.sha256 }] : [],
     cost: { durationMs: check.durationMs ?? null, usd: null }
   };
@@ -416,6 +420,7 @@ export function evaluateVerification(input: VerificationInput): VerificationView
     if (engine.status === 'PASS') {
       if (blocked.has(check.id)) item.reasons.push(why('checklist-blocks', check.id));
       else item.reasons.push(...testProblems(own, check.report !== undefined && check.report !== 'exit'));
+      if (isCarried(engine)) item.reasons.push(why('check-reused', engine.carriedFrom?.slice(0, 8)));
       if (engine.exitCode) item.reasons.push(why('check-failed'));
       if (engine.counts?.cancelled || engine.counts?.todo) item.reasons.push(why('record-incomplete', 'result'));
       if (!engine.definitionSha256 || !engine.inputsSha256) item.reasons.push(why('record-incomplete', 'result'));

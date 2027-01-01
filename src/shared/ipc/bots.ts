@@ -4,7 +4,8 @@ import type { OwnQuote, OwnRequest, OwnRunner, OwnWhat } from '../own-review';
 import type { AutoChange, AutoQuote } from '../review-auto';
 import type { ProjectCorrection, ProjectVerification } from '../project-verification';
 import type { JobTestMatrix } from '../test-matrix';
-import type { JobVerification } from '../verification';
+import type { ProjectCosts } from '../check-costs';
+import type { JobVerification, Tuning } from '../verification';
 
 /** Vocs Bots, their jobs and reviews. Part of `IpcContract` in ../ipc.ts. */
 export interface BotsContract {
@@ -40,6 +41,10 @@ export interface BotsContract {
   'bots:automation': [{ stopped: boolean }, { message: string }];
   /** Whether merges into the same branch go one after the other. Only the user's own window can; it allows no merge. */
   'bots:mergeQueue': [{ on: boolean }, { message: string }];
+  /** Whether earlier results are shown as reused, and whether the app's own reviews are held back. Only the user's own window can; neither allows a merge. */
+  'bots:tuning': [Partial<Tuning>, { message: string }];
+  /** What checks and reviews of one of the user's projects took, from what is on file. Starts nothing. */
+  'bots:projectCosts': [{ root: string }, ProjectCosts];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
   /** What checks one of the user's projects has, by reading it. Runs, changes and sends nothing. */

@@ -10,7 +10,8 @@ import { OWN_REVIEWS } from '../../shared/own-review';
 import type { AutoChange, AutoQuote } from '../../shared/review-auto';
 import type { ProjectCorrection, ProjectVerification } from '../../shared/project-verification';
 import type { JobTestMatrix } from '../../shared/test-matrix';
-import type { JobVerification } from '../../shared/verification';
+import type { ProjectCosts } from '../../shared/check-costs';
+import type { JobVerification, Tuning } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
 import { draftRule } from '../review/base';
@@ -22,9 +23,12 @@ import type { SessionBots } from '../session-types';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
+import { git } from '../git/exec';
+import { projectCosts } from '../verification/costs';
 import { jobVerification } from '../verification/job';
 import { ProjectVerifications } from '../verification/project';
 import { jobTestMatrix } from '../verification/matrix';
+import { setTuning, tuningOf } from '../verification/tuning';
 import { holdsWork } from './cleanup';
 import { BotDecisions } from './decisions';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
@@ -160,6 +164,20 @@ export class BotService implements SessionBots {
     return on ? 'Merges go one after the other' : 'Merges go as before';
   }
 
+  /** Only the user's window comes here. Neither switch allows a merge or settles a check. */
+  async setTuning(change: Partial<Tuning>): Promise<string> {
+    await setTuning(this.reviews.store, change);
+    this.reviews.soon();
+    this.deps.changed();
+    return 'Saved';
+  }
+
+  /** What checks and reviews of one project took. Only reads. */
+  async projectCosts(root: string): Promise<ProjectCosts> {
+    this.assertProject(root);
+    return projectCosts(root, [this.reviews.store.current, this.own.saved], (id) => this.deps.sessions.get(id), git, this.ctx.now());
+  }
+
   /**
    * What the user typed last time and no bot ever got, because the app closed first. It is told as news and not
    * sent after all: it may be long ago, so nothing starts or merges on the strength of it.
@@ -229,8 +247,9 @@ export class BotService implements SessionBots {
     const { problem } = this.reviews.store;
     const autoReviews = this.reviews.autoView();
     const mergeQueue = this.jobs.mergeQueue();
+    const tuning = tuningOf(this.reviews.store);
     return structuredClone({
-      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}), ...(autoReviews ? { autoReviews } : {}), ...(mergeQueue ? { mergeQueue } : {}),
+      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}), ...(autoReviews ? { autoReviews } : {}), ...(mergeQueue ? { mergeQueue } : {}), ...(tuning.reuse || tuning.limits ? { tuning } : {}),
       recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
       jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, decisions, restore
@@ -630,8 +649,9 @@ export class BotService implements SessionBots {
       const report = store.current.attempts.find(({ id }) => id === round.id)?.report;
       return report && await store.kept(report) === undefined ? { ...round, unverifiable: true } : round;
     }));
-    if (!review) return jobVerification(job, undefined);
-    return jobVerification(job, { ...review, rounds }, undefined, ({ head, base, baseBranch }) => this.reviews.standsOn(jobId, { head, base, target: baseBranch }));
+    const { reuse } = tuningOf(store);
+    if (!review) return reuse ? jobVerification(job, undefined, undefined, undefined, true) : jobVerification(job, undefined);
+    return jobVerification(job, { ...review, rounds }, undefined, ({ head, base, baseBranch }) => this.reviews.standsOn(jobId, { head, base, target: baseBranch }), reuse);
   }
 
   /** Which test groups of its pull request's newest CI run really ran. Only reads. */

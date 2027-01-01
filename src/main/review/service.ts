@@ -20,6 +20,8 @@ import type { ReviewContext } from '../harness/types';
 import { redactSecrets } from '../log';
 import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
+import { isShort, readMachine, StartOrder, type Waiting } from '../verification/schedule';
+import { tuningOf } from '../verification/tuning';
 import { AutoReviews, type RoleJob, routeDigest } from './auto';
 import { checkBase, freshTip, movedBefore, runsOnEdit, type BaseResult, type Now } from './base';
 import { decisionAfter, diagnosisLine, investigation, questionFile, questionKind, questionText, type AskUser, type Question } from './investigate';
@@ -104,6 +106,9 @@ export class ReviewService {
   private readonly runner: ReviewRunner;
   /** Another review has the one place on this computer. */
   elsewhere: () => boolean = () => false;
+  private readonly order = new StartOrder();
+  /** Why nothing starts by itself right now, and what waits for that. */
+  private short?: { why: string; ids: ReadonlySet<string> } | undefined;
   private readonly lanes = new Lanes();
   private run?: Run | undefined;
   /** Where each reviewed job's branch stands, as last seen. */
@@ -287,7 +292,7 @@ export class ReviewService {
       const now = this.standing(scope);
       const covers = head && now.some(({ attempt }) => attempt) && now.every(({ axis, attempt }) => !attempt || !this.lost.has(attempt.id) && (this.candidate(attempt)?.head === head || this.lastCheck(attempt, head)?.redo.includes(axis) === false)) ? head : undefined;
       return [{
-        jobId: job.id, repair: scope.repair, ...(this.isPaused(job.id) ? { paused: true } : {}), used: this.used(scope), most: this.limitOf(scope),
+        jobId: job.id, repair: scope.repair, ...(this.isPaused(job.id) ? { paused: true } : {}), ...(this.short && sessionsOf(this.store.current, scope.id).some(({ id, status }) => status === 'queued' && this.short?.ids.has(id)) ? { waits: this.short.why } : {}), used: this.used(scope), most: this.limitOf(scope),
         axes: now.map(({ axis, attempt, why }) => { const base = attempt?.status === 'passed' ? this.baseLine(attempt, axis) : undefined; return { axis, ...(attempt ? { id: attempt.id } : {}), ...(why ? { why } : {}), ...(base ? { base } : {}) }; }),
         rounds: attempts.flatMap((attempt) => {
           const candidate = this.candidate(attempt);
@@ -978,15 +983,26 @@ export class ReviewService {
     if (this.store.current.investigations?.some(({ status }) => status === 'running')) await this.update((draft) => {
       for (const one of draft.investigations ?? []) if (one.status === 'running') Object.assign(one, { status: 'interrupted', detail: 'Its answer could not be saved. Look into it again.', endedAt: this.ctx.now() });
     });
-    const next = [...this.store.current.attempts, ...this.store.current.investigations ?? []].find((attempt) => {
+    const limited = tuningOf(this.store).limits;
+    const mayGo = (attempt: ReviewAttempt | Investigation): boolean => {
       const job = attempt.status === 'queued' ? this.jobOfAttempt(attempt) : undefined;
       const scope = job && this.scopeOf(job.id);
+      return !!job && !!scope && ('findingId' in attempt && attempt.by === 'you' || !this.forbids(scope)) && this.mayStart(attempt) && !this.isPaused(job.id) && this.admitted.get(attempt.id) === (this.stops.get(job.id) ?? 0) && this.jobs.isQuiet(job) && this.jobs.hasRoom(job);
+    };
+    const all = () => [...this.store.current.attempts, ...this.store.current.investigations ?? []];
+    if (!limited) this.short = undefined;
+    const turns = limited ? await this.inTurn(all().filter(mayGo)) : undefined;
+    if (this.run || this.closed || this.elsewhere()) return;
+    // As they are now: one of them can have been stopped meanwhile.
+    const waiting = turns ? turns.flatMap((id) => all().find((entry) => entry.id === id) ?? []) : all();
+    const next = waiting.find((attempt) => {
+      const job = this.jobOfAttempt(attempt);
       // Asked last, since it takes the place it gives.
-      return !!job && !!scope && ('findingId' in attempt && attempt.by === 'you' || !this.forbids(scope)) && this.mayStart(attempt) && !this.isPaused(job.id) && this.admitted.get(attempt.id) === (this.stops.get(job.id) ?? 0) && this.jobs.isQuiet(job) && this.jobs.hasRoom(job)
-        && this.limits.takeReview(job, attempt.limited && attempt.sessionId ? this.ctx.deps.sessions.get(attempt.sessionId) : undefined);
+      return mayGo(attempt) && !!job && this.limits.takeReview(job, attempt.limited && attempt.sessionId ? this.ctx.deps.sessions.get(attempt.sessionId) : undefined);
     });
     const job = next && this.jobOfAttempt(next);
     if (!next || !job) return;
+    if (limited) this.order.started(next.id, waiting.map((attempt) => this.asWaiting(attempt)));
     const run: Run = this.run = { attemptId: next.id, jobId: job.id, sign: this.ctx.now(), halt: new AbortController() };
     void ('findingId' in next ? this.investigate(run, next, job) : this.review(run, next, job)).catch(this.warn(`${job.id} review`)).finally(() => {
       this.run = undefined;
@@ -994,6 +1010,18 @@ export class ReviewService {
       this.jobs.launchReady(job.botId);
       this.soon();
     });
+  }
+
+  private asWaiting(entry: ReviewAttempt | Investigation): Waiting { return { id: entry.id, at: entry.createdAt, mine: ('findingId' in entry ? entry.by : this.candidate(entry)?.by) === 'you' }; }
+
+  /** Their ids in the order they may start. While the computer is short of something, only what the user asked for. */
+  private async inTurn(ready: readonly (ReviewAttempt | Investigation)[]): Promise<string[]> {
+    const was = this.short?.why;
+    const sorted = this.order.sort(ready.map((entry) => this.asWaiting(entry)));
+    const why = sorted.some(({ mine }) => !mine) ? isShort(await (this.ctx.deps.machine ?? (() => readMachine(this.ctx.deps.userData)))()) : undefined;
+    this.short = why ? { why, ids: new Set(sorted.flatMap(({ id, mine }) => mine ? [] : [id])) } : undefined;
+    if (this.short?.why !== was) this.ctx.deps.changed();
+    return sorted.flatMap(({ id, mine }) => mine || !why ? [id] : []);
   }
 
   /** Whether its branch moved, asked only once one of its sessions did something. */

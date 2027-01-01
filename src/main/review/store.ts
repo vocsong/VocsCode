@@ -77,7 +77,7 @@ const investigation = z.looseObject({
   corrected: z.boolean().optional(), limited: z.boolean().optional(), replaces: z.string().optional(), afterStop: z.boolean().optional(), createdAt: time, startedAt: time.optional(), endedAt: time.optional()
 });
 const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional(), investigations: z.array(investigation).optional(), autoInvestigates: z.unknown().optional(), auto: z.unknown().optional(), handed: z.unknown().optional(),
-  mergeQueue: z.unknown().optional(), mergeItems: z.unknown().optional(), mergeOperations: z.unknown().optional() });
+  mergeQueue: z.unknown().optional(), mergeItems: z.unknown().optional(), mergeOperations: z.unknown().optional(), tuning: z.unknown().optional() });
 
 const emptyState = (): ReviewState => ({ version: 1, scopes: [], candidates: [], attempts: [], findings: [], operations: [] });
 /** What a change returns that has nothing to change. Nothing is written then. */

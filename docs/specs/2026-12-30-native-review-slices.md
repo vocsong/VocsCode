@@ -307,6 +307,18 @@ Details in the [integration queue](2026-12-30-integration-queue.md).
 - **Needs:** S0, S14, and enough recorded runs. **Tests:** Q08; a full clean run finds nothing that reuse missed. **Gates:** common.
 - **Approval:** a new runner or provider.
 
+**S17, as built**
+
+- Two switches in Settings → General → **Checks and reviews**, both off, for all projects. They live in the optional field `tuning` of the companion file, which an older version keeps.
+- **Reuse** is shown and never settles a merge. The policy allows no reuse there: it names no key that could vouch for an earlier result. So *What holds this change* lists each check as to run, reused (from which commit, and when), ran, or left out, with the reason. `reuseCheck` is for S12 and later to ask before a run that only repeats.
+- A result is the same only if tree, base, policy, task, check definition, engine, Node.js, Git, system and processor are. Anything unknown, a container, a check with `needs`, an attested or release check, a run that did not pass on the same inputs, or an age above one day means run it again. The day is how a full clean run comes round; if it disagrees, reuse ends.
+- Whatever the switch says, a result that the engine carried over (`source: carried`) now stays open in the app. Before, it counted like a run.
+- Known gap: the records name the lockfile, not which packages were really installed. The app says so beside the list.
+- **Limits** hold only reviews and investigations that start by themselves. They wait while less than one processor, 2 GB of memory or 5 GB of disk is free, and the card says which. What you start goes first and is never held, but it passes over the longest wait only once in a row. These numbers are proposals, not measured.
+- **Cost** is the last part of the project's Verification view. Unfolded, it reads what is on file: median and 95th percentile of waiting, working and both, tokens, model cost, and repeated runs. Below 20 values there is no 95th percentile.
+- Not built: an order for heavy work in an idle window, since nothing starts such work before S12; minutes of hosted CI, which the app doesn't record; limits per provider beyond the usage limits there already.
+- Waiting for data: no number was tuned and nothing is claimed to be faster. That needs at least 20 finished reviews for each reviewer with their waiting time, and clean runs set against reused results.
+
 ## Phase 6 · Go deeper
 
 Details in [advanced verification](2026-12-30-advanced-verification.md).

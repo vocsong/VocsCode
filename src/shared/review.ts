@@ -314,6 +314,8 @@ export interface ReviewState {
   mergeQueue?: unknown;
   mergeItems?: unknown;
   mergeOperations?: unknown;
+  /** The switches of `Tuning`. Only `src/main/verification/tuning.ts` reads them. */
+  tuning?: unknown;
 }
 
 /** What the user can do about a job's review. `start` names the commit they were shown. */
@@ -417,6 +419,8 @@ export interface JobReview {
   repair: boolean;
   /** By the user, until they go on. */
   paused?: boolean;
+  /** What starts by itself waits, for this reason. */
+  waits?: string;
   used: number;
   most: number;
   rounds: JobReviewRound[];

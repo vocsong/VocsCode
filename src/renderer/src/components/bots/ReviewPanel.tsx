@@ -207,6 +207,7 @@ function Shown({ job, review, busy, open, act, look }: { job: BotJob; review: Jo
       {!job.ended && (review.paused
         ? <div className="review-paused" role="status" data-testid="review-paused">You paused this review. {status === 'running' || asked?.status === 'running' ? 'The reviewer at work finishes, and nothing starts or is sent after it' : 'Nothing of it starts or is sent'} until you continue it. Meanwhile this job is not merged by itself.</div>
         : limit && <div className="review-paused" role="status" data-testid="review-limit">{limitText(limit).replace(/\.$/, '')}. It goes on in the same session, after your messages and other jobs.</div>)}
+      {!job.ended && !review.paused && review.waits && <div className="review-paused" role="status" data-testid="review-waits">It waits for your computer. {review.waits} You can go on working; it starts when there is room.</div>}
       <div className="bot-card-actions">
         {!job.ended && (review.paused
           ? <Button size="sm" disabled={busy} title="What waits starts or is sent now" onClick={() => act('resume')}>Continue review</Button>
