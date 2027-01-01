@@ -1,6 +1,6 @@
 /** Ctrl+F find bar for the transcript: highlights matches in the rendered DOM via the CSS Custom Highlight API. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Icon } from './ui';
+import { Icon, Spinner } from './ui';
 
 const MATCH_HL = 'transcript-find-match';
 const CURRENT_HL = 'transcript-find-current';
@@ -59,11 +59,21 @@ export function search(root: HTMLElement, query: string): Match[] {
   return matches;
 }
 
-export function TranscriptFind({ open, onClose, container, revision }: { open: boolean; onClose: () => void; container: React.RefObject<HTMLDivElement | null>; revision: unknown }) {
+export function TranscriptFind({ open, onClose, container, revision, olderLoaded = null, onRetry }: {
+  open: boolean;
+  onClose: () => void;
+  container: React.RefObject<HTMLDivElement | null>;
+  revision: unknown;
+  /** Percent of the older messages read so far; null when none are missing. */
+  olderLoaded?: number | null;
+  /** Set when reading the older messages failed. */
+  onRetry?: () => void;
+}) {
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<Match[]>([]);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const current = useRef<Range | undefined>(undefined);
 
   // Re-run the search whenever the query, visibility or transcript content changes.
   useEffect(() => {
@@ -75,7 +85,9 @@ export function TranscriptFind({ open, onClose, container, revision }: { open: b
     }
     const found = query ? search(root, query) : [];
     setMatches(found);
-    setActive((a) => (found.length ? Math.min(a, found.length - 1) : 0));
+    // Older messages add matches before this one; stay on it.
+    const at = found.findIndex(([range]) => range && range.startContainer === current.current?.startContainer && range.startOffset === current.current.startOffset);
+    setActive((a) => (at >= 0 ? at : found.length ? Math.min(a, found.length - 1) : 0));
     if (found.length) hl.set(MATCH_HL, new Highlight(...found.flat()));
     else hl.delete(MATCH_HL);
     return () => {
@@ -88,13 +100,14 @@ export function TranscriptFind({ open, onClose, container, revision }: { open: b
   useEffect(() => {
     const hl = registry();
     if (!hl) return;
-    const current = matches[active];
-    if (!current) {
+    const match = matches[active];
+    current.current = match?.[0];
+    if (!match) {
       hl.delete(CURRENT_HL);
       return;
     }
-    hl.set(CURRENT_HL, new Highlight(...current));
-    current[0].startContainer.parentElement?.scrollIntoView({ block: 'center' });
+    hl.set(CURRENT_HL, new Highlight(...match));
+    match[0]?.startContainer.parentElement?.scrollIntoView({ block: 'center' });
   }, [active, matches]);
 
   useEffect(() => {
@@ -126,6 +139,8 @@ export function TranscriptFind({ open, onClose, container, revision }: { open: b
       <Icon name="search" size={13} />
       <input ref={inputRef} value={query} placeholder="Find in messages" spellCheck={false} onChange={(e) => setQuery(e.target.value)} />
       <span className="find-count mono">{query ? (matches.length ? `${active + 1}/${matches.length}` : 'No matches') : ''}</span>
+      {olderLoaded !== null && <span className="find-older" role="status"><Spinner size={12} /> Older messages… {olderLoaded}%</span>}
+      {onRetry && <button type="button" className="find-older" onClick={onRetry}>Older messages not searched. Retry</button>}
       <button type="button" className="find-btn" title="Previous match (Shift+Enter)" onClick={() => step(-1)}>
         <Icon name="chevron" size={13} className="rot-up" />
       </button>

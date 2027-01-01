@@ -924,6 +924,22 @@ describe('handler registry', () => {
     await expect(registry.invoke('sessions:transcriptPage', { id: 'nope' })).rejects.toThrow('Session not found');
   });
 
+  it('hands whole items to the desktop window only, whatever another caller puts in its request', async () => {
+    const output = 'x'.repeat(100_000);
+    const items: TranscriptItem[] = [{ id: 't', kind: 'tool', ts: 1, name: 'shell', status: 'done', output }];
+    const transcriptPage = vi.fn(async () => ({ items, start: 0, total: 1, seq: 1 }));
+    const { registry } = stubDeps({ sessions: { transcript: async () => items, transcriptPage } as unknown as SessionManager });
+    const request = { id: 's_test', whole: true, actor: 'desktop' };
+    await registry.invoke('sessions:transcriptPage', request, 'desktop');
+    for (const actor of [undefined, 'user', 'agent'] as const) await registry.invoke('sessions:transcriptPage', request, actor);
+    expect(transcriptPage.mock.calls.map((call: unknown[]) => call[2])).toEqual([true, false, false, false]);
+
+    expect(await registry.invoke('sessions:transcript', { id: 's_test' }, 'desktop')).toEqual(items);
+    for (const actor of [undefined, 'user', 'agent'] as const) {
+      expect(JSON.stringify(await registry.invoke('sessions:transcript', request, actor)).length).toBeLessThan(output.length / 2);
+    }
+  });
+
   it('writes the app instruction layer under userData and refuses an unknown scope', async () => {
     // Its own root: the shared workspace fixture has an exact directory listing asserted elsewhere.
     const dir = tmpDir('instructions');

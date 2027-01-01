@@ -68,7 +68,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     return el ? measureRow(key, el) : undefined;
   }, [key, measureRow]);
   return (
-    <div className="transcript-row" ref={ref}>
+    <div className="transcript-row" ref={ref} data-row-key={key}>
       {chunk.kind === 'work' ? (
         <WorkGroup chunk={chunk} sessionId={sessionId} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} live={live} />
       ) : chunk.kind === 'group' ? (

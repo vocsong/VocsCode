@@ -56,6 +56,14 @@ export function dropPendingDeltas(rt: StoreRuntime, sessionId: string, itemId?: 
   }
 }
 
+/** Abandons every read of a transcript that was rewritten, with the events held for it. */
+export function dropReads(rt: StoreRuntime, id: string): void {
+  rt.transcriptLoads.delete(id);
+  rt.transcriptEarlier.delete(id);
+  rt.bufferedEvents.delete(id);
+  dropPendingDeltas(rt, id);
+}
+
 /** Replays what arrived while a page was loading. The floor set with the page decides which of
  *  those events the snapshot already contains; the rest apply in arrival order. */
 export function replayBuffered(rt: StoreRuntime, get: Getter, id: string): void {

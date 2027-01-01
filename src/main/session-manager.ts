@@ -770,9 +770,15 @@ export class SessionManager {
    */
   transcriptPage(
     id: string,
-    request: { start?: unknown; end?: unknown; limit?: unknown }
+    request: { start?: unknown; end?: unknown; limit?: unknown; before?: unknown },
+    whole = false
   ): Promise<TranscriptPage & { seq: number }> {
-    return this.transcripts.transcriptPage(id, request);
+    return this.transcripts.transcriptPage(id, request, whole);
+  }
+
+  /** Every item before `before`, without its heavy content. */
+  transcriptOutline(id: string, before: string): Promise<TranscriptItem[]> {
+    return this.transcripts.transcriptOutline(id, before);
   }
 
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
@@ -1787,6 +1793,8 @@ export class SessionManager {
         first = !firstUpserts.has(item.id);
         if (first) firstUpserts.set(item.id, env.seq);
       }
+      // Read before this upsert is written down. A card from an earlier run is only known to the store.
+      if ((active?.liveItems.has(item.id) && !first) || this.deps.store.knowsTranscriptItem?.(sessionId, item.id)) env.update = true;
       // Register before delivery can reenter emit, but after Goal/turn handling can publish
       // its own rows. The stream settlement path has already written and only publishes.
       if (persistUpsert) {

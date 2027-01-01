@@ -125,7 +125,7 @@ export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: 
     }
     case 'clear':
       await invoke('sessions:clearTranscript', { id: session.id });
-      store.clearTranscriptLocal(session.id);
+      await store.clearTranscriptLocal(session.id);
       return true;
     case 'rename':
       if (arg) await invoke('sessions:rename', { id: session.id, title: arg });

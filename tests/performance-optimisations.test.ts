@@ -26,6 +26,7 @@ import type { RuntimeResolver } from '../src/main/runtime';
 import { emptyUsage } from '../src/main/models/static-models';
 import { groupTranscript, chunkDeltaStart } from '../src/renderer/src/components/transcript/grouping';
 import { sessionUsageStats } from '../src/renderer/src/session-usage';
+import { singlePaneLayout } from '../src/renderer/src/panes';
 import { useStore } from '../src/renderer/src/store';
 import { transcriptPage } from '../src/shared/transcript-page';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
@@ -252,7 +253,7 @@ describe('whole-app performance optimisations', () => {
         }
       }));
 
-      useStore.setState((s) => ({ transcripts: { ...s.transcripts, [LONG_SESSION_ID]: watchedHistory } }));
+      useStore.setState((s) => ({ layout: singlePaneLayout(LONG_SESSION_ID), transcripts: { ...s.transcripts, [LONG_SESSION_ID]: watchedHistory } }));
       const store = useStore.getState();
       const frames = streamingFixture();
       // Apply the two initial open-tail upserts and first delta to warm the caches.

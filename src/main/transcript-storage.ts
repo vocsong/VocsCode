@@ -312,6 +312,10 @@ export class TranscriptStorage {
     return removed;
   }
 
+  knowsItem(id: string, itemId: string): boolean {
+    return this.indices.get(id)?.slotById.has(itemId) ?? false;
+  }
+
   /** Returns a validated disposable byte-offset index for `transcript.jsonl`, or null if absent. */
   async getIndex(id: string): Promise<TranscriptIndexData | null> {
     const file = path.join(this.deps.sessionDir(id), 'transcript.jsonl');

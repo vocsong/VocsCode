@@ -1272,4 +1272,118 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await jump.waitFor();
     await expect.poll(below).toBeGreaterThan(200);
   }, 120_000);
+
+  it('loads a long conversation in parts, without moving what the reader looks at', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-parts-e2e-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(project, { recursive: true });
+    await fs.mkdir(userData, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard', windowBounds: RUNNER_WINDOW }));
+    const COUNT = 3_000;
+    const long = Array.from({ length: COUNT }, (_, i): TranscriptItem => i % 2
+      ? { id: `part-${i}`, kind: 'assistant', ts: T + i, text: Array.from({ length: 1 + (i % 7) * 2 }, (_row, n) => `Answer ${i}, line ${n}.`).join('\n\n'), phase: 'final' }
+      : { id: `part-${i}`, kind: 'user', ts: T + i, text: `Question ${i}.` });
+    const chats: Record<string, TranscriptItem[]> = { s_short: [{ id: 'short-0', kind: 'user', ts: T, text: 'Short.' }], s_parts: long };
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify(Object.keys(chats).map((id, i): SessionMeta => ({
+      id, title: `Chat ${id}`, createdAt: T, updatedAt: T - i,
+      config: { harness: 'claude', projectRoot: project, permissionMode: 'ask' },
+      cwd: project, status: 'idle', harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 1 }
+    }))));
+    for (const [id, items] of Object.entries(chats)) {
+      await fs.mkdir(path.join(userData, 'sessions', id), { recursive: true });
+      await fs.writeFile(path.join(userData, 'sessions', id, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+    }
+    await app?.close().catch(() => undefined);
+    const packaged = process.env.HARNESS_E2E_EXE;
+    app = await electron.launch({
+      executablePath: packaged || (require('electron') as string),
+      args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+      env: isolatedEnv(userData), timeout: 60_000
+    });
+    const win: Page = await app.firstWindow();
+    await win.waitForSelector('.brand', { timeout: 60_000 });
+    await expectQuietWindow(app);
+
+    const view = win.locator('.transcript');
+    const more = win.locator('.transcript-more');
+    const height = () => view.evaluate((el) => el.scrollHeight);
+    const below = () => view.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+    const visible = (id: string) => view.locator(`[data-item-id="${id}"]`).evaluateAll(([el]) => {
+      if (!el) return false;
+      const [own, box] = [el.getBoundingClientRect(), el.closest('.transcript')!.getBoundingClientRect()];
+      return own.bottom > box.top && own.top < box.bottom;
+    });
+    const open = async (id: string, last: string) => {
+      await win.locator(`.session-row[data-session-id="${id}"]`).click();
+      await view.locator(`[data-item-id="${last}"]`).waitFor();
+      await expect.poll(below).toBeLessThanOrEqual(2);
+    };
+
+    // At its end, with a part of it: two hundred messages are a small share of the whole height.
+    await open('s_parts', `part-${COUNT - 1}`);
+    await more.waitFor({ state: 'attached' });
+    await win.waitForTimeout(500);
+    const newest = await height();
+    expect(newest).toBeLessThan(60_000);
+    await win.screenshot({ path: path.join(shots, 'transcript-14-parts.png') });
+
+    // Near the top of what is loaded, earlier messages join above. Every painted frame keeps the row in place.
+    for (let round = 0; round < 2; round++) {
+      const before = await height();
+      const moved = await view.evaluate((el, was) => new Promise<number[]>((done) => {
+        el.scrollTop = el.clientHeight * 1.2;
+        const started = performance.now();
+        let mark: { id: string; y: number } | undefined;
+        let grownAt = 0;
+        const seen: number[] = [];
+        const edge = el.getBoundingClientRect().top;
+        const frame = () => {
+          const now = performance.now();
+          const rows = [...el.querySelectorAll<HTMLElement>('[data-item-id]')];
+          if (!mark) {
+            const row = rows.find((item) => { const { top, bottom } = item.getBoundingClientRect(); return bottom > edge + 40 && top < edge + el.clientHeight; });
+            if (row) mark = { id: row.dataset.itemId!, y: row.getBoundingClientRect().top };
+          } else {
+            const row = rows.find((item) => item.dataset.itemId === mark!.id);
+            seen.push(row ? Math.round(row.getBoundingClientRect().top - mark.y) : 99_999);
+          }
+          if (!grownAt && el.scrollHeight > was + 5_000) grownAt = now;
+          if ((grownAt && now - grownAt > 500) || now - started > 10_000) done(grownAt ? seen : []);
+          else requestAnimationFrame(beforePaint);
+        };
+        const beforePaint = () => {
+          const observer = new ResizeObserver(() => { observer.disconnect(); frame(); });
+          observer.observe(document.body);
+        };
+        requestAnimationFrame(beforePaint);
+      }), before);
+      expect(moved.length, 'an earlier part joined').toBeGreaterThan(0);
+      expect(Math.max(...moved.map(Math.abs)), `frames moved by ${[...new Set(moved)].join(' ')}`).toBeLessThanOrEqual(2);
+    }
+    expect(await height()).toBeGreaterThan(newest * 2);
+
+    // Back after another chat: at the end again, and the far parts were let go.
+    await open('s_short', 'short-0');
+    await open('s_parts', `part-${COUNT - 1}`);
+    await win.waitForTimeout(500);
+    expect(await height()).toBeLessThan(newest * 1.2);
+
+    // A search result far outside the loaded part.
+    await open('s_short', 'short-0');
+    await win.keyboard.press('Control+Shift+f');
+    await win.getByRole('textbox', { name: 'Search sessions' }).fill('"Question 40."');
+    await win.locator('.search-item').first().click();
+    await expect.poll(() => visible('part-40'), { timeout: 20_000 }).toBe(true);
+    await open('s_short', 'short-0');
+
+    // Find reaches the very first message.
+    await open('s_parts', `part-${COUNT - 1}`);
+    await win.keyboard.press('Control+f');
+    await win.locator('.find-bar input').fill('Question 0.');
+    await expect.poll(() => win.locator('.find-count').innerText(), { timeout: 30_000 }).toBe('1/1');
+    await expect.poll(() => visible('part-0')).toBe(true);
+    await expect.poll(() => more.count()).toBe(0);
+  }, 180_000);
 });

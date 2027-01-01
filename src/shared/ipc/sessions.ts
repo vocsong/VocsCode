@@ -48,9 +48,14 @@ export interface SessionsContract {
   'sessions:create': [CreateSessionRequest, SessionMeta];
   'sessions:get': [{ id: string }, SessionMeta | null];
   'sessions:transcript': [{ id: string }, TranscriptItem[]];
-  /** Tail-first window of a transcript for remote clients: items [start, end), newest by default.
+  /** Tail-first window of a transcript: items [start, end), newest by default. `before` names the item
+   *  the window ends at and wins over `end`. The desktop window gets whole items, and parts that start
+   *  where a turn does; any other caller gets the trimmed copy, and nothing in the request changes that.
    *  `seq` is the event floor the window reflects; absent on desktops that predate sequencing. */
-  'sessions:transcriptPage': [{ id: string; start?: number; end?: number; limit?: number }, { items: TranscriptItem[]; start: number; total: number; seq?: number }];
+  'sessions:transcriptPage': [{ id: string; start?: number; end?: number; limit?: number; before?: string }, { items: TranscriptItem[]; start: number; total: number; seq?: number }];
+  /** Every item before `before`, without its heavy content: what the Usage and Goal views need of the
+   *  part of a conversation that isn't loaded. */
+  'sessions:transcriptOutline': [{ id: string; before: string }, TranscriptItem[]];
   /** Lazily hydrates an externalized (>256 KiB) tool-output blob on demand. */
   'sessions:readToolOutputBlob': [{ sessionId: string; hash: string }, { content: string | null; bytes?: number }];
   /** Subagent runs recorded for a pi session, newest first. */

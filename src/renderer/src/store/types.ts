@@ -70,8 +70,6 @@ export interface Toast {
 
 /** What a host shell asks of the shared store (web shells configure it before mounting). */
 export interface StoreOptions {
-  /** Load transcripts tail-first from `sessions:transcriptPage`, with a sequence floor. */
-  pagedTranscripts?: boolean;
   /** Skip the deferred availability probe at boot (a browser cannot install harnesses). */
   probeAvailabilityOnBoot?: boolean;
   /** Leave the first session unopened at boot (a web shell routes to its own default). */
@@ -93,14 +91,18 @@ export interface State {
   activeId: string | null;
   /** The split conversation workspace (panes.ts); a single pane is the app as it always was. */
   layout: PaneLayout;
+  /** The loaded part of each conversation, always including its newest item. Earlier items exist while
+   *  `transcriptStarts` is above zero, so a reader that needs all of it must say how it gets the rest. */
   transcripts: Record<string, TranscriptItem[]>;
   loaded: Record<string, boolean>;
   /** Last transcript load failure per session; the transcript pane offers a retry instead of spinning forever. */
   transcriptErrors: Record<string, string>;
-  /** Event floor per session: events at or below it are already in the loaded window (web shells). */
+  /** Event floor per session: events at or below it are already in the loaded part. */
   transcriptFloors: Record<string, number>;
   /** First item index of each paged transcript; greater than zero means earlier items exist. */
   transcriptStarts: Record<string, number>;
+  /** The read of an earlier part that is under way, or why the last one failed. */
+  transcriptEarlier: Record<string, { error?: string }>;
   models: Record<string, ModelInfo[]>;
   /** Shared by all model pickers using the same harness and (for Pi) runtime. */
   modelCatalog: Partial<Record<ModelCatalogKey, ModelCatalogEntry>>;
@@ -218,7 +220,9 @@ export interface State {
   /** `force` reloads a transcript that is already marked loaded (resync); items stay until it lands. */
   loadTranscript(id: string, force?: boolean): Promise<void>;
   /** Prepends the page before a paged transcript's first item (web shells). */
-  loadEarlier(id: string): Promise<void>;
+  loadEarlier(id: string, limit?: number): Promise<void>;
+  /** Lets go of what was loaded from far back once nobody looks at the conversation. */
+  trimTranscript(id: string): void;
   /** Re-reads the list, settings and focus, then replaces the active transcript window. */
   resync(): Promise<void>;
   /** Clears per-host state on a computer switch; push subscriptions stay in place. */
@@ -274,7 +278,8 @@ export interface State {
   ensureModelCatalog(harness: HarnessId, piRuntime?: PiRuntime): Promise<void>;
   /** `refresh` skips main's 7-day catalog cache: the user's explicit recheck. */
   refreshModelCatalog(harness: HarnessId, context?: Omit<IpcRequest<'harness:models'>, 'harness'>): Promise<ModelCatalogEntry>;
-  clearTranscriptLocal(id: string): void;
+  /** Empties the list after main cleared the transcript, then reads what has been said since. */
+  clearTranscriptLocal(id: string): Promise<void>;
   /** Replaces a loaded transcript after a server-side rewrite (for example, editing a past prompt). */
   replaceTranscript(id: string, items: TranscriptItem[]): void;
   /** Upserts a renderer-local info line in a session's transcript; null text removes it. Not persisted by the main process. */

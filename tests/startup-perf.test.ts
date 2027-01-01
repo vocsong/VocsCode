@@ -324,7 +324,7 @@ describe('deferred boot availability probe', () => {
       if (channel === 'settings:get') return Promise.resolve(settings);
       if (channel === 'sessions:list') return Promise.resolve([meta('s_first', tmpRoot)]);
       if (channel === 'terminal:list') return Promise.resolve([]);
-      if (channel === 'sessions:transcript') return Promise.resolve([]);
+      if (channel === 'sessions:transcriptPage') return Promise.resolve({ items: [], start: 0, total: 0, seq: 0 });
       if (channel === 'harness:availability') return Promise.resolve({});
       return Promise.resolve(undefined);
     });

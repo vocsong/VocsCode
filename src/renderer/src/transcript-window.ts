@@ -36,6 +36,13 @@ export function chunkKey(chunk: RenderChunk): string {
   return chunk.item.id;
 }
 
+/** The newest item in a row. Unlike its key it stays the same when a row cut at a part's edge gets its beginning. */
+export function chunkEnd(chunk: RenderChunk): string {
+  if (chunk.kind === 'single') return chunk.item.id;
+  if (chunk.kind === 'group' || chunk.kind === 'work') return chunk.entries.at(-1)?.id ?? chunk.id;
+  return chunk.kind === 'reply' ? chunk.parts.at(-1)?.id ?? chunk.id : chunk.id;
+}
+
 /** Rough row height for a chunk that has not been measured yet, including the 10px flex gap. */
 export function estimateChunkHeight(chunk: RenderChunk): number {
   if (chunk.kind === 'work') return 32;

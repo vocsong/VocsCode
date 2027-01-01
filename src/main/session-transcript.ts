@@ -10,7 +10,7 @@ import type {
   SessionMeta,
   TranscriptItem
 } from '../shared/types';
-import type { TranscriptPage } from '../shared/transcript-page';
+import { DESKTOP_PAGE_MAX_BYTES, lastTurnStart, outlineItem, TRANSCRIPT_PAGE_MAX, TURN_LOOKBACK, type TranscriptPage } from '../shared/transcript-page';
 import { mergeSuggestion } from './merge-suggestion';
 import { SessionEndpoints } from './mcp/session-endpoints';
 import { exportSessionMarkdown } from './session-fork';
@@ -30,6 +30,44 @@ export interface SessionTranscriptHost {
   resetStreamCheckpoints(active: ActiveSession): void;
   emit(sessionId: string, event: SessionEvent): void;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
+}
+
+type PageRequest = { start?: unknown; end?: unknown; limit?: unknown; before?: unknown };
+/** One place in the transcript: a row still on disk, or the live item that stands for it. */
+type Slot = { id: string } & ({ span: ByteSpan } | { item: TranscriptItem });
+
+/**
+ * Whole items from `start`, or from later when they weigh too much, always ending at `end`. Reaches
+ * further back for the card the session waits on, and for the beginning of a turn it would cut.
+ */
+async function readWholePart(
+  slots: readonly Slot[],
+  read: (from: number, to: number) => Promise<TranscriptItem[]>,
+  start: number,
+  end: number,
+  waiting: number
+): Promise<{ items: TranscriptItem[]; start: number }> {
+  const weight = (slot: Slot | undefined) => !slot ? 0 : 'span' in slot ? slot.span.length : JSON.stringify(slot.item).length;
+  const lowest = Math.max(0, end - TRANSCRIPT_PAGE_MAX);
+  let bytes = 0;
+  let from = end;
+  while (from > start && (from === end || bytes + weight(slots[from - 1]) <= DESKTOP_PAGE_MAX_BYTES)) bytes += weight(slots[--from]);
+  if (waiting >= 0 && waiting < from) from = Math.max(lowest, waiting);
+  const items = await read(from, end);
+  const first = items[0];
+  if (from === 0 || (first?.kind === 'user' && !first.queuedAs)) return { items, start: from };
+  let lead: TranscriptItem[] = [];
+  for (let at = from; at > lowest && from - at < TURN_LOOKBACK; ) {
+    const next = Math.max(lowest, at - 100);
+    for (let i = next; i < at; i++) bytes += weight(slots[i]);
+    if (bytes > DESKTOP_PAGE_MAX_BYTES) break;
+    const block = await read(next, at);
+    const turn = lastTurnStart(block);
+    if (turn >= 0 || next === 0) return { items: [...block.slice(Math.max(0, turn)), ...lead, ...items], start: next + Math.max(0, turn) };
+    lead = [...block, ...lead];
+    at = next;
+  }
+  return { items, start: from };
 }
 
 export class SessionTranscriptController {
@@ -202,11 +240,23 @@ export class SessionTranscriptController {
   /**
    * Serves one transcript page via the disposable byte-offset index without reading or decoding
    * historical items outside the requested window, while preserving live overlay and `seq` floor.
+   * `whole` is for the desktop window: nothing is cut, and a part starts where a turn does.
    */
-  async transcriptPage(
-    id: string,
-    request: { start?: unknown; end?: unknown; limit?: unknown }
-  ): Promise<TranscriptPage & { seq: number }> {
+  async transcriptPage(id: string, request: PageRequest, whole = false): Promise<TranscriptPage & { seq: number }> {
+    for (let attempt = 1; ; attempt++) {
+      const active = this.host.getActive(id);
+      try {
+        const page = await this.readPage(id, request, whole);
+        // A runtime that started or ended during the read leaves no exact floor; read again.
+        if (attempt === 3 || this.host.getActive(id) === active) return page;
+      } catch (error) {
+        // A clear or a compaction replaced the file between its index and its rows.
+        if (attempt === 3 || !this.host.getSession(id)) throw error;
+      }
+    }
+  }
+
+  private async readPage(id: string, request: PageRequest, whole: boolean): Promise<TranscriptPage & { seq: number }> {
     if (!this.host.getSession(id)) throw new Error('Session not found');
     const beforeActive = this.host.getActive(id);
     const beforeSeq = this.host.currentSeq();
@@ -222,64 +272,54 @@ export class SessionTranscriptController {
     const activeStable = !!active && active === beforeActive && active.transcriptPrefixBytes === prefixBytesPromise;
     const firstUpserts = activeStable ? active.firstUpsertSeq : undefined;
 
-    if (!activeStable || !firstUpserts?.size) {
-      const seq = activeStable ? this.host.currentSeq() : beforeSeq;
-      if (!diskIndex || diskIndex.orderedIds.length === 0) return { items: [], start: 0, total: 0, seq };
-      const { start, end, total } = resolvePageBounds(diskIndex.orderedIds.length, request);
-      if (start >= end) return { items: [], start, total, seq };
-      const raw = await this.host.store.readTranscriptSpans(id, diskIndex.spans.slice(start, end));
-      const settled = raw.map((item) => (item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item));
-      return { ...finalizeTranscriptPage(settled, start, total), seq };
-    }
-
     // Build logical slot descriptors without reading disk items outside the requested window.
-    type Slot = { kind: 'disk'; span: ByteSpan } | { kind: 'live'; item: TranscriptItem };
     const slots: Slot[] = [];
     if (diskIndex) {
       for (let i = 0; i < diskIndex.orderedIds.length; i++) {
         const itemId = diskIndex.orderedIds[i];
         const span = diskIndex.spans[i];
         if (!itemId || !span) continue;
-        const current = active.liveItems.get(itemId);
+        const current = firstUpserts?.size ? live?.get(itemId) : undefined;
         if (!current) {
-          slots.push({ kind: 'disk', span });
+          slots.push({ id: itemId, span });
         } else if (prefixIds?.has(itemId)) {
-          slots.push({ kind: 'live', item: { ...current } });
+          slots.push({ id: itemId, item: { ...current } });
         }
       }
     }
-    for (const liveId of firstUpserts.keys()) {
+    for (const liveId of firstUpserts?.keys() ?? []) {
       if (prefixIds?.has(liveId)) continue;
-      const current = active.liveItems.get(liveId);
-      if (current) slots.push({ kind: 'live', item: { ...current } });
+      const current = live?.get(liveId);
+      if (current) slots.push({ id: liveId, item: { ...current } });
     }
-    const seq = this.host.currentSeq();
-    const { start, end, total } = resolvePageBounds(slots.length, request);
+    const seq = activeStable ? this.host.currentSeq() : beforeSeq;
+    const at = typeof request.before === 'string' ? slots.findLastIndex((slot) => slot.id === request.before) : -1;
+    const bounds = resolvePageBounds(slots.length, at < 0 ? request : { ...request, end: at });
+    const { start, end, total } = bounds;
     if (start >= end) return { items: [], start, total, seq };
 
-    const slice = slots.slice(start, end);
-    const diskPositions: number[] = [];
-    const diskSpans: ByteSpan[] = [];
-    for (let i = 0; i < slice.length; i++) {
-      const slot = slice[i];
-      if (slot?.kind === 'disk') {
-        diskPositions.push(i);
-        diskSpans.push(slot.span);
-      }
-    }
-    const loadedDisk = diskSpans.length ? await this.host.store.readTranscriptSpans(id, diskSpans) : [];
-    const windowItems: TranscriptItem[] = [];
-    for (let i = 0; i < slice.length; i++) {
-      const slot = slice[i];
-      if (slot?.kind === 'live') windowItems[i] = slot.item;
-    }
-    for (let i = 0; i < diskPositions.length; i++) {
-      const pos = diskPositions[i];
-      const item = loadedDisk[i];
-      if (pos === undefined || !item) continue;
-      windowItems[pos] = item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item;
-    }
-    return { ...finalizeTranscriptPage(windowItems, start, total), seq };
+    const read = async (from: number, to: number): Promise<TranscriptItem[]> => {
+      const slice = slots.slice(from, to);
+      const stored = await this.host.store.readTranscriptSpans(id, slice.flatMap((slot) => ('span' in slot ? [slot.span] : [])));
+      let next = 0;
+      return slice.flatMap((slot) => {
+        const item = 'item' in slot ? slot.item : stored[next++];
+        if (!item) return [];
+        return [item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item];
+      });
+    };
+    if (!whole) return { ...finalizeTranscriptPage(await read(start, end), start, total), seq };
+
+    const tail = request.start === undefined && request.end === undefined && request.before === undefined;
+    const waiting = tail && active?.approvals.size ? slots.findIndex((slot) => active.approvals.has(slot.id)) : -1;
+    return { ...(await readWholePart(slots, read, start, end, waiting)), total, seq };
+  }
+
+  /** What the views that count over a whole conversation need of the part that isn't loaded. */
+  async transcriptOutline(id: string, before: string): Promise<TranscriptItem[]> {
+    const items = await this.host.transcript(id);
+    const end = items.findIndex((item) => item.id === before);
+    return items.slice(0, Math.max(0, end)).map(outlineItem);
   }
 
   /** Recover first: the background startup scan may not have reached this transcript yet. */

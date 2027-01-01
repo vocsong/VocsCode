@@ -153,8 +153,7 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
   // Model the intra-stream window, without crossing the periodic checkpoint interval.
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1);
   try {
-    const { useStore, configureStore } = await import('../src/renderer/src/store');
-    configureStore({ pagedTranscripts: true });
+    const { useStore } = await import('../src/renderer/src/store');
     const renderer = useStore.getState;
     const step = fc.constantFrom(
       'open A', 'open B', 'delta A', 'delta B', 'finish A', 'finish B', 'note', 'turn', 'error', 'request', 'capture', 'deliver',

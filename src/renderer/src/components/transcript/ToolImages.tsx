@@ -97,6 +97,7 @@ function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
       setState({ src, changed: (read.modifiedAt ?? 0) > image.at + CHANGED_AFTER_MS });
     };
     // Opening a long session must not read every picture in it: wait until the strip is near.
+    // The margin only counts around the observer's own root, so that has to be the scrolling list.
     if (typeof IntersectionObserver === 'undefined') {
       void load();
       return () => { live = false; };
@@ -105,7 +106,7 @@ function Thumb({ image, sessionId, refresh, onLoad, onOpen }: ThumbProps) {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
       void load();
-    }, { rootMargin: '400px' });
+    }, { root: el.closest('.transcript'), rootMargin: '400px' });
     observer.observe(el);
     return () => {
       live = false;

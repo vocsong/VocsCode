@@ -35,6 +35,17 @@
   pointer-events: none;
   flex-shrink: 0;
 }
+/* As tall in every state, so loading does not move the rows below it. */
+.transcript-more {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 30px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
 .transcript-loading,
 .transcript-empty {
   color: var(--fg-muted);
@@ -299,6 +310,14 @@
   color: var(--fg-muted);
   min-width: 44px;
   text-align: center;
+  white-space: nowrap;
+}
+.find-older {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--fg-muted);
   white-space: nowrap;
 }
 .find-btn {

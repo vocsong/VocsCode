@@ -125,7 +125,7 @@ describe('transcript load failures', () => {
   it('stores the error, shows Retry instead of the spinner, and reloads on retry', async () => {
     const session = makeSession('s_t');
     invokeMock.mockImplementation((channel: string) => {
-      if (channel === 'sessions:transcript') return Promise.reject(new Error('transcript unreadable'));
+      if (channel === 'sessions:transcriptPage') return Promise.reject(new Error('transcript unreadable'));
       return Promise.resolve({});
     });
 
@@ -138,7 +138,7 @@ describe('transcript load failures', () => {
     expect(screen.queryByText('Loading…')).toBeNull();
 
     invokeMock.mockImplementation((channel: string) => {
-      if (channel === 'sessions:transcript') return Promise.resolve([]);
+      if (channel === 'sessions:transcriptPage') return Promise.resolve({ items: [], start: 0, total: 0, seq: 0 });
       return Promise.resolve({});
     });
     fireEvent.click(screen.getByText('Retry'));

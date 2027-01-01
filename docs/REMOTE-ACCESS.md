@@ -139,6 +139,8 @@ must go up, not sideways:
 - **8.2 Two clients driving one session.** Concurrent typing into the same session needs rules;
   last-writer-wins on input plus the existing queued sends may be enough.
 - **8.5 Transcript replay size.** `src/shared/transcript-page.ts`; `tests/transcript-page.test.ts`.
+  The desktop window pages the same way but gets whole items; who asks decides that, never the
+  request (`tests/transcript-parts.test.ts`).
 
 ## 9. Cloud workspaces (Model B) — committed later track
 
