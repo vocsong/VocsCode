@@ -702,7 +702,10 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(reviewTurns()).toBe(4);
   }, 240_000);
 
-  it.each([true, false])('keeps long decision options readable (many=%s)', async (many) => {
+  it('keeps long decision options readable (many=true)', () => checkDecisionLayout(true), 120_000);
+  it('keeps long decision options readable (many=false)', () => checkDecisionLayout(false), 120_000);
+
+  async function checkDecisionLayout(many: boolean) {
     const options = [
       { label: 'Direct LAN and VPN connections between trusted machines', does: 'Connect directly to a machine on your local network or through a private VPN without routing traffic through a relay.' },
       { label: 'Encrypted relay for machines behind different firewalls', does: 'Forward encrypted messages through a shared service when a direct connection is unavailable.' },
@@ -745,7 +748,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       }
       await shot(`options-footer-${many}-${width}`);
     }
-  }, 120_000);
+  }
 
   it('B-60: collects a question and a merge above the message box, and starts what the user clicks', async () => {
     const { win, shot, invoke } = await open({
