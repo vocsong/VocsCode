@@ -1097,4 +1097,179 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await win.keyboard.press('Escape');
     await expect.poll(() => viewer.count()).toBe(0);
   }, 120_000);
+
+  it('opens every conversation at its end, and only the reader\'s own scrolling stops following it', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-open-end-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, 'shot.png'), testPng(960, 540, [72, 140, 88]));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard', windowBounds: RUNNER_WINDOW }));
+
+    /** Rows of very different heights, so the heights guessed for rows not drawn yet are wrong. */
+    const chat = (id: string, count: number): TranscriptItem[] => Array.from({ length: count }, (_, i): TranscriptItem => i % 2
+      ? { id: `${id}-${i}`, kind: 'assistant', ts: T + i, text: Array.from({ length: 1 + (i % 7) * 2 }, (_row, n) => `${id} answer ${i}, line ${n}.`).join('\n\n'), phase: 'final' }
+      : { id: `${id}-${i}`, kind: 'user', ts: T + i, text: `${id} question ${i}` });
+    // The last answer of the long chat grows well after it is first drawn: a picture read from disk and a diagram.
+    const late: TranscriptItem = { id: 'long-late', kind: 'assistant', ts: T + 900, phase: 'final', text: ['The result:', '', '![Shot](shot.png)', '', '```mermaid', 'flowchart TD', '  A --> B', '  B --> C', '  C --> D', '```', '', 'long is at its end.'].join('\n') };
+    const chats: Record<string, TranscriptItem[]> = { first: chat('first', 40), second: chat('second', 60), long: [...chat('long', 400), late], short: chat('short', 2) };
+    const sessions = Object.keys(chats).map((id, i): SessionMeta => ({
+      id: `s_end_${id}`, title: `Chat ${id}`, createdAt: T, updatedAt: T - i,
+      config: { harness: 'claude', projectRoot: project, permissionMode: 'ask' },
+      cwd: project, status: 'idle', harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 1 }
+    }));
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify(sessions));
+    for (const [id, items] of Object.entries(chats)) {
+      await fs.mkdir(path.join(userData, 'sessions', `s_end_${id}`), { recursive: true });
+      await fs.writeFile(path.join(userData, 'sessions', `s_end_${id}`, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+    }
+
+    await app?.close().catch(() => undefined);
+    const packaged = process.env.HARNESS_E2E_EXE;
+    app = await electron.launch({
+      executablePath: packaged || (require('electron') as string),
+      args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+      env: isolatedEnv(userData), timeout: 60_000
+    });
+    const win: Page = await app.firstWindow();
+    await win.waitForSelector('.brand', { timeout: 60_000 });
+    await expectQuietWindow(app);
+
+    const view = win.locator('.transcript');
+    const jump = win.locator('.jump-bottom');
+    const below = () => view.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+    const top = () => view.evaluate((el) => Math.round(el.scrollTop));
+    const scrollUp = async () => {
+      await view.hover();
+      await win.mouse.wheel(0, -700);
+      await expect.poll(below).toBeGreaterThan(300);
+      await jump.waitFor();
+    };
+    /** Opens a chat and returns how far from its end each painted frame was, from its first row on. */
+    const openChat = async (id: string): Promise<number[]> => {
+      const last = chats[id]!.at(-1)!.id;
+      const frames = await win.evaluate(({ id: chatId, last: lastId }) => new Promise<number[]>((done) => {
+        const seen: number[] = [];
+        const started = performance.now();
+        document.querySelector<HTMLElement>(`.session-row[data-session-id="s_end_${chatId}"]`)!.click();
+        const frame = () => {
+          const el = document.querySelector('.transcript')!;
+          // A frame counts once a row of this chat is up, whichever row that is.
+          const mine = [...el.querySelectorAll('[data-item-id]')].some((row) => (row as HTMLElement).dataset.itemId!.startsWith(`${chatId}-`));
+          const end = el.querySelector(`[data-item-id="${lastId}"]`);
+          if (mine) seen.push(end ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : 99_999);
+          if (performance.now() - started > 1200) done(seen);
+          else requestAnimationFrame(beforePaint);
+        };
+        // A new observer reports last in its frame: after the app's own, with the layout about to be painted.
+        const beforePaint = () => {
+          const observer = new ResizeObserver(() => { observer.disconnect(); frame(); });
+          observer.observe(document.body);
+        };
+        requestAnimationFrame(beforePaint);
+      }), { id, last });
+      await view.locator(`[data-item-id="${last}"]`).waitFor();
+      return frames;
+    };
+    const expectAtEnd = async (id: string) => {
+      const frames = await openChat(id);
+      expect.soft(frames.length, `${id} was drawn`).toBeGreaterThan(0);
+      expect.soft(Math.max(...frames), `${id}: painted away from its end, frames ${[...new Set(frames)].join(' ')}`).toBeLessThanOrEqual(2);
+      expect.soft(await below(), `${id} rests at its end`).toBeLessThanOrEqual(2);
+      expect.soft(await jump.count(), `${id} follows its end`).toBe(0);
+    };
+
+    await openChat('first');
+    // Scrolled up in one chat, the next one still opens at its end, and so does the first when you return.
+    await scrollUp();
+    await expectAtEnd('second');
+    await scrollUp();
+    await expectAtEnd('first');
+    // The next chat is longer and already loaded: nothing forces the old position to change.
+    await scrollUp();
+    await expectAtEnd('second');
+
+    // A long chat draws only some of its rows and keeps growing for a while after it opens.
+    await scrollUp();
+    await expectAtEnd('long');
+    await view.locator('[data-diagram="rendered"]').waitFor();
+    await expect.poll(() => view.locator('.md img').count()).toBe(1);
+    await expect.poll(below).toBeLessThanOrEqual(2);
+    expect(await view.evaluate((el) => el.classList.contains('virtual'))).toBe(true);
+    // Growth that a scroll event reports before anything could follow it is not the reader scrolling.
+    await view.evaluate((el) => {
+      el.querySelector<HTMLElement>('[data-item-id="long-late"]')!.style.minHeight = '1500px';
+      el.dispatchEvent(new Event('scroll'));
+    });
+    await expect.poll(below).toBeLessThanOrEqual(2);
+    expect(await jump.count()).toBe(0);
+    // Room taken below the chat and given back, as a question above the message box does.
+    const size = await win.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    await win.setViewportSize({ width: size.width, height: size.height - 200 });
+    await expect.poll(below).toBeLessThanOrEqual(2);
+    expect(await jump.count()).toBe(0);
+    await win.setViewportSize(size);
+    await expect.poll(below).toBeLessThanOrEqual(2);
+    await expectAtEnd('short');
+    await expectAtEnd('long');
+
+    // Find moves to its match, and closing it does not go back to the end.
+    const visible = (id: string) => view.locator(`[data-item-id="${id}"]`).evaluateAll(([el]) => {
+      if (!el) return false;
+      const [own, box] = [el.getBoundingClientRect(), el.closest('.transcript')!.getBoundingClientRect()];
+      return own.bottom > box.top && own.top < box.bottom;
+    });
+    await win.keyboard.press('Control+f');
+    await win.locator('.find-bar input').fill('long question 100');
+    await expect.poll(() => visible('long-100')).toBe(true);
+    await jump.waitFor();
+    await win.keyboard.press('Escape');
+    await win.locator('.find-bar').waitFor({ state: 'detached' });
+    await win.waitForTimeout(300);
+    expect(await visible('long-100')).toBe(true);
+    // A search result in another chat opens at the match, not at the end, and stays there.
+    await expectAtEnd('short');
+    await win.keyboard.press('Control+Shift+f');
+    await win.getByRole('textbox', { name: 'Search sessions' }).fill('"long question 200"');
+    await win.locator('.search-item').first().click();
+    await expect.poll(() => visible('long-200'), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => view.evaluate((el) => el.classList.contains('virtual')), { timeout: 10_000 }).toBe(true);
+    await win.waitForTimeout(300);
+    expect(await visible('long-200')).toBe(true);
+    await expectAtEnd('short');
+    await expectAtEnd('long');
+
+    // The reader scrolls up: new messages and a growing one leave the view where it is.
+    const say = (item: TranscriptItem) => app!.evaluate(({ BrowserWindow }, payload) => {
+      BrowserWindow.getAllWindows()[0]!.webContents.send('push:sessionEvent', payload);
+    }, { sessionId: 's_end_long', event: { type: 'item.upsert' as const, item } });
+    await scrollUp();
+    let settled = -1;
+    await expect.poll(async () => { const was = settled; settled = await top(); return settled === was; }, { interval: 200 }).toBe(true);
+    const row = await view.evaluate((el) => {
+      const edge = el.getBoundingClientRect().top;
+      const first = [...el.querySelectorAll<HTMLElement>('[data-item-id]')].find((item) => item.getBoundingClientRect().bottom > edge + 40)!;
+      return { id: first.dataset.itemId!, y: first.getBoundingClientRect().top };
+    });
+    for (let i = 0; i < 5; i++) await say({ id: 'long-new', kind: 'assistant', ts: T + 1000, text: 'New text arrives.\n\n'.repeat(i * 5 + 1), streaming: i < 4 });
+    await jump.getByText('1 new').waitFor();
+    await win.waitForTimeout(300);
+    expect(Math.abs(await view.locator(`[data-item-id="${row.id}"]`).evaluate((el) => el.getBoundingClientRect().top) - row.y)).toBeLessThanOrEqual(1);
+    await jump.click();
+    await expect.poll(below).toBeLessThanOrEqual(2);
+    expect(await jump.count()).toBe(0);
+    await say({ id: 'long-newer', kind: 'assistant', ts: T + 1001, text: 'And more.\n\n'.repeat(20), phase: 'final' });
+    await view.locator('[data-item-id="long-newer"]').waitFor();
+    await expect.poll(below).toBeLessThanOrEqual(2);
+    // While an answer streams in, scrolling up a little at a time still gets away from the end.
+    await view.hover();
+    for (let i = 0; i < 12; i++) {
+      await say({ id: 'long-stream', kind: 'assistant', ts: T + 1002, text: 'Streaming.\n\n'.repeat(i + 1), streaming: true });
+      await win.mouse.wheel(0, -40);
+    }
+    await jump.waitFor();
+    await expect.poll(below).toBeGreaterThan(200);
+  }, 120_000);
 });

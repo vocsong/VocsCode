@@ -1,6 +1,9 @@
 /**
  * What the app keeps of reviews: one file beside `bots.json`, which gets no field from them, because an older app
  * version drops the fields it doesn't know and leaves a file it doesn't know alone. Written only once a job is reviewed or a switch is set.
+ *
+ * Version 2 adds the merge queue. The number in the file stays 1: every version so far refuses a file with another one,
+ * and keeps a field it doesn't know. So what is new goes into optional fields of its own beside the lists.
  */
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
@@ -73,7 +76,8 @@ const investigation = z.looseObject({
   sessionId: z.string().optional(), settings: settings.optional(), builderModel: z.string().optional(), independence: z.enum(['same', 'different', 'unknown']).optional(), manifest: z.string().optional(), limitations: z.array(z.string()).optional(), report: z.string().optional(),
   corrected: z.boolean().optional(), limited: z.boolean().optional(), replaces: z.string().optional(), afterStop: z.boolean().optional(), createdAt: time, startedAt: time.optional(), endedAt: time.optional()
 });
-const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional(), investigations: z.array(investigation).optional(), autoInvestigates: z.unknown().optional(), auto: z.unknown().optional(), handed: z.unknown().optional() });
+const stateSchema = z.looseObject({ version: v, scopes: z.array(scope), candidates: z.array(candidate), attempts: z.array(attempt), findings: z.array(finding), operations: z.array(operation), baseChecks: z.array(baseCheck).optional(), investigations: z.array(investigation).optional(), autoInvestigates: z.unknown().optional(), auto: z.unknown().optional(), handed: z.unknown().optional(),
+  mergeQueue: z.unknown().optional(), mergeItems: z.unknown().optional(), mergeOperations: z.unknown().optional() });
 
 const emptyState = (): ReviewState => ({ version: 1, scopes: [], candidates: [], attempts: [], findings: [], operations: [] });
 /** What a change returns that has nothing to change. Nothing is written then. */

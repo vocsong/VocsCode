@@ -20,7 +20,7 @@ const previewQuery = `query MergePreview($owner: String!, $repo: String!, $numbe
   }
 }`;
 const mergeMutation = `mutation ConfirmMerge($input: MergePullRequestInput!) {
-  mergePullRequest(input: $input) { pullRequest { id merged } }
+  mergePullRequest(input: $input) { pullRequest { id merged mergeCommit { oid } } }
 }`;
 
 const repositorySchema = z.object({
@@ -92,10 +92,10 @@ export async function mergePullRequest(request: GitMergeRequest, inline = false,
     }
     if (!wanted()) return { ok: false, output: 'It was taken back before it was sent.' };
     const input = { pullRequestId: id, expectedHeadOid: request.head, mergeMethod: request.method, commitHeadline: request.title, commitBody: request.body };
-    await graphql(mergeMutation, { input }, z.object({
-      mergePullRequest: z.object({ pullRequest: z.object({ id: z.literal(id), merged: z.literal(true) }) })
+    const { mergePullRequest: { pullRequest: { mergeCommit } } } = await graphql(mergeMutation, { input }, z.object({
+      mergePullRequest: z.object({ pullRequest: z.object({ id: z.literal(id), merged: z.literal(true), mergeCommit: z.object({ oid: z.string() }).nullish().catch(undefined) }) })
     }));
-    return { ok: true, url: request.url };
+    return { ok: true, url: request.url, ...(mergeCommit ? { commit: mergeCommit.oid } : {}) };
   } catch (e) {
     return { ok: false, output: (e as Error).message };
   }

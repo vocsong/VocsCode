@@ -1,0 +1,78 @@
+{
+  "about": "Stop all automation came while the review of a click was being saved. It was not started, and nobody ended it either, so it stayed queued for good.",
+  "rule": "A review stayed queued for good",
+  "jobs": 2,
+  "plan": [
+    {
+      "what": "review",
+      "job": 0,
+      "after": 0
+    },
+    {
+      "what": "hand over",
+      "job": 1,
+      "after": 17
+    },
+    {
+      "what": "stop all",
+      "job": 0,
+      "after": 0
+    },
+    {
+      "what": "allow",
+      "job": 0,
+      "after": 0
+    }
+  ],
+  "order": [
+    "happens: review 0 (1)",
+    "git: rev-parse HEAD (1)",
+    "git: rev-parse refs/heads/job-0 (1)",
+    "git: remote (1)",
+    "git: rev-parse refs/heads/develop (1)",
+    "git: status job-0 (1)",
+    "git: merge-base --is-ancestor 1001cccccccccccccccccccc bbbbbbbbbbbbbbbbbbbbbbbb (1)",
+    "happens: click on Review 0 (1)",
+    "git: rev-parse HEAD (2)",
+    "git: rev-parse refs/heads/job-0 (2)",
+    "git: remote (2)",
+    "git: rev-parse refs/heads/develop (2)",
+    "git: status job-0 (2)",
+    "git: merge-base --is-ancestor 1001cccccccccccccccccccc bbbbbbbbbbbbbbbbbbbbbbbb (2)",
+    "git: remote (3)",
+    "git: rev-parse refs/heads/develop (3)",
+    "git: merge-base bbbbbbbbbbbbbbbbbbbbbbbb 1001cccccccccccccccccccc (1)",
+    "git: describe the change (1)",
+    "happens: hand over 1 (1)",
+    "git: rev-parse refs/heads/job-1 (1)",
+    "git: rev-parse HEAD (3)",
+    "happens: stop all 0 (1)",
+    "disk: save bot-automation.json (1)",
+    "disk: save bot-reviews.json (1)",
+    "disk: save bot-reviews.json, answer (1)",
+    "git: status job-1 (1)",
+    "disk: save bot-automation.json, answer (1)",
+    "happens: allow 0 (1)",
+    "time passes (1)",
+    "disk: save bot-automation.json (2)",
+    "git: rev-parse refs/heads/job-0 (3)",
+    "disk: save bot-automation.json, answer (2)",
+    "time passes (2)",
+    "git: remote (4)",
+    "git: rev-parse HEAD (4)",
+    "git: rev-parse refs/heads/develop (4)",
+    "git: merge-base --is-ancestor 2001cccccccccccccccccccc bbbbbbbbbbbbbbbbbbbbbbbb (1)",
+    "time passes (3)",
+    "time passes (4)",
+    "time passes (5)",
+    "time passes (6)",
+    "time passes (7)",
+    "time passes (8)",
+    "time passes (9)",
+    "time passes (10)",
+    "time passes (11)",
+    "time passes (12)",
+    "time passes (13)",
+    "time passes (14)"
+  ]
+}

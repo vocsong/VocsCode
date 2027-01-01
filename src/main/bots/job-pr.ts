@@ -4,12 +4,16 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { isPaused, mergesItself, MAX_CHECK_FAILURES, type BotJob, type BotJobPr } from '../../shared/bots';
+import type { MergeQueueView } from '../../shared/merge-queue';
 import type { GitMergeRequest, MergeCard, TranscriptItem } from '../../shared/types';
 import { git } from '../git/exec';
 import type { PrComment, PrFacts } from '../git/github';
 import { UNCONFIRMED } from '../git/pr-merge';
+import { MergeQueue, UNCLEAR, type Turn } from '../integration/queue';
 import type { MergeHold } from '../review/service';
+import type { ReviewStore } from '../review/store';
 import { count } from './cleanup';
+import { errorMessage } from '../util/async';
 import { Lanes, newId, type BotContext, type NewEvent } from './context';
 import { mergeCommand } from './merge-words';
 import { shorten } from './prompts';
@@ -40,6 +44,8 @@ export interface Said {
 
 /** What a review has to say about a merge. `blocks`: nothing may be merged past it. */
 export interface MergeReviews {
+  /** The merge queue is saved beside them. */
+  readonly store: ReviewStore;
   blocks(id: string): boolean;
   beforeMerge(id: string, pr: { url: string; head: string; base: string }, may: () => boolean): Promise<MergeHold>;
 }
@@ -112,8 +118,22 @@ export class JobPr {
   /** The last message each bot took a command to merge one job from, and which job. */
   private readonly commands = new Map<string, { item: string; job: string }>();
   private readonly polledAt = new Map<string, number>();
+  /** Whose turn it is, if the user wants merges in order. What may be merged is decided here all the same. */
+  readonly queue: MergeQueue;
 
-  constructor(private readonly ctx: BotContext, private readonly host: JobPrHost) {}
+  constructor(private readonly ctx: BotContext, private readonly host: JobPrHost) {
+    this.queue = new MergeQueue({
+      store: () => host.reviews()?.store, facts: (target) => ctx.deps.github.facts(target), now: () => ctx.now(), warn: host.warn,
+      titleOf: (id) => ctx.findJob(id)?.title ?? 'another job',
+      stands: ({ jobId, head }) => { const job = ctx.findJob(jobId); return !!job && !job.ended && job.pr?.checks !== 'failed' && job.mergeRequest?.head === head && this.leave(jobId, false) === 'merge'; }
+    });
+  }
+
+  queueView(): MergeQueueView | undefined {
+    return this.queue.view(({ jobId, head }) => { const job = this.ctx.findJob(jobId); return !!job && !job.ended && job.mergeRequest?.head === head; });
+  }
+
+  tidyQueue(): Promise<void> { return this.queue.tidy((id) => { const job = this.ctx.findJob(id); return !job || !!job.ended; }, (id) => !this.ctx.findJob(id)); }
 
   /** When GitHub was last asked about it. */
   lastAsked(id: string): number { return this.polledAt.get(id) ?? 0; }
@@ -187,6 +207,7 @@ export class JobPr {
     this.polledAt.set(id, this.ctx.now());
     const facts = await this.findPr(job);
     if (!facts) return facts === null;
+    await this.queue.saw(id, facts);
     const before = job.pr?.url === facts.url ? job.pr : undefined;
     const now = this.ctx.now();
     const next: BotJobPr = {
@@ -245,7 +266,7 @@ export class JobPr {
     const job = this.ctx.job(id);
     if (this.host.isBusy(job)) return;
     if (state === 'merged') {
-      await this.ctx.editJob(id, (draft) => { draft.mergedBy ??= 'you'; });
+      await this.ctx.editJob(id, (draft) => { draft.mergedBy ??= job.pr && this.queue.hasLanded(id, job.pr.url) ? 'bot' : 'you'; });
       await this.host.end(id, 'landed', `Pull request ${job.pr?.number} was merged.`);
     } else await this.host.end(id, 'dropped', `Pull request ${job.pr?.number} was closed without merging.`);
   }
@@ -324,6 +345,28 @@ export class JobPr {
 
   /** `again`: someone just asked for it, so a card that is already up doesn't end it here. */
   private async tryMerge(id: string, again = false): Promise<string> {
+    // Whatever was asked or switched meanwhile, GitHub may have this merge.
+    if (this.queue.isUnclear(id)) return UNCLEAR;
+    const { pr, mergeRequest: request } = this.ctx.job(id);
+    if (!this.queue.on || !pr || !request) return this.mergeNow(id, again);
+    let turn: Turn;
+    try { turn = await this.queue.enter({ jobId: id, url: pr.url, ...request }); } catch (error) { return this.mergeNow(id, again, errorMessage(error)); }
+    let said = '';
+    try {
+      said = await this.mergeNow(id, again, turn);
+      return said;
+    } finally {
+      const after = this.ctx.findJob(id);
+      const card = after?.mergeRequest?.cardId ? after.mergeRequest : undefined;
+      // Only its first sentence: the rest is for the bot.
+      await turn.end(card ? card.reason ?? 'It waits for your word.' : /^[^]*?[.!?](?=\s|$)/.exec(said)?.[0] ?? said, !!card);
+      if (!after || after.ended) await this.tidyQueue().catch(this.host.warn(`${id} place`));
+    }
+  }
+
+  /** `turn`: its place in the merge queue, if that is on, or why it has none. Then the user is asked instead. */
+  private async mergeNow(id: string, again: boolean, turn?: Turn | string): Promise<string> {
+    const inOrder = typeof turn === 'object' ? turn : undefined;
     const job = this.ctx.job(id);
     const { pr, mergeRequest: request } = job;
     if (!pr || !request || pr.head !== request.head || pr.base !== request.base) return 'The pull request changed. Look at it and ask again.';
@@ -340,18 +383,34 @@ export class JobPr {
     }
     if (leave === 'merge') {
       if (pr.checks === 'none' && this.ctx.now() - (pr.headAt ?? 0) < CHECKS_APPEAR_MS) return 'Its checks may not have started yet. The app looks again in a moment, and tells you how it goes.';
-      const ready = pr.incomplete ? 'Some of its comments could not be read.' : await this.readyMerge(request.head, request.base, pr.url);
+      // One that went out and did not land is not sent again by itself.
+      const stuck = typeof turn === 'string' ? turn : again ? undefined : inOrder?.failed();
+      const ready = stuck ?? (pr.incomplete ? 'Some of its comments could not be read.' : await this.readyMerge(request.head, request.base, pr.url));
       if (typeof ready === 'string') failure = ready;
       else if (this.leave(id, again) === 'merge') {
-        failure = await this.targets.run(`${job.projectRoot}\n${request.base}`, async () => {
+        const merge = () => this.targets.run(`${job.projectRoot}\n${request.base}`, async () => {
+          const ahead = await inOrder?.blocked();
+          if (ahead) held = { wait: ahead };
+          if (ahead) return ahead;
           // The last thing before it goes: the target can have moved until now.
           held = await this.host.reviews()?.beforeMerge(id, { url: pr.url, ...request }, () => this.leave(id, again) === 'merge');
-          return held?.wait ?? held?.ask ?? this.sendMerge(id, again, ready);
+          // Another wait doesn't say that it is done with that.
+          if (held?.keeps || !held?.wait) await inOrder?.prepares(!!held?.keeps);
+          // It can have waited long for its turn. What is taken back by now is not even written down.
+          if (inOrder && !held?.wait && !held?.ask && this.leave(id, again) !== 'merge') return 'Something changed meanwhile.';
+          return held?.wait ?? held?.ask ?? this.sendMerge(id, again, ready, inOrder);
         });
+        failure = await (inOrder ? inOrder.run(merge).catch(errorMessage) : merge());
         if (!failure) {
           await this.confirmMerged(id, 'bot');
           return 'Merged.';
         }
+        if (failure === UNCLEAR) return UNCLEAR;
+      }
+      // Somebody was faster on GitHub, which is no failure.
+      if (inOrder && failure && !held?.wait && !held?.ask && await inOrder.isMerged()) {
+        await this.confirmMerged(id, this.queue.hasLanded(id, pr.url) ? 'bot' : 'you');
+        return 'It was merged on GitHub meanwhile.';
       }
       // GitHub takes a while to answer. If the request was taken back since, it doesn't matter what GitHub said.
       leave = this.leave(id, again);
@@ -425,14 +484,16 @@ export class JobPr {
     return draft ? { url, head, base, method, ...draft } : 'GitHub offers no merge method for it.';
   }
 
-  private async sendMerge(id: string, again: boolean, request: GitMergeRequest): Promise<string | undefined> {
+  private async sendMerge(id: string, again: boolean, request: GitMergeRequest, turn?: Turn): Promise<string | undefined> {
+    // GitHub is asked about it once more before it gets the merge, so only then is it too late to stop.
+    const wanted = () => {
+      if (this.leave(id, again) !== 'merge' || this.host.reviews()?.blocks(id)) return false;
+      this.sending.add(id);
+      return true;
+    };
     try {
-      // GitHub is asked about it once more before it gets the merge, so only then is it too late to stop.
-      const result = await this.ctx.deps.github.merge(request, () => {
-        if (this.leave(id, again) !== 'merge' || this.host.reviews()?.blocks(id)) return false;
-        this.sending.add(id);
-        return true;
-      });
+      if (turn) return await turn.send((last) => this.ctx.deps.github.merge(request, last), wanted);
+      const result = await this.ctx.deps.github.merge(request, wanted);
       return result.ok ? undefined : result.output ?? 'GitHub did not confirm the merge.';
     } finally { this.sending.delete(id); }
   }

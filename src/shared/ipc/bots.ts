@@ -37,6 +37,8 @@ export interface BotsContract {
   'bots:auto': [AutoChange, { message: string }];
   /** Stops everything the app starts by itself, or allows it again. Only the user's own window can. */
   'bots:automation': [{ stopped: boolean }, { message: string }];
+  /** Whether merges into the same branch go one after the other. Only the user's own window can; it allows no merge. */
+  'bots:mergeQueue': [{ on: boolean }, { message: string }];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
   /** What checks one of the user's projects has, by reading it. Runs, changes and sends nothing. */

@@ -10,6 +10,7 @@ import { openJobPullRequest, sessionsOf, useBots, type OpenJob } from '../../sto
 import { modelCatalogKey } from '../../store/types';
 import { askConfirm, Button, Icon, Spinner } from '../ui';
 import { LimitButtons, type LimitAction } from './BotLimit';
+import { MergeTurn } from './MergeQueue';
 import { useMinutes } from './minutes';
 import { useReview } from './ReviewPanel';
 import { VerificationPanel } from './VerificationPanel';
@@ -142,6 +143,7 @@ export function JobCardBody({ job, effort }: { job: BotJob; effort?: boolean }) 
   return (
     <>
       <div className="bot-card-detail">{basename(job.projectRoot)}{effort && <JobEffort job={job} />} · {status === 'working' ? `Started ${relTime(job.createdAt)}${job.pr ? ` · PR ${job.pr.number}` : ''}${merges ? ' · merges when ready' : ''}${left && ` · ${left}`}${last && ` · ${last}`}` : jobDetail(job, status, own, merges)}</div>
+      <MergeTurn job={job} />
       {job.sync && <div className="bot-card-detail" data-testid="bot-sync">{syncText(job.sync)}</div>}
       <div className="bot-card-actions">
         {job.sync?.state === 'failed' && <Button size="sm" disabled={busy} title="Tries once more, without touching your own changes" onClick={() => void run('sync')}>Update now</Button>}

@@ -151,6 +151,13 @@ export class BotService implements SessionBots {
     return 'Automation goes on';
   }
 
+  /** Only the user's window comes here. It changes in what order merges go, never whether one may. */
+  async setMergeQueue(on: boolean): Promise<string> {
+    await this.jobs.setMergeQueue(on);
+    this.deps.changed();
+    return on ? 'Merges go one after the other' : 'Merges go as before';
+  }
+
   /**
    * What the user typed last time and no bot ever got, because the app closed first. It is told as news and not
    * sent after all: it may be long ago, so nothing starts or merges on the strength of it.
@@ -207,6 +214,7 @@ export class BotService implements SessionBots {
       draft.jobs = draft.jobs.filter((job) => !old.some((gone) => gone.id === job.id));
     });
     await this.reviews.prune();
+    await this.jobs.tidyMergeQueue();
   }
 
   snapshot(): BotsSnapshot {
@@ -218,8 +226,9 @@ export class BotService implements SessionBots {
     const reviews = this.reviews.views();
     const { problem } = this.reviews.store;
     const autoReviews = this.reviews.autoView();
+    const mergeQueue = this.jobs.mergeQueue();
     return structuredClone({
-      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}), ...(autoReviews ? { autoReviews } : {}),
+      ...ownReviews, ...(reviews.length ? { reviews } : {}), ...(problem ? { reviewProblem: problem } : {}), ...(autoReviews ? { autoReviews } : {}), ...(mergeQueue ? { mergeQueue } : {}),
       recaps: recaps ?? [],
       bots: bots.map((bot) => this.limits.shownBot(bot)),
       jobs: jobs.map((job) => job.ended ? job : { ...this.limits.shown(job), live: this.jobs.live(job) }), suggestions, decisions, restore

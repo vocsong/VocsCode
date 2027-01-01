@@ -56,6 +56,7 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
     z.strictObject({ scope: z.literal('job'), key: id, mode: z.enum(AUTO_MODES), agreement, criteria: criteria.optional(), investigates: z.boolean().optional() })
   ]), async (bots, input) => ({ message: await bots.setAutoReview(input as AutoChange) }));
   on('bots:automation', z.strictObject({ stopped: z.boolean() }), async (bots, { stopped }) => ({ message: await (stopped ? bots.stopAutomation() : bots.allowAutomation()) }));
+  on('bots:mergeQueue', z.strictObject({ on: z.boolean() }), async (bots, input) => ({ message: await bots.setMergeQueue(input.on) }));
   on('bots:verification', one, (bots, input) => bots.verification(input.id));
   on('bots:project', z.strictObject({ root }), (bots, input) => bots.project(input.root));
   const chosen = z.string().min(1).max(250).nullable().optional();
