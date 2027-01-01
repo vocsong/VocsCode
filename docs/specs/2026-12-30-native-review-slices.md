@@ -258,7 +258,7 @@ Details in [advanced verification](2026-12-30-advanced-verification.md).
 
 | Slice | You get | Owns | Needs | Tests | Approval |
 | --- | --- | --- | --- | --- | --- |
-| **S18** Mutation | A list of mistakes your tests would miss | `scripts/mutation/` | None; better after S1 | Q10 | StrykerJS |
+| **S18** Mutation. Hand-picked list done: 20 breaks, all caught, run by hand with `node scripts/mutation/run.mjs`. It found three missing tests. Breaks in `jobs.ts` and `job-pr.ts` follow after S14 | A list of mistakes your tests would miss | `scripts/mutation/` | None; better after S1 | Q10 | StrykerJS still needs approval and isn't installed |
 | **S19** Controller model | Planted controller faults are found | `tests/formal-integration-*.test.ts` | S14 | Q10 | Policy entry; TLC |
 | **S20** Simulation | Restart races that can be replayed | `tests/support/schedule/`, fixtures | S6 | Q11 | Policy entry |
 | **S21** Benchmarks | An honest faster, slower or can't tell | `scripts/benchmark-abba.mjs` | None | Q09 | None on this PC in a quiet window |
