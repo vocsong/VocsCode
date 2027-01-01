@@ -1,15 +1,16 @@
 import { promises as fs, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { constants as osConstants, homedir, setPriority } from 'node:os';
 import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, HarnessUpdate } from '../shared/types';
 import { ANTIGRAVITY_MIN_VERSION, npmInstallId, type NpmHarnessId } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
 import { probeFreehand } from './harness/freehand';
 import { parseVocsHarnessModels } from './harness/vocs-harness-models';
 import { readClaudeAuthStatus } from './harness/claude-auth-status';
-import { killTree, spawnTool } from './harness/spawn';
+import { killTree, quoteWin, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
 import { claudeConfigDir, piAgentDir } from './harness-homes';
 import { CURSOR_SDK_REPAIR, cursorAccountDetected, loadCursorAuth } from './cursor-sign-in';
@@ -185,10 +186,31 @@ export interface CaptureResult {
 /** Told about each command that ended, by whoever watches the work it is part of. */
 export const commandEnded = new AsyncLocalStorage<() => void>();
 
+/**
+ * Starts a command so that it and everything it starts run at the lowest CPU priority. A process
+ * takes its priority from its parent when it starts, so lowering it afterwards would miss whatever
+ * was already running: on Windows cmd.exe waits for a line on stdin, and only then starts the command.
+ */
+function spawnLowPriority(cmd: string, args: string[], opts: SpawnOptions): ChildProcess {
+  if (!isWin) return spawnTool('nice', ['-n', '19', cmd, ...args], opts);
+  const command = [cmd, ...args].map(quoteWin).join(' ');
+  const child = spawnTool(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"set /p VOCS_START=&${command}"`], { ...opts, windowsVerbatimArguments: true });
+  if (child.pid === undefined) return child; // It did not start; its error event says why.
+  try {
+    setPriority(child.pid, osConstants.priority.PRIORITY_LOW);
+  } catch (error) {
+    void killTree(child);
+    throw error;
+  }
+  child.stdin?.write('\r\n');
+  return child;
+}
+
 export function runCapture(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string } = {}
+  /** `lowPriority` is for background work, which must give way to everything else. It takes no `input`. */
+  opts: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string; lowPriority?: boolean } = {}
 ): Promise<CaptureResult> {
   const ended = commandEnded.getStore();
   return new Promise((resolve) => {
@@ -221,7 +243,7 @@ export function runCapture(
     };
     let child;
     try {
-      child = spawnTool(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env });
+      child = (opts.lowPriority ? spawnLowPriority : spawnTool)(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env });
     } catch (e) {
       resolve(result(null, String(e)));
       return;
