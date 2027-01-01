@@ -159,6 +159,7 @@ export class MergeQueue {
     const operation = await this.operations.begin(item);
     let sent = false;
     const result = await send(() => sent = wanted()).catch((error: unknown): PrResult => ({ ok: false, output: error instanceof Error ? error.message : String(error) }));
+    this.operations.over(operation.id);
     const unsaved = this.deps.warn(`${item.jobId} merge`);
     // If this can't be saved, it stays open and GitHub is asked about it later.
     if (result.ok) {

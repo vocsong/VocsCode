@@ -4,9 +4,13 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MergeItem, MergeOperation } from '../src/shared/merge-queue';
 import type { PrFacts } from '../src/main/git/github';
+import { SETTLES_MS } from '../src/main/integration/operations';
+import { MergeQueue, UNCLEAR } from '../src/main/integration/queue';
+import { ReviewStore } from '../src/main/review/store';
 import { closeWorlds, eventually, git, makeWorld, quiet, type World } from './support/bots';
 import { companion, file, never, OPUS, report, reviewOf, says, script, start, statuses } from './support/review';
 import { openWithAppBeforeS14 } from './support/review-store-4033ad1d';
+import { createTempDirs } from './support/temp-dir';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 beforeEach(() => { vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(import.meta.dirname, 'no-claude-settings')); });
@@ -312,6 +316,50 @@ it('asks the user instead of merging when the merge can’t be written down firs
   await request(world, chat, ['one']);
   expect(await cardsIn(world, chat)).toMatchObject([{ reason: 'It could not be merged for you: The disk is full.' }]);
   expect(sent(world)).toEqual([]);
+});
+
+describe('a computer that sleeps between saving a merge and sending it', () => {
+  const url = 'https://github.com/o/r/pull/1';
+  const head = 'a'.repeat(40);
+  const SLEPT = 60 * MINUTE;
+  const clock = { now: 1000 };
+  const open = async (dir: string) => {
+    const store = new ReviewStore(dir);
+    await store.load();
+    const facts: PrFacts = { url, number: 1, state: 'open', head, base: 'main', checks: 'passed', merge: 'ready', conflicts: false, comments: [] };
+    const queue = new MergeQueue({ store: () => store, facts: async () => facts, now: () => clock.now, warn: () => (error) => { throw error; }, stands: () => true, titleOf: String });
+    return { queue, facts, states: () => queue.operations.open(() => true).map(({ state }) => state), turn: () => queue.enter({ jobId: 'job_1', url, head, base: 'main', at: 1 }) };
+  };
+  const tempDir = createTempDirs('vocs-merge-sleep-');
+
+  it('gives GitHub its time from when the answer was lost', async () => {
+    const { queue, facts, states, turn } = await open(tempDir());
+    const answer = await (await turn()).send(async (wanted) => { clock.now += SLEPT; wanted(); return { ok: false, output: 'no answer' }; }, () => true);
+    expect(answer).toBe(UNCLEAR);
+    clock.now += SETTLES_MS - 1;
+    await queue.saw('job_1', facts);
+    expect(states()).toEqual(['unclear']);
+    clock.now += 1;
+    await queue.saw('job_1', facts);
+    expect(states()).toEqual([]);
+    expect(queue.operations.last('job_1')).toMatchObject({ state: 'failed', detail: 'no answer' });
+  });
+
+  it('gives GitHub its time from the next start when the app was closed before the answer', async () => {
+    const dir = tempDir();
+    const first = await open(dir);
+    const went = Promise.withResolvers<void>();
+    void (await first.turn()).send((wanted) => { clock.now += SLEPT; wanted(); went.resolve(); return new Promise(() => undefined); }, () => true);
+    await went.promise;
+    await first.queue.saw('job_1', first.facts);
+    expect(first.states(), 'GitHub has it right now').toEqual(['intent']);
+    const again = await open(dir);
+    await again.queue.saw('job_1', again.facts);
+    expect(again.states()).toEqual(['intent']);
+    clock.now += SETTLES_MS;
+    await again.queue.saw('job_1', again.facts);
+    expect(again.queue.operations.last('job_1')).toMatchObject({ state: 'failed' });
+  });
 });
 
 describe('version 2 of the companion file', () => {
