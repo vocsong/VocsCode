@@ -35,6 +35,8 @@ export class BotWakes {
   private readonly handed = new Map<string, Handed[]>();
   /** Events whose turn went well, until they are gone from the saved state. */
   private readonly heard = new Set<string>();
+  /** Events whose turn did not end well, until that is saved with them. They can be told again before that. */
+  private readonly again = new Set<string>();
   /** The last turn each conversation finished. */
   private readonly lastTurn = new Map<string, string>();
   /** How many times in a row a bot could not answer. */
@@ -156,7 +158,8 @@ export class BotWakes {
   /** What the bot has not been given yet. */
   pending(botId: string): BotEvent[] {
     const given = new Set(this.handed.get(botId)?.flatMap((batch) => [...batch.events]));
-    return this.ctx.state.events.filter((event) => event.botId === botId && !given.has(event.id) && !this.heard.has(event.id) && !this.holdsBack(event));
+    return this.ctx.state.events.filter((event) => event.botId === botId && !given.has(event.id) && !this.heard.has(event.id) && !this.holdsBack(event))
+      .map((event) => this.again.has(event.id) ? { ...event, again: true } : event);
   }
 
   private hasNews(botId: string): boolean { return this.pending(botId).some((event) => !event.quiet); }
@@ -191,8 +194,7 @@ export class BotWakes {
     // What an answer allows ends with its turn.
     if (this.origins.get(botId) === 'answer') this.forgetAnswer(botId);
     if (limited) {
-      if (subject) await this.owe(botId, subject);
-      await this.unread(over);
+      await Promise.all([this.unread(over), subject ? this.owe(botId, subject) : undefined]);
       return;
     }
     if (status === 'failed') {
@@ -216,7 +218,10 @@ export class BotWakes {
   /** The turn these went out with did not end well. No later turn can say that they were heard. */
   private async unread(over: readonly Handed[]): Promise<void> {
     const ids = new Set(over.flatMap((batch) => [...batch.events]));
-    if (ids.size) await this.ctx.update((draft) => { for (const event of draft.events) if (ids.has(event.id)) { delete event.given; event.again = true; } });
+    if (!ids.size) return;
+    for (const id of ids) this.again.add(id);
+    await this.ctx.update((draft) => { for (const event of draft.events) if (ids.has(event.id)) { delete event.given; event.again = true; } });
+    for (const id of ids) this.again.delete(id);
   }
 
   /** The bot could not deal with something the user or a routine wrote, so it gets that once the usage limit is over. */
