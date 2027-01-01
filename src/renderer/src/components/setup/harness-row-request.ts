@@ -8,9 +8,12 @@ export function openHarnessRow(key: string): void {
   openSettings('harnesses');
 }
 
-/** Read once by the Harnesses page when it mounts, so a later visit doesn't reopen the same row. */
-export function takeRequestedHarnessRow(): string | undefined {
-  const key = requested;
+/** Only looks, since React can throw a draw away and start over. */
+export function peekRequestedHarnessRow(): string | undefined {
+  return requested;
+}
+
+/** Called once the row is on screen, so a later visit doesn't reopen it, and when Settings is left before that. */
+export function clearRequestedHarnessRow(): void {
   requested = undefined;
-  return key;
 }

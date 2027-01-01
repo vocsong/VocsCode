@@ -7,7 +7,7 @@ import { invoke } from '../../api';
 import { HARNESS_GROUPS, harnessCardKey, harnessCardSetupName, type HarnessCard } from '../../harness-cards';
 import { openSettings } from '../../settings-nav';
 import { useStore } from '../../store';
-import { takeRequestedHarnessRow } from '../setup/harness-row-request';
+import { clearRequestedHarnessRow, peekRequestedHarnessRow } from '../setup/harness-row-request';
 import { SetupStepMark } from '../setup/SetupStepMark';
 import { useSetupAction } from '../setup/useSetupAction';
 import '../setup/setup.css';
@@ -17,7 +17,8 @@ type Update = (p: Partial<AppSettings>) => void;
 
 export function HarnessesSection({ settings, update }: { settings: AppSettings; update: Update }) {
   const refresh = useStore((s) => s.refreshAvailability);
-  const [focus] = useState(() => takeRequestedHarnessRow());
+  const [focus] = useState(peekRequestedHarnessRow);
+  useEffect(clearRequestedHarnessRow, []);
   return (
     <div className="settings-section">
       <h2>Harnesses</h2>

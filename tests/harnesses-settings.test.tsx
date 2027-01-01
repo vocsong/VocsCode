@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
 /** Settings → Harnesses lists New Session's choices with one next action, and keeps every runtime option. */
 import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
+import { lazy, StrictMode, Suspense } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AppSettings, HarnessAvailability } from '../src/shared/types';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -93,6 +94,38 @@ it('opens with the requested row expanded when New Session sends the user here',
   const sdk = screen.getByRole('group', { name: 'Pi (SDK)' });
   expect(within(sdk).getByRole('button', { name: 'Advanced' }).getAttribute('aria-expanded')).toBe('true');
   expect((within(sdk).getByRole('textbox', { name: 'Pi SDK path' }) as HTMLInputElement).value).toBe('/old/pi');
+});
+
+it('keeps the requested row open when its first draw is thrown away, and only for that visit', async () => {
+  vi.spyOn(useStore.getState(), 'setView').mockImplementation(() => undefined);
+  openHarnessRow('pi-sdk');
+  // As in the app: the page loads late, so React draws it in steps and starts over if the store changed meanwhile.
+  let draws = 0;
+  const ChangesTheStoreOnce = () => {
+    if (!draws++) useStore.setState((s) => ({ availability: { ...s.availability, pi: pi(true) } }));
+    return null;
+  };
+  const Page = lazy(async () => ({ default: () => <><HarnessesSection settings={settings} update={vi.fn()} /><ChangesTheStoreOnce /></> }));
+  const visit = () => render(<Suspense><Page /></Suspense>);
+  const advanced = () => within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: 'Advanced' }).getAttribute('aria-expanded');
+  await act(async () => { visit(); });
+  expect(draws, 'the first draw was thrown away').toBeGreaterThan(1);
+  expect(advanced()).toBe('true');
+  cleanup();
+  await act(async () => { visit(); });
+  expect(advanced(), 'a later visit').toBe('false');
+});
+
+it('opens the requested row under React’s double effects in development, and only for that visit', () => {
+  vi.spyOn(useStore.getState(), 'setView').mockImplementation(() => undefined);
+  openHarnessRow('pi-sdk');
+  const visit = () => {
+    render(<StrictMode><HarnessesSection settings={settings} update={vi.fn()} /></StrictMode>);
+    return within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: 'Advanced' }).getAttribute('aria-expanded');
+  };
+  expect(visit()).toBe('true');
+  cleanup();
+  expect(visit(), 'a later visit').toBe('false');
 });
 
 it('keeps a Pi SDK path the user typed while the install ran, and reloads a catalog New Session had loaded', async () => {

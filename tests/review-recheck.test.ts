@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeWorlds, eventually, git, makeWorld } from './support/bots';
+import { closeWorlds, eventually, git, makeWorld, quiet as atRest } from './support/bots';
 import { UNKNOWN_BUILDER } from '../src/main/bots/context';
 import { changeWithOldApp } from './support/bots-store-4da92f6d';
 import { aWhile, built, CHANGES, CHECK, companion, DEFECT, FAILS, holdSave, never, OPUS, quiet, repairs, report, reviewOf, says, script, start, statuses, TITLE } from './support/review';
@@ -163,7 +163,10 @@ describe('repair and recheck', () => {
     expect(await fs.readFile(companion(world), 'utf8')).toBe(before);
     world = await makeWorld({ dir: world.dir });
     seen = script(world, {});
+    await eventually(() => expect(reviewOf(world, 'Renamed')?.repairing?.state).toBe('held'));
+    // Only now can it be seen that nothing is sent, however slow the PC is.
     await aWhile();
+    await atRest(world);
     expect(seen).toEqual({ reviews: [], packets: [] });
     expect(world.jobOf('Renamed').builderSessionId).toBe(job.builderSessionId);
     expect(reviewOf(world, 'Renamed')).toMatchObject({ used: 1, repairing: { state: 'held' }, rounds: [{ status: 'changes', findings: [{ ref: 'F1' }] }] });

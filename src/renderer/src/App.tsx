@@ -22,7 +22,7 @@ import { activeComposer } from './panes';
 import { GitPanelCache } from './git-panel-cache';
 import { canHousekeepHere, HOUSEKEEP_OPEN, type HousekeepOpenOptions } from './housekeep';
 import { clearRequestedSettingsSection } from './settings-nav';
-import { takeRequestedHarnessRow } from './components/setup/harness-row-request';
+import { clearRequestedHarnessRow } from './components/setup/harness-row-request';
 
 const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then(({ AnalyticsDashboard }) => ({ default: AnalyticsDashboard })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
@@ -57,7 +57,7 @@ export function App() {
     if (view === 'settings') {
       return () => {
         clearRequestedSettingsSection();
-        takeRequestedHarnessRow();
+        clearRequestedHarnessRow();
       };
     }
     return undefined;

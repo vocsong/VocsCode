@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BotDecision, BotProfile } from '../src/shared/bots';
 import { asksForReply, chatInstructions } from '../src/main/bots/prompts';
 import { refusal } from '../src/main/bots/tools';
-import { closeWorlds, eventually, makeWorld, withJob, type Turn, type World } from './support/bots';
+import { closeWorlds, eventually, holdSaves, makeWorld, withJob, type Turn, type World } from './support/bots';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 afterEach(closeWorlds);
@@ -159,6 +159,20 @@ describe('answering', () => {
     expect(answers(world)[1]).toContain('Check with list_jobs first, and repeat nothing.');
     await eventually(() => expect(world.state().events.filter((event) => event.answers)).toEqual([]));
     expect(world.service['wakes'].origin(world.service.snapshot().bots[0]!.id)).toBe('update');
+  });
+
+  it('warns that it may have started already, even while that is still being saved', async () => {
+    const { world } = await onUpdate((call) => call('ask_decision', question()));
+    const { id } = open(world)[0]!;
+    world.chat = ({ text }) => { if (text.startsWith(ANSWER) && answers(world).length === 1) throw new Error('Overloaded'); };
+    const save = holdSaves(world, (draft) => draft.events.some((event) => event.answers === id && event.again));
+    await world.service.answerDecision(id, { chosen: [0] });
+    await save.reached;
+    await eventually(() => expect(answers(world)).toHaveLength(2));
+    save.release();
+    expect(answers(world)[1]).toContain('Check with list_jobs first, and repeat nothing.');
+    await eventually(() => expect(world.state().events.filter((event) => event.answers)).toEqual([]));
+    expect(answers(world)).toHaveLength(2);
   });
 
   it('waits while the bot works, survives a restart, and arrives once', async () => {
