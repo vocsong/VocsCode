@@ -109,6 +109,10 @@ Server: `src/main/mcp/shared-server.ts`. Proxy: `resources/mcp/gitnexus-scope.mj
 `tests/mcp-reserved-ids.test.ts`. Index freshness: `src/main/mcp/indexer.ts`,
 `tests/gitnexus-indexer.test.ts`.
 
+Passive index refreshes run at low priority, once per commit, and only for the project's own checkout.
+A session's tools are pinned to that index, also in a worktree, so a worktree never gets one by itself.
+Re-index always runs, and stops a passive run that is in its way.
+
 ## 14. Built-in Cua Driver — computer use
 
 - **Never silent.** Vocs Code never bundles the driver, never installs it without a confirmation

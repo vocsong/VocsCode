@@ -25,7 +25,7 @@ describe('GitnexusIndexer', () => {
     // schedule() returned while the analyzer was still running, and both hooks share one run.
     await tick();
     expect(run).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledWith('gitnexus', ['analyze', '--skip-agents-md'], { cwd, timeoutMs: 120_000, lowPriority: true });
+    expect(run).toHaveBeenCalledWith('gitnexus', ['analyze', '--skip-agents-md'], { cwd, timeoutMs: 600_000, lowPriority: true, signal: expect.any(AbortSignal) });
     finish?.(ok());
     await tick();
     expect(run).toHaveBeenCalledTimes(1);
@@ -176,19 +176,19 @@ describe('passive indexing stays out of the way', () => {
     expect(run.mock.calls.map(([, , { cwd }]) => cwd)).toEqual([root]);
   });
 
-  it('puts a manual run ahead of the passive ones that wait', async () => {
-    const finishes: Array<() => void> = [];
-    const run = vi.fn<Run>(() => new Promise((resolve) => finishes.push(() => resolve(ok()))));
+  it('stops a passive run for a manual one, ahead of the passive ones that wait, and does it later', async () => {
+    const run = vi.fn<Run>((_command, _args, { cwd, signal }) => new Promise((resolve) => {
+      // `one` never ends by itself the first time.
+      if (path.basename(cwd) !== 'one' || run.mock.calls.length > 1) resolve(ok());
+      signal?.addEventListener('abort', () => resolve({ code: null, stdout: '', stderr: 'stopped' }));
+    }));
     const { indexer, quiet } = setup({ run });
     const at = (name: string) => ({ cwd: path.resolve(name), projectRoot: path.resolve(name) });
     for (const name of ['one', 'two']) indexer.schedule({ ...at(name), reason: 'commit' });
     await quiet();
-    void indexer.index({ ...at('asked'), reason: 'manual' });
-    for (let n = 0; n < 3; n++) {
-      finishes[n]?.();
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expect(run.mock.calls.map(([, , { cwd }]) => path.basename(cwd))).toEqual(['one', 'asked', 'two']);
+    await expect(indexer.index({ ...at('asked'), reason: 'manual' })).resolves.toMatchObject({ ok: true });
+    await quiet();
+    expect(run.mock.calls.map(([, , { cwd }]) => path.basename(cwd))).toEqual(['one', 'asked', 'two', 'one']);
   });
 
   it('logs how long a run took, whether it timed out, and the end of what it said', async () => {
@@ -207,6 +207,15 @@ describe('passive indexing stays out of the way', () => {
 });
 
 describe('low priority', () => {
+  it('ends the whole command when it is stopped', async () => {
+    const stop = new AbortController();
+    const running = runCapture(process.execPath, ['-e', 'console.log(process.pid); setInterval(() => {}, 1000)'], { lowPriority: true, timeoutMs: 30_000, signal: stop.signal });
+    setTimeout(() => stop.abort(), 1_500);
+    const { code, stdout } = await running;
+    expect(code).not.toBe(0);
+    expect(() => process.kill(Number(stdout), 0)).toThrow();
+  });
+
   // The index analyzer starts itself again with a bigger heap, so a child of the child is what counts.
   it('reaches the command and what it starts, and hands back output and exit code', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'low & priority '));

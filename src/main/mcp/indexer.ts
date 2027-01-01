@@ -15,7 +15,9 @@ import { runCapture, type CaptureResult } from '../runtime';
 const QUIET_MS = 60_000;
 /** Steady activity may put a run off no longer than this. */
 const MAX_QUIET_MS = 10 * 60_000;
-const TIMEOUT_MS = 120_000;
+const MANUAL_TIMEOUT_MS = 120_000;
+/** A full index of a large repository takes over two minutes at low priority, and a killed one is wasted. */
+const PASSIVE_TIMEOUT_MS = 10 * 60_000;
 /** How much of a failed run's output is logged; the error is at its end. */
 const LOGGED_OUTPUT = 600;
 
@@ -64,9 +66,8 @@ export interface GitnexusIndexerOptions {
   indexed?: (checkout: string) => Promise<{ commit?: string } | null>;
   /** The commit a checkout is on; null when it is gone or has none. */
   head: (checkout: string) => Promise<string | null>;
-  run?: (command: string, args: string[], opts: { cwd: string; timeoutMs: number; lowPriority: boolean }) => Promise<CaptureResult>;
+  run?: (command: string, args: string[], opts: { cwd: string; timeoutMs: number; lowPriority: boolean; signal?: AbortSignal }) => Promise<CaptureResult>;
   log?: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
-  timeoutMs?: number;
   quietMs?: number;
 }
 
@@ -81,6 +82,8 @@ export class GitnexusIndexer {
   /** The commit each checkout was last analyzed at, whatever came of it. */
   private readonly attempted = new Map<string, string>();
   private draining = false;
+  /** Stops the passive run that is going on, if one is. */
+  private passiveRun: AbortController | null = null;
 
   constructor(private readonly opts: GitnexusIndexerOptions) {}
 
@@ -117,6 +120,8 @@ export class GitnexusIndexer {
       } else {
         this.pending.set(key, { request: { ...request, cwd }, reasons: new Set([request.reason]), waiters: [resolve] });
       }
+      // Somebody is waiting for this one; a passive run can start over later.
+      if (request.reason === 'manual') this.passiveRun?.abort();
       if (!this.draining) {
         this.draining = true;
         queueMicrotask(() => void this.drain());
@@ -131,6 +136,7 @@ export class GitnexusIndexer {
       const [key, job] = jobs.find(([, { reasons }]) => reasons.has('manual')) ?? (jobs[0] as [string, PendingRun]);
       this.pending.delete(key);
       const result = await this.execute(job.request, [...job.reasons]);
+      this.passiveRun = null;
       for (const resolve of job.waiters) resolve(result);
     }
     this.draining = false;
@@ -152,15 +158,26 @@ export class GitnexusIndexer {
     return index.commit === head ? 'the index is up to date' : undefined;
   }
 
+  /** Starts a passive run over later, because somebody asked for a manual one. */
+  private putOff(request: GitnexusIndexRequest, reasons: GitnexusIndexReason[]): GitnexusIndexResult {
+    this.opts.log?.('debug', `gitnexus index put off (${reasons.join(', ')}) in ${request.cwd}: a manual one was asked for`);
+    this.attempted.delete(keyFor(request.cwd));
+    for (const reason of reasons) this.schedule({ ...request, reason });
+    return { ok: true, skipped: true };
+  }
+
   private async execute(request: GitnexusIndexRequest, reasons: GitnexusIndexReason[]): Promise<GitnexusIndexResult> {
     const label = reasons.join(', ');
     const passive = !reasons.includes('manual');
-    const head = await this.opts.head(request.cwd).catch(() => null);
+    const stop = passive ? new AbortController() : null;
+    this.passiveRun = stop;
+    const head = await this.opts.head(request.cwd);
     const skip = passive ? await this.passiveSkip(request, head) : undefined;
     if (skip) {
       this.opts.log?.('debug', `gitnexus index skipped (${label}) in ${request.cwd}: ${skip}`);
       return { ok: true, skipped: true };
     }
+    if (stop?.signal.aborted) return this.putOff(request, reasons);
     const resolved = this.opts.resolve?.();
     const command = resolved ? resolved.command : (this.opts.command ?? null);
     const baseArgs = resolved ? resolved.baseArgs : (this.opts.baseArgs ?? []);
@@ -174,13 +191,14 @@ export class GitnexusIndexer {
       result = await (this.opts.run ?? runCapture)(
         command,
         [...baseArgs, 'analyze', '--skip-agents-md'],
-        { cwd: request.cwd, timeoutMs: this.opts.timeoutMs ?? TIMEOUT_MS, lowPriority: passive }
+        { cwd: request.cwd, timeoutMs: passive ? PASSIVE_TIMEOUT_MS : MANUAL_TIMEOUT_MS, lowPriority: passive, ...(stop ? { signal: stop.signal } : {}) }
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.opts.log?.('warn', `gitnexus index failed (${label}) ${took()} in ${request.cwd}: ${message}`);
       return { ok: false, error: message };
     }
+    if (stop?.signal.aborted && result.code !== 0) return this.putOff(request, reasons);
     const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
     if (result.code !== 0) {
       const error = output || `GitNexus indexing failed${result.timedOut ? ' (timed out)' : ''}.`;

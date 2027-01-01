@@ -209,8 +209,8 @@ function spawnLowPriority(cmd: string, args: string[], opts: SpawnOptions): Chil
 export function runCapture(
   cmd: string,
   args: string[],
-  /** `lowPriority` is for background work, which must give way to everything else. It takes no `input`. */
-  opts: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string; lowPriority?: boolean } = {}
+  /** `lowPriority` is for background work, which must give way to everything else. It takes no `input`. `signal` ends the command and waits until it is gone. */
+  opts: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string; lowPriority?: boolean; signal?: AbortSignal } = {}
 ): Promise<CaptureResult> {
   const ended = commandEnded.getStore();
   return new Promise((resolve) => {
@@ -256,9 +256,11 @@ export function runCapture(
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      opts.signal?.removeEventListener('abort', stop);
       ended?.();
       resolve(result(code, extraStderr, timedOut));
     };
+    const stop = (): void => void killTree(child).then(() => settle(null, '\nstopped'));
     const timeout = setTimeout(() => {
       void killTree(child);
       // Grandchildren can inherit the pipes and keep stdio open (cmd.exe-wrapped shims on
@@ -266,6 +268,7 @@ export function runCapture(
       // Mark partial output as untrustworthy rather than a completed run.
       settle(null, `\ntimed out after ${opts.timeoutMs ?? 15_000}ms`, true);
     }, opts.timeoutMs ?? 15_000);
+    opts.signal?.addEventListener('abort', stop, { once: true });
     child.stdout.on('data', (d) => append(stdout, d));
     child.stderr.on('data', (d) => append(stderr, d));
     child.on('error', (e) => settle(null, String(e)));
