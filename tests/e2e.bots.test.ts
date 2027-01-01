@@ -702,6 +702,54 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     expect(reviewTurns()).toBe(4);
   }, 240_000);
 
+  it('keeps long decision options readable (many=true)', () => checkDecisionLayout(true), 120_000);
+  it('keeps long decision options readable (many=false)', () => checkDecisionLayout(false), 120_000);
+
+  async function checkDecisionLayout(many: boolean) {
+    const options = [
+      { label: 'Direct LAN and VPN connections between trusted machines', does: 'Connect directly to a machine on your local network or through a private VPN without routing traffic through a relay.' },
+      { label: 'Encrypted relay for machines behind different firewalls', does: 'Forward encrypted messages through a shared service when a direct connection is unavailable.' },
+      { label: 'Queue and runner for unattended background jobs', does: 'Keep queued jobs available until the selected machine comes online and its runner can start the work.' },
+      { label: 'Machine picker and live view of each remote workspace', does: 'Choose a connected machine and follow its progress without leaving the current conversation.' }
+    ];
+    const { win, shot } = await open({
+      ...(pi ? { harness: 'pi' as const } : {}),
+      answer: (turn) => isBot(turn) && turn.step === 0 ? { calls: [{ tool: 'ask_decision', args: {
+        question: 'Which parts of the remote desktop experience should we include in the first version for people who work across multiple machines?',
+        why: 'Direct connections are simpler to set up on a trusted network, while a relay and a queue let people work away from home or when a machine is offline.',
+        options, many, recommended: 1
+      } }] } : { text: 'Waiting for your choice.' }
+    });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Desktop Dev');
+    await say(win, 'Plan remote access');
+    const place = win.getByTestId('bot-decisions');
+    await place.getByText('1 decision waits for you').waitFor(soon);
+    await win.getByRole('button', { name: 'Close panel' }).click();
+    await win.getByRole('button', { name: 'Hide sidebar' }).click();
+    for (const width of [804, 480]) {
+      await win.setViewportSize({ width, height: 593 });
+      await shot(`options-${many}-${width}`);
+      const widths = await place.locator('.bot-option-text').evaluateAll((items) => items.map((item) => item.clientWidth / item.parentElement!.clientWidth));
+      expect(widths).toHaveLength(options.length);
+      expect(Math.min(...widths)).toBeGreaterThan(0.7);
+      expect(await place.getByRole('list').evaluate((list) => list.scrollWidth - list.clientWidth)).toBeLessThanOrEqual(1);
+      const choices = place.locator('.bot-options').getByRole(many ? 'checkbox' : 'button');
+      expect(await choices.count()).toBe(options.length);
+      for (const control of [
+        ...await choices.all(), place.getByLabel('Other answer'),
+        place.getByRole('button', { name: 'Send' }), place.getByRole('button', { name: 'Dismiss' })
+      ]) {
+        await control.scrollIntoViewIfNeeded();
+        expect(await control.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        })).toBe(true);
+      }
+      await shot(`options-footer-${many}-${width}`);
+    }
+  }
+
   it('B-60: collects a question and a merge above the message box, and starts what the user clicks', async () => {
     const { win, shot, invoke } = await open({
       ...(pi ? { harness: 'pi' as const } : {}),
