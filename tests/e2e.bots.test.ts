@@ -1039,9 +1039,11 @@ describe.runIf(enabled)('electron e2e: bots', () => {
   it('N20: once switched on, merges two jobs for one branch in their order, shows whose turn it is, and keeps it over a restart', async () => {
     const files: Record<string, string> = { 'Cache the icons': 'icons.ts', 'Speed up the tests': 'speed.ts' };
     const { win, shot } = await open({
-      answer: (turn) => {
+      answer: async (turn) => {
         if (!isBot(turn)) {
           const title = Object.keys(files).find((name) => turn.prompt.includes(`Do this: ${name}`));
+          // The stand-in for GitHub gives two that are opened in one moment the same number.
+          if (title === 'Speed up the tests' && !turn.step) await expect.poll(async () => (await world!.github()).prs.length, soon).toBe(1);
           return title ? fix(turn, files[title]!, 'export {};', title) : { text: 'Title' };
         }
         if (turn.prompt.endsWith('Do both')) return turn.step === 0 ? { calls: Object.keys(files).map((title) => ({ tool: 'start_job', args: { project: 'desktop', title, brief: `Do this: ${title}` } })) } : { text: 'Both are on their way.' };
@@ -1070,12 +1072,18 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const line = async () => (await world!.invoke('bots:snapshot', undefined)).mergeQueue!.waiting.map(({ jobId }) => jobId);
     const order = await line();
 
-    await world!.relaunch();
-    expect(await line()).toEqual(order);
+    await world!.app.close();
+    const saved = async () => JSON.parse(await fs.readFile(path.join(world!.dir, 'data', 'bot-reviews.json'), 'utf8')) as { mergeItems: { jobId: string; at: number }[]; mergeOperations?: { jobId: string; state: string }[] };
+    const kept = await saved();
+    expect(kept.mergeItems.sort((a, b) => a.at - b.at).map(({ jobId }) => jobId)).toEqual(order);
+    expect(kept.mergeOperations).toBeUndefined();
+    // Before it starts: otherwise its first look can be over, and the next one takes a minute.
     await world!.setGithub((state) => { state.checking = false; });
+    await world!.relaunch({ closed: true });
     await expect.poll(async () => (await jobs()).map(({ mergedBy, ended }) => [mergedBy, ended?.outcome]), { timeout: 120_000 }).toEqual([['bot', 'landed'], ['bot', 'landed']]);
-    const { mergeOperations } = JSON.parse(await fs.readFile(path.join(world!.dir, 'data', 'bot-reviews.json'), 'utf8')) as { mergeOperations: { jobId: string; state: string }[] };
-    expect(mergeOperations.map(({ jobId, state }) => [jobId, state]).sort(), 'each was sent once').toEqual(order.map((id) => [id, 'landed']).sort());
+    const { mergeOperations = [] } = await saved();
+    expect(mergeOperations, 'each was sent once').toHaveLength(2);
+    expect(Object.fromEntries(mergeOperations.map(({ jobId, state }) => [jobId, state]))).toEqual(Object.fromEntries(order.map((id) => [id, 'landed'])));
     expect(git(world!.origin, 'log', '--format=', '--name-only', 'main', '-2').split('\n').filter(Boolean).sort()).toEqual(['icons.ts', 'speed.ts']);
   }, 240_000);
 
