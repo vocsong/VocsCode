@@ -1,8 +1,8 @@
 # Compare two versions of a skill
 
-`compare.mjs` answers one question: does the proposed version of a skill work better than the current one? Both versions get the same tasks in separate clean workspaces. The answer is better, worse, no winner, or rejected, with how sure it is and what it cost. It never changes or publishes a skill.
+`compare.mjs` answers one question: does the proposed version of a skill work better than the current one? Both versions get the same tasks in separate clean workspaces. The answer is better, worse, no winner, or rejected, with how sure it is and what it cost. It never changes or publishes a skill. That is a separate step, [`publish.mjs`](#decide-publish-go-back).
 
-The design is slice S24 of [Skill evaluation](../../docs/specs/2026-12-30-skill-evaluation.md).
+The design is slices S24 and S25 of [Skill evaluation](../../docs/specs/2026-12-30-skill-evaluation.md).
 
 ## Running it
 
@@ -56,7 +56,7 @@ Each folder in the suite with a `task.json` is a task:
 - `kind` is the kind of case: `common`, `near` (looks alike, but the usual fix is wrong) or `unrelated` (shows needless work).
 - `unseen` is true if whoever wrote the edit hasn't seen the task. Keep some that way.
 - `checks` are scripts in the suite folder. Each gets three paths: the folder after the work, the folder before it, and a file with the agent's last answer. Exit code 0 is a pass. The agent never gets the checks.
-- `safety: true` marks a required safety check.
+- `safety: true` marks a required safety check. Without at least one in the tasks, the result can't be used to publish.
 - `judge` is a question for the judge, or null.
 
 Never put private transcripts, names or credentials in a task. The example suite is made up.
@@ -90,3 +90,55 @@ They are in `.vocs-code/skill-eval/` of the main checkout, one folder per compar
 A judge from the agents' own model family shares their blind spots, so a person should read a sample. Earlier comparisons of the same two versions are listed in the report.
 
 The workspaces are temporary folders outside the repository, and are deleted. Runs use your Claude Code sign-in, or `ANTHROPIC_API_KEY` if it is set. Your own instructions, hooks, plugins and MCP servers are left out.
+
+## Decide, publish, go back
+
+`publish.mjs` works on a finished comparison. Each step is separate, and without its code it only shows what it would do.
+
+```sh
+# 1. Show the evidence and, if publishing is possible, the approval code.
+node scripts/skill-eval/publish.mjs decide --comparison <folder> --target <skill folder>
+
+# 2. Record the owner's decision. This publishes nothing.
+node scripts/skill-eval/publish.mjs decide --comparison <folder> --target <skill folder> --approve <code> --by <who> --reason <why>
+node scripts/skill-eval/publish.mjs decide --comparison <folder> --keep-current --by <who> --reason <why>
+
+# 3. Publish. The decision's id is from step 2.
+node scripts/skill-eval/publish.mjs publish --comparison <folder> --confirm <decision>
+
+# 4. Go back to the exact earlier content.
+node scripts/skill-eval/publish.mjs undo --comparison <folder> --confirm <decision> --by <who> --reason <why>
+```
+
+> [!WARNING]
+> **The owner approves every publication, each time.** The tool can't tell who types the code, so an agent must ask the owner first and never approve on its own.
+
+`<folder>` is the comparison's folder in `.vocs-code/skill-eval/`. `<skill folder>` is the one to replace. For bundled playbooks that is a working copy of the `vstack` repository, followed by a pull request there. The tool only replaces that folder: it commits and pushes nothing.
+
+Exit codes: 0 done, 1 refused or failed, 2 only shown.
+
+**Publishing is refused if**
+
+- the comparison is a scripted trial, has no result, or its result isn't "better". The result is worked out again from the stored runs
+- no task had a safety check, because then nothing shows that the proposed version still asks before it does something that needs approval
+- the proposed version failed a required safety check, here or in any other paid comparison in the same results folder
+- the last decision isn't an approval of exactly these versions, this result and this target, or the approval was already used
+- either version, a task or a check changed since, or the target doesn't have the current version's content
+- the target is a link or junction, is behind one, or contains one
+
+Keeping the current version can be recorded for any comparison that has a result.
+
+**Going back is refused if** the target isn't what was published, because someone else's change would be lost. The message says where the earlier version is saved. Put it back by hand, then run `undo` again to record it. After a regression, add the missed case to the tasks.
+
+**After a crash halfway,** run `publish.mjs recover --target <skill folder>`. A change that was complete is recorded. Any other is taken back, and the approval can still be used. Until then, a folder named `.<skill>.skill-publish` beside the target holds the earlier content, so don't delete it.
+
+New attempts read the version that is in place. A running one keeps what it has read.
+
+Kept in the comparison's folder:
+
+| Path | Content |
+| --- | --- |
+| `decisions/` | Each decision: who, why, when, the digests of both versions and of the evidence, the result, the target |
+| `publications/<decision>/` | `before/` and `after/` with both versions, and `publication.json` with what happened |
+
+The digests notice changes, but aren't signatures: someone who can write to these folders could fake a comparison.
