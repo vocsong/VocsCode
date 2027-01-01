@@ -547,6 +547,8 @@ describe('the user during a pause', () => {
     // Tried, and refused: it waits again, by itself this time.
     expect(await world.service.jobAction(id, 'continue')).toBe('Continuing');
     await eventually(() => expect(world.jobTurns).toHaveLength(2));
+    // Until the second refusal is saved, it still looks paused by the first, and then for a moment not at all.
+    await eventually(() => expect(world.state().pauses[0]?.nextAt).toBeGreaterThan(world.clock.now));
     await paused(world, 'Fix it');
     expect(shown(world, 'Fix it').limit?.off).toBeUndefined();
     await aWhile();
