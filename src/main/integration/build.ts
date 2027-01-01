@@ -5,7 +5,7 @@
  * A rehearsal. It opens nothing but a local bare repository marked as disposable, so no real project gets here, and
  * nothing in the app calls it. Direct writes to a real branch are S26 and need the owner's approval.
  *
- * For S16: `combine` puts one change on any commit, so a batch is the same step again on its own result.
+ * `combine` puts one change on any commit, so a batch (S16, `batch.ts`) is the same step again on its own result.
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -97,20 +97,29 @@ export async function combine(workspace: string, onto: string, change: Change, {
 
 const keptAs = (commit: string): string => `refs/candidates/${commit}`;
 
-/** Reads T and the change as they are now, and builds I in `workspace`, an empty folder or one this has used before. */
+/** So that Git doesn't clean it up, and `checkOut` and `deliver` find it. */
+export const keep = (workspace: string, commit: string): Promise<string> => askGit(workspace, ['update-ref', keptAs(commit), commit]);
+
+/** Gets T and these branches, as they are at one moment, into `workspace`, an empty folder or one this has used before. */
+export async function readIn(host: DisposableTarget, workspace: string, target: string, branches: readonly string[]): Promise<{ base: string; heads: string[] }> {
+  output(await plain(workspace, ['init', '--quiet', '--bare', workspace]));
+  const refs = [target, ...branches].map((name, index) => ({ from: branchRef(name), to: `refs/read/${index}` }));
+  await askGit(workspace, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', host.dir, ...refs.map(({ from, to }) => `+${from}:${to}`)]);
+  const [base, ...heads] = await Promise.all(refs.map(({ to }) => askGit(workspace, ['rev-parse', '--verify', `${to}^{commit}`])));
+  if (!base || heads.length !== branches.length || !heads.every(Boolean)) throw new Error('Git doesn’t say where the branches are.');
+  return { base, heads };
+}
+
+/** Reads T and the change as they are now, and builds I in `workspace`. */
 export async function buildCandidate(host: DisposableTarget, workspace: string, { target, change, method, checks, author }: BuildRequest): Promise<Built> {
   if (!checks.length) throw new Error('Nothing was named that has to pass, so nothing could land.');
   if (!COMMIT.test(change.head)) throw new Error('The change needs its full commit id.');
-  output(await plain(workspace, ['init', '--quiet', '--bare', workspace]));
-  const from = [branchRef(target), branchRef(change.branch)];
-  await askGit(workspace, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', host.dir, `+${from[0]}:refs/read/target`, `+${from[1]}:refs/read/change`]);
-  const [base, head] = await Promise.all(['target', 'change'].map((name) => askGit(workspace, ['rev-parse', '--verify', `refs/read/${name}^{commit}`])));
-  if (!base || !head) throw new Error('Git doesn’t say where the branches are.');
+  const { base, heads: [head] } = await readIn(host, workspace, target, [change.branch]);
   if (head !== change.head) return { state: 'newer', base };
   const made = await combine(workspace, base, change, { method, author });
   if ('files' in made) return { state: 'conflict', base, files: made.files };
   if (made.tree === await askGit(workspace, ['rev-parse', `${base}^{tree}`])) return { state: 'empty', base };
-  await askGit(workspace, ['update-ref', keptAs(made.commit), made.commit]);
+  await keep(workspace, made.commit);
   return { state: 'built', candidate: { target, base, method, members: [{ ...change, commit: made.commit }], ...made, checks: [...checks] } };
 }
 
@@ -127,12 +136,16 @@ export async function deliver(host: DisposableTarget, workspace: string, { commi
   await askGit(host.dir, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', workspace, keptAs(commit)]);
 }
 
-/** Whether Git's own objects are what the record says: I follows T directly, and is T with the change and nothing else. */
+/** Whether Git's own objects are what the record says: from T to I one commit per change, each with that change and nothing else. */
 export async function isAsBuilt(workspace: string, { base, method, members, tree, commit }: Candidate): Promise<boolean> {
-  const [only, ...others] = members;
-  if (!only || others.length || only.commit !== commit || ![base, only.head, tree, commit].every((id) => COMMIT.test(id))) return false;
-  const [found, parents, merged] = await Promise.all([
-    askGit(workspace, ['rev-parse', '--verify', `${commit}^{tree}`]), askGit(workspace, ['rev-list', '--parents', '-n', '1', commit]), mergeTree(workspace, base, only.head)
-  ]);
-  return found === tree && 'tree' in merged && merged.tree === tree && parents === [commit, base, ...(method === 'merge' ? [only.head] : [])].join(' ');
+  if (!members.length || members.at(-1)?.commit !== commit || ![base, tree, commit, ...members.flatMap((member) => [member.head, member.commit])].every((id) => COMMIT.test(id))) return false;
+  if (await askGit(workspace, ['rev-parse', '--verify', `${commit}^{tree}`]) !== tree) return false;
+  const steps = await Promise.all(members.map(async ({ head, commit: made }, index) => {
+    const onto = members[index - 1]?.commit ?? base;
+    const [found, parents, merged] = await Promise.all([
+      askGit(workspace, ['rev-parse', '--verify', `${made}^{tree}`]), askGit(workspace, ['rev-list', '--parents', '-n', '1', made]), mergeTree(workspace, onto, head)
+    ]);
+    return 'tree' in merged && merged.tree === found && parents === [made, onto, ...(method === 'merge' ? [head] : [])].join(' ');
+  }));
+  return steps.every(Boolean);
 }
