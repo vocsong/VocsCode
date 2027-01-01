@@ -1,7 +1,7 @@
 /**
  * Electron end-to-end for harness-native slash commands: the `/` popover offers the commands the
  * harness last reported beside the app's own, under the harness's name, survives a restart (the list
- * is read back from sessions.json), and lends that list to a same-project session whose harness has
+ * is read back from session-commands.json), and lends that list to a same-project session whose harness has
  * not started yet. Nothing is sent: picking completes, and `/help` answers in the transcript. No
  * harness runtime or provider key is needed. Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
@@ -50,17 +50,24 @@ describe.runIf(enabled)('electron e2e: harness slash commands', () => {
           { name: 'pr', description: 'My own PR skill', kind: 'skill' }
         ]
       }),
-      base('s_fresh', 'Fresh', T + 1)
+      base('s_fresh', 'Fresh', T + 1),
+      base('s_filed', 'Filed', T, {
+        archived: true,
+        config: { harness: 'codex', projectRoot: project, permissionMode: 'ask' },
+        harnessCommands: ['pdf'],
+        harnessCommandList: [{ name: 'pdf', description: 'Work with PDFs', kind: 'skill' }]
+      })
     ]));
 
     const packaged = process.env.HARNESS_E2E_EXE;
-    app = await electron.launch({
+    const launch = () => electron.launch({
       executablePath: packaged || (require('electron') as string),
       args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
       env: isolatedEnv(userData),
       timeout: 60_000
     });
-    const win: Page = await app.firstWindow();
+    app = await launch();
+    let win: Page = await app.firstWindow();
     await win.waitForSelector('.brand', { timeout: 60_000 });
     await expectQuietWindow(app);
 
@@ -90,5 +97,19 @@ describe.runIf(enabled)('electron e2e: harness slash commands', () => {
     await box.fill('/rev');
     await win.locator('.slash-popover').waitFor({ timeout: 30_000 });
     expect(await rows.allInnerTexts()).toEqual(['/review']);
+
+    // The lists are stored apart from the sessions, and survive a restart for idle and filed sessions alike.
+    await win.evaluate(() => window.harness.invoke('sessions:rename', { id: 's_fresh', title: 'Renamed' }));
+    expect(await fs.readFile(path.join(userData, 'sessions.json'), 'utf8')).not.toContain('Ship it to an environment');
+    await app.close();
+    app = await launch();
+    win = await app.firstWindow();
+    await win.waitForSelector('.brand', { timeout: 60_000 });
+    await win.evaluate(() => window.harness.invoke('sessions:archive', { id: 's_filed', archived: false }));
+    const lists = await win.evaluate(async () => (await window.harness.invoke('sessions:list', undefined)).map((s) => [s.id, s.harnessCommandList?.map((c) => c.name)]));
+    expect(Object.fromEntries(lists)).toEqual({ s_reported: ['review', 'deploy', 'pr'], s_filed: ['pdf'] });
+    await win.locator('.session-row', { hasText: 'Filed' }).first().click();
+    await win.locator('.composer textarea').fill('/pd');
+    await win.locator('.slash-popover .slash-item[data-source="harness"]').waitFor({ timeout: 30_000 });
   }, 240_000);
 });

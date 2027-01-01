@@ -79,6 +79,11 @@ const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Sha
 /** Title calls per session per run: one on the first message, one more if that one came back empty. */
 const MAX_TITLE_ATTEMPTS = 2;
 
+/** A crash can lose routine details (usage, title, harness details) from the last `PERSIST_MAX_WAIT_MS` at most. */
+const PERSIST_WAIT_MS = 750;
+const PERSIST_MAX_WAIT_MS = 2000;
+const PUSH_WAIT_MS = 100;
+
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
   /** No turn or second settings change may race a premium-speed transition. */
@@ -99,7 +104,12 @@ export class SessionManager {
   private listeners = new Set<(env: SessionEventEnvelope) => void>();
   // Builders are app-owned, so they can outlive a harness runtime or precede its startup.
   private builderItems = new Map<string, OngoingItem[]>();
-  private persistTimers = new Map<string, NodeJS.Timeout>();
+  /** Sessions whose routine changes wait for the next shared index write. */
+  private pendingPersists = new Set<string>();
+  private persistTimer: NodeJS.Timeout | undefined;
+  /** When the waiting changes are written even if more keep arriving. */
+  private persistBy = 0;
+  private pushTimer: NodeJS.Timeout | undefined;
   /**
    * Title calls made for a session this run. A failed call leaves the placeholder, so the next
    * message retries with more context — but an unattended goal session sends many messages, and
@@ -253,7 +263,7 @@ export class SessionManager {
       withoutControlled: (id, op) => this.withoutControlled(id, op),
       hasConfigDispatch: (id) => this.configDispatches.has(id),
       hasSharedSkillAdmission: (id) => this.dispatch.hasSharedSkillAdmission(id),
-      hasPersistTimer: (id) => this.persistTimers.has(id),
+      hasPersistTimer: (id) => this.pendingPersists.has(id),
       isFastModeUpdating: (id) => this.fastModeUpdates.has(id),
       isAntigravityModeUpdating: (id) => this.antigravityModeUpdates.has(id),
       isSwitchingHarness: (id) => this.harnessSwitch.isSwitching(id),
@@ -490,29 +500,42 @@ export class SessionManager {
   }
 
   private pushSessions(): void {
+    clearTimeout(this.pushTimer);
+    this.pushTimer = undefined;
     this.deps.pushSessions(this.list());
   }
 
-  /** Debounced per session; a persist never resurrects a session deleted in the meantime. */
+  /** For usage and details, which a busy session reports in bursts. A status change or a new session goes out at once. */
+  private pushSessionsSoon(): void {
+    if (this.pushTimer) return;
+    this.pushTimer = setTimeout(() => this.pushSessions(), PUSH_WAIT_MS);
+    this.pushTimer.unref?.();
+  }
+
+  /** All sessions share one write, once changes pause or the longest wait is up. */
   private schedulePersist(meta: SessionMeta): void {
     meta.updatedAt = Date.now();
     this.deps.store.markDirty?.(meta.id);
-    const prev = this.persistTimers.get(meta.id);
-    if (prev) clearTimeout(prev);
-    this.persistTimers.set(
-      meta.id,
-      setTimeout(() => {
-        this.persistTimers.delete(meta.id);
-        // Fire-and-forget: a failed index write must not become an unhandled rejection.
-        if (this.deps.store.get(meta.id)) this.controlled.trackWrite(meta.id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `meta persist failed: ${errorMessage(e)}`));
-      }, 300)
-    );
+    const now = performance.now();
+    if (!this.persistTimer) this.persistBy = now + PERSIST_MAX_WAIT_MS;
+    this.pendingPersists.add(meta.id);
+    clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => void this.writePendingPersists('meta persist failed'), Math.max(0, Math.min(PERSIST_WAIT_MS, this.persistBy - now)));
   }
 
   private cancelPersist(id: string): void {
-    const t = this.persistTimers.get(id);
-    if (t) clearTimeout(t);
-    this.persistTimers.delete(id);
+    this.pendingPersists.delete(id);
+  }
+
+  /** Never rejects, and never brings back a session deleted in the meantime. */
+  private async writePendingPersists(failure: string): Promise<void> {
+    clearTimeout(this.persistTimer);
+    this.persistTimer = undefined;
+    const metas = [...this.pendingPersists].map((id) => this.deps.store.get(id)).filter((meta) => !!meta);
+    this.pendingPersists.clear();
+    await Promise.all(metas.map((meta) =>
+      this.controlled.trackWrite(meta.id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `[${meta.id}] ${failure}: ${errorMessage(e)}`))
+    ));
   }
 
   /** Re-runs the PR/merge state check after a local /pr or /merge completes outside a turn. */
@@ -545,15 +568,7 @@ export class SessionManager {
 
   /** Persists every debounced meta update immediately (used on quit so trailing edits are not lost). */
   async flushPendingPersists(): Promise<void> {
-    const entries = [...this.persistTimers];
-    this.persistTimers.clear();
-    await Promise.all(
-      entries.map(([id, t]) => {
-        clearTimeout(t);
-        const meta = this.deps.store.get(id);
-        return meta ? this.deps.store.upsert(meta).catch((e) => this.deps.log('warn', `[${id}] meta persist during shutdown failed: ${errorMessage(e)}`)) : Promise.resolve();
-      })
-    );
+    await this.writePendingPersists('meta persist during shutdown failed');
     await this.deps.store.flushTranscriptIndices?.();
   }
 
@@ -882,7 +897,7 @@ export class SessionManager {
             .catch((e) => this.deps.log('warn', `[${id}] goal driver update failed: ${errorMessage(e)}`));
         }
         this.schedulePersist(m);
-        this.pushSessions();
+        this.pushSessionsSoon();
       },
       // Adapter diagnostics may include reflected provider input. Normal turn telemetry remains.
       log: (level, message) => {
@@ -1718,7 +1733,7 @@ export class SessionManager {
           meta.usage = event.totals;
           this.deps.analytics.recordUsage(meta, event.totals, undefined, event.subagentCostByModel);
           this.schedulePersist(meta);
-          this.pushSessions();
+          this.pushSessionsSoon();
           this.compaction.onUsage(meta, active, event.totals);
         }
         break;
@@ -1763,7 +1778,8 @@ export class SessionManager {
         if (meta) {
           Object.assign(meta, event.patch);
           this.schedulePersist(meta);
-          this.pushSessions();
+          if (event.patch.status) this.pushSessions();
+          else this.pushSessionsSoon();
         }
         break;
       case 'error':
