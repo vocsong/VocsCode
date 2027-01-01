@@ -9,6 +9,7 @@ import { invoke, invokeErrorMessage } from '../../api';
 import { relTime } from '../../format';
 import { useBots } from '../../store/bots';
 import { Button, Icon, Spinner } from '../ui';
+import { TestMatrix } from './TestMatrix';
 
 /** `good` is only ever given for something that is known to hold. */
 type Tone = 'good' | 'bad' | 'open' | 'unknown';
@@ -198,6 +199,7 @@ export function VerificationPanel({ job }: { job: BotJob }) {
         {answer && 'held' in answer && <div>{answer.held}</div>}
         {other && <div>GitHub names commit {other.slice(0, 8)} and the job {pr.head?.slice(0, 8)}. Read again in a moment.</div>}
         {view && <VerificationDetails view={view} />}
+        <TestMatrix job={job} about={about} />
         <div className="bot-card-actions">
           <Button size="sm" variant="ghost" disabled={busy} title="Reads again. Runs no check." onClick={() => void read()}>Read again</Button>
           {view && answer && 'at' in answer && <span className="verify-foot">Read {relTime(answer.at)}, commit {view?.subject.head?.slice(0, 8) ?? 'unknown'}</span>}

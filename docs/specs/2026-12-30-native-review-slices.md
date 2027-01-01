@@ -224,6 +224,20 @@ Its own job, "Send job follow-ups only to the session that built the change". No
 - **Needs:** S2. **Tests:** N28. **Gates:** `e2e.antigravity-turn`.
 - **Settle first:** whether the CLI asks before **every** read. If not, this ends as a documented hold.
 - **Approval:** for the live run (paid) and before merging (permission gating).
+- **As built: held.** The CLI doesn't ask before every read, so no review runs on Antigravity. The app says why, and the ACP adapter refuses to start one. Chats and jobs on Antigravity are as before.
+- **How it was tried (1 January 2027).** The vendor's Linux build of `agy acp` 1.6.7, without a network, sign-in or paid model: a made-up API key, and a scripted model on the same machine that called each tool. Google's pages disagree: the settings page says `strict` asks even for file reads, the best-practices page only for what isn't a read.
+
+  | Call | `strict` given as the app does (`--settings … acp`) | `strict` in the CLI's own `settings.json` |
+  | --- | --- | --- |
+  | Read a file in the workspace | **Runs unasked** | Asks |
+  | Read outside it, also through `..`, a link or `file://` | Asks, but **runs unasked** in the system's temporary folder | Asks |
+  | Write or edit a file | Asks, but **runs unasked** in the system's temporary folder and the CLI's own folder for the conversation | Asks |
+  | Run a command | Asks | Asks |
+  | Search the web, define and start a subagent, set a timer | **Runs unasked** | **Runs unasked** |
+
+  `toolPermission` given with `--settings` changed nothing: `strict`, `request-review` and `always-proceed` gave the same answers. Plan mode asked no more than the default mode.
+- **What is missing.** Evidence, for the CLI version in use, that in a session the app starts (1) `strict` counts whatever the user's own settings say, (2) every read asks first, and (3) web search, subagents, timers and messages ask too, or can be switched off. Not tried: Windows, macOS, a Google sign-in, MCP tools, and rules that deny a tool.
+- **Smallest check that settles it.** Repeat the offline trial on a newer CLI; it costs nothing. Only if all three hold there, one paid turn with a Google sign-in on Windows, in a throwaway folder: read a file inside, read one outside, write one, search the web. Each has to reach the app as a question before it runs, and a refused one must leave no trace. Then N28 in full.
 
 ## Phase 3 · Run
 
@@ -280,7 +294,7 @@ Details in [advanced verification](2026-12-30-advanced-verification.md).
 | **S19** Controller model | Planted controller faults are found | `tests/formal-integration-*.test.ts` | S14 | Q10 | Policy entry; TLC |
 | **S20** Simulation (built) | Restart races that can be replayed | `tests/support/schedule/`, fixtures, `tests/review-schedule.test.ts` | S6 | Q11 | Policy entry, not asked for yet |
 | **S21** Benchmarks | An honest faster, slower or can't tell | `scripts/benchmark-abba.mjs` | None | Q09 | None on this PC in a quiet window |
-| **S22** Three systems | A matrix that can't be green without tests | Closing check, matrix view | S8 | Q07 | CI and policy change |
+| **S22** Three systems. Done as a report: the last job of each CI run, and **Which tests really ran** on a job's card. The list of groups comes from the target branch. macOS shows as not run. Relay, Graphify and isolation tests are listed, not counted | A matrix that can't be green without tests | `scripts/{matrix-check,group-report}.mjs`, `scripts/matrix-expected.json`, `src/main/verification/matrix.ts`, `TestMatrix.tsx` | S8 | Q07 | Report only was approved. Still open: making it required or holding merges with it, macOS runs, a policy entry |
 | **S23** Other languages | Tools of Rust and Python projects | `src/main/verification/adapters/` | S9 | N22 | Each tool |
 
 **S20 as built:** `tests/review-schedule.test.ts` runs the real review and recovery code in 1,200 orders per run, always the same ones. Git, the disk, sessions, models and the clock are played. A failure prints its seed and path and the command that plays it again: `SCHEDULE_REPLAY='<seed>:<path>' npx vitest run tests/review-schedule.test.ts -t '<scene>'`. `SCHEDULE_KEEP='<name>'` beside it keeps the order as a fixture, and `SCHEDULE_TIMES='30'` tries thirty times as many. It is a bounded search and no proof. It leaves out usage limits, failed writes, the Spec reviewer, investigations, merges, and the real jobs, Git and harnesses.

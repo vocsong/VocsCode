@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BOT_STORE_FILENAME } from '../src/main/bots/private-files';
 import { canonicalJson, sha256 } from '../src/main/verification/records';
 import type { BotJob } from '../src/shared/bots';
+import testMatrix from './fixtures/test-matrix.json';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
 import type { ModelAnswer, ModelTurn } from './support/scripted-model';
 
@@ -926,6 +927,18 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const text = await panel.innerText();
     for (const part of [/Engine outcome\s+FAIL\s+No test failed\. It says FAIL because tests were skipped\.\s+41 tests run, 1 skipped/, /Develop checklist\s+Evidence needed\s+Nothing is blocked\./, /Hosted CI\s+Running/, /People’s decisions\s+0 of 2 given/,
       /Who can act: a separate reviewer \(1\)/, /Who can act: the repository’s owner \(1\)[\s\S]*Live approval check[\s\S]*NOT_RUN/, /Who can act: GitHub \(1\)/, /Who can act: nobody in the app yet \(1\)[\s\S]*Tests this change affects/]) expect(text).toMatch(part);
+    // Which tests really ran: first with a shard that never reported, then with all of them.
+    const ran = panel.getByTestId('test-matrix-section');
+    await ran.locator('> summary').click();
+    await ran.getByText('CI has not run for commit').waitFor(soon);
+    for (const [saved, verdict, said] of [['incomplete', 'Incomplete', /3 of 4 expected[\s\S]*Offline tests 2 of 3\s+unknown\s+Not confirmed\s+No report arrived\./], ['complete', 'Complete', /4 of 4 expected[\s\S]*Bots E2E\s+10 run, 0 skipped\s+Ran[\s\S]*macOS\s+All tests\s+–\s+Not run/]] as const) {
+      await setGithub((state) => { state.matrix = { schemaVersion: 1, repository: 'acme/desktop', kind: 'develop-pr', commit: 'c'.repeat(40), head, runId: 1, attempt: 1, source: 'target', ...testMatrix[saved] }; });
+      await ran.getByRole('button', { name: 'Read tests again' }).click();
+      await ran.getByText(`Which tests really ran: ${verdict}`).waitFor(soon);
+      expect(await ran.innerText()).toMatch(said);
+      await ran.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+      await shot(`tests-${saved}`);
+    }
     // Unfolding it in the conversation leaves the strip above the composer as it was.
     expect(await win.getByTestId('ongoing-jobs').getByTestId('verification-sources').count()).toBe(0);
     for (const theme of ['light', 'dark'] as const) {

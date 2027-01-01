@@ -115,6 +115,8 @@ describe('before the click', () => {
     const codex = await world.manager.create({ title: 'Codex', config: { harness: 'codex', projectRoot: world.repo, permissionMode: 'ask', useWorktree: false } });
     const held = async (session: string) => (await world.service.own.quote(session, CHANGE, HERE)).held;
     expect(await held(codex.id)).toMatch(/^Waiting for a supported review session\. This session runs on Codex/);
+    const agy = await world.manager.create({ title: 'Antigravity', config: { harness: 'antigravity', projectRoot: world.repo, permissionMode: 'ask', useWorktree: false } });
+    expect(await held(agy.id)).toBe('Waiting for a supported review session. This session runs on Antigravity, which can use some tools without asking the app first, so a reviewer could leave its copy. Not reviewed.');
     await fs.writeFile(path.join(world.repo, 'left.txt'), 'x');
     expect(await held(id)).toMatch(/^Commit these first, or they would be left out: left\.txt\./);
     await fs.rm(path.join(world.repo, 'left.txt'));
