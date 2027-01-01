@@ -22,6 +22,11 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
   [scope script](../scripts/bots-e2e-scope.mjs) finds those files from the imports and runs the test
   when it can't tell. On other `develop` PRs the job says "not applicable" and builds nothing. Every
   other run covers the test in its E2E shards.
+- **test matrix (report only)** closes every CI run. It says which expected test groups really ran: system, shard, tests
+  run and skipped, for this commit. A group is not confirmed if its report is missing, doubled, about another commit or
+  system, or has no tests, or if tests were skipped that should run. It is not a required check and never fails a run.
+  [The list](../scripts/matrix-expected.json) and [the script](../scripts/matrix-check.mjs) come from the target branch, so a
+  PR that adds, renames or splits a test job shows as incomplete until it is merged. Change the list in the same PR.
 - Before pushing a code or tooling patch to a PR branch (including a draft or CI fix), run the full
   `npm run lint` and fix lint failures first.
 - Verify the final patch before marking the PR ready for review, except for checks covered by a

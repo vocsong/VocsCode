@@ -8,6 +8,7 @@ import { readUsageLimit, usageLimitOf } from '../../shared/usage-limit';
 import type { ReviewAction, InvestigationQuote, ReviewQuote } from '../../shared/review';
 import { OWN_REVIEWS } from '../../shared/own-review';
 import type { AutoChange, AutoQuote } from '../../shared/review-auto';
+import type { JobTestMatrix } from '../../shared/test-matrix';
 import type { JobVerification } from '../../shared/verification';
 import type { ReviewContext } from '../harness/types';
 import type { ResolvedServer } from '../mcp/effective';
@@ -21,6 +22,7 @@ import { errorMessage } from '../util/async';
 import { samePath } from '../util/paths';
 import { removeTree } from '../util/remove-tree';
 import { jobVerification } from '../verification/job';
+import { jobTestMatrix } from '../verification/matrix';
 import { holdsWork } from './cleanup';
 import { BotDecisions } from './decisions';
 import { BotContext, Lanes, newId, type BotsDeps } from './context';
@@ -627,6 +629,9 @@ export class BotService implements SessionBots {
     if (!review) return jobVerification(job, undefined);
     return jobVerification(job, { ...review, rounds }, undefined, ({ head, base, baseBranch }) => this.reviews.standsOn(jobId, { head, base, target: baseBranch }));
   }
+
+  /** Which test groups of its pull request's newest CI run really ran. Only reads. */
+  testMatrix(jobId: string): Promise<JobTestMatrix> { return jobTestMatrix(this.ctx.job(jobId)); }
 
   reviewQuote(jobId: string): Promise<ReviewQuote> { return this.reviews.quote(jobId); }
 

@@ -2,12 +2,17 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { planSignal } from '../scripts/develop-release-signal.mjs';
 import { fullRunReason } from '../scripts/test-changed-scope.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const workflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
 const prFiles = JSON.parse(readFileSync(path.join(root, 'scripts/pr-test-files.json'), 'utf8')) as string[];
+/** A job as it was before its groups reported for the closing check. Those steps are held to their own rules below. */
 function job(name: string) {
+  return wholeJob(name).split(/^(?= {6}- )/m).filter((step) => !/^ {6}- name: (?:Report|Upload) test group\n/.test(step)).join('');
+}
+function wholeJob(name: string) {
   const start = workflow.indexOf(`  ${name}:\n`);
   expect(start, `CI job ${name} exists`).toBeGreaterThanOrEqual(0);
   const body = workflow.slice(start + name.length + 4);
@@ -27,7 +32,7 @@ type Run = keyof typeof runs;
 const releaseTierRuns: Run[] = ['a push to develop', 'a PR into master', 'a push to master', 'a manual dispatch'];
 
 /** Evaluate a one-line Actions condition over `github.event_name/ref/base_ref`, a job's own
- *  `document_only` answer (`''` when its scope step gave none) and `always()`. */
+ *  `document_only` answer (`''` when its scope step gave none), `always()` and `cancelled()` (a run that goes on). */
 function evaluate(condition: string, run: Run, documentOnly: boolean | '' = false): boolean {
   const expr = condition.trim().replace(/^\$\{\{\s*([^]*?)\s*\}\}$/, '$1').replace(/^"([^]*)"$/, '$1');
   const ctx = runs[run];
@@ -35,6 +40,7 @@ function evaluate(condition: string, run: Run, documentOnly: boolean | '' = fals
     .replace(/github\.(event_name|base_ref|ref)\b/g, (_, field: keyof typeof ctx) => JSON.stringify(ctx[field]))
     .replace(/steps\.documents\.outputs\.document_only\b/g, JSON.stringify(String(documentOnly)))
     .replace(/always\(\)/g, 'true')
+    .replace(/\bcancelled\(\)/g, 'false')
     .replace(/([!=])=/g, '$1==');
   expect(js, `only github.* comparisons in: ${condition}`).toMatch(/^[\s"'\w/.!&|()=-]*$/);
   // oxlint-disable-next-line typescript/no-implied-eval -- sandboxed allowlisted GitHub Actions expression evaluator
@@ -237,9 +243,9 @@ describe('document-only develop PRs', () => {
     expect(stepOf(job('scope'), 'Documentation links')).toMatch(/^ {8}run: node scripts\/check-doc-links\.mjs$/m);
   });
 
-  it('makes only the gate and the packaged smoke wait for another job', () => {
+  it('makes only the gate, the packaged smoke and the closing check wait for another job', () => {
     const waiting = [...jobsOf('ci.yml')].filter(([, body]) => needsOf(body).length > 0).map(([name]) => name);
-    expect(waiting).toEqual(['gate', 'e2e', 'packaged-smoke']);
+    expect(waiting).toEqual(['gate', 'e2e', 'packaged-smoke', 'test-matrix']);
   });
 
   it.each(['static', 'offline-tests'])('%s starts at once, reads the scope itself and stops there only for documents', (name) => {
@@ -389,6 +395,68 @@ function needsOf(body: string): string[] {
   if (!match) return [];
   return match[1].replace(/[[\]]/g, '').split(',').map((name) => name.trim()).filter(Boolean);
 }
+
+describe('the closing check, report only', () => {
+  const closing = jobsOf('ci.yml').get('test-matrix')!;
+  const steps = closing.split(/^ {6}- /m).slice(1);
+  const groups = ['offline-tests', 'e2e-shards', 'packaged-smoke', 'windows-offline', 'windows-builders', 'windows-bots'];
+
+  it('can’t fail or hold up a run: nothing needs it, each step may fail, and it is skipped only in a cancelled run', () => {
+    for (const [name, body] of jobsOf('ci.yml')) expect(needsOf(body), name).not.toContain('test-matrix');
+    expect(steps).toHaveLength(4);
+    for (const step of steps) {
+      expect(step).toMatch(/^ {8}continue-on-error: true$/m);
+      expect(step).toMatch(/^ {8}timeout-minutes: [1-5]$/m);
+    }
+    // A job that fails is still red in the list of jobs under continue-on-error, so it must be on the steps.
+    expect(closing).not.toMatch(/^ {4}continue-on-error/m);
+    expect(conditionOf(closing)).toBe('${{ !cancelled() }}');
+    expect(closing).not.toMatch(/^ {8}if:/m);
+  });
+
+  it('passes the two readers of a run’s jobs: the release tag gate and the develop signal', () => {
+    // The gate's own rule: every job but a skipped Builder one has to say success.
+    const name = /^ {4}name: (.+)$/m.exec(closing)![1];
+    const rule = /select\(\.name != "([^"]+)" or \.conclusion != "skipped"\)/.exec(readWorkflow('verify-release-tag.yml'))![1];
+    for (const run of ['a push to master', 'a manual dispatch', 'a push to develop'] as Run[]) {
+      const jobs = [...jobsOf('ci.yml')].map(([, body]) => ({ name: /^ {4}name: (.+)$/m.exec(body)![1], conclusion: !conditionOf(body) || evaluate(conditionOf(body)!, run) ? 'success' : 'skipped' }));
+      expect(jobs).toContainEqual({ name, conclusion: 'success' });
+      expect(jobs.filter((entry) => entry.conclusion !== 'success' && !(entry.name === rule && entry.conclusion === 'skipped')), run).toEqual([]);
+      const signal = { sha: 'a', runUrl: 'u', openIssue: 7 };
+      expect(planSignal({ ...signal, conclusion: 'success', jobs }).action).toBe('close');
+      const red = jobs.map((entry) => (entry.name === 'Windows ownership and recovery (offline)' ? { ...entry, conclusion: 'failure' } : entry));
+      expect(planSignal({ ...signal, conclusion: 'failure', jobs: red }).failing).toEqual(['Windows ownership and recovery (offline) (failure)']);
+    }
+  });
+
+  it('reads with the least rights, no secret, and the target branch’s script and list', () => {
+    expect(closing).toMatch(/^ {4}permissions:\n {6}actions: read\n {6}contents: read\n {4}steps:/m);
+    expect(closing).not.toMatch(/secrets\.|: write/);
+    expect(closing).toContain('persist-credentials: false');
+    const script = closing.split('run: |\n')[1];
+    // What a PR can name or write reaches the shell through env only.
+    expect(script.split('      - uses')[0]).not.toContain('${{');
+    expect(script).toContain('base=$(git rev-parse HEAD^1); source=target');
+    expect(script).toContain('node "$trusted/scripts/matrix-check.mjs"');
+    expect(script).toMatch(/if \[ ! -f "\$trusted\/scripts\/matrix-check\.mjs" \]; then trusted="\$GITHUB_WORKSPACE"; source=change; fi/);
+    expect(closing).not.toContain('npm ');
+  });
+
+  it('waits for every job that runs a group, and no group’s report can fail its job', () => {
+    expect(needsOf(closing).sort()).toEqual(['static', ...groups].sort());
+    for (const [name, body] of jobsOf('ci.yml')) {
+      const own = body.split(/^ {6}- /m).filter((step) => /^name: (?:Report|Upload) test group\n/.test(step));
+      expect(own, name).toHaveLength(groups.includes(name) ? 2 : 0);
+      for (const step of own) {
+        expect(step).toMatch(/^ {8}if: always\(\)/m);
+        expect(step).toMatch(/^ {8}continue-on-error: true$/m);
+        expect(step).toMatch(/^ {8}timeout-minutes: 3$/m);
+      }
+      // Last, so that nothing of the job comes after them.
+      if (own.length) expect(body.split(/^ {6}- /m).slice(-2).join('')).toContain(own.join('').trimEnd().slice(0, 200));
+    }
+  });
+});
 
 describe('release tag gate', () => {
   const gate = readWorkflow('verify-release-tag.yml');
@@ -584,7 +652,7 @@ describe('develop release-tier signal', () => {
       const condition = conditionOf(body);
       return !condition || evaluate(condition, 'a push to develop');
     });
-    expect(releaseJobs.map(([name]) => name)).toEqual(['scope', 'static', 'offline-tests', 'gate', 'e2e-shards', 'e2e', 'packaged-smoke', 'windows-offline', 'windows-bots']);
+    expect(releaseJobs.map(([name]) => name)).toEqual(['scope', 'static', 'offline-tests', 'gate', 'e2e-shards', 'e2e', 'packaged-smoke', 'windows-offline', 'windows-bots', 'test-matrix']);
   });
 
   it('reports only develop pushes that finished, never PR or cancelled runs', () => {
