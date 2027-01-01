@@ -272,7 +272,7 @@ Details in [skill evaluation](2026-12-30-skill-evaluation.md).
 | Slice | You get | Owns | Needs | Tests | Approval |
 | --- | --- | --- | --- | --- | --- |
 | **S24** Compare | Which of two versions works better, and how sure that is | `scripts/skill-eval/`, cleaned fixtures | None | N23, N24 | Every run (paid) |
-| **S25** Decide | Publish with evidence, and go back | Decision record and rollback | S24 | Q12, N25 | Every publication |
+| **S25** Decide | Publish with evidence, and go back. Built as [`publish.mjs`](../../scripts/skill-eval/README.md#decide-publish-go-back); nothing has been published with it | `scripts/skill-eval/publish.mjs`: decision record and rollback | S24 | Q12, N25 | Every publication |
 
 ## Phase 8 · Only if you decide so
 
