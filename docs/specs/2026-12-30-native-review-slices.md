@@ -267,6 +267,16 @@ Details in the [integration queue](2026-12-30-integration-queue.md).
 - Not built: groups, needs and priorities, and a link to a later regression. The landed commit is saved for that where GitHub names it. No `Decision` or `CheckRun` is written.
 - `tests/formal-merge-queue.test.ts` runs as an ordinary test until its policy entry is approved.
 
+**S15, as built**
+
+- A rehearsal only. Nothing in the app calls it, so merging is as before. It opens only a local bare repository that has the setting `vocs.disposable` and no remotes.
+- `integration/build.ts` builds I in a scratch folder, as a squash or a merge. `integration/write.ts` is the one writer: `Writer.open` takes over and settles what is open, and `land` moves the target.
+- The target checks two things in the same step as the move: it is still T, and this writer still holds the lease (`refs/vocs/writer` in the disposable repository). A new lease makes every older request void.
+- A check counts only if it ran on I, built on T. One that failed there and then passed doesn't count; build again.
+- Landings are saved before they are sent, in the optional field `landings` of the companion file. An older version keeps them.
+- For S16: `combine` puts one change on any commit, and `members` is a list. `isAsBuilt` accepts one member so far.
+- Left for S26: a real host needs its own way to check target and lease in one step, and S14's queue doesn't know about landings. CI on temporary refs still needs approval.
+
 ## Phase 5 · Tune
 
 ### S17 · Faster and cheaper, from numbers
