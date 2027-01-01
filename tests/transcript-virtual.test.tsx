@@ -37,7 +37,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  useStore.setState({ transcripts: {}, loaded: {}, searchJump: null, transcriptStarts: {}, transcriptFloors: {} });
+  useStore.setState({ transcripts: {}, loaded: {}, searchJump: null, transcriptStarts: {}, transcriptEarlier: {}, transcriptFloors: {} });
   for (const [name, descriptor] of Object.entries(originals)) {
     if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
@@ -230,6 +230,50 @@ describe('windowed transcript', () => {
     el.scrollTop = 100;
     fireEvent.scroll(el);
     expect(loadEarlier).toHaveBeenCalledWith('s1');
+  });
+
+  it('fills the screen of an opened conversation, up to a limit the reader can go past', async () => {
+    // Everything folds into what fits the screen, so the view never leaves the top.
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 600 });
+    const loadEarlier = vi.fn(async (id: string) => {
+      useStore.setState((s) => ({ transcriptStarts: { ...s.transcriptStarts, [id]: (s.transcriptStarts[id] ?? 0) - 200 } }));
+    });
+    useStore.setState({ transcripts: { s1: messages(5) }, loaded: { s1: true }, transcriptStarts: { s1: 9_000 }, showThinking: false, searchJump: null, loadEarlier });
+    await act(async () => { render(<Transcript session={session} />); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(useStore.getState().transcriptStarts.s1).toBe(7_000);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Load earlier' })); });
+    expect(useStore.getState().transcriptStarts.s1).toBe(6_800);
+  });
+
+  it('says an earlier part is loading, and offers a retry when it failed', () => {
+    const loadEarlier = vi.fn().mockResolvedValue(undefined);
+    useStore.setState({ transcripts: { s1: messages(5) }, loaded: { s1: true }, transcriptStarts: { s1: 300 }, transcriptEarlier: { s1: {} }, showThinking: false, searchJump: null, loadEarlier });
+    render(<Transcript session={session} />);
+    expect(screen.getByRole('status').textContent).toContain('Loading earlier messages');
+    act(() => useStore.setState({ transcriptEarlier: { s1: { error: 'read failed' } } }));
+    expect(loadEarlier).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(loadEarlier).toHaveBeenCalledWith('s1');
+  });
+
+  it('reads the older messages for find and for a search result that is not loaded', async () => {
+    const loadEarlier = vi.fn().mockResolvedValue(undefined);
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    useStore.setState({ transcripts: { s1: messages(5) }, loaded: { s1: true }, transcriptStarts: { s1: 500 }, showThinking: false, searchJump: { sessionId: 's1', itemId: 'old', n: 1 }, loadEarlier });
+    const { container } = render(<Transcript session={session} />);
+    expect(loadEarlier).toHaveBeenCalledWith('s1', 2000);
+    // Still wanted: the result is not given up because its row is missing.
+    expect(useStore.getState().searchJump).not.toBeNull();
+    const old = { id: 'old', kind: 'assistant', ts: 0, text: 'old answer', phase: 'final' } as TranscriptItem;
+    await act(async () => useStore.setState({ transcripts: { s1: [old, ...messages(5)] }, transcriptStarts: { s1: 400 } }));
+    expect(container.querySelector('[data-item-id="old"]')?.classList.contains('search-jump-hl')).toBe(true);
+
+    loadEarlier.mockClear();
+    act(() => useStore.setState({ searchJump: null }));
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    expect(loadEarlier).toHaveBeenCalledWith('s1', 2000);
+    expect(screen.getByRole('status').textContent).toContain('Older messages');
   });
 
   it('keeps the reading position when older items are prepended', () => {

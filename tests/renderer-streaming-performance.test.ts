@@ -12,6 +12,8 @@ beforeEach(async () => {
   vi.stubGlobal('window', { harness: { platform: 'win32', invoke: vi.fn(), on: vi.fn() } });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frame = callback; return 1; });
   store = (await import('../src/renderer/src/store')).useStore;
+  // On screen: a conversation nobody is looking at lets go of its oldest items instead.
+  store.setState({ layout: (await import('../src/renderer/src/panes')).singlePaneLayout('s') });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -72,7 +74,8 @@ it('does not rebuild the closed history lookup across streaming frames and full 
   expect(reads).toBe(0);
 });
 
-it('keeps first duplicate semantics and invalidates indexes on replace, clear and prepend', () => {
+it('keeps first duplicate semantics and invalidates indexes on replace, clear and prepend', async () => {
+  vi.mocked(window.harness.invoke).mockResolvedValue({ items: [], start: 0, total: 0, seq: 0 } as never);
   const original = [assistant('same', 'first'), assistant('same', 'second')];
   store.getState().replaceTranscript('s', original);
   delta('same', '+'); flush();
@@ -81,7 +84,7 @@ it('keeps first duplicate semantics and invalidates indexes on replace, clear an
   delta('same', '!'); flush();
   expect(store.getState().transcripts.s[1]).toEqual(assistant('same', 'first!'));
   expect(original[0]).toEqual(assistant('same', 'first'));
-  store.getState().clearTranscriptLocal('s');
+  await store.getState().clearTranscriptLocal('s');
   delta('same', 'stale'); flush();
   expect(store.getState().transcripts.s).toEqual([]);
   store.getState().applyEvent({ sessionId: 's', ts: 2, event: { type: 'item.upsert', item: assistant('same', 'new') } });

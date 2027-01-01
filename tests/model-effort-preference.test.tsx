@@ -63,7 +63,7 @@ beforeEach(() => {
   invoke.mockImplementation((channel: string) => {
     if (channel === 'harness:models') return Promise.resolve({ models: harnessModels });
     if (channel === 'sessions:create') return Promise.resolve({ id: 's_new' });
-    if (channel === 'sessions:transcript') return Promise.resolve([]);
+    if (channel === 'sessions:transcriptPage') return Promise.resolve({ items: [], start: 0, total: 0, seq: 0 });
     if (channel === 'sessions:setEffort') return Promise.resolve(undefined);
     return Promise.resolve({});
   });
@@ -122,7 +122,7 @@ describe('reasoning effort preference', () => {
     invoke.mockImplementation((channel: string) => {
       if (channel === 'harness:models') return new Promise((resolve) => { resolveModels = resolve; });
       if (channel === 'sessions:create') return Promise.resolve({ id: 's_new' });
-      if (channel === 'sessions:transcript') return Promise.resolve([]);
+      if (channel === 'sessions:transcriptPage') return Promise.resolve({ items: [], start: 0, total: 0, seq: 0 });
       return Promise.resolve({});
     });
     seed('max');

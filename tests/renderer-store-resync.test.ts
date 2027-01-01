@@ -36,15 +36,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+type Page = { items: TranscriptItem[]; start: number; total: number; seq: number };
+const page = (items: TranscriptItem[]): Page => ({ items, start: 0, total: items.length, seq: 0 });
+
 describe('resync and reset', () => {
   it('resync re-reads settings, list and focus, then replaces the transcript without blanking it', async () => {
     useStore.setState({ sessions: [meta('s1')], activeId: 's1', transcripts: { s1: [assistant('old', 'old')] }, loaded: { s1: true } });
-    const fresh = deferred<TranscriptItem[]>();
+    const fresh = deferred<Page>();
     invoke.mockImplementation((channel: string) => {
       if (channel === 'settings:get') return Promise.resolve(settings);
       if (channel === 'sessions:list') return Promise.resolve([meta('s1')]);
       if (channel === 'desktop:focus') return Promise.resolve({ sessionId: 's1', at: 4, windowFocused: true });
-      if (channel === 'sessions:transcript') return fresh.promise;
+      if (channel === 'sessions:transcriptPage') return fresh.promise;
       return Promise.reject(new Error(`unexpected ${channel}`));
     });
     const syncing = useStore.getState().resync();
@@ -52,20 +55,20 @@ describe('resync and reset', () => {
     await Promise.resolve();
     // The old items stay on screen while the fresh transcript is in flight.
     expect(useStore.getState().transcripts.s1).toEqual([assistant('old', 'old')]);
-    fresh.resolve([assistant('new', 'new')]);
+    fresh.resolve(page([assistant('new', 'new')]));
     await syncing;
     expect(useStore.getState().transcripts.s1).toEqual([assistant('new', 'new')]);
     expect(useStore.getState().desktopFocus).toMatchObject({ sessionId: 's1' });
   });
 
   it('reset discards an in-flight transcript read and keeps one push subscription', async () => {
-    const stale = deferred<TranscriptItem[]>();
+    const stale = deferred<Page>();
     invoke.mockImplementation((channel: string) => {
       if (channel === 'settings:get') return Promise.resolve(settings);
       if (channel === 'sessions:list') return Promise.resolve([]);
       if (channel === 'desktop:focus') return Promise.resolve({ sessionId: null, at: 0, windowFocused: false });
       if (channel === 'terminal:list') return Promise.resolve([]);
-      if (channel === 'sessions:transcript') return stale.promise;
+      if (channel === 'sessions:transcriptPage') return stale.promise;
       return Promise.reject(new Error(`unexpected ${channel}`));
     });
     useStore.setState({ sessions: [meta('s1')] });
@@ -75,7 +78,7 @@ describe('resync and reset', () => {
     await Promise.resolve();
     useStore.getState().reset();
     expect(useStore.getState().transcripts).toEqual({});
-    stale.resolve([assistant('stale', 'stale')]);
+    stale.resolve(page([assistant('stale', 'stale')]));
     await loading;
     expect(useStore.getState().transcripts).toEqual({});
 

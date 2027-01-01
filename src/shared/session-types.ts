@@ -210,6 +210,9 @@ export interface SessionEventEnvelope {
   /** Monotonic across every event this desktop pushes, so a reader that took a transcript snapshot
    *  can apply only later events without doubling text the snapshot already has. */
   seq?: number;
+  /** An upsert of an item the transcript already had. A reader that holds only the newest part must
+   *  not take one it doesn't know for a new message. */
+  update?: true;
 }
 
 export type SearchCategory = 'all' | 'title' | 'goal' | 'transcript' | 'tool';

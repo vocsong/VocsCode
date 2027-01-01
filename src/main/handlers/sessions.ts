@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { HARNESSES } from '../../shared/harness-meta';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../shared/housekeep';
 import { PUSH_CHANNELS } from '../../shared/ipc';
-import { transcriptPage } from '../../shared/transcript-page';
+import { transcriptPage, trimItemForRemote } from '../../shared/transcript-page';
 import { deleteProjectAgent, listProjectAgents, readProjectAgent, saveProjectAgent, setProjectAgentTracked } from '../agent-files';
 import { Vesta } from '../agents';
 import { discoverChatImports } from '../chat-import';
@@ -100,9 +100,14 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     return session;
   });
   handle('sessions:get', ({ id }) => sessionMeta(id) ?? null);
-  handle('sessions:transcript', ({ id }) => sessions.transcript(id));
-  handle('sessions:transcriptPage', async (req) => {
-    if (typeof sessions.transcriptPage === 'function') return sessions.transcriptPage(req.id, req);
+  handle('sessions:transcript', async ({ id }, actor) => {
+    const items = await sessions.transcript(id);
+    return actor === 'desktop' ? items : items.map(trimItemForRemote);
+  });
+  handle('sessions:transcriptOutline', ({ id, before }) => sessions.transcriptOutline(id, before));
+  handle('sessions:transcriptPage', async (req, actor) => {
+    // Who asks decides whether items are whole, never the request: only the app's own window is 'desktop'.
+    if (typeof sessions.transcriptPage === 'function') return sessions.transcriptPage(req.id, req, actor === 'desktop');
     const { items, seq } = await sessions.transcriptSnapshot(req.id);
     return { ...transcriptPage(items, req), seq };
   });

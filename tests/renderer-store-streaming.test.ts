@@ -39,6 +39,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+type Page = { items: TranscriptItem[]; start: number; total: number; seq: number };
+const page = (items: TranscriptItem[]): Page => ({ items, start: 0, total: items.length, seq: 0 });
+
 describe('renderer streaming batches', () => {
   it('indexes history once per session and publishes one immutable, ordered update per frame', () => {
     let idReads = 0;
@@ -120,16 +123,16 @@ describe('renderer streaming batches', () => {
   });
 
   it('drops only superseded item deltas on final upsert and session deltas on snapshot', async () => {
-    const response = deferred<TranscriptItem[]>();
+    const response = deferred<Page>();
     invoke.mockReturnValue(response.promise);
     useStore.setState({ transcripts: { a: [assistant('reply'), assistant('other')], b: [assistant('reply')] } });
     const loading = useStore.getState().loadTranscript('b');
     delta('a', 'reply', 'stale');
     delta('a', 'other', 'kept');
-    delta('b', 'reply', 'already-in-snapshot');
+    useStore.getState().applyEvent({ sessionId: 'b', event: { type: 'item.delta', id: 'reply', textDelta: 'already-in-snapshot' }, ts: 1, seq: 1 });
     emit('a', { type: 'item.upsert', item: assistant('reply', 'final') });
     delta('a', 'reply', '+after-upsert');
-    response.resolve([assistant('reply', 'snapshot')]);
+    response.resolve({ ...page([assistant('reply', 'snapshot')]), seq: 1 });
     await loading;
     delta('b', 'reply', '+after-snapshot');
     const notify = vi.fn();
@@ -179,16 +182,16 @@ describe('renderer streaming batches', () => {
 
 describe('renderer transcript load singleflight', () => {
   it('shares concurrent reads per session and permits independent sessions', async () => {
-    const a = deferred<TranscriptItem[]>();
-    const b = deferred<TranscriptItem[]>();
+    const a = deferred<Page>();
+    const b = deferred<Page>();
     invoke.mockImplementation((_channel: string, { id }: { id: string }) => id === 'a' ? a.promise : b.promise);
     const loads = [useStore.getState().loadTranscript('a'), useStore.getState().loadTranscript('a'), useStore.getState().loadTranscript('b')];
     await Promise.resolve();
-    expect(invoke.mock.calls).toEqual([['sessions:transcript', { id: 'a' }], ['sessions:transcript', { id: 'b' }]]);
+    expect(invoke.mock.calls).toEqual([['sessions:transcriptPage', { id: 'a' }], ['sessions:transcriptPage', { id: 'b' }]]);
     const notify = vi.fn();
     const unsubscribe = useStore.subscribe(notify);
-    a.resolve([assistant('a', 'loaded-a')]);
-    b.resolve([assistant('b', 'loaded-b')]);
+    a.resolve(page([assistant('a', 'loaded-a')]));
+    b.resolve(page([assistant('b', 'loaded-b')]));
     await Promise.all(loads);
     expect(notify).toHaveBeenCalledTimes(2);
     expect(useStore.getState().loaded).toEqual({ a: true, b: true });
@@ -199,9 +202,9 @@ describe('renderer transcript load singleflight', () => {
   });
 
   it('settles shared failures once, clears the error on retry, and clears successful flights', async () => {
-    const failed = deferred<TranscriptItem[]>();
-    const retry = deferred<TranscriptItem[]>();
-    invoke.mockReturnValueOnce(failed.promise).mockReturnValueOnce(retry.promise).mockResolvedValueOnce([assistant('reply', 'reloaded')]);
+    const failed = deferred<Page>();
+    const retry = deferred<Page>();
+    invoke.mockReturnValueOnce(failed.promise).mockReturnValueOnce(retry.promise).mockResolvedValueOnce(page([assistant('reply', 'reloaded')]));
     const loads = [useStore.getState().loadTranscript('a'), useStore.getState().loadTranscript('a')];
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -216,7 +219,7 @@ describe('renderer transcript load singleflight', () => {
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(useStore.getState().transcriptErrors).toEqual({});
-    retry.resolve([assistant('reply', 'recovered')]);
+    retry.resolve(page([assistant('reply', 'recovered')]));
     await Promise.all(retries);
     expect(useStore.getState().transcripts.a).toEqual([assistant('reply', 'recovered')]);
     expect(useStore.getState().loaded.a).toBe(true);
@@ -228,16 +231,16 @@ describe('renderer transcript load singleflight', () => {
   });
 
   it.each(['success', 'failure'] as const)('ignores delayed %s after deletion without cancelling another session', async (outcome) => {
-    const stale = deferred<TranscriptItem[]>();
-    const kept = deferred<TranscriptItem[]>();
+    const stale = deferred<Page>();
+    const kept = deferred<Page>();
     invoke.mockReturnValueOnce(stale.promise).mockReturnValueOnce(kept.promise);
     useStore.getState().setSessions([meta('a'), meta('b')]);
     const loads = [useStore.getState().loadTranscript('a'), useStore.getState().loadTranscript('b')];
     await Promise.resolve();
     useStore.getState().setSessions([meta('b')]);
-    if (outcome === 'success') stale.resolve([assistant('stale')]);
+    if (outcome === 'success') stale.resolve(page([assistant('stale')]));
     else stale.reject(new Error('deleted read failed'));
-    kept.resolve([assistant('kept')]);
+    kept.resolve(page([assistant('kept')]));
     await Promise.all(loads);
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(useStore.getState().transcripts).toEqual({ b: [assistant('kept')] });
@@ -246,8 +249,8 @@ describe('renderer transcript load singleflight', () => {
   });
 
   it('does not let a deleted flight overwrite or clear a replacement flight for the same id', async () => {
-    const stale = deferred<TranscriptItem[]>();
-    const fresh = deferred<TranscriptItem[]>();
+    const stale = deferred<Page>();
+    const fresh = deferred<Page>();
     invoke.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
     useStore.getState().setSessions([meta('a')]);
     const oldLoad = useStore.getState().loadTranscript('a');
@@ -256,13 +259,13 @@ describe('renderer transcript load singleflight', () => {
     useStore.getState().setSessions([meta('a')]);
     const newLoad = useStore.getState().loadTranscript('a');
     await Promise.resolve();
-    stale.resolve([assistant('stale')]);
+    stale.resolve(page([assistant('stale')]));
     await oldLoad;
     expect(useStore.getState().transcripts.a).toBeUndefined();
     const duplicate = useStore.getState().loadTranscript('a');
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledTimes(2);
-    fresh.resolve([assistant('fresh')]);
+    fresh.resolve(page([assistant('fresh')]));
     await Promise.all([newLoad, duplicate]);
     expect(useStore.getState().transcripts.a).toEqual([assistant('fresh')]);
   });

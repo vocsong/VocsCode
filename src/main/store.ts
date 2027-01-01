@@ -515,6 +515,11 @@ export class SessionStore {
     return this.transcripts.getIndex(id);
   }
 
+  /** Whether the index at hand already has this item. Never reads, so it is false while there is none. */
+  knowsTranscriptItem(id: string, itemId: string): boolean {
+    return this.transcripts.knowsItem(id, itemId);
+  }
+
   /**
    * Cheap read-only check for whether `transcript.jsonl` currently exceeds the compaction waste
    * thresholds (`>2x` live byte size or `>1 MiB` wasted bytes), reusing the `.idx.json` sidecar.

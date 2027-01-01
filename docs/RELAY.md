@@ -276,8 +276,9 @@ relay's pairing routes (`/v1/pair/*`), mirror routes (`/v1/mirror*`, `/v1/mirror
 `/v1/ws/ticket`, `/v1/owner/hosts`, `/v1/owner/pair-request`, and `kind: 'web'` device records.
 
 Kept on purpose: tail-first transcript paging (`sessions:transcriptPage`, `src/shared/transcript-page.ts`
-and the renderer's paged mode). The desktop does not turn it on today, but it is a general paged
-transcript surface with its own formal check, not part of pairing. The test-selection scripts still
+and the renderer's store). The desktop loads every conversation through it, with whole items; any
+caller other than its own window gets the trimmed copy. It has its own formal check and is not part
+of pairing. The test-selection scripts still
 exclude the deleted `tests/smoke.remote-live.test.ts` by name; that no-op goes with the relay
 follow-up. The decisions of record for the retired protocol stay in
 [REMOTE-ACCESS.md](REMOTE-ACCESS.md), since the relay still serves it to older desktops.

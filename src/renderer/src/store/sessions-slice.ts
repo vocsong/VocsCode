@@ -3,12 +3,12 @@
  */
 import { sameHarnessCommands } from '@shared/harness-commands';
 import { parseSharedSkillCommand } from '@shared/shared-skills';
-import type { SessionMeta, TranscriptItem } from '@shared/types';
+import { keptPartStart, TRANSCRIPT_KEEP, TURN_LOOKBACK } from '@shared/transcript-page';
+import type { SessionEventEnvelope, SessionMeta, TranscriptItem } from '@shared/types';
 import { invoke } from '../api';
 import * as panes from '../panes';
 import { recordTranscriptDelta } from '../transcript-delta';
-import { affectsActiveWorkspace, dropPendingDeltas, replayBuffered, replacementFor, sameUsageTotals } from './helpers';
-import { getStoreOptions } from './runtime';
+import { affectsActiveWorkspace, dropPendingDeltas, dropReads, replayBuffered, replacementFor, sameUsageTotals } from './helpers';
 import { COMPOSER_HISTORY_LIMIT, type Getter, type Setter, type State, type StoreRuntime } from './types';
 
 function shallowRecordEqual(a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined): boolean {
@@ -143,6 +143,18 @@ function transcriptIndexFor(rt: StoreRuntime, sessionId: string, list: readonly 
   return map;
 }
 
+/** A line the window wrote for itself (`setLocalInfo`): main has never heard of it. */
+const isLocalNote = (item: TranscriptItem): boolean => item.kind === 'info' && item.id.startsWith('local-');
+
+/** An unseen conversation streams on; past this it lets go of its oldest items again. */
+const UNSEEN_MAX = 2 * TRANSCRIPT_KEEP + TURN_LOOKBACK;
+
+function without<T>(record: Record<string, T>, id: string): Record<string, T> {
+  if (!(id in record)) return record;
+  const { [id]: _, ...rest } = record;
+  return rest;
+}
+
 type SessionsSliceKeys =
   | 'sessions'
   | 'transcripts'
@@ -150,6 +162,7 @@ type SessionsSliceKeys =
   | 'transcriptErrors'
   | 'transcriptFloors'
   | 'transcriptStarts'
+  | 'transcriptEarlier'
   | 'models'
   | 'drafts'
   | 'draftSharedSkills'
@@ -158,6 +171,7 @@ type SessionsSliceKeys =
   | 'changesVersion'
   | 'loadTranscript'
   | 'loadEarlier'
+  | 'trimTranscript'
   | 'applyEvent'
   | 'setSessions'
   | 'clearTranscriptLocal'
@@ -175,6 +189,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
     transcriptErrors: {},
     transcriptFloors: {},
     transcriptStarts: {},
+    transcriptEarlier: {},
     models: {},
     drafts: {},
     draftSharedSkills: {},
@@ -184,49 +199,40 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
 
     loadTranscript(id, force = false) {
       const pending = rt.transcriptLoads.get(id);
-      if (pending) return pending;
+      // A forced read answers for the transcript as it is now, which a read under way may not.
+      if (pending && !force) return pending;
       if (!force && get().loaded[id]) return Promise.resolve();
       const generation = rt.storeGeneration;
-      const paged = getStoreOptions().pagedTranscripts === true;
-      // A paged read has no floor until it lands; hold its events so the snapshot and the stream can
-      // be reconciled by sequence instead of the events landing on an empty list.
-      if (paged) rt.bufferedEvents.set(id, []);
+      // This read replaces the whole list, so an earlier part still on its way has nothing to join.
+      rt.transcriptEarlier.delete(id);
+      // A read has no floor until it lands; hold its events so the snapshot and the stream can be
+      // reconciled by sequence instead of the events landing on an empty list.
+      if (!rt.bufferedEvents.has(id)) rt.bufferedEvents.set(id, []);
       // Register before invoking IPC or notifying subscribers, which may request the same load.
       const request = Promise.resolve().then(async () => {
         if (rt.transcriptLoads.get(id) !== request) return;
         // Clear any previous failure so a retry shows the spinner again, not a stale error.
-        set((s) => {
-          if (!(id in s.transcriptErrors)) return s;
-          const transcriptErrors = { ...s.transcriptErrors };
-          delete transcriptErrors[id];
-          return { transcriptErrors };
-        });
+        set((s) => (id in s.transcriptErrors || id in s.transcriptEarlier
+          ? { transcriptErrors: without(s.transcriptErrors, id), transcriptEarlier: without(s.transcriptEarlier, id) }
+          : s));
         try {
-          if (paged) {
-            const page = await invoke('sessions:transcriptPage', { id });
-            if (rt.transcriptLoads.get(id) !== request || generation !== rt.storeGeneration) return;
-            rt.transcriptIndices.delete(id);
-            set((s) => ({
-              transcripts: { ...s.transcripts, [id]: page.items },
-              loaded: { ...s.loaded, [id]: true },
-              transcriptFloors: page.seq === undefined ? s.transcriptFloors : { ...s.transcriptFloors, [id]: page.seq },
-              transcriptStarts: { ...s.transcriptStarts, [id]: page.start }
-            }));
-            replayBuffered(rt, get, id);
-          } else {
-            const items = await invoke('sessions:transcript', { id });
-            if (rt.transcriptLoads.get(id) !== request || generation !== rt.storeGeneration) return;
-            // The snapshot already contains any streamed text; queued deltas would duplicate it.
-            dropPendingDeltas(rt, id);
-            rt.transcriptIndices.delete(id);
-            set((s) => ({ transcripts: { ...s.transcripts, [id]: items }, loaded: { ...s.loaded, [id]: true } }));
-          }
+          const page = await invoke('sessions:transcriptPage', { id });
+          if (rt.transcriptLoads.get(id) !== request || generation !== rt.storeGeneration) return;
+          // The page already contains any streamed text; queued deltas would duplicate it.
+          dropPendingDeltas(rt, id);
+          rt.transcriptIndices.delete(id);
+          set((s) => ({
+            transcripts: { ...s.transcripts, [id]: page.items },
+            loaded: { ...s.loaded, [id]: true },
+            transcriptFloors: page.seq === undefined ? without(s.transcriptFloors, id) : { ...s.transcriptFloors, [id]: page.seq },
+            transcriptStarts: { ...s.transcriptStarts, [id]: page.start }
+          }));
         } catch (e) {
           if (rt.transcriptLoads.get(id) !== request || generation !== rt.storeGeneration) return;
           // Never throw: the transcript pane stays mounted with a retry instead of loading forever.
           set((s) => ({ transcriptErrors: { ...s.transcriptErrors, [id]: e instanceof Error ? e.message : String(e) } }));
-          if (paged) replayBuffered(rt, get, id);
         }
+        replayBuffered(rt, get, id);
       }).finally(() => {
         if (rt.transcriptLoads.get(id) === request) rt.transcriptLoads.delete(id);
       });
@@ -234,37 +240,70 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
       return request;
     },
 
-    loadEarlier(id) {
-      const start = get().transcriptStarts[id];
-      if (getStoreOptions().pagedTranscripts !== true || start === undefined || start <= 0) return Promise.resolve();
+    loadEarlier(id, limit) {
       const pending = rt.transcriptEarlier.get(id);
       if (pending) return pending;
+      const first = get().transcripts[id]?.find((item) => !isLocalNote(item));
+      if (!((get().transcriptStarts[id] ?? 0) > 0) || !first || rt.transcriptLoads.has(id)) return Promise.resolve();
       const generation = rt.storeGeneration;
-      // The older page brings no floor of its own: events during the read keep counting against the
+      const current = () => generation === rt.storeGeneration && rt.transcriptEarlier.get(id) === request;
+      // The older part brings no floor of its own: events during the read keep counting against the
       // current one, so replay holds them until it returns and then applies them in order.
       rt.bufferedEvents.set(id, []);
       const request = Promise.resolve()
         .then(async () => {
+          if (!current()) return;
+          let error: string | undefined;
           try {
-            const page = await invoke('sessions:transcriptPage', { id, end: start });
-            if (generation !== rt.storeGeneration || rt.transcriptEarlier.get(id) !== request) return;
+            const page = await invoke('sessions:transcriptPage', { id, before: first.id, end: get().transcriptStarts[id], ...(limit ? { limit } : {}) });
+            if (!current()) return;
+            const known = new Set(get().transcripts[id]?.map((item) => item.id));
+            const older = page.items.filter((item) => !known.has(item.id));
+            // Until now these items were unknown here, so what happened to them up to this page is
+            // only in the page. Applying it again would double a tool's output.
+            const added = new Set(older.map((item) => item.id));
+            const inPage = ({ event, seq }: SessionEventEnvelope) =>
+              seq !== undefined && page.seq !== undefined && seq <= page.seq && added.has(event.type === 'item.delta' ? event.id : event.type === 'item.upsert' ? event.item.id : '');
+            for (const itemId of added) dropPendingDeltas(rt, id, itemId);
+            rt.bufferedEvents.set(id, (rt.bufferedEvents.get(id) ?? []).filter((env) => !inPage(env)));
             rt.transcriptIndices.delete(id);
             set((s) => ({
-              transcripts: { ...s.transcripts, [id]: [...page.items, ...(s.transcripts[id] ?? [])] },
+              transcripts: { ...s.transcripts, [id]: [...older, ...(s.transcripts[id] ?? [])] },
               transcriptStarts: { ...s.transcriptStarts, [id]: page.start }
             }));
           } catch (e) {
-            if (generation !== rt.storeGeneration) return;
-            get().toast(e instanceof Error ? e.message : String(e), 'error');
-          } finally {
-            if (generation === rt.storeGeneration) replayBuffered(rt, get, id);
+            if (!current()) return;
+            error = e instanceof Error ? e.message : String(e);
           }
+          // Say so last: a view that wants more asks for it right there, and that read starts its own buffer.
+          rt.transcriptEarlier.delete(id);
+          replayBuffered(rt, get, id);
+          set((s) => ({ transcriptEarlier: error === undefined ? without(s.transcriptEarlier, id) : { ...s.transcriptEarlier, [id]: { error } } }));
         })
         .finally(() => {
           if (rt.transcriptEarlier.get(id) === request) rt.transcriptEarlier.delete(id);
         });
       rt.transcriptEarlier.set(id, request);
+      set((s) => ({ transcriptEarlier: { ...s.transcriptEarlier, [id]: {} } }));
       return request;
+    },
+
+    trimTranscript(id) {
+      // An earlier part on its way was for a reader who has left. A first load still has to land.
+      if (rt.transcriptEarlier.delete(id)) replayBuffered(rt, get, id);
+      set((s) => {
+        const transcriptEarlier = id in s.transcriptEarlier ? { transcriptEarlier: without(s.transcriptEarlier, id) } : {};
+        const list = s.transcripts[id];
+        const cut = list ? keptPartStart(list) : 0;
+        if (!list || cut <= 0) return transcriptEarlier;
+        rt.transcriptIndices.delete(id);
+        const start = s.transcriptStarts[id];
+        return {
+          ...transcriptEarlier,
+          transcripts: { ...s.transcripts, [id]: list.slice(cut) },
+          ...(start === undefined ? {} : { transcriptStarts: { ...s.transcriptStarts, [id]: start + cut } })
+        };
+      });
     },
 
     applyEvent(env) {
@@ -275,8 +314,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         buffered.push(env);
         return;
       }
-      // Paged clients get a floor with the window; anything at or below it is already in the list.
-      // `seq` is absent from an older desktop, in which case nothing is dropped.
+      // A loaded part comes with a floor; anything at or below it is already in the list.
       const floor = get().transcriptFloors[sessionId];
       if (floor !== undefined && env.seq !== undefined && env.seq <= floor) return;
       if (event.type === 'item.delta') {
@@ -372,8 +410,11 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           set((s) => {
             const prev = s.transcripts[sessionId] ?? [];
             const indices = transcriptIndexFor(rt, sessionId, prev);
-            const list = [...prev];
             const idx = indices.get(event.item.id);
+            const bump = event.item.kind === 'tool' && event.item.status !== 'running' && affectsActiveWorkspace(s, sessionId) ? s.changesVersion + 1 : s.changesVersion;
+            // An item older than the loaded part changed. It is no new message, and comes as it is now with its part.
+            if (idx === undefined && env.update && (s.transcriptStarts[sessionId] ?? 0) > 0) return { changesVersion: bump };
+            const list = [...prev];
             let minChanged: number;
             if (idx !== undefined) {
               list[idx] = event.item;
@@ -385,9 +426,9 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
             }
             rt.transcriptIndices.set(sessionId, { list, map: indices });
             recordTranscriptDelta(list, prev, minChanged);
-            const bump = event.item.kind === 'tool' && event.item.status !== 'running' && affectsActiveWorkspace(s, sessionId) ? s.changesVersion + 1 : s.changesVersion;
             return { transcripts: { ...s.transcripts, [sessionId]: list }, changesVersion: bump };
           });
+          if ((get().transcripts[sessionId]?.length ?? 0) > UNSEEN_MAX && !panes.paneShowing(get().layout, sessionId)) get().trimTranscript(sessionId);
           break;
         }
         case 'usage':
@@ -425,6 +466,8 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           dropPendingDeltas(rt, id);
         }
       }
+      for (const id of rt.transcriptEarlier.keys()) if (!ids.has(id)) rt.transcriptEarlier.delete(id);
+      for (const id of rt.bufferedEvents.keys()) if (!ids.has(id)) rt.bufferedEvents.delete(id);
       for (const id of rt.transcriptIndices.keys()) {
         if (!ids.has(id)) rt.transcriptIndices.delete(id);
       }
@@ -460,6 +503,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         for (const id of Object.keys(s.transcriptErrors)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.transcriptFloors)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.transcriptStarts)) if (!ids.has(id)) removed.add(id);
+        for (const id of Object.keys(s.transcriptEarlier)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.activeTerminal)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.models)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.drafts)) if (!ids.has(id)) removed.add(id);
@@ -501,6 +545,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         const transcriptErrors = { ...s.transcriptErrors };
         const transcriptFloors = { ...s.transcriptFloors };
         const transcriptStarts = { ...s.transcriptStarts };
+        const transcriptEarlier = { ...s.transcriptEarlier };
         const activeTerminal = { ...s.activeTerminal };
         const models = { ...s.models };
         const drafts = { ...s.drafts };
@@ -512,6 +557,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           delete transcriptErrors[id];
           delete transcriptFloors[id];
           delete transcriptStarts[id];
+          delete transcriptEarlier[id];
           delete activeTerminal[id];
           delete models[id];
           delete drafts[id];
@@ -526,6 +572,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           transcriptErrors,
           transcriptFloors,
           transcriptStarts,
+          transcriptEarlier,
           activeTerminal,
           models,
           drafts,
@@ -550,23 +597,29 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
     },
 
     clearTranscriptLocal(id) {
+      dropReads(rt, id);
       rt.transcriptIndices.delete(id);
-      set((s) => {
+      set((s) => ({
+        transcripts: { ...s.transcripts, [id]: [] },
         // A cleared transcript starts a new window: the old floor must not hide the new events.
-        const floors = { ...s.transcriptFloors };
-        delete floors[id];
-        return { transcripts: { ...s.transcripts, [id]: [] }, transcriptFloors: floors, transcriptStarts: { ...s.transcriptStarts, [id]: 0 } };
-      });
+        transcriptFloors: without(s.transcriptFloors, id),
+        transcriptStarts: { ...s.transcriptStarts, [id]: 0 },
+        transcriptEarlier: without(s.transcriptEarlier, id)
+      }));
+      // What was said between the clear and this line is in the transcript, not in the empty list.
+      return get().loadTranscript(id, true);
     },
 
     replaceTranscript(id, items) {
-      dropPendingDeltas(rt, id);
+      dropReads(rt, id);
       rt.transcriptIndices.delete(id);
-      set((s) => {
-        const floors = { ...s.transcriptFloors };
-        delete floors[id];
-        return { transcripts: { ...s.transcripts, [id]: items }, loaded: { ...s.loaded, [id]: true }, transcriptFloors: floors };
-      });
+      set((s) => ({
+        transcripts: { ...s.transcripts, [id]: items },
+        loaded: { ...s.loaded, [id]: true },
+        transcriptFloors: without(s.transcriptFloors, id),
+        transcriptStarts: { ...s.transcriptStarts, [id]: 0 },
+        transcriptEarlier: without(s.transcriptEarlier, id)
+      }));
     },
 
     setLocalInfo(sessionId, id, text, opts) {

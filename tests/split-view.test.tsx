@@ -549,7 +549,7 @@ describe('bots in the split', () => {
   const shown = () => useStore.getState().layout.panes.map((pane) => pane.sessionId);
   const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, request]) => request as unknown);
   const answer = (over: Record<string, (request: never) => unknown>) => invoke.mockImplementation(async (channel: string, request: never) =>
-    over[channel] ? over[channel](request) : channel === 'harness:models' ? { models: [] } : channel === 'bots:open' ? { sessionId: 's_chat' } : channel === 'git:summary' ? null : channel === 'sessions:transcript' ? [] : {});
+    over[channel] ? over[channel](request) : channel === 'harness:models' ? { models: [] } : channel === 'bots:open' ? { sessionId: 's_chat' } : channel === 'git:summary' ? null : channel === 'sessions:transcriptPage' ? { items: [], start: 0, total: 0, seq: 0 } : {});
   const box = (pane: HTMLElement) => { pane.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800, right: 1000, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }); return pane; };
   const lift = (row: HTMLElement) => { const dt = dataTransfer(); fireEvent.dragStart(row, { dataTransfer: dt }); return dt; };
   const menu = (row: HTMLElement) => { fireEvent.contextMenu(row); return screen.queryAllByRole('menuitem').map((item) => item.querySelector('.menu-item-label')!.textContent); };
@@ -755,7 +755,7 @@ describe('split restore at boot', () => {
       if (channel === 'settings:get') return settings;
       if (channel === 'sessions:list') return [A, B];
       if (channel === 'terminal:list') return [];
-      if (channel === 'sessions:transcript') return payload?.id === 's_b' ? [user('u_b', 'beta question')] : [user('u_a', 'alpha question')];
+      if (channel === 'sessions:transcriptPage') return { items: [payload?.id === 's_b' ? user('u_b', 'beta question') : user('u_a', 'alpha question')], start: 0, total: 1, seq: 0 };
       return null;
     });
   });

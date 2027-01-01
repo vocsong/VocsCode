@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { resizeObserver } from '../resize-observer';
 import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '@shared/github-pull-request';
 import { HARNESS_BY_ID } from '@shared/harness-meta';
+import { TRANSCRIPT_PAGE_MAX } from '@shared/transcript-page';
 import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { toastError, useStore } from '../store';
 import { chatBotId, openJobPullRequest, showBotDetails, useBots } from '../store/bots';
 import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
-import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
+import { chunkEnd, chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { OngoingActivityStrip } from './OngoingActivityStrip';
@@ -50,6 +51,30 @@ const FOLLOWING: React.CSSProperties = { overflowAnchor: 'none' };
 
 /** Below this many chunks the reconciliation cost is small enough to skip windowing entirely. */
 const VIRTUALIZE_MIN = 150;
+
+/** Earlier items are fetched while less than this many screens are left above the view. */
+const LOAD_AHEAD = 1.5;
+/** Steps that fold into a few rows never fill a screen; after this many items the reader has to ask for more. */
+const AUTO_LOAD_MAX = 2000;
+
+/** What the reader looks at while earlier rows join above it. */
+interface HeldPlace {
+  fromBottom: number;
+  /** The first row in view: its last item, as a row cut at the part's edge grows at its top, and where it ends. */
+  row?: { itemId: string; bottom: number };
+  tries: number;
+}
+
+function holdPlace(el: HTMLElement, chunks: readonly RenderChunk[]): HeldPlace {
+  const edge = el.getBoundingClientRect().top;
+  const ends = new Map(chunks.map((chunk) => [chunkKey(chunk), chunkEnd(chunk)]));
+  for (const row of el.querySelectorAll<HTMLElement>(':scope > .transcript-row')) {
+    const bottom = row.getBoundingClientRect().bottom - edge;
+    const itemId = ends.get(row.dataset.rowKey ?? '');
+    if (bottom > 0 && itemId) return { fromBottom: el.scrollHeight - el.scrollTop, row: { itemId, bottom }, tries: 0 };
+  }
+  return { fromBottom: el.scrollHeight - el.scrollTop, tries: 0 };
+}
 
 /** Memoize PR-shorthand checks per immutable assistant item so streaming only scans the live item. */
 const prShorthandMemo = new WeakMap<TranscriptItem, boolean>();
@@ -148,8 +173,11 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const transcriptError = useStore((s) => s.transcriptErrors[session.id]);
   const loadTranscript = useStore((s) => s.loadTranscript);
   const loadEarlier = useStore((s) => s.loadEarlier);
-  // A paged transcript's first item index; zero on the desktop, where the whole file is loaded.
+  const trimTranscript = useStore((s) => s.trimTranscript);
+  /** Index of the first loaded item; above zero there are earlier ones. */
   const transcriptStart = useStore((s) => s.transcriptStarts[session.id] ?? 0);
+  const earlier = useStore((s) => s.transcriptEarlier[session.id]);
+  useEffect(() => () => trimTranscript(session.id), [trimTranscript, session.id]);
   const plain = usePlainChat(session);
   // A bot's chat has one switch: its details bring the reasoning along.
   const showThinking = useStore((s) => s.showThinking) || session.bot?.role === 'chat';
@@ -199,8 +227,9 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const scrollFrame = useRef(0);
   /** Where the view last was. Only a move up from here is the reader's: following only goes down. */
   const lastTop = useRef(0);
-  /** The reader's distance from the bottom, so prepending older items does not move the view. */
-  const anchor = useRef<{ firstId: string | null; fromBottom: number }>({ firstId: null, fromBottom: 0 });
+  const held = useRef<HeldPlace | null>(null);
+  const drawnChunks = useRef<readonly RenderChunk[]>([]);
+  const firstDrawn = useRef<string | undefined>(undefined);
   const onImageExpand = useCallback((images: LightboxImage[], index: number) => {
     setLightbox({ sessionId: session.id, images, index });
   }, [session.id]);
@@ -238,6 +267,12 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     if (active && !chatBotId(session)) result.push(active);
     return result;
   }, [messages, recaps, session]);
+  // Earlier items joined: note where the reader is while the rows on screen are still the old ones.
+  const firstId = items[0]?.id;
+  if (firstDrawn.current !== firstId) {
+    if (ref.current && firstDrawn.current && items.some((item) => item.id === firstDrawn.current)) held.current = holdPlace(ref.current, drawnChunks.current);
+    firstDrawn.current = firstId;
+  }
   // What only waits for its time is not work, and a hook is over in a moment.
   const worksOn = !!session.ongoing?.some(({ kind, detail }) => kind !== 'hook' && !['wakeup', 'schedule', 'timer', 'cron'].includes(detail ?? ''));
   const pullRequest = session.archived ? undefined : session.pullRequest;
@@ -249,6 +284,10 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   }, [chunks, running]);
 
   const jumpHere = !!jump && jump.sessionId === session.id;
+  /** A search result older than the loaded part. */
+  const jumpMissing = jumpHere && !!loaded && transcriptStart > 0 && !items.some((item) => item.id === jump.itemId);
+  /** Both need what isn't loaded yet: the rest is read, in large parts. */
+  const wantsOlder = findOpen || jumpMissing;
   // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
   const following = stick && !findOpen && !jumpHere;
   const followingRef = useRef(following);
@@ -284,7 +323,6 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // Rendered rows report their height so unmeasured chunks can keep an estimate instead of the
   // list measuring every historical chunk.
   const measureRow = useCallback((key: string, el: HTMLElement) => {
-    el.dataset.rowKey = key;
     if (typeof ResizeObserver !== 'undefined' && !rowObserver.current) {
       rowObserver.current = resizeObserver('transcriptRows', (entries) => {
         // Non-windowed rows use a flex gap; windowed rows carry that gap as padding.
@@ -395,43 +433,59 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     return installMarkdownHandlers(el, openLink, openFile);
   }, [openFile, session]);
 
-  // Prepending older items must not move what the reader is looking at: restore the distance from
-  // the bottom captured before the prepend. Only runs `some` when the head actually changed.
+  // Before paint. In a long list the row may only be drawn once the view is near it: then the next render aligns it.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    const firstId = items[0]?.id ?? null;
-    const previous = anchor.current;
-    if (previous.firstId && firstId !== previous.firstId && items.some((item) => item.id === previous.firstId)) {
-      el.scrollTop = Math.max(0, el.scrollHeight - previous.fromBottom);
+    const place = held.current;
+    drawnChunks.current = chunks;
+    if (!el || !place) return;
+    if (followingRef.current) {
+      held.current = null;
+      return;
     }
-    anchor.current = { firstId, fromBottom: el.scrollHeight - el.scrollTop };
-  }, [items]);
+    if (!place.tries++) el.scrollTop = Math.max(0, el.scrollHeight - place.fromBottom);
+    const chunk = place.row && chunks.findLast((candidate) => chunkEnd(candidate) === place.row?.itemId);
+    const row = chunk && el.querySelector(`[data-row-key="${CSS.escape(chunkKey(chunk))}"]`);
+    if (row && place.row) el.scrollTop += row.getBoundingClientRect().bottom - el.getBoundingClientRect().top - place.row.bottom;
+    if (row || !chunk || place.tries > 3) held.current = null;
+    else setMeasureVersion((v) => v + 1);
+    lastTop.current = el.scrollTop;
+    setScrollTop(el.scrollTop);
+  });
 
   // Before paint, so neither opening a session nor new content shows a frame away from the end.
   useLayoutEffect(followEnd, [followEnd, following, items, session, sessionProcesses, jobsHeight, measureVersion, viewportH]);
 
-  // Near the top of a paged transcript, fetch the previous page automatically (the desktop loads
-  // the whole file at once, so this only runs in a web shell with `transcriptStart > 0`).
-  const earlierBusy = useRef(false);
-  const lastAutoLoad = useRef(0);
+  // A new search asks again, even where the last read failed.
   useEffect(() => {
-    if (!loaded || transcriptStart <= 0 || (ref.current?.scrollTop ?? 0) > 160 || earlierBusy.current) return;
-    if (Date.now() - lastAutoLoad.current < 500) return;
-    lastAutoLoad.current = Date.now();
-    earlierBusy.current = true;
-    void loadEarlier(session.id).finally(() => {
-      earlierBusy.current = false;
-    });
-  }, [loaded, transcriptStart, scrollTop, loadEarlier, session.id]);
+    if (wantsOlder) void loadEarlier(session.id, TRANSCRIPT_PAGE_MAX);
+  }, [wantsOlder, loadEarlier, session.id]);
+
+  // Fetch the part before this one ahead of the reader, and until an opened conversation fills the screen.
+  const autoFrom = useRef<number | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !loaded || transcriptStart <= 0 || earlier) return;
+    if (wantsOlder) {
+      void loadEarlier(session.id, TRANSCRIPT_PAGE_MAX);
+      return;
+    }
+    if (!el.clientHeight || el.scrollTop > el.clientHeight * LOAD_AHEAD) return;
+    autoFrom.current = Math.max(autoFrom.current ?? 0, transcriptStart);
+    if (autoFrom.current - transcriptStart < AUTO_LOAD_MAX) void loadEarlier(session.id);
+  }, [loaded, transcriptStart, earlier, wantsOlder, scrollTop, viewportH, measureVersion, loadEarlier, session.id]);
+
+  const olderFrom = useRef(0);
+  olderFrom.current = wantsOlder ? Math.max(olderFrom.current, transcriptStart) : 0;
+  const olderLoaded = wantsOlder && transcriptStart > 0 && !earlier?.error ? Math.round((1 - transcriptStart / olderFrom.current) * 100) : null;
 
   const onScroll = () => {
     const el = ref.current;
     if (!el) return;
-    anchor.current = { firstId: items[0]?.id ?? null, fromBottom: el.scrollHeight - el.scrollTop };
     const below = el.scrollHeight - el.scrollTop - el.clientHeight;
     const movedUp = el.scrollTop < lastTop.current - 1;
     lastTop.current = el.scrollTop;
+    if (movedUp) autoFrom.current = null;
     // Content growing, or room taken below by a question to the user, is no scrolling away from the end.
     if (following ? movedUp && below > 2 : below >= 80) {
       setStick(false);
@@ -457,21 +511,34 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     []
   );
 
+  // Left before the flash ended: the result was reached, so coming back opens at the end again.
+  const reachedJump = useRef<typeof jump>(null);
+  useEffect(() => () => {
+    if (reachedJump.current) useStore.setState((s) => s.searchJump === reachedJump.current ? { searchJump: null } : {});
+  }, []);
+
   // Jump-to-match from the deep search modal: scroll to the item and flash it. Waits for the
   // transcript to load when the session was not the active one.
   useEffect(() => {
     if (!jump || jump.sessionId !== session.id || !loaded || !ref.current) return;
+    const consume = () => useStore.setState((s) => s.searchJump === jump ? { searchJump: null } : {});
+    if (jumpMissing) {
+      if (!useStore.getState().transcriptEarlier[session.id]?.error) return;
+      useStore.getState().toast('Could not load the older messages this result is in', 'error');
+      consume();
+      return;
+    }
     // Search finds steps too. A match this view leaves out brings the details with it.
     if (plain && !showsItem(chunks, jump.itemId) && items.some((item) => item.id === jump.itemId)) {
       showBotDetails(true);
       return;
     }
     const el = ref.current.querySelector(`[data-item-id="${CSS.escape(jump.itemId)}"]`);
-    const consume = () => useStore.setState((s) => s.searchJump === jump ? { searchJump: null } : {});
     if (!el) {
       consume();
       return;
     }
+    reachedJump.current = jump;
     setStick(false);
     el.scrollIntoView({ block: 'center' });
     el.classList.add('search-jump-hl');
@@ -485,7 +552,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
       clearTimeout(t);
       el.classList.remove('search-jump-hl');
     };
-  }, [jump, loaded, session.id, plain]);
+  }, [jump, loaded, session.id, plain, jumpMissing, earlier?.error]);
 
   // Your message for the stretch being read floats at the top once it scrolls away. Row offsets
   // cover unmounted rows too, so this works the same with windowing on.
@@ -647,14 +714,19 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
               <p>Send a message to start. Type <code>/</code> for commands, <code>@</code> to mention files, paste images to attach them.</p>
             </div>
           )}
-          {virtual && range.start > 0 && <div className="transcript-spacer" style={{ height: tops[range.start] }} aria-hidden />}
           {loaded && transcriptStart > 0 && (
-            <div className="transcript-more">
-              <Button size="sm" variant="ghost" icon="chevron" onClick={() => void loadEarlier(session.id)}>
-                Load earlier
-              </Button>
+            <div className="transcript-more" role={earlier ? 'status' : undefined}>
+              {earlier && !earlier.error ? <><Spinner size={12} /> Loading earlier messages…</> : (
+                <>
+                  {earlier?.error && <span title={earlier.error}>Could not load earlier messages.</span>}
+                  <Button size="sm" variant="ghost" icon={earlier ? 'refresh' : 'chevron'} onClick={() => void loadEarlier(session.id)}>
+                    {earlier ? 'Retry' : 'Load earlier'}
+                  </Button>
+                </>
+              )}
             </div>
           )}
+          {virtual && range.start > 0 && <div className="transcript-spacer" style={{ height: tops[range.start] }} aria-hidden />}
           {visible.map((chunk) => (
             <TranscriptRow key={chunkKey(chunk)} chunk={chunk} sessionId={session.id} canEdit={false} showThinking={showThinking} onImageExpand={onImageExpand} measureRow={measureRow} live={chunk.kind === 'work' && chunk.id === liveWorkId} />
           ))}
@@ -678,7 +750,9 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
       )}
       {/* Messages in a chat are short: pinning one would only cover the next. */}
       {pinnedItem && !plain && <PinnedPrompt key={pinnedItem.id} item={pinnedItem} onJump={() => jumpToPrompt(pinned)} />}
-      <TranscriptFind open={findOpen} onClose={() => setFindOpen(false)} container={ref} revision={chunks} />
+      <TranscriptFind open={findOpen} onClose={() => setFindOpen(false)} container={ref} revision={chunks} olderLoaded={olderLoaded}
+        onRetry={transcriptStart > 0 && earlier?.error ? () => void loadEarlier(session.id, TRANSCRIPT_PAGE_MAX) : undefined} />
+      {jumpMissing && !findOpen && <div className="find-bar" role="status"><Spinner size={12} /> Loading older messages… {olderLoaded ?? 0}%</div>}
       {!stick && (
         <button type="button" className="jump-bottom" onClick={() => { setStick(true); if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }}>
           <Icon name="chevron" size={14} /> {pendingApprovals ? `${pendingApprovals} approval pending` : unseen ? `${unseen} new · Jump to latest` : 'Jump to latest'}

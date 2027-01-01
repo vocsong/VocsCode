@@ -186,7 +186,6 @@
       "src/renderer/src/components/TranscriptFind.tsx|TS2345|r.setEnd(nodes[k], Math.min(end, nodeEnd) - starts[k]);": 1,
       "src/renderer/src/components/TranscriptFind.tsx|TS2345|r.setStart(nodes[k], Math.max(i, starts[k]) - starts[k]);": 2,
       "src/renderer/src/components/TranscriptFind.tsx|TS2532|const nodeEnd = starts[k] + nodes[k].nodeValue!.length;": 2,
-      "src/renderer/src/components/TranscriptFind.tsx|TS2532|current[0].startContainer.parentElement?.scrollIntoView({ block: 'center' });": 1,
       "src/renderer/src/components/TranscriptFind.tsx|TS2532|for (; k < nodes.length && starts[k] < end; k++) {": 1,
       "src/renderer/src/components/TranscriptFind.tsx|TS2532|r.setEnd(nodes[k], Math.min(end, nodeEnd) - starts[k]);": 1,
       "src/renderer/src/components/TranscriptFind.tsx|TS2532|r.setStart(nodes[k], Math.max(i, starts[k]) - starts[k]);": 1,

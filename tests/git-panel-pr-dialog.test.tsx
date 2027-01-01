@@ -91,7 +91,7 @@ beforeEach(() => {
     if (channel === 'git:prComments') return Promise.resolve({ comments: [{ author: 'reviewer', body: 'Looks **good**', createdAt: Date.now() - 3_600_000, url: 'https://github.com/o/r/pull/7#issuecomment-1', authorAssociation: 'MEMBER' }] });
     if (channel === 'git:merge') return Promise.resolve({ ok: true, url: 'https://github.com/o/r/pull/7' });
     if (channel === 'sessions:create') return Promise.resolve({ id: 's_new', title: 'Review PR #7' });
-    if (channel === 'sessions:transcript') return Promise.resolve([]);
+    if (channel === 'sessions:transcriptPage') return Promise.resolve({ items: [], start: 0, total: 0, seq: 0 });
     return Promise.resolve({});
   });
 });

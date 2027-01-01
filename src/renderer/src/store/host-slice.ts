@@ -202,6 +202,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         transcriptErrors: {},
         transcriptFloors: {},
         transcriptStarts: {},
+        transcriptEarlier: {},
         models: {},
         modelCatalog: {},
         availability: {},

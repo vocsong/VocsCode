@@ -67,7 +67,7 @@ beforeEach(() => {
   answers['bots:draftRules'] = () => [];
   answers['settings:update'] = (patch) => { useStore.setState({ settings: { ...useStore.getState().settings!, ...patch } }); };
   answers['bots:open'] = () => ({ sessionId: 's_chat' });
-  answers['sessions:transcript'] = () => [];
+  answers['sessions:transcriptPage'] = () => ({ items: [], start: 0, total: 0, seq: 0 });
   answers['git:folderBranch'] = answers['git:summary'] = () => ({});
   world();
 });

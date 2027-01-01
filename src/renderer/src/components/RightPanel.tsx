@@ -12,6 +12,7 @@ import { DEFAULT_PANEL_TAB, useStore, type FileReveal, type PanelBottomTab, type
 import { useBots } from '../store/bots';
 import { useRoutines } from '../store/routines';
 import { useMinimalUi } from '../ui-mode';
+import { useWholeTranscript } from '../whole-transcript';
 import { BranchesTab } from './BranchesTab';
 import { DiffView } from './DiffView';
 import { GitSetup } from './GitSetup';
@@ -31,9 +32,6 @@ const McpTab = lazy(() => import('./McpTab').then(({ McpTab }) => ({ default: Mc
 const ProcessesTab = lazy(() => import('./ProcessesTab').then(({ ProcessesTab }) => ({ default: ProcessesTab })));
 const RoutinesTab = lazy(() => import('./RoutinesTab').then(({ RoutinesTab }) => ({ default: RoutinesTab })));
 const SubagentsTab = lazy(() => import('./SubagentsTab').then(({ SubagentsTab }) => ({ default: SubagentsTab })));
-
-/** Stable fallback so zustand selectors never return a fresh array (React #185 infinite loop). */
-const EMPTY: never[] = [];
 
 const TABS: { id: PanelTab; label: string; icon: string }[] = [
   { id: 'changes', label: 'Changes', icon: 'diff' },
@@ -491,10 +489,9 @@ function GoalTab({ session }: { session: SessionMeta }) {
  */
 function NativeGoalTab({ session }: { session: SessionMeta }) {
   const command = session.nativeGoal as string;
-  const items = useStore((s) => s.transcripts[session.id] ?? EMPTY);
+  const { items, complete: loaded, error } = useWholeTranscript(session.id);
   // The transcript arrives on an async load, so on first paint it is empty for a session that does
   // have goal commands. Claiming "none sent yet" then would state something the panel cannot know.
-  const loaded = useStore((s) => s.loaded[session.id] === true);
   const sent = useMemo(() => nativeGoalCommands(items, command), [items, command]);
   const latest = sent[sent.length - 1];
   const at = useMemo(() => (latest ? items.findIndex((i) => i.id === latest.id) : -1), [items, latest]);
@@ -519,6 +516,7 @@ function NativeGoalTab({ session }: { session: SessionMeta }) {
       <p className="muted small">
         <code>/{command}</code> belongs to {HARNESS_BY_ID[session.config.harness].name} in this session. Typing it in the composer sends the command straight to the harness, which keeps its own goal state — the app's goal engine stays out of the way.
       </p>
+      {error && <p className="muted small" role="alert">Earlier messages could not be read, so an older command may be missing here.</p>}
       {!loaded ? (
         <Spinner />
       ) : !latest ? (
@@ -563,6 +561,12 @@ function NativeGoalTab({ session }: { session: SessionMeta }) {
 
 /** Subscribes the Usage dashboard to the live transcript; the dashboard itself stays a pure view. */
 function UsageTabPanel({ session, readLimitsOnOpen }: { session: SessionMeta; readLimitsOnOpen: boolean }) {
-  const items = useStore((s) => s.transcripts[session.id] ?? EMPTY);
-  return <SessionUsage session={session} items={items} readLimitsOnOpen={readLimitsOnOpen} />;
+  const { items, complete, error } = useWholeTranscript(session.id);
+  return (
+    <>
+      {!complete && <p className="muted small pad" role="status"><Spinner size={12} /> Counting the whole conversation…</p>}
+      {error && <p className="muted small pad" role="alert">Earlier messages could not be read, so turns, tools and errors only cover the newest part.</p>}
+      <SessionUsage session={session} items={items} readLimitsOnOpen={readLimitsOnOpen} />
+    </>
+  );
 }
