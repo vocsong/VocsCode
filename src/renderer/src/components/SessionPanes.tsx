@@ -145,7 +145,8 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
       {session ? (
         <>
           <Header session={session} paneId={pane.id} />
-          <Transcript session={session} active={active} />
+          {/* A session opens at its end, whatever the one before it was scrolled to. Keys here must differ. */}
+          <Transcript key={`transcript-${session.id}`} session={session} active={active} />
           {/* Its own key: with the composer’s, React leaves old copies of both behind. */}
           <BotDecisions key={`decisions-${session.id}`} session={session} />
           {session.config.harness === 'native' ? (
