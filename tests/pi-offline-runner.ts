@@ -68,6 +68,7 @@ export class PiOfflineRunner {
         VOCS_CODE_MODE_FILE: options.modeFile ?? '', VOCS_CODE_SUBAGENT_DIR: path.join(options.agentDir, 'subagents'),
         // The workspace is the project unless a test says otherwise: that is where .pi/agents is read from.
         VOCS_CODE_PROJECT_ROOT: options.projectRoot ?? options.cwd,
+        VOCS_CODE_ATTACHMENTS_DIR: path.join(options.agentDir, 'attachments'),
         VOCS_CODE_SUBAGENT_COMPLETION_MS: '10',
         VOCS_CODE_PI_COMPETING_TOOL: options.competing ? '1' : '0',
         ...(options.mcpConfig ? { VOCS_CODE_MCP_CONFIG: options.mcpConfig } : {}) },

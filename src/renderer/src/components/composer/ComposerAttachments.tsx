@@ -13,6 +13,7 @@ export function ComposerAttachments({
   files,
   visionWarning,
   onMarkVisionCapable,
+  disabled,
   onRemoveImage,
   onRemoveFile
 }: {
@@ -20,6 +21,8 @@ export function ComposerAttachments({
   files: FileAttachment[];
   visionWarning: VisionWarningInfo | null;
   onMarkVisionCapable: () => void;
+  /** Keeps what is attached fixed while it is being sent. */
+  disabled?: boolean;
   onRemoveImage: (index: number) => void;
   onRemoveFile: (index: number) => void;
 }) {
@@ -43,7 +46,7 @@ export function ComposerAttachments({
             {images.map((im, i) => (
               <div key={i} className="attachment">
                 <img src={`data:${im.mimeType};base64,${im.data}`} alt={im.name ?? 'image'} />
-                <button type="button" onClick={() => onRemoveImage(i)} aria-label="Remove">
+                <button type="button" disabled={disabled} onClick={() => onRemoveImage(i)} aria-label="Remove">
                   <Icon name="x" size={12} />
                 </button>
               </div>

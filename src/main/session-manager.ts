@@ -2,6 +2,7 @@
 import path from 'node:path';
 import type {
   ApprovalDecision,
+  ApprovalResponse,
   ApprovalRequest,
   AppSettings,
   BotSessionTag,
@@ -22,9 +23,10 @@ import { handoffSuggestion } from './merge-suggestion';
 import { fastModeSupport } from '../shared/fast-mode';
 import { HARNESS_BY_ID, assertPermissionModeOffered, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
 import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/ongoing';
-import { validateQuestionResponse } from '../shared/question-response';
+import { isAccepted, validateQuestionResponse } from '../shared/question-response';
 import { createAdapter } from './harness/registry';
 import { ownedAdapter } from './process-context';
+import { removeFiles, retainAnswerImages } from './message-files';
 import { builtinServerIds, resolveForSession } from './mcp';
 import type { ApprovalDraft, HarnessContext } from './harness/types';
 import { gitRoot, type PrRef } from './git';
@@ -1479,21 +1481,36 @@ export class SessionManager {
     return this.withoutControlled(id, () => this.transcripts.clearUncontrolled(id));
   }
 
-  async respondApproval(sessionId: string, requestId: string, decision: ApprovalDecision): Promise<void> {
+  async respondApproval(sessionId: string, requestId: string, response: ApprovalResponse): Promise<void> {
     const active = this.active.get(sessionId);
     const d = active?.approvals.get(requestId);
     if (!active || !d) {
       // A stale card (the harness moved on, or the session stopped) is not an error, but it is worth knowing.
-      this.deps.log('debug', `[${sessionId}] approval ${requestId} answered "${decision.optionId}" but is no longer pending`);
+      this.deps.log('debug', `[${sessionId}] approval ${requestId} answered "${response.optionId}" but is no longer pending`);
+      // Pictures are never taken and then lost: the card keeps them and says why.
+      if (response.images?.length) throw new Error('This question is no longer waiting for an answer, so the images were not sent.');
       return;
     }
     const item = active.liveItems.get(requestId);
     // A rejected response must leave both the pending dialog and its editable audit card intact.
-    if (item?.kind === 'approval') validateQuestionResponse(item.request, decision);
+    if (item?.kind === 'approval') validateQuestionResponse(item.request, response);
+    const { images: attached, ...answer } = response;
+    // Clearing the transcript can take the card away while its question still waits.
+    if (attached?.length && item?.kind !== 'approval') throw new Error('The question card is gone, so the images were not sent.');
+    const decision: ApprovalDecision = answer;
+    // Skipping sends no pictures. Without any, answering stays synchronous: nothing can settle the request in between.
+    if (attached?.length && item?.kind === 'approval' && isAccepted(item.request, response)) {
+      const images = await retainAnswerImages(this.deps.store.sessionDir(sessionId), attached);
+      if (active.approvals.get(requestId) !== d) {
+        await removeFiles(images);
+        throw new Error('The question was already answered or withdrawn.');
+      }
+      decision.images = images;
+    }
     active.approvals.delete(requestId);
     d.resolve(decision);
     // Audit trail for what the user allowed the agent to do; the command itself is on the transcript card.
-    this.deps.log('info', `[${sessionId}] approval ${requestId} → ${decision.optionId}${!active.sharedSkillTurn && item?.kind === 'approval' ? ` (${item.request.title.slice(0, 120)})` : ''}`);
+    this.deps.log('info', `[${sessionId}] approval ${requestId} → ${decision.optionId}${decision.images ? `, ${decision.images.length} image(s)` : ''}${!active.sharedSkillTurn && item?.kind === 'approval' ? ` (${item.request.title.slice(0, 120)})` : ''}`);
     if (item && item.kind === 'approval') {
       item.decision = decision;
       item.decidedAt = Date.now();

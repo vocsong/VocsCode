@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DEFAULT_DICTATION } from '../src/shared/dictation';
-import type { AppSettings, ApprovalDecision, ApprovalRequest, TranscriptItem } from '../src/shared/types';
+import type { AppSettings, ApprovalDecision, ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
 
 const { recording, startRecording } = vi.hoisted(() => {
   const recording = { stop: vi.fn(async (): Promise<Uint8Array | null> => new Uint8Array([82, 73, 70, 70, 1, 2, 3])), cancel: vi.fn(), level: () => 0.5 };
@@ -457,6 +457,160 @@ describe('structured questions', () => {
     expect(screen.queryByText('Apple')).toBeNull();
     expect(screen.queryByText('Blue')).toBeNull();
     expect(screen.getAllByText('No answer provided')).toHaveLength(2);
+  });
+});
+
+describe('answering with images', () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const bytes = Uint8Array.from(atob(PNG), (c) => c.charCodeAt(0));
+  const picture = (name = 'shot.png', type = 'image/png') => new File([bytes], name, { type });
+  const sent = (name = 'shot.png') => ({ name, mimeType: 'image/png', data: PNG });
+  const withImages: ApprovalRequest = { ...question, acceptsImages: true };
+  const drag = (files: File[]) => ({ dataTransfer: { types: ['Files'], files, items: [], dropEffect: 'none' } });
+  const answer = () => screen.getByRole('button', { name: 'Answer' }) as HTMLButtonElement;
+  const thumbs = () => document.querySelectorAll('.approval-images .attachment img').length;
+  const session = (extra: object = {}) => ({ id: 's1', title: 's1', cwd: '/repo', status: 'awaiting', harnessRef: {}, usage: {}, config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask', model: { provider: 'local', model: 'm' } }, ...extra }) as unknown as SessionMeta;
+  beforeEach(() => useStore.setState({ sessions: [session()], models: { s1: [{ id: 'm', provider: 'local', displayName: 'M', supportsImages: true }] } } as never));
+
+  it.each(['Type an answer', contextLabel])('takes an image pasted into "%s" and answers with it alone', async (box) => {
+    render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    expect(answer().disabled).toBe(true);
+    expect(screen.getByText(/attach an image to continue/)).toBeTruthy();
+    // fireEvent returns false once the paste was taken over.
+    expect(fireEvent.paste(screen.getByRole('textbox', { name: box }), { clipboardData: { files: [picture()], getData: () => '' } })).toBe(false);
+    await waitFor(() => expect(thumbs()).toBe(1));
+    expect(answer().disabled).toBe(false);
+    expect(screen.queryByText(/to continue\./)).toBeNull();
+    fireEvent.click(answer());
+    expect(invoke).toHaveBeenCalledWith('approvals:respond', { sessionId: 's1', requestId: 'question1', decision: { optionId: 'answer', note: undefined, answers: {}, images: [sent()] } });
+  });
+
+  it('leaves pasted text to the browser', () => {
+    render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    expect(fireEvent.paste(screen.getByRole('textbox', { name: 'Type an answer' }), { clipboardData: { files: [], getData: () => 'staging' } })).toBe(true);
+    expect(thumbs()).toBe(0);
+    // Word and Excel put a picture of the copied text beside it.
+    const office: Record<string, string> = { 'text/plain': 'staging', 'text/html': '<b>staging</b>' };
+    expect(fireEvent.paste(screen.getByRole('textbox', { name: 'Type an answer' }), { clipboardData: { files: [picture()], getData: (type: string) => office[type] ?? '' } })).toBe(true);
+    expect(thumbs()).toBe(0);
+  });
+
+  it('takes dropped and picked images, and removes one again', async () => {
+    const { container } = render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    const card = container.querySelector('.approval')!;
+    fireEvent.dragOver(card, drag([picture()]));
+    expect(card.className).toContain('image-over');
+    fireEvent.drop(card, drag([picture('dropped.png')]));
+    expect(card.className).not.toContain('image-over');
+    await waitFor(() => expect(thumbs()).toBe(1));
+    fireEvent.change(screen.getByLabelText('Attach images to this answer'), { target: { files: [picture('picked.png')] } });
+    await waitFor(() => expect(thumbs()).toBe(2));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]!);
+    fireEvent.click(answer());
+    expect(invoke).toHaveBeenCalledWith('approvals:respond', expect.objectContaining({ decision: expect.objectContaining({ images: [sent('picked.png')] }) }));
+  });
+
+  it('waits for a picture that is still being read instead of answering without it', async () => {
+    let finish!: () => void;
+    const slow = picture();
+    slow.arrayBuffer = () => new Promise((resolve) => { finish = () => resolve(bytes.buffer as ArrayBuffer); });
+    render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'staging' }));
+    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [slow], getData: () => '' } });
+    expect(answer().disabled).toBe(true);
+    await act(async () => finish());
+    await waitFor(() => expect(answer().disabled).toBe(false));
+    expect(thumbs()).toBe(1);
+  });
+
+  it('refuses other files and an eleventh image, and says so', async () => {
+    render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    const box = screen.getByRole('textbox', { name: contextLabel });
+    fireEvent.paste(box, { clipboardData: { files: [picture('a.svg', 'image/svg+xml'), picture('notes.txt', 'text/plain')], getData: () => '' } });
+    fireEvent.paste(box, { clipboardData: { files: Array.from({ length: 11 }, (_, i) => picture(`${i}.png`)), getData: () => '' } });
+    await waitFor(() => expect(thumbs()).toBe(10));
+    const said = useStore.getState().toasts.map((toast) => toast.text).join('\n');
+    expect(said).toContain('a.svg was not attached');
+    expect(said).toContain('notes.txt was not attached');
+    expect(said).toContain('at most 10 images');
+  });
+
+  it('keeps the text and the images when sending fails, for one retry', async () => {
+    render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    const box = screen.getByRole('textbox', { name: contextLabel }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'The footer is cut off.' } });
+    fireEvent.paste(box, { clipboardData: { files: [picture()], getData: () => '' } });
+    await waitFor(() => expect(thumbs()).toBe(1));
+    invoke.mockRejectedValueOnce(new Error('disk full'));
+    fireEvent.click(answer());
+    expect((screen.getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(useStore.getState().toasts.some((toast) => toast.text.includes('disk full'))).toBe(true));
+    expect(box.value).toBe('The footer is cut off.');
+    expect(thumbs()).toBe(1);
+    fireEvent.click(answer());
+    const calls = invoke.mock.calls.filter(([channel]) => channel === 'approvals:respond');
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+  });
+
+  it('sends no images when the question is skipped', async () => {
+    render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [picture()], getData: () => '' } });
+    await waitFor(() => expect(thumbs()).toBe(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(invoke).toHaveBeenCalledWith('approvals:respond', { sessionId: 's1', requestId: 'question1', decision: { optionId: 'skip', note: undefined, answers: {} } });
+  });
+
+  it.each([
+    ['an adapter that cannot deliver them', question],
+    ['a secret question', { ...withImages, questions: [{ id: 'token', question: 'Token?', secret: true }] }],
+    ['a permission request', { ...request, acceptsImages: true }],
+  ] as const)('offers no images on %s', (_name, req) => {
+    render(<ApprovalCard item={item(req as ApprovalRequest)} sessionId="s1" />);
+    expect(screen.queryByRole('button', { name: 'Attach image' })).toBeNull();
+    fireEvent.paste(screen.getAllByRole('textbox').at(-1)!, { clipboardData: { files: [picture()], getData: () => '' } });
+    expect(document.querySelector('.approval-images')).toBeNull();
+  });
+
+  it('offers no images to a client that may not answer', () => {
+    can.mockImplementation((channel: string) => channel !== 'approvals:respond');
+    const { container } = render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    expect(screen.queryByRole('button', { name: 'Attach image' })).toBeNull();
+    // Not cancelled, so it stays with whatever is behind the card.
+    expect(fireEvent.drop(container.querySelector('.approval')!, drag([picture()]))).toBe(true);
+  });
+
+  it('says when the chosen model is listed as text-only, as the composer does', async () => {
+    useStore.setState({ models: { s1: [{ id: 'm', provider: 'local', displayName: 'M', supportsImages: false }] } } as never);
+    render(<ApprovalCard item={item(withImages)} sessionId="s1" />);
+    expect(screen.queryByText(/is listed as text-only/)).toBeNull();
+    fireEvent.paste(screen.getByRole('textbox', { name: contextLabel }), { clipboardData: { files: [picture()], getData: () => '' } });
+    await screen.findByText(/is listed as text-only/);
+    fireEvent.click(screen.getByRole('button', { name: 'It does accept images' }));
+    expect(invoke).toHaveBeenCalledWith('models:setOverride', { provider: 'local', model: 'm', supportsImages: true });
+  });
+
+  it('shows the saved images on the answered card and opens them in the viewer', async () => {
+    const path = '/data/sessions/s1/attachments/7c9e6679-7425-40de-944b-e07fc1f90ae7-image.png';
+    invoke.mockImplementation(async (channel: string) => channel === 'fs:readImageExternal' ? { mimeType: 'image/png', data: PNG, size: bytes.length, tooLarge: false } : undefined);
+    const expand = vi.fn();
+    render(<ApprovalCard item={item(withImages, { optionId: 'answer', answers: {}, images: [{ name: 'shot.png', mimeType: 'image/png', path }] })} sessionId="s1" onImageExpand={expand} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview shot.png' }));
+    expect(invoke).toHaveBeenCalledWith('fs:readImageExternal', { path });
+    expect(expand).toHaveBeenCalledWith([expect.objectContaining({ name: 'shot.png' })], 0);
+    expect(screen.getByText('Attached image')).toBeTruthy();
+    expect(screen.queryByText('No answer provided')).toBeNull();
+  });
+
+  it('names a saved image that is gone, and one this client may not read', async () => {
+    const saved = item(withImages, { optionId: 'answer', answers: {}, images: [{ name: 'shot.png', mimeType: 'image/png', path: '/data/x-image.png' }] });
+    invoke.mockRejectedValue(new Error('ENOENT'));
+    render(<ApprovalCard item={saved} sessionId="s1" />);
+    await screen.findByText(/shot\.png · no longer available/);
+    cleanup();
+    can.mockImplementation((channel: string) => channel !== 'fs:readImageExternal');
+    render(<ApprovalCard item={saved} sessionId="s1" />);
+    expect(screen.getByText('shot.png')).toBeTruthy();
   });
 });
 

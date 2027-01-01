@@ -12,6 +12,7 @@ import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { CodexExecAdapter } from '../src/main/harness/codex-exec';
 import { PiAdapter } from '../src/main/harness/pi';
+import { retainAnswerImages } from '../src/main/message-files';
 import type { HarnessContext } from '../src/main/harness/types';
 import { emptyUsage } from '../src/main/models/static-models';
 import { RuntimeResolver } from '../src/main/runtime';
@@ -145,7 +146,7 @@ it('keeps the app session ID in the Codex exec SDK and both helpers despite a co
   }
 });
 
-it('passes the app session ID to the Pi process', async () => {
+it('passes the app session ID and the attachment folder answers keep their pictures in to the Pi process', async () => {
   spawnTool.mockImplementation((_bin, _args, { env }) => scriptedChild(({ type, id }) => [
     ...(type === 'get_state' ? ['approvals', 'tools', 'subagents'].map((capability) => ({
       type: 'extension_ui_request', method: 'notify', message: 'VCODE_PI_READY::' + JSON.stringify({
@@ -158,6 +159,10 @@ it('passes the app session ID to the Pi process', async () => {
   try {
     await adapter.start();
     expect(spawnTool.mock.calls[0]?.[2].env?.VOCS_CODE_SESSION_ID).toBe(sessionId);
+    // The session's own folder, not the `pi` one inside it.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64');
+    const [kept] = await retainAnswerImages(root, [{ mimeType: 'image/png', data: png.toString('base64') }]);
+    expect(spawnTool.mock.calls[0]?.[2].env?.VOCS_CODE_ATTACHMENTS_DIR).toBe(path.dirname(kept!.path));
   } finally {
     await adapter.dispose();
   }

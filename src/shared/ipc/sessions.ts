@@ -1,6 +1,6 @@
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from '../housekeep';
 import type {
-  ApprovalDecision,
+  ApprovalResponse,
   CreateSessionRequest,
   EffortLevel,
   HarnessId,
@@ -128,5 +128,5 @@ export interface SessionsContract {
   'agent:resolve': [{ proposalId: string; approve: boolean }, void];
   'agent:reset': [void, void];
 
-  'approvals:respond': [{ sessionId: string; requestId: string; decision: ApprovalDecision }, void];
+  'approvals:respond': [{ sessionId: string; requestId: string; decision: ApprovalResponse }, void];
 }

@@ -5,7 +5,7 @@ import type { FileChange, PermissionMode, TranscriptItem } from '../../shared/ty
 import { truncate } from '../util/async';
 import { diskFs as fs } from '../util/disk-fs';
 import { makeFileChange } from '../util/file-changes';
-import { questionAnswerWithNote } from './question-answers';
+import { questionAnswerWithNote, readableImages } from './question-answers';
 import type { HarnessContext } from './types';
 
 export const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -92,6 +92,7 @@ export async function askClaudeUserQuestion(ctx: HarnessContext, input: Record<s
     kind: 'question',
     title: 'Claude has a question',
     toolName: 'AskUserQuestion',
+    acceptsImages: true,
     input,
     options: [
       { id: 'allow', label: 'Answer', kind: 'allow' },
@@ -108,9 +109,14 @@ export async function askClaudeUserQuestion(ctx: HarnessContext, input: Record<s
     }))
   });
   if (decision.optionId !== 'allow') return { behavior: 'deny', message: decision.note?.trim() || 'The user skipped the question.' };
+  // An AskUserQuestion result is text only, so the pictures go by path: Read is allowed in every
+  // permission mode, a bot's conversation included, and shows Claude the picture itself.
+  const images = readableImages(decision.images, 'Read');
+  // The card has one set of pictures, so with several questions they only stand in for an answer when nothing else does.
+  const imagesOnly = images && !decision.note?.trim() && !Object.values(decision.answers ?? {}).some((answer) => answer.trim());
   const answers: Record<string, string> = {};
   qs.forEach((q, i) => {
-    const a = questionAnswerWithNote(decision.answers?.[String(i)], decision.note);
+    const a = questionAnswerWithNote(decision.answers?.[String(i)], decision.note, images, imagesOnly ? 'Nothing selected or typed; the answer is in the attached images.' : undefined);
     if (a !== undefined) answers[String(q.question ?? '')] = a;
   });
   return { behavior: 'allow', updatedInput: { ...input, answers } };

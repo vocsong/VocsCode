@@ -110,7 +110,7 @@ export async function launchBotsApp({ answer, files = {}, projectName = 'desktop
     const profile = path.join(home, '.pi', 'agent');
     await fs.mkdir(profile, { recursive: true });
     await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ 'scripted-pi': { type: 'api_key', key: 'fixture-not-a-credential' } }));
-    await fs.writeFile(path.join(profile, 'models.json'), JSON.stringify({ providers: { 'scripted-pi': { baseUrl: `${model.url}/v1`, api: 'openai-completions', models: [{ id: 'scripted', name: 'Scripted', reasoning: true }] } } }));
+    await fs.writeFile(path.join(profile, 'models.json'), JSON.stringify({ providers: { 'scripted-pi': { baseUrl: `${model.url}/v1`, api: 'openai-completions', models: [{ id: 'scripted', name: 'Scripted', reasoning: true, input: ['text', 'image'] }] } } }));
   }
   const env = isolatedEnv(userData, {
     HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),

@@ -10,7 +10,8 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
 import type { TranscriptItem } from '../src/shared/types';
 import { piIntegrationPaths, type ScriptedCall } from './pi-offline-runner';
-import { isolatedEnv, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
+import { samplePng } from './support/sample-image';
 
 const enabled = process.env.VOCS_CODE_PI_INTEGRATION === '1';
 const root = path.resolve(__dirname, '..');
@@ -107,18 +108,18 @@ export default (pi) => {
           '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'] }
       }));
       const packaged = process.env.HARNESS_E2E_EXE;
-      const dataArg = `--user-data-dir=${userData}`;
       app = await electron.launch({
         executablePath: packaged || (require('electron') as string),
-        args: packaged ? [dataArg] : [path.join(root, 'out', 'main', 'index.js'), dataArg],
+        args: desktopArgs(userData, packaged),
         env: isolatedEnv(userData, {
           HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData,
           CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
-          PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0'
+          VOCS_CODE_E2E_UI: '1', PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0'
         }),
         timeout: 60_000
       });
       const win = await app.firstWindow();
+      await expectQuietWindow(app);
       await win.getByTestId('new-session').first().click();
       const dialog = win.getByRole('dialog', { name: /^New session/ });
       const first = dialog.getByRole('textbox', { name: 'First prompt (optional)' });
@@ -182,7 +183,7 @@ export default (pi) => {
           && !/^(ELECTRON_RUN_AS_NODE|ANTHROPIC_BASE_URL|CLAUDECODE|PI_CODING_AGENT_DIR)$/.test(key)
           && !key.startsWith('CLAUDE_CODE_') && !key.startsWith('VOCS_CODE_PI_')) env[key] = value;
       }
-      Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+      Object.assign(env, { VOCS_CODE_E2E_UI: '1', VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
       const launch = async () => {
         app = await electron.launch({
@@ -190,6 +191,7 @@ export default (pi) => {
           args: desktopArgs(userData, packaged), env, timeout: 60_000,
         });
         const win = await app.firstWindow();
+        await expectQuietWindow(app);
         await expect.poll(() => win.evaluate(() => typeof window.harness?.invoke), { timeout: 30_000 }).toBe('function');
         expect(await invoke(win, 'app:info', undefined)).toMatchObject({ isPackaged: Boolean(packaged), userData });
         return win;
@@ -306,11 +308,12 @@ export default (pi) => {
           && !/^(ELECTRON_RUN_AS_NODE|ANTHROPIC_BASE_URL|CLAUDECODE|PI_CODING_AGENT_DIR)$/.test(key)
           && !key.startsWith('CLAUDE_CODE_') && !key.startsWith('VOCS_CODE_PI_')) env[key] = value;
       }
-      Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+      Object.assign(env, { VOCS_CODE_E2E_UI: '1', VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
       app = await electron.launch({ executablePath: packaged || (require('electron') as string),
         args: desktopArgs(userData, packaged), env, timeout: 60_000 });
       const win = await app.firstWindow();
+      await expectQuietWindow(app);
       await win.waitForSelector('.brand', { timeout: 60_000 });
       const session = await invoke(win, 'sessions:create', { config: { harness: 'pi', projectRoot: project, useWorktree: false, permissionMode: 'full-auto' }, title: 'Pi Composer interrupt' });
       const id = session.id;
@@ -358,7 +361,7 @@ export default (pi) => {
     }
   }, 180_000);
 
-  it('delivers selected, typed and skipped answers with context from real question cards to Pi and retains them after restart', async () => {
+  it('delivers selected, typed, skipped and pasted-image answers with context from real question cards to Pi and retains them after restart', async () => {
     expect(process.env.VOCS_CODE_E2E_UI).toBe('1');
     const { cli } = piIntegrationPaths();
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-question-app-'));
@@ -381,7 +384,7 @@ export default (pi) => {
           && !/^(ELECTRON_RUN_AS_NODE|ANTHROPIC_BASE_URL|CLAUDECODE|PI_CODING_AGENT_DIR)$/.test(key)
           && !key.startsWith('CLAUDE_CODE_') && !key.startsWith('VOCS_CODE_PI_')) env[key] = value;
       }
-      Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+      Object.assign(env, { VOCS_CODE_E2E_UI: '1', VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
       // The transcript preview must never reach the real GitHub account.
       await fs.writeFile(path.join(tmp, process.platform === 'win32' ? 'gh.cmd' : 'gh'),
@@ -392,6 +395,7 @@ export default (pi) => {
         app = await electron.launch({ executablePath: packaged || (require('electron') as string),
           args: desktopArgs(userData, packaged), env, timeout: 60_000 });
         const page = await app.firstWindow();
+        await expectQuietWindow(app);
         await page.waitForSelector('.brand', { timeout: 60_000 });
         return page;
       };
@@ -404,6 +408,7 @@ export default (pi) => {
         { answer: 'staging', comment: 'Wait for my release window.', cancelled: false },
         { answer: 'a disposable preview', comment: 'Delete it after review.', cancelled: false },
         { answer: undefined, comment: 'I need to check with the team.', cancelled: true },
+        { answer: undefined, comment: 'This is what it looks like.', cancelled: false, image: samplePng() },
       ];
       for (const [index, expected] of cases.entries()) {
         const toolId = `question-${index}`;
@@ -412,7 +417,15 @@ export default (pi) => {
         await card.waitFor({ state: 'visible', timeout: 30_000 });
         for (const choice of choices) expect(await card.getByText(choice.description, { exact: true }).isVisible()).toBe(true);
         expect(await card.getByRole('button', { name: 'Answer', exact: true }).isDisabled()).toBe(true);
-        if (index === 1) await card.getByPlaceholder('Type an answer').fill(expected.answer!);
+        if (expected.image) {
+          await card.getByPlaceholder('Type an answer').evaluate((el, base64) => {
+            const clipboardData = new DataTransfer();
+            clipboardData.items.add(new File([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], 'screen.png', { type: 'image/png' }));
+            el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+          }, expected.image.toString('base64'));
+          await card.getByAltText('screen.png').waitFor();
+          expect(await card.getByRole('button', { name: 'Answer', exact: true }).isEnabled(), 'an image alone is an answer').toBe(true);
+        } else if (index === 1) await card.getByPlaceholder('Type an answer').fill(expected.answer!);
         else await card.getByRole('button', { name: index === 2 ? 'production' : 'staging', exact: true }).click();
         if (index === 0) {
           await card.getByLabel('Additional context (optional)').fill('"'.repeat(25_000));
@@ -436,15 +449,18 @@ export default (pi) => {
         expect(result).toContain(`"cancelled": ${expected.cancelled}`);
         if (expected.answer) expect(result).toContain(`"answer": "${expected.answer}"`);
         else expect(result).not.toContain('"answer":');
-        expect(items.some((item) => item.kind === 'assistant' && item.text === `QUESTION_SEEN:${result}`)).toBe(true);
+        // The tool row shows a picture as "[image]"; the model's own count says it arrived as one.
+        const text = expected.image ? result.replace(/\n\[image\]$/, '') : result;
+        if (expected.image) expect(result).toMatch(/"attachedImages": 1[\s\S]*\n\[image\]$/);
+        expect(items.some((item) => item.kind === 'assistant' && item.text === `QUESTION_SEEN:${text}${expected.image ? '\nIMAGES_SEEN:1' : ''}`)).toBe(true);
         const answered = items.filter((item) => item.kind === 'approval').at(-1) as Extract<TranscriptItem, { kind: 'approval' }>;
         expect(answered.request.toolName).toBe('ask_user');
         expect(answered.decision).toMatchObject({ optionId: expected.cancelled ? 'deny' : 'allow', note: expected.comment });
         if (expected.answer) expect(answered.decision?.answers).toEqual({ answer: expected.answer });
       }
       const saved = await invoke(win, 'sessions:transcript', { id });
-      expect(saved.filter((item) => item.kind === 'approval')).toHaveLength(3);
-      expect(saved.filter((item) => item.kind === 'tool')).toHaveLength(3);
+      expect(saved.filter((item) => item.kind === 'approval')).toHaveLength(cases.length);
+      expect(saved.filter((item) => item.kind === 'tool')).toHaveLength(cases.length);
       expect(new Set(saved.map((item) => item.id)).size).toBe(saved.length);
       const restart = async () => {
         if (!app) throw new Error('Missing Electron instance');
@@ -457,6 +473,7 @@ export default (pi) => {
       const decided = win.locator('.approval.decided');
       for (const expected of cases) await decided.filter({ hasText: expected.comment }).waitFor({ state: 'visible', timeout: 20_000 });
       expect(await decided.count()).toBe(cases.length);
+      await expect.poll(() => decided.getByAltText('screen.png').evaluate((img: HTMLImageElement) => img.naturalWidth).catch(() => 0), { timeout: 20_000 }).toBeGreaterThan(0);
 
       // Unlike a question, the merge request must settle before the user responds, even in Full.
       const merge = { url: 'https://github.com/acme/repo/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Ship the widget.', reason: 'Owner review.' };
@@ -470,15 +487,15 @@ export default (pi) => {
         expect(tool(posted, toolId).output).toContain('Not merged');
         return posted.filter(item => item.kind === 'info' && item.mergeRequest);
       };
-      const original = await requestMerge('request-merge', 4);
+      const original = await requestMerge('request-merge', 5);
       expect(original).toMatchObject([{ mergeRequest: { ...merge, source: 'tool', sessionId: id } }]);
       win = await restart();
       await win.getByTestId('session-row').filter({ hasText: 'Pi structured questions' }).click();
-      expect(await requestMerge('repeat-merge', 5)).toEqual(original);
+      expect(await requestMerge('repeat-merge', 6)).toEqual(original);
       const handoff = win.getByRole('region', { name: 'Pull request handoff' });
       await handoff.getByRole('button', { name: 'Dismiss' }).click();
       await handoff.getByText('Merge request dismissed').waitFor();
-      expect(await requestMerge('request-again', 6)).toMatchObject([
+      expect(await requestMerge('request-again', 7)).toMatchObject([
         { mergeRequest: { outcome: 'dismissed' } }, { mergeRequest: { ...merge, sessionId: id } }
       ]);
       await handoff.getByRole('button', { name: 'Dismiss' }).waitFor();

@@ -141,6 +141,10 @@ Coverage these areas must retain:
   an automated run. E2E runs (`VOCS_CODE_E2E_UI`, `HARNESS_E2E`) skip the question unless `VOCS_CODE_CLOSE_WARNING=1`,
   so a suite that sets it has to answer the dialog or end the process itself: Playwright's `app.close()` waits for ever.
   `tests/e2e.closing.test.ts` closes, crashes and reopens the real app, and sends it what Windows sends at shutdown.
+- **Pictures in an answer:** a question card takes pictures only when the adapter says it can deliver them (`acceptsImages`), so one is never taken and
+  then lost; a skip sends none, a failed send keeps them, and the saved answer holds file references, not image data. `tests/question-response.test.ts` and
+  `tests/approval-card.test.tsx` cover the rules; `tests/e2e.pi-tools.test.ts`, `tests/e2e.pi-sdk.test.ts` and `tests/e2e.bots.test.ts` prove the model gets the picture.
+  The bots one also runs on an installed Pi with `VOCS_CODE_E2E_BOTS_HARNESS=pi`.
 
 Opt-in runs:
 

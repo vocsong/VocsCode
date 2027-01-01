@@ -7,11 +7,12 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Page } from 'playwright-core';
+import type { Locator, Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BOT_STORE_FILENAME } from '../src/main/bots/private-files';
 import { canonicalJson, sha256 } from '../src/main/verification/records';
 import type { BotJob } from '../src/shared/bots';
+import { samplePng } from './support/sample-image';
 import testMatrix from './fixtures/test-matrix.json';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
 import type { ModelAnswer, ModelTurn } from './support/scripted-model';
@@ -55,6 +56,23 @@ const trespass = (project: string, harness: 'claude' | 'pi') => {
 const say = async (win: Page, text: string): Promise<void> => {
   await win.locator('.composer-box textarea').fill(text);
   await win.getByRole('button', { name: 'Send', exact: true }).click();
+};
+/** Hands the page a picture the way a paste or a drop from the desktop does, without touching the real clipboard. */
+const give = (target: Locator, how: 'paste' | 'drop', data: Buffer): Promise<void> => target.evaluate((el, [kind, base64]) => {
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], 'footer.png', { type: 'image/png' }));
+  const init = { bubbles: true, cancelable: true };
+  if (kind === 'paste') { el.dispatchEvent(new ClipboardEvent('paste', { ...init, clipboardData: transfer })); return; }
+  el.dispatchEvent(new DragEvent('dragover', { ...init, dataTransfer: transfer }));
+  el.dispatchEvent(new DragEvent('drop', { ...init, dataTransfer: transfer }));
+}, [how, data.toString('base64')] as const);
+/** Every picture in a model request, in either API's shape. */
+const pictures = (value: unknown): string[] => {
+  if (!value || typeof value !== 'object') return [];
+  const part = value as { type?: string; source?: { data?: string }; image_url?: { url?: string } };
+  if (part.type === 'image' && part.source?.data) return [part.source.data];
+  if (part.type === 'image_url' && part.image_url?.url) return [part.image_url.url.split(',')[1] ?? ''];
+  return Object.values(value).flatMap(pictures);
 };
 const tab = (win: Page, name: string) => win.getByRole('group', { name: 'Session list layout' }).getByRole('button', { name });
 const jobs = (): Promise<BotJob[]> => world!.invoke('bots:snapshot', undefined).then((state) => state.jobs);
@@ -1319,6 +1337,83 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     await world!.win.getByTestId('bot-stopped').waitFor(soon);
     expect(await world!.win.locator('.transcript').locator('.msg-text, .md, .bot-note, .tool-card, .work-head, .turn-footer, .bot-update').allInnerTexts(), 'the same after a restart').toEqual(before);
   }, 180_000);
+
+  // Also runs on an installed Pi, with VOCS_CODE_E2E_BOTS_HARNESS=pi.
+  it('answers a question with a picture, in a bot’s chat and in a session, and the model gets to see it', async () => {
+    const png = samplePng(320, 200);
+    const seen: { prompt: string; images: string[]; results: string[] }[] = [];
+    let asking = '';
+    const { win, shot } = await open({
+      ...(pi ? { harness: 'pi' as const } : {}),
+      answer: (turn) => {
+        // Pi hands a tool's picture to this API as a message of its own, right after the result.
+        const ask = turn.prompt.startsWith('Attached image') ? asking : /Look at the (?:bot|session) footer$/.exec(turn.prompt)?.[0];
+        if (!ask) return { text: 'Footer' };
+        asking = ask;
+        const images = pictures(turn.body.messages);
+        if (images.length) { seen.push({ prompt: ask, images, results: turn.results }); return { text: `I can see it. ${ask}.` }; }
+        const file = /- (\S.*-image\.png)/.exec(turn.results.join('\n'))?.[1];
+        if (file) return { calls: [{ tool: 'Read', args: { file_path: file } }] };
+        const question = 'Can you share a redacted screenshot?';
+        return { calls: [pi ? { tool: 'ask_user', args: { question } }
+          : { tool: 'AskUserQuestion', args: { questions: [{ question, header: 'Screenshot', multiSelect: false, options: [{ label: 'Yes', description: 'I have one.' }, { label: 'No', description: 'I do not.' }] }] } }] };
+      }
+    });
+    const answered = async (place: string, how: 'paste' | 'drop', text?: string) => {
+      const card = world!.win.locator('.approval.pending');
+      await card.waitFor(soon);
+      const answer = card.getByRole('button', { name: 'Answer', exact: true });
+      expect(await answer.isDisabled()).toBe(true);
+      await give(how === 'paste' ? card.getByLabel('Type an answer') : card, how, png);
+      await card.getByAltText('footer.png').waitFor();
+      expect(await world!.win.locator('.composer .attachment').count(), 'the card kept it').toBe(0);
+      if (text) await card.getByLabel('Type an answer').fill(text);
+      for (const uiMode of ['zen', 'standard'] as const) {
+        await world!.invoke('settings:update', { uiMode });
+        await world!.win.waitForFunction((mode) => document.documentElement.dataset.ui === mode, uiMode);
+        await shot(`answer-image-${place}-${uiMode}-before`);
+      }
+      await answer.click();
+      await world!.win.getByText(`I can see it. Look at the ${place} footer.`).waitFor(soon);
+      await saved(place);
+      for (const uiMode of ['zen', 'standard'] as const) {
+        await world!.invoke('settings:update', { uiMode });
+        await world!.win.waitForFunction((mode) => document.documentElement.dataset.ui === mode, uiMode);
+        await shot(`answer-image-${place}-${uiMode}-after`);
+      }
+    };
+    const saved = async (place: string) => {
+      const card = world!.win.locator('.approval.decided');
+      await expect.poll(() => card.getByAltText('footer.png').evaluate((img: HTMLImageElement) => img.naturalWidth).catch(() => 0), { ...soon, message: `${place}: the answered card shows it` }).toBeGreaterThan(0);
+    };
+
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    await say(win, 'Look at the bot footer');
+    await answered('bot', 'paste');
+
+    // Asking first is the strictest tier that can still work: opening the picture must not need a second approval.
+    const session = await world!.invoke('sessions:create', { config: { harness: pi ? 'pi' : 'claude', projectRoot: world!.project, useWorktree: false, permissionMode: 'ask' }, title: 'Footer check' });
+    await tab(win, 'Recent').click();
+    await win.getByTestId('session-row').filter({ hasText: 'Footer check' }).click();
+    await say(win, 'Look at the session footer');
+    await answered('session', 'drop', 'The left one.');
+
+    for (const place of ['bot', 'session']) {
+      const got = seen.find((entry) => entry.prompt === `Look at the ${place} footer`)!;
+      expect(got.images, `${place}: exactly the picture, once`).toEqual([png.toString('base64')]);
+    }
+    const items = await world!.invoke('sessions:transcript', { id: session.id });
+    const approvals = items.filter((item) => item.kind === 'approval');
+    expect(approvals, 'one question, no extra approval').toHaveLength(1);
+    expect(approvals[0]).toMatchObject({ decision: { optionId: 'allow', answers: { [pi ? 'answer' : '0']: 'The left one.' }, images: [{ name: 'footer.png', mimeType: 'image/png' }] } });
+    expect(JSON.stringify(approvals), 'the transcript holds a reference, not the bytes').not.toContain(png.toString('base64').slice(0, 60));
+
+    await world!.relaunch();
+    await tab(world!.win, 'Recent').click();
+    await world!.win.getByTestId('session-row').filter({ hasText: 'Footer check' }).click();
+    await saved('after a restart');
+  }, 240_000);
 
   it('B-05, B-26: says what the bot is doing above the jobs it has running, without saying it twice', async () => {
     const gates = { reply: () => undefined as void, job: () => undefined as void };

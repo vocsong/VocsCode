@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { samplePng } from './support/sample-image';
 import { PiOfflineRunner, piIntegrationPaths, type PiEvent } from './pi-offline-runner';
 
 const enabled = process.env.VOCS_CODE_PI_INTEGRATION === '1';
@@ -61,6 +62,39 @@ describe.skipIf(!enabled)('Pi structured questions over the real runtime', () =>
     expect(final?.message.content).toEqual([{ type: 'text', text: `QUESTION_SEEN:${text(ended[0])}` }]);
     expect(events.filter((event) => event.type === 'extension_error')).toEqual([]);
     expect(events.filter((event) => event.type === 'agent_settled')).toHaveLength(1);
+  });
+
+  it('puts an attached image in front of the model as an image', async () => {
+    const folder = path.join(root, 'agent', 'attachments');
+    const name = '7c9e6679-7425-40de-944b-e07fc1f90ae7-image.png';
+    await fs.mkdir(folder); await fs.writeFile(path.join(folder, name), samplePng());
+    const from = runner.events.length;
+    await runner.request('prompt', { message: JSON.stringify({ calls: [{ id: 'question1', name: 'ask_user', arguments: input }] }) });
+    const request = await runner.waitFor(questionRequest, from);
+    runner.send({ type: 'extension_ui_response', id: request.id, value: JSON.stringify({ cancelled: false, images: [name] }) });
+    await runner.waitFor((event) => event.type === 'agent_settled', from);
+    const events = runner.events.slice(from);
+    const ended = events.find((event) => event.type === 'tool_execution_end')!;
+    expect(ended.isError).toBe(false);
+    // Small enough for Pi's own resizer to leave alone.
+    expect(ended.result.content[1]).toEqual({ type: 'image', mimeType: 'image/png', data: samplePng().toString('base64') });
+    expect(ended.result.content).toHaveLength(2);
+    const final = events.filter((event) => event.type === 'message_end' && event.message?.role === 'assistant').at(-1);
+    expect(final?.message.content[0].text).toContain('IMAGES_SEEN:1');
+  });
+
+  it('leaves fitting a large screenshot to Pi, which tells the model how it was scaled', async () => {
+    const folder = path.join(root, 'agent', 'attachments');
+    const name = '7c9e6679-7425-40de-944b-e07fc1f90ae7-image.png';
+    await fs.mkdir(folder); await fs.writeFile(path.join(folder, name), samplePng(3000, 1500));
+    const from = runner.events.length;
+    await runner.request('prompt', { message: JSON.stringify({ calls: [{ id: 'question1', name: 'ask_user', arguments: input }] }) });
+    const request = await runner.waitFor(questionRequest, from);
+    runner.send({ type: 'extension_ui_response', id: request.id, value: JSON.stringify({ cancelled: false, images: [name] }) });
+    await runner.waitFor((event) => event.type === 'agent_settled', from);
+    const result = runner.events.slice(from).find((event) => event.type === 'message_end' && event.message?.role === 'toolResult')!.message;
+    expect(result.content.filter((part: PiEvent) => part.type === 'image')).toHaveLength(1);
+    expect(result.content.at(-1).text).toMatch(/original 3000x1500, displayed at \d+x\d+/);
   });
 
   it('does not turn a question answer into a tool-permission grant', async () => {

@@ -66,7 +66,7 @@ describe('Claude structured question answers', () => {
     });
     expect(requestApproval).toHaveBeenCalledTimes(1);
     expect(requestApproval.mock.calls[0]![0]).toEqual({
-      kind: 'question', title: 'Claude has a question', toolName: 'AskUserQuestion', input,
+      kind: 'question', title: 'Claude has a question', toolName: 'AskUserQuestion', acceptsImages: true, input,
       options: [{ id: 'allow', label: 'Answer', kind: 'allow' }, { id: 'deny', label: 'Skip', kind: 'deny' }],
       questions: [{ id: '0', header: 'Storage', question: 'Which database?', options: input.questions[0]!.options, allowOther: true }]
     });
@@ -98,6 +98,30 @@ describe('Claude structured question answers', () => {
         'Any cache?': 'No answer selected.\n\nAdditional context: Offline first.'
       } }
     });
+  });
+
+  it('gives Claude the attached images as files to open, in the text that is all its answer can carry', async () => {
+    const images = ['a', 'b'].map((id) => ({ name: `${id}.png`, mimeType: 'image/png', path: `/data/attachments/${id}-image.png` }));
+    const told = async (decision: Partial<ApprovalDecision>) => {
+      const result = await (await makeAdapter({ optionId: 'allow', ...decision })).ask();
+      if (result?.behavior !== 'allow') throw new Error('The answer was not accepted.');
+      return (result.updatedInput as { answers: Record<string, string> }).answers['Which database?'];
+    };
+    expect(await told({ images: images.slice(0, 1) })).toBe('Nothing selected or typed; the answer is in the attached images.\n\nThe user attached an image to this reply. Open it with the Read tool before you continue:\n- /data/attachments/a-image.png');
+    expect(await told({ images, answers: { '0': 'SQLite' }, note: 'See the chart.' })).toBe('SQLite\n\nAdditional context: See the chart.\n\nThe user attached 2 images to this reply. Open each one with the Read tool before you continue:\n- /data/attachments/a-image.png\n- /data/attachments/b-image.png');
+  });
+
+  it('does not call a question answered by the images when another one was answered', async () => {
+    const questions = [{ question: 'Which database?' }, { question: 'Any cache?' }];
+    const images = [{ name: 'a.png', mimeType: 'image/png', path: '/data/a-image.png' }];
+    const told = async (answers: Record<string, string>) => {
+      const result = await (await makeAdapter({ optionId: 'allow', answers, images })).ask({ questions });
+      if (result?.behavior !== 'allow') throw new Error('The answer was not accepted.');
+      return (result.updatedInput as { answers: Record<string, string> }).answers['Any cache?'];
+    };
+    expect(await told({ '0': 'SQLite' })).toMatch(/^No answer selected\.\n\nThe user attached an image to this reply\./);
+    expect(await told({ '1': '  ' })).toMatch(/^Nothing selected or typed; the answer is in the attached images\./);
+    expect(await told({})).toMatch(/^Nothing selected or typed; the answer is in the attached images\./);
   });
 
   it('uses the trimmed denial comment on Skip and never returns stale selected answers', async () => {
