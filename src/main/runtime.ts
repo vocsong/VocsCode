@@ -260,7 +260,10 @@ export function runCapture(
       ended?.();
       resolve(result(code, extraStderr, timedOut));
     };
-    const stop = (): void => void killTree(child).then(() => settle(null, '\nstopped'));
+    const stop = (): void => {
+      const gone = new Promise<void>((done) => child.once('exit', () => done()));
+      void Promise.all([killTree(child), gone]).then(() => settle(null, '\nstopped'));
+    };
     const timeout = setTimeout(() => {
       void killTree(child);
       // Grandchildren can inherit the pipes and keep stdio open (cmd.exe-wrapped shims on
