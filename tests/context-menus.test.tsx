@@ -71,7 +71,7 @@ describe('sidebar context menus', () => {
   it('offers the folder actions on a folder header, with removal last and destructive', () => {
     const { container } = setup();
     rightClick(container.querySelector('.project-header') as HTMLElement);
-    expect(menuLabels()).toEqual(['New session in a', 'Collapse folder', 'Copy path', 'Remove folder from Vocs Code']);
+    expect(menuLabels()).toEqual(['New session in a', 'Collapse folder', 'Verification', 'Copy path', 'Remove folder from Vocs Code']);
     const remove = [...document.querySelectorAll<HTMLElement>('[data-testid="context-menu"] .menu-item')].at(-1)!;
     expect(remove.classList.contains('danger')).toBe(true);
   });
