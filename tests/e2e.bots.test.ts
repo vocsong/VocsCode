@@ -10,9 +10,9 @@ import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BOT_STORE_FILENAME } from '../src/main/bots/private-files';
-import { checkMatrix } from '../scripts/matrix-check.mjs';
 import { canonicalJson, sha256 } from '../src/main/verification/records';
 import type { BotJob } from '../src/shared/bots';
+import testMatrix from './fixtures/test-matrix.json';
 import { git, launchBotsApp, there, type BotsApp, type BotsAppOptions } from './support/bots-app';
 import type { ModelAnswer, ModelTurn } from './support/scripted-model';
 
@@ -904,27 +904,15 @@ describe.runIf(enabled)('electron e2e: bots', () => {
       /Who can act: a separate reviewer \(1\)/, /Who can act: the repository’s owner \(1\)[\s\S]*Live approval check[\s\S]*NOT_RUN/, /Who can act: GitHub \(1\)/, /Who can act: nobody in the app yet \(1\)[\s\S]*Tests this change affects/]) expect(text).toMatch(part);
     // Which tests really ran: first with a shard that never reported, then with all of them.
     const ran = panel.getByTestId('test-matrix-section');
-    const expected = JSON.parse(await fs.readFile(path.join(__dirname, '../scripts/matrix-expected.json'), 'utf8'));
-    const matrix = (left?: string) => ({
-      schemaVersion: 1, repository: 'acme/desktop', kind: 'develop-pr', commit: 'c'.repeat(40), head, runId: 1, attempt: 1, source: 'target',
-      ...checkMatrix({
-        expected, kind: 'develop-pr', commit: 'c'.repeat(40), runId: 1, exempt: { 'no-builder-code': true },
-        jobs: [...expected.groups, ...expected.uncounted].flatMap((group) => Array.from({ length: group.shards ?? 1 }, (_, i) => ({ name: group.job.replace('{shard}', String(i + 1)), conclusion: 'success', labels: [group.runner ?? 'ubuntu-latest'] }))),
-        reports: [['offline', 1, 3, 'linux'], ['offline', 2, 3, 'linux'], ['offline', 3, 3, 'linux'], ['bots-e2e', 1, 1, 'win32']].filter(([suite, shard]) => `${suite}-${shard}` !== left).map(([suite, shard, shards, platform]) => ({
-          artifact: `test-group-${suite}-${shard}`,
-          report: { schemaVersion: 1, suite, shard, shards, commit: 'c'.repeat(40), runId: 1, platform, arch: 'x64', tests: { passed: 900 + Number(shard), failed: 0, skipped: 2 * Number(suite === 'offline'), undeclaredSkips: 0, undeclaredNames: [], files: 60, filesSha256: sha256(`${suite}${shard}`), success: true } }
-        }))
-      })
-    });
     await ran.locator('> summary').click();
     await ran.getByText('CI has not run for commit').waitFor(soon);
-    for (const [left, verdict, said] of [['offline-2', 'Incomplete', /3 of 4 expected[\s\S]*Offline tests 2 of 3\s+unknown\s+Not confirmed\s+No report arrived\./], [undefined, 'Complete', /4 of 4 expected[\s\S]*Bots E2E\s+901 run, 0 skipped\s+Ran[\s\S]*macOS\s+All tests\s+–\s+Not run/]] as const) {
-      await setGithub((state) => { state.matrix = matrix(left); });
+    for (const [saved, verdict, said] of [['incomplete', 'Incomplete', /3 of 4 expected[\s\S]*Offline tests 2 of 3\s+unknown\s+Not confirmed\s+No report arrived\./], ['complete', 'Complete', /4 of 4 expected[\s\S]*Bots E2E\s+10 run, 0 skipped\s+Ran[\s\S]*macOS\s+All tests\s+–\s+Not run/]] as const) {
+      await setGithub((state) => { state.matrix = { schemaVersion: 1, repository: 'acme/desktop', kind: 'develop-pr', commit: 'c'.repeat(40), head, runId: 1, attempt: 1, source: 'target', ...testMatrix[saved] }; });
       await ran.getByRole('button', { name: 'Read tests again' }).click();
       await ran.getByText(`Which tests really ran: ${verdict}`).waitFor(soon);
       expect(await ran.innerText()).toMatch(said);
       await ran.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-      await shot(`tests-${verdict.toLowerCase()}`);
+      await shot(`tests-${saved}`);
     }
     // Unfolding it in the conversation leaves the strip above the composer as it was.
     expect(await win.getByTestId('ongoing-jobs').getByTestId('verification-sources').count()).toBe(0);

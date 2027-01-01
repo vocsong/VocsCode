@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PREFIX, checkMatrix, exemptions, EXEMPTIONS, PROBLEMS, readReports, REPORT_FILE, summary, type Expected, type MatrixInput } from '../scripts/matrix-check.mjs';
 import { countTests } from '../scripts/group-report.mjs';
+import testMatrix from './fixtures/test-matrix.json';
 import type { gh } from '../src/main/git/exec';
 import { jobTestMatrix, matrixSchema } from '../src/main/verification/matrix';
 import { MATRIX_EXEMPTIONS, MATRIX_PROBLEMS, type TestMatrix } from '../src/shared/test-matrix';
@@ -203,6 +204,11 @@ describe('in the app', () => {
   it('has words for every problem and exemption the script knows', () => {
     expect(Object.keys(MATRIX_PROBLEMS)).toEqual(Object.keys(PROBLEMS));
     expect(MATRIX_EXEMPTIONS).toEqual(EXEMPTIONS);
+  });
+
+  it('keeps the results the bots E2E shows equal to what the script says', () => {
+    const shown = (change: (reports: Sent[]) => unknown = () => undefined) => run('develop-pr', ({ input, reports }) => { input.exempt = { 'no-builder-code': true }; drop(reports, 3); change(reports); });
+    expect(testMatrix).toEqual(JSON.parse(JSON.stringify({ complete: shown(), incomplete: shown((reports) => drop(reports, 1)) })));
   });
 
   const saved = (over: object = {}) => ({ schemaVersion: 1, repository: 'o/r', event: 'pull_request', kind: 'develop-pr', commit, head, runId: 42, attempt: 2, source: 'target', expectedSha256: 'x', ...run('develop-pr', ({ input, reports }) => { input.exempt = { 'no-builder-code': true }; drop(reports, 1); drop(reports, 2); }), ...over });
