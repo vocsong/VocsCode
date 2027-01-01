@@ -949,7 +949,7 @@ describe.runIf(enabled)('electron e2e: bots', () => {
     const ran = panel.getByTestId('test-matrix-section');
     await ran.locator('> summary').click();
     await ran.getByText('CI has not run for commit').waitFor(soon);
-    for (const [saved, verdict, said] of [['incomplete', 'Incomplete', /3 of 4 expected[\s\S]*Offline tests 2 of 3\s+unknown\s+Not confirmed\s+No report arrived\./], ['complete', 'Complete', /4 of 4 expected[\s\S]*Bots E2E\s+10 run, 0 skipped\s+Ran[\s\S]*macOS\s+All tests\s+–\s+Not run/]] as const) {
+    for (const [saved, verdict, said] of [['incomplete', 'Incomplete', /4 of 5 expected[\s\S]*Offline tests 2 of 3\s+unknown\s+Not confirmed\s+No report arrived\./], ['complete', 'Complete', /5 of 5 expected[\s\S]*Bots E2E 1 of 2\s+10 run, 0 skipped\s+Ran[\s\S]*macOS\s+All tests\s+–\s+Not run/]] as const) {
       await setGithub((state) => { state.matrix = { schemaVersion: 1, repository: 'acme/desktop', kind: 'develop-pr', commit: 'c'.repeat(40), head, runId: 1, attempt: 1, source: 'target', ...testMatrix[saved] }; });
       await ran.getByRole('button', { name: 'Read tests again' }).click();
       await ran.getByText(`Which tests really ran: ${verdict}`).waitFor(soon);

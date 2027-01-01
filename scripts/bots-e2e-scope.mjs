@@ -23,7 +23,7 @@ const BOT_FILES = [
 const BY_PATH = [
   'resources/mcp/vocs-bots.mjs', 'tests/fixtures/gh-bare-remote.cjs',
   'package.json', 'package-lock.json', 'electron.vite.config.ts', 'vitest.config.ts',
-  '.github/workflows/ci.yml', 'scripts/bots-e2e-scope.mjs'
+  '.github/workflows/ci.yml', 'scripts/bots-e2e-scope.mjs', 'scripts/e2e-guard-times.json'
 ];
 
 // Builds, starts and stops the bots with everything else, partly through what other phases hand over.

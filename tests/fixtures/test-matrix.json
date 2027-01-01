@@ -1,8 +1,8 @@
 {
  "complete": {
   "verdict": "complete",
-  "expected": 4,
-  "arrived": 4,
+  "expected": 5,
+  "arrived": 5,
   "groups": [
    {
     "suite": "offline",
@@ -75,9 +75,26 @@
     "system": "windows",
     "arch": "x64",
     "shard": 1,
-    "shards": 1,
-    "job": "Windows bots E2E (offline)",
+    "shards": 2,
+    "job": "bots E2E (windows 1/2)",
     "artifact": "test-group-bots-e2e-1",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "bots-e2e",
+    "title": "Bots E2E",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 2,
+    "shards": 2,
+    "job": "bots E2E (windows 2/2)",
+    "artifact": "test-group-bots-e2e-2",
     "tests": {
      "run": 10,
      "failed": 0,
@@ -181,8 +198,8 @@
  },
  "incomplete": {
   "verdict": "incomplete",
-  "expected": 4,
-  "arrived": 3,
+  "expected": 5,
+  "arrived": 4,
   "groups": [
    {
     "suite": "offline",
@@ -255,9 +272,26 @@
     "system": "windows",
     "arch": "x64",
     "shard": 1,
-    "shards": 1,
-    "job": "Windows bots E2E (offline)",
+    "shards": 2,
+    "job": "bots E2E (windows 1/2)",
     "artifact": "test-group-bots-e2e-1",
+    "tests": {
+     "run": 10,
+     "failed": 0,
+     "skipped": 0
+    },
+    "state": "ok",
+    "problems": []
+   },
+   {
+    "suite": "bots-e2e",
+    "title": "Bots E2E",
+    "system": "windows",
+    "arch": "x64",
+    "shard": 2,
+    "shards": 2,
+    "job": "bots E2E (windows 2/2)",
+    "artifact": "test-group-bots-e2e-2",
     "tests": {
      "run": 10,
      "failed": 0,

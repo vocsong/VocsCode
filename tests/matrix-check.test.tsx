@@ -34,7 +34,7 @@ function run(kind: Kind, change: (world: { reports: Sent[]; input: MatrixInput; 
     artifact: `${ARTIFACT_PREFIX}${group.suite}-${shard}`,
     report: {
       ...{ schemaVersion: 1 }, suite: group.suite, shard, shards: group.shards, commit, runId: 42, platform: group.system === 'linux' ? 'linux' : 'win32', arch: 'x64',
-      tests: { passed: 10, failed: 0, skipped: 0, undeclaredSkips: 0, undeclaredNames: [], files: 2, filesSha256: `${shard}`.repeat(64), success: true },
+      tests: { passed: 10, failed: 0, skipped: 0, undeclaredSkips: 0, undeclaredNames: [], files: 2, filesSha256: `${shard}`.repeat(64), testsSha256: `${shard}`.repeat(64), success: true },
       ...(group.package ? { package: { name: 'dist/win-unpacked/resources/app.asar', sha256: 'f'.repeat(64) } } : {})
     }
   }));
@@ -52,10 +52,10 @@ const wrong = (matrix: ReturnType<typeof checkMatrix>) => Object.fromEntries(mat
 describe('the closing check', () => {
   it('expects other groups of a develop PR than of a push to develop, and never counts macOS as done', () => {
     const [pr, push] = [run('develop-pr'), run('release')];
-    expect([pr.verdict, pr.expected, pr.arrived]).toEqual(['complete', 5, 5]);
+    expect([pr.verdict, pr.expected, pr.arrived]).toEqual(['complete', 6, 6]);
     expect([push.verdict, push.expected, push.arrived]).toEqual(['complete', 9, 9]);
     expect(pr.groups.filter(({ state }) => state === 'other-run').map(({ suite }) => suite)).toEqual(['e2e', 'e2e', 'e2e', 'e2e', 'windows-offline', 'packaged']);
-    expect(push.groups.filter(({ state }) => state === 'other-run').map(({ suite }) => suite)).toEqual(['builders', 'bots-e2e']);
+    expect(push.groups.filter(({ state }) => state === 'other-run').map(({ suite }) => suite)).toEqual(['builders', 'bots-e2e', 'bots-e2e']);
     for (const matrix of [pr, push]) {
       expect(matrix.systemsNotRun).toEqual(['macos']);
       expect(matrix.uncounted.map(({ state }) => state)).toEqual(['uncounted']);
@@ -77,6 +77,10 @@ describe('the closing check', () => {
     // The same work with only the number changed.
     const renamed = run('release', ({ reports, of }) => { reports.find(({ artifact }) => artifact.endsWith('e2e-2'))!.report = { ...of('e2e-1'), shard: 2 }; });
     expect(wrong(renamed)).toEqual({ 'e2e-1': ['same-tests: shard 2'], 'e2e-2': ['same-tests: shard 1'] });
+    // Halves of one file name the same file, so only the same tests are a repeat.
+    const half = (testsSha256: string) => run('develop-pr', ({ of }) => { Object.assign(of('bots-e2e-2').tests!, { filesSha256: of('bots-e2e-1').tests!.filesSha256, testsSha256 }); });
+    expect(half('2'.repeat(64)).verdict).toBe('complete');
+    expect(wrong(half('1'.repeat(64)))).toEqual({ 'bots-e2e-1': ['same-tests: shard 2'], 'bots-e2e-2': ['same-tests: shard 1'] });
     const beside = run('release', ({ reports, of }) => { reports.push({ artifact: `${ARTIFACT_PREFIX}more`, report: of('packaged-1') }); });
     expect(wrong(beside)).toEqual({ 'packaged-1': ['duplicate: 2', 'wrong-artifact: test-group-more'] });
   });
@@ -120,10 +124,10 @@ describe('the closing check', () => {
     const exempt = (given: Record<string, boolean>, over: (input: MatrixInput) => void = () => undefined) => run('develop-pr', ({ input, reports }) => { reports.splice(0); input.exempt = given; over(input); });
     const documents = exempt({ documents: true, 'no-builder-code': true, 'no-bot-code': true });
     expect([documents.verdict, documents.expected]).toEqual(['nothing-expected', 0]);
-    expect(documents.groups.filter(({ state }) => state === 'not-applicable').map(({ suite, reason }) => `${suite} ${reason}`)).toEqual(['offline documents', 'offline documents', 'offline documents', 'builders no-builder-code', 'bots-e2e no-bot-code']);
+    expect(documents.groups.filter(({ state }) => state === 'not-applicable').map(({ suite, reason }) => `${suite} ${reason}`)).toEqual(['offline documents', 'offline documents', 'offline documents', 'builders no-builder-code', 'bots-e2e no-bot-code', 'bots-e2e no-bot-code']);
     // The job said "not applicable" and ended well, but the target branch's rule says it applies.
-    expect(wrong(exempt({ documents: true, 'no-builder-code': true, 'no-bot-code': false }))).toEqual({ 'bots-e2e-1': ['missing'] });
-    expect(wrong(exempt({ documents: true, 'no-builder-code': true, 'no-bot-code': true }, ({ jobs }) => { jobs!.find(({ name }) => name.startsWith('Windows bots'))!.conclusion = 'failure'; }))).toEqual({ 'bots-e2e-1': ['job-not-successful: failure'] });
+    expect(wrong(exempt({ documents: true, 'no-builder-code': true, 'no-bot-code': false }))).toEqual({ 'bots-e2e-1': ['missing'], 'bots-e2e-2': ['missing'] });
+    expect(wrong(exempt({ documents: true, 'no-builder-code': true, 'no-bot-code': true }, ({ jobs }) => { jobs!.find(({ name }) => name === 'bots E2E (windows 1/2)')!.conclusion = 'failure'; }))).toEqual({ 'bots-e2e-1': ['job-not-successful: failure'] });
     // Nothing is exempt in the release tier.
     expect(run('release', ({ input, reports }) => { reports.splice(0); input.exempt = { documents: true }; }).arrived).toBe(0);
   });
@@ -142,6 +146,8 @@ describe('a group’s report', () => {
   it('counts what ran and tells declared skips from others, without failure messages', () => {
     const tests = countTests({ success: true, testResults: [file('a.test.ts', [['one', 'passed'], ['on Windows', 'skipped'], ['forgotten', 'skipped']]), file('e2e.b.test.ts', [['needs the app', 'skipped']]), file('c.test.ts', [['two', 'failed']])] }, root, ({ title }) => title === 'on Windows');
     expect(tests).toMatchObject({ passed: 1, failed: 1, skipped: 3, undeclaredSkips: 1, undeclaredNames: ['a.test.ts > forgotten'], files: 3, success: true });
+    const ran = (...titles: string[]) => countTests({ testResults: [file('a.test.ts', [['one', titles.includes('one') ? 'passed' : 'skipped'], ['two', titles.includes('two') ? 'passed' : 'skipped']])] }, root, () => false)!.testsSha256;
+    expect(new Set([ran('one'), ran('two'), ran('one', 'two')]).size).toBe(3);
     expect(countTests(undefined, root, () => false)).toBeNull();
   });
 
@@ -225,7 +231,7 @@ describe('in the app', () => {
   it('shows each group by system, what is wrong with it, and macOS as not run', async () => {
     const answer = await ask();
     const html = renderToStaticMarkup(<TestMatrixTable matrix={(answer as { matrix: TestMatrix }).matrix} />).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-    expect(html).toContain('3 of 4 expected test groups ran as they should.');
+    expect(html).toContain('4 of 5 expected test groups ran as they should.');
     expect(html).toContain('Offline tests 1 of 3 10 run, 0 skipped Ran');
     expect(html).toContain('Offline tests 2 of 3 unknown Not confirmed No report arrived.');
     expect(html).toContain('Builder lifecycle – Not applicable Because no Builder code changed.');

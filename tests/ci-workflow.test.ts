@@ -113,7 +113,7 @@ describe('CI tier boundaries', () => {
   });
 
   it('runs the Windows bots E2E test through the guard for develop PRs in scope, and never passes on an unknown scope', () => {
-    const bots = job('windows-bots');
+    const bots = job('windows-bots-shards');
     // No job condition: the release tag gate rejects a skipped job other than the Builder one.
     expect(conditionOf(bots)).toBeUndefined();
     expect(needsOf(bots)).toEqual([]);
@@ -140,7 +140,8 @@ describe('CI tier boundaries', () => {
     const run = steps.slice(steps.findIndex((step) => step.startsWith('name: Bots E2E not applicable')) + 1, -1);
     expect(run.map((step) => /^ {8}if: (.+)$/m.exec(step)?.[1])).toEqual(Array(4).fill("steps.scope.outcome == 'success' && steps.scope.outputs.run != 'false'"));
     expect(run.join('')).toMatch(/npm ci --include=dev[^]*npm run build[^]*node scripts\/e2e-guard\.mjs tests\/e2e\.bots\.test\.ts\n/);
-    expect(prFiles).toContain('tests/bots-e2e-scope.test.ts');
+    expect(stepOf(bots, 'Run the bots E2E test')).toMatch(/^ {8}id: bots\n[^]* {10}VOCS_CODE_TEST_PART: \$\{\{ matrix\.shard \}\}\/2\n/m);
+    expect(prFiles).toEqual(expect.arrayContaining(['tests/bots-e2e-scope.test.ts', 'tests/e2e-guard-parts.test.ts']));
   });
 
   it('lets an in-flight develop release tier finish but cancels superseded runs elsewhere', () => {
@@ -243,9 +244,9 @@ describe('document-only develop PRs', () => {
     expect(stepOf(job('scope'), 'Documentation links')).toMatch(/^ {8}run: node scripts\/check-doc-links\.mjs$/m);
   });
 
-  it('makes only the gate, the packaged smoke and the closing check wait for another job', () => {
+  it('makes only the gathering jobs, the packaged smoke and the closing check wait for another job', () => {
     const waiting = [...jobsOf('ci.yml')].filter(([, body]) => needsOf(body).length > 0).map(([name]) => name);
-    expect(waiting).toEqual(['gate', 'e2e', 'packaged-smoke', 'test-matrix']);
+    expect(waiting).toEqual(['gate', 'e2e', 'packaged-smoke', 'windows-bots', 'test-matrix']);
   });
 
   it.each(['static', 'offline-tests'])('%s starts at once, reads the scope itself and stops there only for documents', (name) => {
@@ -329,6 +330,56 @@ describe('document-only develop PRs', () => {
   });
 });
 
+describe('the required bots E2E check', () => {
+  const gather = job('windows-bots');
+  const shards = job('windows-bots-shards');
+
+  it('always reports, and hears each half separately: covered, not applicable, or the half the guard ran', () => {
+    expect(needsOf(gather)).toEqual(['windows-bots-shards']);
+    expect(conditionOf(gather)).toBe('always()');
+    expect(gather).not.toMatch(/continue-on-error|^ {8}if:/m);
+    for (const half of [1, 2]) {
+      expect(shards).toContain(`      answer_${half}: \${{ matrix.shard == ${half} && (steps.covered.outputs.answer || steps.idle.outputs.answer || steps.bots.outputs.part) || '' }}\n`);
+      expect(gather).toContain(`          HALF_${half}: \${{ needs.windows-bots-shards.outputs.answer_${half} }}\n`);
+    }
+    expect(gather).toContain('          RESULT: ${{ needs.windows-bots-shards.result }}\n');
+    expect(stepOf(shards, 'Covered by the E2E shards')).toMatch(/^ {8}id: covered\n[^]*echo "answer=covered by the e2e shards" >> "\$GITHUB_OUTPUT"/m);
+    expect(stepOf(shards, 'Bots E2E not applicable')).toMatch(/^ {8}id: idle\n[^]*echo "answer=not applicable" >> "\$GITHUB_OUTPUT"/m);
+  });
+
+  const bash = process.platform === 'win32'
+    ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
+  const script = stepOf(gather, 'Require both halves to pass').split('run: |\n')[1].replace(/^ {10}/gm, '');
+  const [one, two] = ['1/2 32 tests 0123456789abcdef', '2/2 32 tests 0123456789abcdef'];
+  it.each([
+    ['success', one, two, true],
+    ['success', 'not applicable', 'not applicable', true],
+    ['success', 'covered by the e2e shards', 'covered by the e2e shards', true],
+    // A half that failed, was cancelled or was skipped, whatever it said before.
+    ['failure', one, two, false],
+    ['failure', one, '', false],
+    ['cancelled', one, two, false],
+    ['skipped', '', '', false],
+    ['', '', '', false],
+    // A half that is missing or gave no answer, although nothing failed.
+    ['success', one, '', false],
+    ['success', '', two, false],
+    ['success', '', '', false],
+    // One half stopped early, both ran the same half, or they split the suite differently.
+    ['success', one, 'not applicable', false],
+    ['success', 'not applicable', two, false],
+    ['success', one, one, false],
+    ['success', two, two, false],
+    ['success', two, one, false],
+    ['success', one, '2/2 31 tests fedcba9876543210', false]
+  ])('with result=%j first=%j second=%j passes: %s', (RESULT, HALF_1, HALF_2, passes) => {
+    const result = spawnSync(bash, ['-e', '-c', script], { encoding: 'utf8', env: { ...process.env, RESULT, HALF_1, HALF_2 } });
+    expect(result.error).toBeUndefined();
+    expect(result.stdout).toContain(`Result: ${RESULT}, first half: ${HALF_1}`);
+    expect(result.status).toBe(passes ? 0 : 1);
+  });
+});
+
 describe('sharded suites keep the required checks', () => {
   /** The status checks the branch rulesets require, by CI display name. */
   const required = ['typecheck · test · build (ubuntu)', 'Windows Builder lifecycle (offline)', 'Windows bots E2E (offline)', 'e2e, no provider credit (windows)', 'Windows ownership and recovery (offline)', 'Windows packaged-app smoke (offline)'];
@@ -354,7 +405,8 @@ describe('sharded suites keep the required checks', () => {
 
   it.each([
     ['offline-tests', 3],
-    ['e2e-shards', 4]
+    ['e2e-shards', 4],
+    ['windows-bots-shards', 2]
   ])('%s runs every one of its %i shards to the end, each named, reported and uploaded separately', (name, total) => {
     const body = job(name);
     expect(body).toContain(`shard: [${Array.from({ length: total }, (_, i) => i + 1).join(', ')}]`);
@@ -399,7 +451,7 @@ function needsOf(body: string): string[] {
 describe('the closing check, report only', () => {
   const closing = jobsOf('ci.yml').get('test-matrix')!;
   const steps = closing.split(/^ {6}- /m).slice(1);
-  const groups = ['offline-tests', 'e2e-shards', 'packaged-smoke', 'windows-offline', 'windows-builders', 'windows-bots'];
+  const groups = ['offline-tests', 'e2e-shards', 'packaged-smoke', 'windows-offline', 'windows-builders', 'windows-bots-shards'];
 
   it('can’t fail or hold up a run: nothing needs it, each step may fail, and it is skipped only in a cancelled run', () => {
     for (const [name, body] of jobsOf('ci.yml')) expect(needsOf(body), name).not.toContain('test-matrix');
@@ -652,7 +704,7 @@ describe('develop release-tier signal', () => {
       const condition = conditionOf(body);
       return !condition || evaluate(condition, 'a push to develop');
     });
-    expect(releaseJobs.map(([name]) => name)).toEqual(['scope', 'static', 'offline-tests', 'gate', 'e2e-shards', 'e2e', 'packaged-smoke', 'windows-offline', 'windows-bots', 'test-matrix']);
+    expect(releaseJobs.map(([name]) => name)).toEqual(['scope', 'static', 'offline-tests', 'gate', 'e2e-shards', 'e2e', 'packaged-smoke', 'windows-offline', 'windows-bots-shards', 'windows-bots', 'test-matrix']);
   });
 
   it('reports only develop pushes that finished, never PR or cancelled runs', () => {

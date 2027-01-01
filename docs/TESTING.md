@@ -21,7 +21,10 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
   `tests/e2e.bots.test.ts` on Windows before merge, in **Windows bots E2E (offline)**. The
   [scope script](../scripts/bots-e2e-scope.mjs) finds those files from the imports and runs the test
   when it can't tell. On other `develop` PRs the job says "not applicable" and builds nothing. Every
-  other run covers the test in its E2E shards.
+  other run covers the test in its E2E shards. Two machines each run half of its tests, and the
+  required check passes only if both did. The [split](../scripts/e2e-guard-parts.mjs) is worked out from
+  the suite itself, so a new test needs no entry; [the times](../scripts/e2e-guard-times.json) only
+  balance the halves. Run one half with `VOCS_CODE_TEST_PART=1/2`, and all of it without.
 - **test matrix (report only)** closes every CI run. It says which expected test groups really ran: system, shard, tests
   run and skipped, for this commit. A group is not confirmed if its report is missing, doubled, about another commit or
   system, or has no tests, or if tests were skipped that should run. It is not a required check and never fails a run.
