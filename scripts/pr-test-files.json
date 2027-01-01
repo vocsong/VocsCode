@@ -1,6 +1,7 @@
 [
   "tests/test-inventory.test.ts",
   "tests/ci-workflow.test.ts",
+  "tests/matrix-check.test.tsx",
   "tests/v-playbooks.test.ts",
   "tests/skill-pack.test.ts",
   "tests/skill-pack-version.test.ts",

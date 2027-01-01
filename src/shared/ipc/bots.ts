@@ -2,6 +2,7 @@ import type { Bot, BotJobWork, BotProfile, BotsSnapshot, LeftoverResult, Leftove
 import type { InvestigationQuote, ReviewAction, ReviewQuote } from '../review';
 import type { OwnQuote, OwnRequest, OwnRunner, OwnWhat } from '../own-review';
 import type { AutoChange, AutoQuote } from '../review-auto';
+import type { JobTestMatrix } from '../test-matrix';
 import type { JobVerification } from '../verification';
 
 /** Vocs Bots, their jobs and reviews. Part of `IpcContract` in ../ipc.ts. */
@@ -38,6 +39,8 @@ export interface BotsContract {
   'bots:automation': [{ stopped: boolean }, { message: string }];
   /** What exactly holds this job's pull request. Reads only: it starts no check and authorizes nothing. */
   'bots:verification': [{ id: string }, JobVerification];
+  /** Which test groups of its newest CI run really ran. Reads only, and holds nothing. */
+  'bots:testMatrix': [{ id: string }, JobTestMatrix];
   /** What each project's own rules say about draft pull requests. Only a proposal: the setting is the user's. */
   'bots:draftRules': [void, { root: string; file: string; says: string }[]];
   /** What an ended job still holds right now. */

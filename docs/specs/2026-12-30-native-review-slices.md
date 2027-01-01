@@ -262,7 +262,7 @@ Details in [advanced verification](2026-12-30-advanced-verification.md).
 | **S19** Controller model | Planted controller faults are found | `tests/formal-integration-*.test.ts` | S14 | Q10 | Policy entry; TLC |
 | **S20** Simulation | Restart races that can be replayed | `tests/support/schedule/`, fixtures | S6 | Q11 | Policy entry |
 | **S21** Benchmarks | An honest faster, slower or can't tell | `scripts/benchmark-abba.mjs` | None | Q09 | None on this PC in a quiet window |
-| **S22** Three systems | A matrix that can't be green without tests | Closing check, matrix view | S8 | Q07 | CI and policy change |
+| **S22** Three systems. Done as a report: the last job of each CI run, and **Which tests really ran** on a job's card. The list of groups comes from the target branch. macOS shows as not run. Relay, Graphify and isolation tests are listed, not counted | A matrix that can't be green without tests | `scripts/{matrix-check,group-report}.mjs`, `scripts/matrix-expected.json`, `src/main/verification/matrix.ts`, `TestMatrix.tsx` | S8 | Q07 | Report only was approved. Still open: making it required or holding merges with it, macOS runs, a policy entry |
 | **S23** Other languages | Tools of Rust and Python projects | `src/main/verification/adapters/` | S9 | N22 | Each tool |
 
 ## Phase 7 · Skills
