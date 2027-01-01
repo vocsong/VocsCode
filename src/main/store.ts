@@ -5,6 +5,7 @@ import type { TranscriptPage } from '../shared/transcript-page';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { DiagnosticsLogger } from './diagnostics';
 import type { Logger } from './log';
+import { SessionCommandLists } from './session-command-lists';
 import { cleanSessionTempDir } from './session-env';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import {
@@ -46,7 +47,8 @@ function assertValidSessionId(id: string): void {
 /**
  * Persistence for session metadata and transcripts.
  * Layout under userData:
- *   sessions.json                      -> SessionMeta[]
+ *   sessions.json                      -> SessionMeta[], with references to command lists
+ *   session-commands.json              -> each distinct command list, once
  *   sessions/<id>/transcript.jsonl     -> TranscriptItem upserts (last write wins per id)
  *   sessions/<id>/native-history.json  -> native harness message history
  */
@@ -58,6 +60,9 @@ export class SessionStore {
   private sessionsById = new Map<string, SessionMeta>();
   /** Per-row serialized JSON cache so updating 1 of 500 sessions only stringifies that row. */
   private rowJsonCache = new Map<string, string>();
+  /** The rows sessions.json holds now; null until this run has written it, or after a failed write. */
+  private writtenRows: readonly string[] | null = null;
+  private readonly commandLists: SessionCommandLists;
   private writeQueue: Promise<void> = Promise.resolve();
   /** One shared generation waiting to start, in addition to any in-flight snapshot. */
   private pendingIndexWrite: Promise<void> | null = null;
@@ -87,6 +92,7 @@ export class SessionStore {
     this.indexFile = path.join(userData, 'sessions.json');
     this.log = log;
     this.diagnostics = diagnostics;
+    this.commandLists = new SessionCommandLists(path.join(userData, 'session-commands.json'), log);
     this.transcripts = new TranscriptStorage({
       sessionDir: (id) => this.sessionDir(id),
       hasExecHistory: (id) => this.hasExecHistory(id),
@@ -104,6 +110,7 @@ export class SessionStore {
     this.sessions = Array.isArray(loaded)
       ? loaded.filter((s): s is SessionMeta => !!s && typeof s === 'object' && isValidSessionId(s.id))
       : [];
+    this.sessions = await this.commandLists.restore(this.sessions);
     this.rebuildSessionMap();
     const dropped = Array.isArray(loaded) ? loaded.length - this.sessions.length : 0;
     if (dropped) this.log('warn', `${this.indexFile}: dropped ${dropped} malformed session entr${dropped === 1 ? 'y' : 'ies'}`);
@@ -316,7 +323,8 @@ export class SessionStore {
     return next;
   }
 
-  /** Strip ephemeral live fields and build compact JSON reusing cached strings for unchanged rows. */
+  /** Strip ephemeral live fields and build compact JSON reusing cached strings for unchanged rows.
+   * Writes nothing when the file already holds exactly these rows. */
   private async writeIndexSnapshot(list: readonly SessionMeta[]): Promise<void> {
     const t0 = performance.now();
     const parts: string[] = [];
@@ -324,20 +332,21 @@ export class SessionStore {
       const committed = this.sessionsById.get(s.id) === s;
       let row = committed ? this.rowJsonCache.get(s.id) : undefined;
       if (row === undefined) {
-        if (s.ongoing === undefined && s.pullRequest === undefined) {
-          row = JSON.stringify(s);
-        } else {
-          const { ongoing: _ongoing, pullRequest: _pullRequest, ...rest } = s;
-          row = JSON.stringify(rest);
-        }
+        const { ongoing: _ongoing, pullRequest: _pullRequest, harnessCommands: _names, harnessCommandList: _list, ...rest } = s;
+        row = JSON.stringify({ ...rest, ...this.commandLists.refs(s) });
         if (committed) this.rowJsonCache.set(s.id, row);
       }
       parts.push(row);
     }
+    const written = this.writtenRows;
+    if (written?.length === parts.length && parts.every((row, i) => row === written[i])) return;
     const serialized = `[${parts.join(',')}]`;
     const bytes = Buffer.byteLength(serialized, 'utf8');
     try {
+      this.writtenRows = null;
+      await this.commandLists.save();
       await writeJson(this.indexFile, list, { serialized });
+      this.writtenRows = parts;
       const durationMs = Math.round(performance.now() - t0);
       this.diagnostics?.emit({
         level: durationMs >= 25 ? 'info' : 'debug',

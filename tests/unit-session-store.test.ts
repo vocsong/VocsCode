@@ -55,7 +55,7 @@ describe('SessionStore round-trip', () => {
     expect(published[0][0]).toMatchObject({ id: session.id, status: 'running', statusDetail: 'Working' });
   });
 
-  it('applies an intermediate usage event to the live session and analytics listeners', () => {
+  it('applies an intermediate usage event to the live session and analytics listeners', async () => {
     const session = meta('usage_session');
     const published: SessionMeta[][] = [];
     const analytics = { recordUsage: vi.fn(), recordTurn: vi.fn(), touchSession: vi.fn(), recordToolCall: vi.fn(), recordUserMessage: vi.fn() };
@@ -81,7 +81,7 @@ describe('SessionStore round-trip', () => {
 
     expect(session.usage).toEqual(totals);
     expect(analytics.recordUsage).toHaveBeenCalledWith(session, totals, undefined, undefined);
-    expect(published.at(-1)?.[0]).toMatchObject({ id: session.id, usage: totals });
+    await vi.waitFor(() => expect(published.at(-1)?.[0]).toMatchObject({ id: session.id, usage: totals }));
   });
 
   it('persists session meta and transcripts that a fresh store over the same directory reads back', async () => {
