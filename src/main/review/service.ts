@@ -511,7 +511,8 @@ export class ReviewService {
     this.closed = true;
     clearTimeout(this.timer);
     this.run?.halt.abort();
-    for (const halt of this.sending.values()) halt.abort();
+    // The same as at work: what has not gone out by now can go after the next start.
+    for (const halt of this.sending.values()) halt.abort(new AtWork());
     this.run?.end?.({ status: 'failed' });
     if (this.store.problem) return;
     const until = Date.now() + CLOSE_MS;
@@ -1526,8 +1527,8 @@ export class ReviewService {
     const against = async (): Promise<string | undefined> => {
       const [now, allowed] = [this.ctx.findJob(job.id), this.scopeOf(job.id)];
       closing = this.closed;
-      // It goes once the user lets it.
-      if (this.isPaused(job.id)) throw new AtWork();
+      // Paused, also if the user let it go on right after, or the app closes: it goes later.
+      if (signal.reason instanceof AtWork) throw new AtWork();
       if (this.ctx.automation.stopped) return TAKEN_BACK;
       if (this.closed || signal.aborted || !now || now.ended || !allowed?.repair || this.forbids(allowed, true) || allowed.generation !== operation.generation || !this.isPending(this.packetOf(scope.id))) return TAKEN_BACK;
       // Named in the packet, so it is written again if they changed.
@@ -1650,16 +1651,17 @@ export class ReviewService {
    * In one step, and in line from the moment it is asked for: what was being saved before it counts as well, and the app
    * waits for that line when it closes. The one that runs is stopped here too, since nobody may be left to settle it.
    */
-  private async saveStop(jobId: string, detail: string): Promise<boolean> {
+  private async saveStop(jobId: string, detail: string, /** Only what runs or waits to. Else all stays as it is, a pause too. */ onlyLive = false): Promise<boolean> {
     const away: Pick<Run, 'attemptId' | 'sessionId'>[] = [];
     const looking = this.scopeOf(jobId);
     const due = !!looking && !!this.questionDue(looking);
     const running = this.run?.jobId === jobId ? this.run.attemptId : undefined;
     const stopped = await this.update((draft) => {
       const at = this.ctx.now();
-      const kept = this.putHanded(draft);
       const scope = draft.scopes.find((entry) => entry.jobId === jobId);
       const live = sessionsOf(draft, scope?.id).filter(isLive);
+      if (onlyLive && !live.length) return UNCHANGED;
+      const kept = this.putHanded(draft);
       const pending = draft.operations.filter((operation) => operation.scopeId === scope?.id && this.isPending(operation));
       const was = !!scope && (live.length > 0 || pending.some(({ action }) => action === 'send-repair') || due || !!this.repairDue(scope));
       if (!scope || !was && !(scope.auto && scope.repair) && !scope.investigates && !scope.paused) return kept ? false : UNCHANGED;
@@ -1688,7 +1690,12 @@ export class ReviewService {
   async stopAll(): Promise<void> {
     if (this.store.problem) return;
     const ids = this.known().filter((jobId) => this.isActive(jobId) || this.scopeOf(jobId)?.investigates || this.scopeOf(jobId)?.auto && this.scopeOf(jobId)?.repair);
-    const ended = await Promise.allSettled(ids.map((jobId) => this.stop(jobId, ALL_STOPPED)));
+    // A review the user asked for just before this is still being looked at or saved, and nothing of it is known yet.
+    const rest = this.ctx.state.jobs.flatMap(({ id }) => ids.includes(id) ? [] : id);
+    const ended = await Promise.allSettled([...ids.map((jobId) => this.stop(jobId, ALL_STOPPED)), ...rest.map(async (jobId) => {
+      this.stops.set(jobId, (this.stops.get(jobId) ?? 0) + 1);
+      try { await this.saveStop(jobId, ALL_STOPPED, true); } catch (error) { this.unsavedStops.set(jobId, ALL_STOPPED); throw error; }
+    })]);
     for (const one of ended) if (one.status === 'rejected') throw one.reason;
   }
 
@@ -1698,6 +1705,8 @@ export class ReviewService {
   async pause(jobId: string): Promise<string> {
     if (!this.scopeOf(jobId) || !this.isActive(jobId)) throw new Error('There is no review to pause.');
     this.unsavedPauses.add(jobId);
+    // Findings that have not gone out by now wait as well.
+    this.sending.get(jobId)?.abort(new AtWork());
     this.ctx.deps.changed();
     await this.savePause(jobId, true);
     return this.holds(jobId) ? 'Paused. The reviewer at work finishes, and nothing more starts after it.' : 'Review paused';
