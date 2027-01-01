@@ -60,7 +60,7 @@ beforeAll(() => {
   save('packages/web/package.json', { name: '@shop/web', scripts: { e2e: 'playwright test' } });
   save('packages/web/vitest.config.ts', 'export {};');
   save('packages/old/package.json', { name: '@shop/old', scripts: {} });
-  save('services/worker/Cargo.toml', '[package]');
+  save('services/worker/go.mod', 'module worker');
   save('tests/fixtures/app/package.json', { name: 'not-its-own', scripts: { test: 'jest' } });
   save('broken/package.json', '{ nope');
   commit();
@@ -88,7 +88,7 @@ describe('R08: a project without a policy', () => {
     expect(found.checks.find(({ command }) => command === 'npm run test:live')?.caution).toBeTruthy();
     expect(found.parts.map(({ folder, language, unsupported, unlisted }) => [folder, language, unsupported, unlisted])).toEqual([
       ['', 'JavaScript or TypeScript', undefined, undefined], ['broken', 'JavaScript or TypeScript', undefined, true], ['packages/api', 'JavaScript or TypeScript', undefined, undefined],
-      ['packages/old', 'JavaScript or TypeScript', undefined, true], ['packages/web', 'JavaScript or TypeScript', undefined, undefined], ['services/worker', 'Rust', true, undefined]
+      ['packages/old', 'JavaScript or TypeScript', undefined, true], ['packages/web', 'JavaScript or TypeScript', undefined, undefined], ['services/worker', 'Go', true, undefined]
     ]);
     expect(found.notes).toEqual(['broken/package.json is not valid, so its scripts are unknown.']);
     expect(found.documents.map(({ kind, file }) => [kind, file])).toEqual([['instructions', 'AGENTS.md'], ['lockfile', 'package-lock.json'], ['ci', '.github/workflows/ci.yml'], ['hooks', '.husky']]);

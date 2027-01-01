@@ -115,7 +115,7 @@ export const checkRunSchema: z.ZodType<CheckRun> = z.object({
   runner: z.object({ role: z.enum(['engine', 'ci', 'runner', 'reviewer', 'approver', 'verifier']), name: text }),
   environment: z.object({ platform: z.string().nullable(), arch: z.string().nullable(), node: z.string().nullable() }),
   tests: z.object({ expected: count.nullable(), run: count.nullable(), skipped: count.nullable(), failed: count.nullable() }),
-  result: z.enum(['passed', 'failed', 'error', 'blocked', 'stale', 'waived', 'pending', 'skipped', 'not-run']),
+  result: z.enum(['passed', 'failed', 'error', 'blocked', 'stale', 'waived', 'pending', 'skipped', 'not-run', 'unknown']),
   startedAt: time.nullable(),
   finishedAt: time.nullable(),
   artifacts: z.array(z.object({ name: text, sha256: digest.optional(), url: z.string().optional() })),
