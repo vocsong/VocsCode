@@ -70,6 +70,29 @@ async function makeBot(win: Page, name: string, role = ''): Promise<void> {
 }
 
 describe.runIf(enabled)('electron e2e: bots', () => {
+  it('opens each bot\'s chat at its latest message, however the chat before it was scrolled', async () => {
+    const { win } = await open({ answer: ({ prompt }) => ({ text: Array.from({ length: prompt.includes('Everything') ? 150 : 50 }, (_, i) => `Point ${i + 1}.`).join('\n\n') }) });
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Long talker');
+    await say(win, 'Everything, please');
+    await win.getByText('Point 150.', { exact: true }).waitFor(soon);
+    await makeBot(win, 'Short talker');
+    await say(win, 'Only a little, please');
+    await win.getByText('Point 50.', { exact: true }).waitFor(soon);
+    const view = win.locator('.transcript.bot-chat');
+    const below = () => view.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+    for (const [name, last] of [['Long talker', 'Point 150.'], ['Short talker', 'Point 50.'], ['Long talker', 'Point 150.']] as const) {
+      await expect.poll(below).toBeLessThanOrEqual(2);
+      await view.hover();
+      await win.mouse.wheel(0, -500);
+      await win.locator('.jump-bottom').waitFor();
+      await win.getByTestId('bot-row').filter({ hasText: name }).click();
+      await win.getByText(last, { exact: true }).waitFor(soon);
+      await expect.poll(below, { message: `${name} opens at its latest message` }).toBeLessThanOrEqual(2);
+      expect(await win.locator('.jump-bottom').count()).toBe(0);
+    }
+  }, 120_000);
+
   it('delegates from a read-only Antigravity conversation through the bot MCP server', async () => {
     const harness = pi ? 'pi' : 'claude';
     const { win, dir, shot, invoke } = await open({ harness, scriptedAgy: true, settings: { defaultHarness: 'antigravity' }, answer: () => ({ text: 'Reviewed.' }) });
