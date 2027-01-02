@@ -23,6 +23,24 @@ export function computePath(device: string, target: string) {
   return `/v1/compute/${encodeURIComponent(device)}/${encodeURIComponent(target)}`;
 }
 
+/** Trusted landing forwards a signed account assertion on each dedicated upgrade. Neither
+ * a client account label nor the Hub's routing hint suffices. Not registered in the Worker. */
+export function computeIngress(context: Context) {
+  const join = computeRendezvous(context);
+  return async (request: Request, wire: ComputeWire, optedIn: () => boolean) => {
+    const url = new URL(request.url);
+    const path = /^\/v1\/compute\/([^/]{1,384})\/([^/]{1,384})$/.exec(url.pathname);
+    const token = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(request.headers.get('authorization') ?? '')?.[1];
+    if (path?.[1] && path[2] && !url.search && token && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      try {
+        return await join({ request, wire, optedIn, token, deviceId: decodeURIComponent(path[1]), target: decodeURIComponent(path[2]) });
+      } catch { /* malformed path or disconnected socket */ }
+    }
+    wire.close();
+    return false;
+  };
+}
+
 async function authenticate({ accountId, secret, store }: Context, leg: Leg, target: string) {
   const { request, deviceId, token } = leg;
   if (request.method !== 'GET' || leg.target !== target || deviceId === target || !leg.optedIn() ||
@@ -52,7 +70,7 @@ export function computeRendezvous(context: Context) {
         return ok;
       }
       if (waiting.has(key) || waiting.size >= 32) { leg.wire.close(); return false; }
-      return new Promise<boolean>(resolve => {
+      return await new Promise<boolean>(resolve => {
         const timer = setTimeout(() => {
           if (waiting.get(key)?.leg !== leg) return;
           waiting.delete(key);
