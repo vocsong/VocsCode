@@ -31,7 +31,9 @@ export function bridgeCompute(left: DesktopConnection, right: DesktopConnection)
       try {
         const bytes = binaryFrame(data);
         if (bytes && valid()) return sendFrame(target, bytes);
-      } catch { /* Never include session data or frame contents in diagnostics. */ }
+      } catch {
+        return stop();
+      }
       stop();
     }
     if (valid()) {
@@ -39,7 +41,10 @@ export function bridgeCompute(left: DesktopConnection, right: DesktopConnection)
       if (!closed) right.listen(data => forward(left, data), stop);
       return !closed;
     }
-  } catch { /* Authority or socket unavailable. */ }
+  } catch {
+    stop();
+    return false;
+  }
   stop();
   return false;
 }
