@@ -14,7 +14,7 @@ export const update = z.discriminatedUnion('channel', [
     state: z.enum(['queued', 'running', 'blocked', 'done', 'failed', 'stopped']), detail: text.optional(),
   }) }),
   z.strictObject({ channel: z.literal('diff'), value: z.strictObject({ patch: text }) }),
-  z.strictObject({ channel: z.literal('pr'), value: z.strictObject({ url: z.httpsUrl().max(2048) }) }),
+  z.strictObject({ channel: z.literal('pr'), value: z.strictObject({ url: z.url({ protocol: /^https$/ }).max(2048) }) }),
 ]);
 export type Update = z.infer<typeof update>;
 export function decodeUpdate(raw: unknown): Update {
