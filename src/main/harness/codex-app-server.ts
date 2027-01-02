@@ -307,13 +307,14 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       }
       this._busy = true;
       this.revealTurnId(n.turn.id);
-      if (this.compactionWaiter) this.compactionTurn ??= { id: n.turn.id, compacted: false };
       if (!this.turnStartedAt) this.usage.beginTurn();
       this.turnStartedAt = this.turnStartedAt || Date.now();
       this.ctx.emit({ type: 'status', status: 'running' });
     });
     rpc.onNotification('item/started', (p) => {
-      const { threadId, item } = p as { threadId: string; item: ThreadItem };
+      const { threadId, turnId, item } = p as { threadId: string; turnId?: string; item: ThreadItem };
+      // Not the first turn to start: one sent just before can still be on its way.
+      if (threadId === this.threadId && item.type === 'contextCompaction' && this.compactionWaiter && turnId) this.compactionTurn = { id: turnId, compacted: false };
       if (threadId === this.threadId) this.items.upsertItem(item, false);
       // Child approvals can still reach this client. The approval request refers to this item's patch.
       else if (item.type === 'fileChange') this.rememberFileChanges(item as FileChangeThreadItem);
@@ -589,6 +590,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
   private drainQueue(): void {
     // A steer that never got its target becomes a regular follow-up, not a steer on a later turn.
     for (const entry of this.queue) entry.steerWhenStarted = false;
+    // Codex refuses a message while it compacts. `compact` comes back here.
+    if (this.compactionWaiter) return;
     const next = this.queue.shift();
     this.ctx.updateMeta({ queued: this.queue.length });
     if (next) void this.startTurn(next.content).catch((e) => this.info(errorMessage(e), 'error'));
@@ -707,6 +710,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       if (this.compactionWaiter === waiter) {
         this.compactionWaiter = null;
         this.compactionTurn = null;
+        if (this.rpc && !this._busy && this.queue.length) this.drainQueue();
       }
     }
   }

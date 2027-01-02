@@ -313,19 +313,24 @@ describe('adapter compaction coordination', () => {
     const rpc = { request: vi.fn(async () => ({})), onNotification: (method: string, handler: (params: unknown) => void) => notifications.set(method, handler) };
     Object.assign(adapter, { rpc, threadId: 'thread-1' });
     (adapter as unknown as { wireNotifications: (client: object) => void }).wireNotifications(rpc);
+    const started = () => rpc.request.mock.calls.filter((call: unknown[]) => call[0] === 'turn/start').length;
     let outcome: string | undefined;
-    const compacting = adapter.compact().then(() => { outcome = `done, busy: ${adapter.busy}`; }, (error: Error) => { outcome = error.message; });
+    const compacting = adapter.compact().then(() => { outcome = 'done'; }, (error: Error) => { outcome = error.message; });
     await settleMicrotasks();
-    // The end of an earlier turn says nothing about it.
-    notify('turn/completed', { turn: { id: 'before', status: 'completed', error: null, durationMs: 1 } });
+    // One sent just before starts late and is interrupted for it. That says nothing about the compaction.
+    notify('turn/started', { turn: { id: 'before' } });
+    await adapter.send({ text: 'afterwards', mode: 'queue' });
+    notify('turn/completed', { turn: { id: 'before', status: 'interrupted', error: null, durationMs: 1 } });
     notify('turn/started', { turn: { id: 'own' } });
-    notify('item/started', { item: { id: 'k', type: 'contextCompaction' } });
-    if (compacts) notify('item/completed', { item: { id: 'k', type: 'contextCompaction' } });
+    notify('item/started', { turnId: 'own', item: { id: 'k', type: 'contextCompaction' } });
+    if (compacts) notify('item/completed', { turnId: 'own', item: { id: 'k', type: 'contextCompaction' } });
     await settleAsync();
     expect(outcome).toBeUndefined();
+    expect(started(), 'Codex would refuse it').toBe(0);
     notify('turn/completed', { turn: { id: 'own', status, error: status === 'failed' ? { message: 'no quota' } : null, durationMs: 1 } });
     await settleAsync();
-    expect(outcome).toBe(compacts ? 'done, busy: false' : status === 'failed' ? 'no quota' : 'Codex ended context compaction without compacting.');
+    expect(started()).toBe(1);
+    expect(outcome).toBe(compacts ? 'done' : status === 'failed' ? 'no quota' : 'Codex ended context compaction without compacting.');
     await compacting;
   });
 
