@@ -194,6 +194,19 @@ describe('terminal Fast-mode status boundaries', () => {
     expect(adapter.busy).toBe(false);
   });
 
+  it('starts nothing that was queued when Codex exits while it compacts', async () => {
+    const { ctx, events } = fixture('codex', false);
+    const adapter = track(new CodexAppServerAdapter(ctx));
+    await adapter.send({ text: 'hello', mode: 'now' });
+    await adapter.send({ text: 'afterwards', mode: 'queue' });
+    const compacting = adapter.compact();
+    (adapter as unknown as { rpc: { onClose(code: number): void } }).rpc.onClose(1);
+    await expect(compacting).rejects.toThrow('Codex stopped during context compaction (1).');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(events.filter((event) => event.type === 'status').at(-1)).toMatchObject({ status: 'stopped' });
+    expect(mocks.request.mock.calls.filter(([method]) => method === 'turn/start')).toHaveLength(1);
+  });
+
   it.each(['event', 'throw'] as const)('classifies exec %s provider rejection as unavailable with one failed turn', async (mode) => {
     const { ctx, meta, events } = fixture('codex-exec', true);
     mocks.runStreamed.mockImplementationOnce(async () => ({ events: (async function* () {

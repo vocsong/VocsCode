@@ -166,6 +166,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
         }
       };
       this.rpc.onClose = (code) => {
+        // Nobody is left to send them to. Trying would report a turn after the stop.
+        this.queue = [];
         this.compactionWaiter?.reject(new Error(`Codex stopped during context compaction (${code}).`));
         this._busy = false;
         this.childThreads.clear();
