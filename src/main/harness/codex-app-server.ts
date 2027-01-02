@@ -108,6 +108,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
   /** This cwd's enabled skills, from `skills/list`; empty until it answers. */
   private skills: CodexSkill[] = [];
   private compactionWaiter: Deferred<void> | null = null;
+  /** The turn Codex compacts in since it was asked to, and whether it has done so. */
+  private compactionTurn: { id: string; compacted: boolean } | null = null;
 
   constructor(private readonly ctx: HarnessContext) {
     this.childThreads = new CodexChildThreadTracker((event) => this.ctx.emit(event));
@@ -164,6 +166,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
         }
       };
       this.rpc.onClose = (code) => {
+        // Nobody is left to send them to. Trying would report a turn after the stop.
+        this.queue = [];
         this.compactionWaiter?.reject(new Error(`Codex stopped during context compaction (${code}).`));
         this._busy = false;
         this.childThreads.clear();
@@ -310,12 +314,18 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       this.ctx.emit({ type: 'status', status: 'running' });
     });
     rpc.onNotification('item/started', (p) => {
-      const { threadId, item } = p as { threadId: string; item: ThreadItem };
+      const { threadId, turnId, item } = p as { threadId: string; turnId?: string; item: ThreadItem };
+      // Not the first turn to start: one sent just before can still be on its way.
+      if (threadId === this.threadId && item.type === 'contextCompaction' && this.compactionWaiter && turnId) this.compactionTurn = { id: turnId, compacted: false };
       if (threadId === this.threadId) this.items.upsertItem(item, false);
       // Child approvals can still reach this client. The approval request refers to this item's patch.
       else if (item.type === 'fileChange') this.rememberFileChanges(item as FileChangeThreadItem);
     });
-    onThreadNotification('item/completed', (p) => this.items.upsertItem((p as { item: ThreadItem }).item, true));
+    onThreadNotification('item/completed', (p) => {
+      const { item } = p as { item: ThreadItem };
+      if (item.type === 'contextCompaction' && this.compactionTurn) this.compactionTurn.compacted = true;
+      this.items.upsertItem(item, true);
+    });
     onThreadNotification('item/agentMessage/delta', (p) => {
       const n = p as { itemId: string; delta: string };
       this.items.applyTextDelta(n.itemId, n.delta);
@@ -365,6 +375,11 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       });
       this.turnStartedAt = 0;
       this.ctx.emit({ type: 'status', status: 'idle' });
+      // Only now: what waits for the compaction would otherwise be steered into its turn.
+      if (this.compactionTurn?.id === n.turn.id) {
+        if (this.compactionTurn.compacted) this.compactionWaiter?.resolve();
+        else this.compactionWaiter?.reject(new Error(n.turn.error?.message ?? 'Codex ended context compaction without compacting.'));
+      }
       this.drainQueue();
     });
     onThreadNotification('thread/tokenUsage/updated', (p) => this.usage.applyNotification(p as CodexTokenUsageNotification));
@@ -379,6 +394,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       const n = p as { name?: string | null };
       if (n.name && /^New session|^Untitled/i.test(this.ctx.session().title)) this.ctx.updateMeta({ title: n.name });
     });
+    // Older versions only. Newer ones report an item in a turn of its own.
     onThreadNotification('thread/compacted', () => {
       this.info('Codex compacted the conversation context.');
       this.compactionWaiter?.resolve();
@@ -576,6 +592,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
   private drainQueue(): void {
     // A steer that never got its target becomes a regular follow-up, not a steer on a later turn.
     for (const entry of this.queue) entry.steerWhenStarted = false;
+    // Codex refuses a message while it compacts. `compact` comes back here.
+    if (this.compactionWaiter) return;
     const next = this.queue.shift();
     this.ctx.updateMeta({ queued: this.queue.length });
     if (next) void this.startTurn(next.content).catch((e) => this.info(errorMessage(e), 'error'));
@@ -686,11 +704,16 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     // Process shutdown can reject this before compact/start's request rejects; mark it observed now.
     void waiter.promise.catch(() => undefined);
     this.compactionWaiter = waiter;
+    this.compactionTurn = null;
     try {
       await withTimeout(this.rpc.request('thread/compact/start', { threadId: this.threadId }), 30_000, 'thread/compact/start');
       await withTimeout(waiter.promise, 180_000, 'Codex context compaction');
     } finally {
-      if (this.compactionWaiter === waiter) this.compactionWaiter = null;
+      if (this.compactionWaiter === waiter) {
+        this.compactionWaiter = null;
+        this.compactionTurn = null;
+        if (this.rpc && !this._busy && this.queue.length) this.drainQueue();
+      }
     }
   }
 

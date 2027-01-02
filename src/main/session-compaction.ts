@@ -45,6 +45,8 @@ export interface SessionCompactionHost {
   contextLimit?(meta: SessionMeta): AutoCompactionThreshold | 'app' | undefined;
   /** Nothing on its account gets through right now. */
   outOfUsage?(meta: SessionMeta): boolean;
+  /** A compaction the app asked for has begun. */
+  started?(id: string): void;
   /** A compaction the app asked for is over, so what waited for it may go. */
   settled?(id: string): void;
   note(id: string, text: string, level?: 'info' | 'warn' | 'error'): void;
@@ -111,6 +113,7 @@ export class SessionCompactionController {
     // A bot would take a turn for its job's report.
     const operation = active.adapter.compact({ quiet: !!meta?.bot });
     active.compactionInFlight = operation;
+    this.host.started?.(id);
     try {
       const compacted = await operation;
       if (compacted === false) {
@@ -130,9 +133,16 @@ export class SessionCompactionController {
       this.host.log('warn', `[${id}] compaction failed: ${errorMessage(e)}`);
       throw e;
     } finally {
-      if (active.compactionInFlight === operation) active.compactionInFlight = null;
+      this.ended(active, operation);
       this.host.settled?.(id);
     }
+  }
+
+  /** However it went: a harness that never said that it stopped doesn't keep the session compacting. */
+  private ended(active: ActiveSession, operation: Promise<boolean | void>): void {
+    if (active.compactionInFlight !== operation) return;
+    active.compactionInFlight = null;
+    active.harnessCompacting = false;
   }
 
   /** Wait until adapter queue bookkeeping has settled, then compact once at a safe idle boundary. */
@@ -319,6 +329,7 @@ export class SessionCompactionController {
     this.host.note(id, `Automatic context compaction requested at ${autoCompactionThresholdLabel(threshold)}.`);
     const operation = active.adapter.compact({ quiet: true });
     active.compactionInFlight = operation;
+    this.host.started?.(id);
     try {
       const compacted = await operation;
       if (this.host.getActive(id) !== active || active.tearingDown) return;
@@ -334,9 +345,7 @@ export class SessionCompactionController {
       this.host.log('warn', `[${id}] automatic compaction failed: ${message}`);
       this.failed(id, active, meta.usage, `Automatic context compaction failed: ${message}`, 'warn');
     } finally {
-      if (active.compactionInFlight === operation) {
-        active.compactionInFlight = null;
-      }
+      this.ended(active, operation);
       this.host.settled?.(id);
     }
   }

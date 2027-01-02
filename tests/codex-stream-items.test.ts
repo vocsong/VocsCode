@@ -237,4 +237,16 @@ describe('codex streamed items reach the transcript once', () => {
     expect(outputs).toContain('hi\n');
     expect(outputs.some((output) => output.includes('hi\nhi\n'))).toBe(false);
   });
+
+  it('says that it compacts from the start of the item, and that it did only at its end', async () => {
+    const { appended, notify, session } = fixture();
+    notify('turn/started', { turn: { id: 'turn-1' } });
+    notify('item/started', { item: { id: 'k1', type: 'contextCompaction' } });
+    expect(session.compacting).toEqual({});
+    notify('item/completed', { item: { id: 'k1', type: 'contextCompaction' } });
+    expect(session.compacting).toBeUndefined();
+    notify('turn/completed', { turn: { id: 'turn-1', status: 'completed', error: null, durationMs: 5 } });
+    await settle();
+    expect(appended.filter((item) => item.id === 'k1')).toMatchObject([{ text: 'Codex compacted the conversation context.' }]);
+  });
 });

@@ -231,6 +231,8 @@ export interface ActiveSession {
   autoCompactionRetryAt: number;
   autoCompactionRetryTimer: NodeJS.Timeout | null;
   compactionInFlight: Promise<boolean | void> | null;
+  /** The harness says that it is compacting, asked to or by itself inside a turn. */
+  harnessCompacting?: boolean;
   /** Window last handed to an engine that compacts itself; undefined means it still has its own. */
   autoCompactionWindow: number | undefined;
   /** Pending or waiting goal auto-continuation, so a newer turn can replace it instead of racing it. */

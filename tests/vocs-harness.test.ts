@@ -380,6 +380,7 @@ describe('transcript and usage', () => {
       ['info', 'The agent compacted its context.'],
       ['warn', 'The agent could not compact its context: too long']
     ]);
+    expect(h.events.flatMap((event) => event.type === 'compaction' ? [event.active] : [])).toEqual([true, false, false]);
     expect([...h.items.values()].some((i) => i.kind === 'assistant')).toBe(false);
   });
 

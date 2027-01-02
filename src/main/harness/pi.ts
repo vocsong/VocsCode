@@ -457,10 +457,11 @@ export class PiAdapter implements HarnessAdapter {
         return;
       }
       case 'compaction_start':
-        this.info('Compacting context…');
+        this.ctx.emit({ type: 'compaction', active: true });
         return;
       case 'compaction_end': {
         const e = ev as { aborted?: boolean; errorMessage?: string; result?: { tokensBefore?: number; estimatedTokensAfter?: number } };
+        this.ctx.emit({ type: 'compaction', active: false });
         if (e.aborted) this.info('Compaction aborted.');
         else if (e.errorMessage) this.info(e.errorMessage, 'error');
         else {

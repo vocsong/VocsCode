@@ -118,7 +118,8 @@ export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: 
       return true;
     case 'compact': {
       const noteId = `local-compact-${session.id}`;
-      store.setLocalInfo(session.id, noteId, 'Compacting context…', { pending: true });
+      // While it runs, the transcript's own status line says so, and the last outcome is out of date.
+      store.setLocalInfo(session.id, noteId, null);
       const r = await invoke('sessions:compact', { id: session.id });
       store.setLocalInfo(session.id, noteId, r.ok ? 'Context compacted' : r.detail ?? 'Not supported', { level: r.ok ? 'info' : 'error' });
       return true;

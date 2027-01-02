@@ -42,6 +42,8 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
+/** Each change of what it said about compacting. */
+const compacting = () => events.flatMap((event) => event.type === 'compaction' ? [event.active] : []).filter((now, at, all) => now !== (all[at - 1] ?? false));
 const turns = () => events.filter((event) => event.type === 'item.upsert' && event.item.kind === 'turn').length;
 const compactions = () => events.filter((event) => event.type === 'item.upsert' && event.item.kind === 'info' && event.item.text.startsWith('Claude compacted')).length;
 async function turn(tokens: number): Promise<void> {
@@ -59,6 +61,7 @@ it('is followed inside a turn, also when it is changed or cleared while the proc
   expect(log).toHaveBeenCalledWith('info', expect.stringContaining('claude compacts at 100000 inside a turn'));
   await turn(120_000);
   expect(compactions()).toBe(1);
+  expect(compacting()).toEqual([true, false]);
   await adapter.setAutoCompactionWindow(undefined);
   for (let i = 0; i < 3; i++) await turn(120_000);
   expect(compactions()).toBe(1);
@@ -75,6 +78,7 @@ it('compacts between turns without a turn of its own, and says when there was no
   const from = events.length;
   expect(await adapter.compact({ quiet: true })).toBe(true);
   const told = events.slice(from);
+  expect(compacting()).toEqual([true, false]);
   expect(told.filter((event) => event.type === 'status' || event.type === 'item.upsert' && event.item.kind !== 'info')).toEqual([]);
   expect(told.findLast((event) => event.type === 'usage')).toMatchObject({ totals: { contextTokens: expect.any(Number) } });
   expect(adapter.busy).toBe(false);

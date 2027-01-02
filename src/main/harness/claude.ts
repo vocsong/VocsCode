@@ -723,6 +723,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       if (trigger === 'manual') this.compacted(true);
       else this.info(`Claude compacted the conversation context (${pre_tokens}${post_tokens ? ` → ${post_tokens}` : ''} tokens).`);
     } else if (msg.subtype === 'status') {
+      this.ctx.emit({ type: 'compaction', active: msg.status === 'compacting' });
       if (msg.compact_result) {
         this.info(`Context compaction ${msg.compact_result}.`, msg.compact_result === 'failed' ? 'warn' : 'info');
         if (msg.compact_result === 'failed') this.compacted(new Error(msg.compact_error || 'Claude context compaction failed.'));

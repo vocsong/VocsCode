@@ -69,6 +69,21 @@ function makeDiagnostics() {
   };
 }
 
+describe('what only a live runtime knows', () => {
+  it('is neither written nor believed when it is read back', async () => {
+    const dir = await makeTempDir();
+    const store = new SessionStore(dir);
+    await store.load();
+    await store.upsert(makeMeta('s1', dir, { compacting: { waiting: true } }));
+    const index = path.join(dir, 'sessions.json');
+    expect(await fs.readFile(index, 'utf8')).not.toContain('compacting');
+    await fs.writeFile(index, JSON.stringify([makeMeta('s1', dir, { compacting: {} })]));
+    const again = new SessionStore(dir);
+    await again.load();
+    expect(again.get('s1')?.compacting).toBeUndefined();
+  });
+});
+
 describe('Transcript idle/archive compaction', () => {
   it('skips compaction below both >2x ratio and >1 MiB waste thresholds', async () => {
     const dir = await makeTempDir();

@@ -68,11 +68,11 @@ function useSteady(text: string): string {
 /**
  * The one line that says what the bot is doing. Its place is always kept, so the chat doesn't move when
  * it comes and goes. `replied` is the reply it would stand under, if nothing has come after that yet.
- * Screen readers hear that the bot started, not every change of wording.
+ * Screen readers hear that the bot started, not every change of wording. `compacting` goes before everything else.
  */
-export function BotStatus({ text, name, working, replied: last }: { text: string; name: string; working: boolean; replied?: { id: string; streaming?: boolean } }) {
+export function BotStatus({ text, name, working, compacting, replied: last }: { text: string; name: string; working: boolean; compacting?: string; replied?: { id: string; streaming?: boolean } }) {
   const replied = last && !last.streaming ? last.id : undefined;
-  const steady = useSteady(text);
+  const steady = useSteady(compacting || text);
   const [waited, setWaited] = useState(replied);
   useEffect(() => {
     const timer = setTimeout(() => setWaited(replied), RETURN_MS);
@@ -81,7 +81,7 @@ export function BotStatus({ text, name, working, replied: last }: { text: string
   const shown = !replied || replied === waited ? steady : '';
   return (
     <div className="bot-status">
-      <span className="bot-status-spoken" role="status">{working ? `${name} is working` : ''}</span>
+      <span className="bot-status-spoken" role="status">{compacting || (working ? `${name} is working` : '')}</span>
       {shown && <span className="bot-status-line" data-testid="bot-status"><Spinner size={12} /> {shown}</span>}
     </div>
   );
