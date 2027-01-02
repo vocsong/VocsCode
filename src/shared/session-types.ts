@@ -176,6 +176,11 @@ export interface SessionMeta {
    * can remain active after the parent turn returns to idle. Never persisted across restarts.
    */
   ongoing?: OngoingItem[];
+  /**
+   * Set while the session's context is being compacted. The host works it out from the live runtime
+   * every time it lists sessions, so it can't outlive one, and it is never persisted.
+   */
+  compacting?: { /** A message of the user's goes out as soon as this is over. */ waiting?: true };
 }
 
 export type SessionEvent =
@@ -196,6 +201,8 @@ export type SessionEvent =
   | { type: 'subagent.run'; run: SubagentRunUpdate }
   /** Live autonomous background work per producer channel (replace semantics per source). */
   | { type: 'ongoing'; source: OngoingSource; items: OngoingItem[] }
+  /** The harness began or ended a compaction. Host bookkeeping: readers get `SessionMeta.compacting`. */
+  | { type: 'compaction'; active: boolean }
   | { type: 'meta'; patch: Partial<SessionMeta> }
   | { type: 'error'; message: string; fatal?: boolean }
   | { type: 'models'; models: ModelInfo[] }

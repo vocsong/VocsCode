@@ -305,6 +305,15 @@ describe('Pi adapter turn-state tracking', () => {
     expect(turn.durationMs).toBeUndefined();
   });
 
+  it.each([{ aborted: true }, { errorMessage: 'no' }, { result: { tokensBefore: 9, estimatedTokensAfter: 1 } }])('says when it compacts, however that ends (%j)', (end) => {
+    const { ctx, events } = stubCtx();
+    const a = new PiAdapter(ctx);
+    feed(a, { type: 'compaction_start', reason: 'threshold' });
+    expect(events).toEqual([{ type: 'compaction', active: true }]);
+    feed(a, { type: 'compaction_end', ...end });
+    expect(events.filter((e) => e.type === 'compaction').at(-1)).toEqual({ type: 'compaction', active: false });
+  });
+
   it('reports a failed compaction instead of a bogus compacted message', () => {
     const { ctx, events } = stubCtx();
     const a = new PiAdapter(ctx);

@@ -623,6 +623,7 @@ export class AcpAdapter implements HarnessAdapter {
       case 'plan_removed':
         return;
       case 'compaction_update':
+        this.ctx.emit({ type: 'compaction', active: u.status === 'in_progress' });
         if (u.status === 'in_progress') return;
         if (this.compaction) {
           if (u.status === 'failed') this.compaction.error = typeof u.error === 'string' && u.error ? u.error : 'Vocs Harness could not compact its context.';

@@ -1387,6 +1387,74 @@ describe.runIf(enabled)('electron e2e: bots', () => {
   }, 180_000);
 
   // Also runs on an installed Pi, with VOCS_CODE_E2E_BOTS_HARNESS=pi.
+  it('says that a chat is being compacted and that a message waits, in a bot’s chat and in a session, and hands it over once', async () => {
+    let release: () => void = () => undefined;
+    const asked: string[] = [];
+    const { win, shot, invoke } = await open({
+      answer: async (turn) => {
+        if (/detailed summary/i.test(turn.prompt)) {
+          await new Promise<void>((resolve) => { release = resolve; });
+          return { text: '<summary>They talked about the sidebar.</summary>' };
+        }
+        const line = turn.prompt.split('\n').at(-1)!;
+        if (/^(?:One|Two|Three), please$/.test(line)) asked.push(line);
+        // Over the limit of a bot's own chat, which is 80% of what this model has room for.
+        return { text: `Answer to: ${line}`, inputTokens: isBot(turn) && line === 'Two, please' ? 170_000 : 20_000 };
+      }
+    });
+    const room = 'Making room: summarising older messages. This can take a few minutes.';
+    const waits = `${room} Your message will be sent when this is done.`;
+    const lines = win.locator('.bot-status-line, .working');
+    const compacts = async (name: string) => {
+      await lines.filter({ hasText: room }).waitFor(soon);
+      expect((await lines.innerText()).trim()).toBe(room);
+      await shot(`compacting-${name}`);
+      // By Enter: with a harness that counts a manual one as a turn, the button says Steer.
+      await win.locator('.composer-box textarea').fill('Three, please');
+      await win.locator('.composer-box textarea').press('Enter');
+      await lines.filter({ hasText: waits }).waitFor(soon);
+      expect(await lines.count()).toBe(1);
+      expect(asked).not.toContain('Three, please');
+      await shot(`compacting-${name}-waiting`);
+    };
+    const done = async () => {
+      await expect.poll(() => { release(); return asked.at(-1); }, soon).toBe('Three, please');
+      await win.getByText('Answer to: Three, please').waitFor(soon);
+      await lines.waitFor({ state: 'detached', ...soon });
+      expect(asked.splice(0)).toEqual(['One, please', 'Two, please', 'Three, please']);
+      expect(await win.locator('.msg-user').filter({ hasText: 'Three, please' }).count()).toBe(1);
+    };
+
+    // By itself, once the chat has grown past its limit.
+    await tab(win, 'Bots').click();
+    await makeBot(win, 'Ada');
+    for (const text of ['One, please', 'Two, please']) {
+      await say(win, text);
+      await win.getByText(`Answer to: ${text}`).waitFor(soon);
+    }
+    await compacts('bot');
+    await done();
+
+    // By hand, and opened again while it is under way.
+    const session = await invoke('sessions:create', { title: 'Sidebar', config: { harness: 'claude', projectRoot: world!.project, permissionMode: 'ask', useWorktree: false } });
+    await tab(win, 'Recent').click();
+    await win.locator('.session-row').filter({ hasText: 'Sidebar' }).click();
+    for (const text of ['One, please', 'Two, please']) {
+      await say(win, text);
+      await win.getByText(`Answer to: ${text}`).waitFor(soon);
+      await expect.poll(async () => (await invoke('sessions:get', { id: session.id }))?.status, soon).toBe('idle');
+    }
+    await say(win, '/compact');
+    await lines.filter({ hasText: room }).waitFor(soon);
+    await tab(win, 'Bots').click();
+    await win.getByTestId('bot-row').filter({ hasText: 'Ada' }).click();
+    await lines.waitFor({ state: 'detached', ...soon });
+    await tab(win, 'Recent').click();
+    await win.locator('.session-row').filter({ hasText: 'Sidebar' }).click();
+    await compacts('session');
+    await done();
+  }, 180_000);
+
   it('answers a question with a picture, in a bot’s chat and in a session, and the model gets to see it', async () => {
     const png = samplePng(320, 200);
     const seen: { prompt: string; images: string[]; results: string[] }[] = [];

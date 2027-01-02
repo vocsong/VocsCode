@@ -406,6 +406,103 @@ describe('model context metadata', () => {
   });
 });
 
+describe('what the window hears of a compaction', () => {
+  const deferred = () => {
+    let resolve: (value?: boolean) => void = () => undefined;
+    let reject: (error: Error) => void = () => undefined;
+    const promise = new Promise<boolean | void>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  };
+  const over = (fixture: ReturnType<typeof compactionFixture>) => {
+    fixture.emit({ type: 'usage', totals: usage(125_000) });
+    fixture.emit({ type: 'status', status: 'idle' });
+  };
+
+  it.each([
+    ['succeeds', 'auto'], ['fails', 'auto'], ['is skipped', 'auto'],
+    ['succeeds', 'manual'], ['fails', 'manual'], ['is skipped', 'manual']
+  ] as const)('is told when one begins, and when it %s (%s)', async (how, asked) => {
+    const run = deferred();
+    const fixture = compactionFixture(asked === 'auto' ? '100k' : undefined, () => run.promise);
+    over(fixture);
+    const manual = asked === 'manual' ? fixture.manager.compact(fixture.session.id).catch(() => undefined) : undefined;
+    await settleAsync();
+    expect(fixture.pushed.at(-1)).toEqual({});
+    // A window that opens now asks for the list.
+    expect(fixture.manager.list()[0]?.compacting).toEqual({});
+
+    if (how === 'fails') run.reject(new Error('boom'));
+    else run.resolve(how === 'succeeds');
+    await manual;
+    await settleAsync();
+    expect(fixture.pushed.at(-1)).toBeUndefined();
+    expect(fixture.session.compacting).toBeUndefined();
+    if (how === 'fails' && asked === 'auto') expect(JSON.stringify(fixture.transcript)).toContain('Automatic context compaction failed: boom');
+    if (fixture.active.autoCompactionRetryTimer) clearTimeout(fixture.active.autoCompactionRetryTimer);
+  });
+
+  it('is told at once when the session is stopped, though the harness takes its time', async () => {
+    const run = deferred();
+    const disposal = deferred();
+    const fixture = compactionFixture('100k', () => run.promise, { dispose: () => disposal.promise as Promise<void> });
+    over(fixture);
+    await settleAsync();
+    expect(fixture.pushed.at(-1)).toEqual({});
+    const stopping = fixture.manager.stop(fixture.session.id);
+    await settleAsync();
+    expect(fixture.pushed.at(-1)).toBeUndefined();
+    disposal.resolve();
+    run.reject(new Error('stopped'));
+    await stopping;
+    await settleAsync();
+    expect(fixture.pushed.at(-1)).toBeUndefined();
+  });
+
+  it('says that a message waits, records it once and hands it over once', async () => {
+    const run = deferred();
+    const fixture = compactionFixture('100k', () => run.promise);
+    over(fixture);
+    await settleAsync();
+    const sending = fixture.manager.send(fixture.session.id, { text: 'next turn' });
+    await settleAsync();
+    expect(fixture.pushed.at(-1)).toEqual({ waiting: true });
+    expect(fixture.send).not.toHaveBeenCalled();
+    run.resolve();
+    await sending;
+    await settleAsync();
+    expect(fixture.send).toHaveBeenCalledTimes(1);
+    expect(fixture.published.filter((event) => event.type === 'item.upsert' && event.item.kind === 'user')).toHaveLength(1);
+    expect(fixture.pushed.at(-1)).toBeUndefined();
+  });
+
+  it('says that the message waits which set the compaction off', async () => {
+    const run = deferred();
+    const fixture = compactionFixture('100k', () => run.promise);
+    fixture.session.status = 'idle';
+    fixture.session.usage = usage(125_000);
+    const sending = fixture.manager.send(fixture.session.id, { text: 'next turn' });
+    await settleAsync();
+    expect(fixture.pushed.at(-1)).toEqual({ waiting: true });
+    run.resolve();
+    await sending;
+    expect(fixture.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a harness that compacts inside a turn, and lets go when the turn ends without a word', () => {
+    const fixture = compactionFixture(undefined);
+    fixture.emit({ type: 'compaction', active: true });
+    expect(fixture.pushed.at(-1)).toEqual({});
+    fixture.emit({ type: 'compaction', active: false });
+    expect(fixture.pushed.at(-1)).toBeUndefined();
+    fixture.emit({ type: 'compaction', active: true });
+    fixture.emit({ type: 'status', status: 'running' });
+    expect(fixture.pushed.at(-1)).toEqual({});
+    fixture.emit({ type: 'status', status: 'idle' });
+    expect(fixture.pushed.at(-1)).toBeUndefined();
+    expect(fixture.published.some((event) => event.type === 'compaction')).toBe(false);
+  });
+});
+
 function compactionFixture(
   threshold: AppSettings['autoCompactionThreshold'],
   compactImpl: () => Promise<boolean | void> = async () => undefined,
@@ -448,14 +545,17 @@ function compactionFixture(
       transcript.push(item);
     }),
   } as unknown as SessionStore;
+  /** What each push said of the compaction. */
+  const pushed: SessionMeta['compacting'][] = [];
+  const published: SessionEvent[] = [];
   const manager = new SessionManager({
     store,
     settings: { get: () => settings } as unknown as SettingsStore,
     runtime: undefined as unknown as RuntimeResolver,
     analytics: { recordUsage: vi.fn(), recordTurn: vi.fn(), touchSession: vi.fn(), recordToolCall: vi.fn(), recordUserMessage: vi.fn() } as unknown as AnalyticsStore,
     getSecret: async () => undefined,
-    pushEvent: vi.fn(),
-    pushSessions: vi.fn(),
+    pushEvent: (envelope) => { published.push(envelope.event); },
+    pushSessions: ([meta]) => { pushed.push(meta?.compacting && { ...meta.compacting }); },
     notify: vi.fn(),
     log: vi.fn(),
   });
@@ -477,5 +577,5 @@ function compactionFixture(
   };
   (manager as unknown as { active: Map<string, typeof active> }).active.set(session.id, active);
   const emit = (event: SessionEvent) => (manager as unknown as { emit: (id: string, value: SessionEvent) => void }).emit(session.id, event);
-  return { active, compact, emit, manager, send, session, settings, transcript };
+  return { active, compact, emit, manager, published, pushed, send, session, settings, transcript };
 }

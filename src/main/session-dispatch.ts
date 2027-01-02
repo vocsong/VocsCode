@@ -99,6 +99,8 @@ export interface SessionDispatchHost {
 export class SessionDispatchController {
   /** Messages for a bot's session that came during a turn. Each starts a turn of its own once that one is over. */
   private readonly held = new Map<string, HeldMessage[]>();
+  /** The user's own messages that are in the transcript, but not with the harness yet. */
+  private readonly unsent = new Map<string, Set<string>>();
   /** Occupies ordinary admission even before an idle runtime has been started. */
   private readonly sharedSkillAdmissions = new Map<string, { canceled: boolean }>();
 
@@ -112,7 +114,23 @@ export class SessionDispatchController {
     return this.heldCount(id) > 0;
   }
 
+  hasUnsent(id: string): boolean {
+    return !!this.unsent.get(id)?.size;
+  }
+
+  private markUnsent(id: string, item: string): void {
+    const unsent = this.unsent.get(id);
+    if (unsent) unsent.add(item);
+    else this.unsent.set(id, new Set([item]));
+  }
+
+  private clearUnsent(id: string, item: string): void {
+    const unsent = this.unsent.get(id);
+    if (unsent?.delete(item) && !unsent.size) this.unsent.delete(id);
+  }
+
   clearAllHeld(): void {
+    this.unsent.clear();
     this.held.clear();
   }
 
@@ -417,6 +435,7 @@ export class SessionDispatchController {
       }
       return;
     }
+    if (source === 'user') this.markUnsent(id, userItem.id);
     this.host.emit(id, { type: 'item.upsert', item: userItem });
     // The sidebar orders rows by the user's own last message: stamp it before the harness even
     // starts, so the row moves up on the send rather than on whatever the turn does next.
@@ -451,12 +470,14 @@ export class SessionDispatchController {
   /** The transcript keeps what the user typed; a bot also sees where its jobs stand, and a job what the app closed on. From here on the turn is the user's. */
   private async dispatchUserInput(meta: SessionMeta, input: UserInput & { transcriptItemId: string }, command: boolean): Promise<void> {
     const item = input.transcriptItemId;
-    const state = meta.bot ? this.host.bots?.userTurn(meta, { item, withState: !command }) : undefined;
     try {
-      await this.dispatchInput(meta.id, state ? { ...input, text: `${state}\n\n${input.text}` } : input, undefined, undefined, () =>
-        this.host.bots?.delivered(meta, item)
-      );
+      const state = meta.bot ? this.host.bots?.userTurn(meta, { item, withState: !command }) : undefined;
+      await this.dispatchInput(meta.id, state ? { ...input, text: `${state}\n\n${input.text}` } : input, undefined, undefined, () => {
+        this.clearUnsent(meta.id, item);
+        this.host.bots?.delivered(meta, item);
+      });
     } catch (error) {
+      this.clearUnsent(meta.id, item);
       this.host.bots?.undelivered(meta, item);
       throw error;
     }
@@ -517,6 +538,7 @@ export class SessionDispatchController {
     const waiting = dropped.length;
     this.held.delete(id);
     const meta = this.host.getSession(id);
+    for (const { item } of dropped) this.clearUnsent(id, item);
     if (meta) for (const { item } of dropped) this.host.bots?.undelivered(meta, item);
     if (meta && waiting) meta.queued = 0;
     if (waiting) {
@@ -596,6 +618,7 @@ export class SessionDispatchController {
       meta.lastUserMessageAt = Date.now();
       this.host.schedulePersist(meta);
       this.host.pushSessions();
+      this.markUnsent(id, userItemId);
       await this.dispatchUserInput(meta, { text: promptWithFiles(revised.text, files), images: revised.images, mode: 'now', transcriptItemId: userItemId }, revised.text.startsWith('/'));
       return await this.host.transcript(id);
     } catch (error) {

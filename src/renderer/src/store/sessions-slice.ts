@@ -44,6 +44,8 @@ function sameSessionMeta(a: SessionMeta, b: SessionMeta): boolean {
     a.pinned !== b.pinned ||
     a.pinnedAt !== b.pinnedAt ||
     a.queued !== b.queued ||
+    !a.compacting !== !b.compacting ||
+    a.compacting?.waiting !== b.compacting?.waiting ||
     a.activeEffort !== b.activeEffort ||
     a.unseenAt !== b.unseenAt ||
     a.unseenFailed !== b.unseenFailed ||

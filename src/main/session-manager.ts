@@ -155,6 +155,7 @@ export class SessionManager {
       settings: () => this.settings(),
       contextLimit: (meta) => meta.bot ? this.deps.bots?.contextLimit?.(meta) : undefined,
       outOfUsage: (meta) => !!meta.bot && this.deps.bots?.outOfUsage?.(meta) === true,
+      started: () => this.pushSessions(),
       settled: (id) => { if (!this.dispatch.releaseHeld(id)) this.pushSessions(); },
       note: (id, text, level) => this.note(id, text, level),
       log: (level, message) => this.deps.log(level, message)
@@ -339,6 +340,11 @@ export class SessionManager {
 
   list({ refreshGit = true }: { refreshGit?: boolean } = {}): SessionMeta[] {
     const list = this.deps.store.list();
+    for (const meta of list) {
+      const compacting = this.compacting(meta.id);
+      if (compacting) meta.compacting = compacting;
+      else if (meta.compacting) delete meta.compacting;
+    }
     if (!refreshGit) return list;
     this.gitState.scheduleRestoredChecks(list);
     return list;
@@ -472,6 +478,13 @@ export class SessionManager {
   subscribe(listener: (env: SessionEventEnvelope) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
+  }
+
+  private compacting(id: string): SessionMeta['compacting'] {
+    const active = this.active.get(id);
+    if (!active || active.tearingDown || !(active.compactionInFlight || active.harnessCompacting)) return undefined;
+    // Inside a turn the message waits for more than the compaction, and the composer counts it.
+    return active.compactionInFlight && this.dispatch.hasUnsent(id) ? { waiting: true } : {};
   }
 
   activity(id: string): SessionActivity {
@@ -1221,6 +1234,8 @@ export class SessionManager {
       this.dropLease(id, 'dispose');
       // This runtime's adapter queue will not survive disposal.
       this.dispatch.reportRoutineIdle(id);
+      // Disposal can take seconds, and nothing is being compacted any more.
+      if (metaClearing?.compacting) this.pushSessions();
     }
     const retiring = this.retiring.get(id) ?? new Set<ActiveSession>();
     retiring.add(active);
@@ -1645,7 +1660,15 @@ export class SessionManager {
         }
         break;
       }
+      case 'compaction':
+        if (active && !!active.harnessCompacting !== event.active) {
+          active.harnessCompacting = event.active;
+          this.pushSessions();
+        }
+        return;
       case 'status': {
+        // A turn that ended took its compaction along, whether or not the harness said so.
+        if (active && event.status !== 'running' && event.status !== 'awaiting') active.harnessCompacting = false;
         if (meta) {
           if (event.status === 'idle' && active && active.approvals.size) break; // still awaiting
           if (event.status === 'starting' || event.status === 'running' || event.status === 'awaiting' || event.status === 'error') {

@@ -4,7 +4,7 @@
  * certain that a text is only a remark on the way to the answer, it is shown.
  */
 import { isLateNote } from '@shared/bots';
-import type { TranscriptItem } from '@shared/types';
+import type { SessionMeta, TranscriptItem } from '@shared/types';
 import { readUsageLimit, usageLimitOf } from '@shared/usage-limit';
 import { findCachedTranscriptAncestor } from '../../transcript-delta';
 import type { RenderChunk } from '../../transcript-window';
@@ -341,3 +341,7 @@ export function botStatus(items: readonly TranscriptItem[], chunks: readonly Ren
   // What it set going has a card or a place among its jobs by now, and speaks for itself there.
   return done && (isLook(done) || !BOT_TOOLS[shortName(done)]) ? doing(done) : 'Thinking…';
 }
+
+/** What every chat says while its context is compacted; empty otherwise. */
+export const compactionStatus = ({ compacting }: Pick<SessionMeta, 'compacting'>): string =>
+  compacting ? `Making room: summarising older messages. This can take a few minutes.${compacting.waiting ? ' Your message will be sent when this is done.' : ''}` : '';

@@ -17,7 +17,7 @@ import { OwnReviewCard } from './OwnReviews';
 import { TranscriptFind } from './TranscriptFind';
 import { BotStatus, usePlainChat } from './bots/BotChat';
 import { ApprovalCard } from './transcript/ApprovalCard';
-import { botStatus, groupBotChat, repliedLast, rowsAfter, showsItem } from './transcript/bot-chat';
+import { botStatus, compactionStatus, groupBotChat, repliedLast, rowsAfter, showsItem } from './transcript/bot-chat';
 import {
   canOpenTranscriptPullRequest,
   chunkDeltaStart,
@@ -250,6 +250,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
 
   const running = session.status === 'running' || session.status === 'starting';
   const midTurn = running || session.status === 'awaiting';
+  const compacting = compactionStatus(session);
   const messages = useMemo(() => plain ? groupBotChat(items, midTurn) : groupTranscript(items, showThinking), [items, showThinking, plain, plain && midTurn]);
   const recaps = useBots((s) => plain ? s.recaps : undefined);
   const chunks = useMemo(() => {
@@ -731,10 +732,10 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
             <TranscriptRow key={chunkKey(chunk)} chunk={chunk} sessionId={session.id} canEdit={false} showThinking={showThinking} onImageExpand={onImageExpand} measureRow={measureRow} live={chunk.kind === 'work' && chunk.id === liveWorkId} />
           ))}
           {virtual && range.end < chunks.length && <div className="transcript-spacer" style={{ height: tops[chunks.length]! - tops[range.end]! }} aria-hidden />}
-          {plain && loaded && items.length > 0 && <BotStatus text={botStatus(items, messages, session.status, worksOn)} name={session.title} working={midTurn} replied={repliedLast(items, messages)} />}
-          {running && !plain && (
-            <div className="working">
-              <Spinner size={12} /> {session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…'}
+          {plain && loaded && items.length > 0 && <BotStatus text={botStatus(items, messages, session.status, worksOn)} name={session.title} working={midTurn} compacting={compacting} replied={repliedLast(items, messages)} />}
+          {(running || compacting) && !plain && (
+            <div className="working" role={compacting ? 'status' : undefined}>
+              <Spinner size={12} /> {compacting || (session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…')}
             </div>
           )}
           <OwnReviewCard session={session} />

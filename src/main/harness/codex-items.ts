@@ -217,6 +217,9 @@ export class CodexItemTracker {
         break;
       }
       case 'contextCompaction':
+        this.deps.emit({ type: 'compaction', active: !completed });
+        // It says that it is over, so not before it is.
+        if (!completed) return;
         out = { id: item.id, kind: 'info', ts, level: 'info', text: 'Codex compacted the conversation context.' };
         break;
       case 'subAgentActivity':

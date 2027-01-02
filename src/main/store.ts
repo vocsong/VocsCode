@@ -124,6 +124,7 @@ export class SessionStore {
       }
       s.queued = 0;
       delete s.ongoing;
+      delete s.compacting;
       delete s.pullRequest;
       // A previous process's tier observation is never evidence for a resumed request.
       if (s.fastModeStatus || s.config?.fastMode === true) s.fastModeStatus = { state: s.config?.fastMode === true ? 'requested' : 'off' };
@@ -332,7 +333,7 @@ export class SessionStore {
       const committed = this.sessionsById.get(s.id) === s;
       let row = committed ? this.rowJsonCache.get(s.id) : undefined;
       if (row === undefined) {
-        const { ongoing: _ongoing, pullRequest: _pullRequest, harnessCommands: _names, harnessCommandList: _list, ...rest } = s;
+        const { ongoing: _ongoing, compacting: _compacting, pullRequest: _pullRequest, harnessCommands: _names, harnessCommandList: _list, ...rest } = s;
         row = JSON.stringify({ ...rest, ...this.commandLists.refs(s) });
         if (committed) this.rowJsonCache.set(s.id, row);
       }

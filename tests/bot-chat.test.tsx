@@ -193,6 +193,25 @@ describe('while it works', () => {
     expect(document.querySelector('.bot-status'), 'its place stays').toBe(slot);
   });
 
+  it('says that the chat is being compacted, in a bot’s chat and in a session, whatever else goes on', () => {
+    const room = 'Making room: summarising older messages. This can take a few minutes.';
+    const line = () => document.querySelector('.bot-status-line, .working')?.textContent?.trim();
+    for (const meta of [session(), session({ bot: undefined })]) for (const status of ['idle', 'running'] as const) {
+      const at = { ...meta, status };
+      // Opened while it is under way.
+      const view = show([you('Go'), read({ status: 'running' })], { ...at, compacting: {} });
+      expect(line()).toBe(room);
+      expect(document.querySelectorAll('.bot-status-line, .working')).toHaveLength(1);
+      expect(screen.getByRole('status').textContent).toContain(room);
+      view.rerender(<Transcript session={{ ...at, compacting: { waiting: true } }} />);
+      expect(screen.getByRole('status').textContent).toContain(`${room} Your message will be sent when this is done.`);
+      view.rerender(<Transcript session={at} />);
+      if (status === 'idle') expect(line()).toBeUndefined();
+      expect(screen.queryByRole('status')?.textContent ?? '').not.toContain(room);
+      cleanup();
+    }
+  });
+
   it('tells a screen reader once that the bot is working, not every wording', () => {
     const ask = you('Go');
     const view = show([ask], live);

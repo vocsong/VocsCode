@@ -276,6 +276,20 @@ describe('what a typed slash line means', () => {
     else expect(st.toasts).toEqual([]);
   });
 
+  it('leaves no line of its own behind while /compact runs, or when that fails', async () => {
+    useStore.setState({ transcripts: {} } as never);
+    let fail: (error: Error) => void = () => undefined;
+    invokeMock.mockImplementation((channel) => channel === 'sessions:compact' ? new Promise((_, reject) => { fail = reject; }) : Promise.resolve({ ok: true }));
+    const c = mount(session('s1', 'claude'));
+    c.type('/compact');
+    c.key('Enter');
+    await waitFor(() => expect(invokeMock.mock.calls.some(([channel]) => channel === 'sessions:compact')).toBe(true));
+    expect(useStore.getState().transcripts['s1'] ?? []).toEqual([]);
+    fail(new Error('boom'));
+    await waitFor(() => expect(JSON.stringify(useStore.getState().toasts)).toContain('boom'));
+    expect(useStore.getState().transcripts['s1'] ?? []).toEqual([]);
+  });
+
   it('suggests Shared skills after /SKILL too, and picks into the plain spelling', async () => {
     invokeMock.mockImplementation(async (channel) => channel === 'sharedSkills:list' ? [{ name: 'tidy', description: 'Tidy up', revision: 'r1', reviewed: true }] : { ok: true });
     const c = mount(session('s1', 'claude'));
