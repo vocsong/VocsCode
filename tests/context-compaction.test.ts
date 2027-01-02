@@ -304,6 +304,31 @@ describe('adapter compaction coordination', () => {
     expect(settled).toBe(true);
   });
 
+  it.each([
+    ['succeeds', true, 'completed'], ['fails', false, 'failed'], ['is stopped', false, 'interrupted']
+  ] as const)('settles with the turn that Codex compacts in, when it %s', async (_how, compacts, status) => {
+    const notifications = new Map<string, (params: unknown) => void>();
+    const notify = (method: string, params: object) => notifications.get(method)?.({ threadId: 'thread-1', ...params });
+    const adapter = new CodexAppServerAdapter(makeTestHarnessContext({ emit: vi.fn(), updateMeta: vi.fn(), session: () => ({ usage: usage(0), config: {} }) as SessionMeta }));
+    const rpc = { request: vi.fn(async () => ({})), onNotification: (method: string, handler: (params: unknown) => void) => notifications.set(method, handler) };
+    Object.assign(adapter, { rpc, threadId: 'thread-1' });
+    (adapter as unknown as { wireNotifications: (client: object) => void }).wireNotifications(rpc);
+    let outcome: string | undefined;
+    const compacting = adapter.compact().then(() => { outcome = `done, busy: ${adapter.busy}`; }, (error: Error) => { outcome = error.message; });
+    await settleMicrotasks();
+    // The end of an earlier turn says nothing about it.
+    notify('turn/completed', { turn: { id: 'before', status: 'completed', error: null, durationMs: 1 } });
+    notify('turn/started', { turn: { id: 'own' } });
+    notify('item/started', { item: { id: 'k', type: 'contextCompaction' } });
+    if (compacts) notify('item/completed', { item: { id: 'k', type: 'contextCompaction' } });
+    await settleAsync();
+    expect(outcome).toBeUndefined();
+    notify('turn/completed', { turn: { id: 'own', status, error: status === 'failed' ? { message: 'no quota' } : null, durationMs: 1 } });
+    await settleAsync();
+    expect(outcome).toBe(compacts ? 'done, busy: false' : status === 'failed' ? 'no quota' : 'Codex ended context compaction without compacting.');
+    await compacting;
+  });
+
   it('does not resolve until Codex emits thread/compacted', async () => {
     const adapter = new CodexAppServerAdapter(makeTestHarnessContext({
       emit: vi.fn(),

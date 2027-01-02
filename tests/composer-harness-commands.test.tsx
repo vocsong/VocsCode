@@ -277,7 +277,9 @@ describe('what a typed slash line means', () => {
   });
 
   it('leaves no line of its own behind while /compact runs, or when that fails', async () => {
+    // The outcome of the one before goes.
     useStore.setState({ transcripts: {} } as never);
+    useStore.getState().setLocalInfo('s1', 'local-compact-s1', 'Context compacted');
     let fail: (error: Error) => void = () => undefined;
     invokeMock.mockImplementation((channel) => channel === 'sessions:compact' ? new Promise((_, reject) => { fail = reject; }) : Promise.resolve({ ok: true }));
     const c = mount(session('s1', 'claude'));
