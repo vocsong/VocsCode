@@ -35,10 +35,14 @@ export interface BotComputeView {
   inherited: Required<MachineSettings>;
   hosting: boolean;
   cap: number;
+  // Local host only. Main chooses the short duration, clears pending host consent on
+  // close/expiry/disable and publishes a fresh snapshot. Absent means closed.
+  pairingWindowExpiresAt?: number; // epoch ms
   relay: boolean;
   relayPeers: { id: string; label: string }[];
   pairing?: { id: string; fingerprint: string; role: 'host' | 'controller'; confirmed: boolean };
-  peers: { id: string; label: string; links: { grant: string; project: string; checkout: string }[] }[];
+  // Integration must omit checkout from remote projections, even for reciprocal hosts.
+  peers: { id: string; label: string; links: { grant: string; project: string; localCheckout?: string }[] }[];
   jobs: ComputeJob[];
   ambiguous?: { request: string; prompt: string; candidates: string[] };
 }
@@ -46,6 +50,7 @@ export type BotComputeCommand =
   | { kind: 'default'; machine: string }
   | { kind: 'settings'; machine: string; settings: MachineSettings }
   | { kind: 'hosting'; enabled: boolean; cap: number }
+  | { kind: 'pairingWindow'; open: boolean }
   | { kind: 'relay'; enabled: boolean }
   | { kind: 'direct'; address: string }
   | { kind: 'pairRelay' | 'link' | 'unpair'; peer: string }

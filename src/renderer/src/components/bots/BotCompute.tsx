@@ -72,7 +72,15 @@ function Request({ view, send }: Panel) {
 
 function Settings({ view, send }: Panel) {
   const [address, setAddress] = React.useState('');
-  const pairing = view.pairing;
+  const expires = view.hosting ? view.pairingWindowExpiresAt ?? 0 : 0;
+  const [, refresh] = React.useReducer(n => n + 1, 0);
+  React.useEffect(() => {
+    if (expires <= 0) return;
+    const timer = window.setTimeout(refresh, Math.max(0, expires - Date.now()) + 1);
+    return () => window.clearTimeout(timer);
+  }, [expires]);
+  const open = expires > Date.now();
+  const pairing = view.pairing?.role === 'host' && !open ? undefined : view.pairing;
   const selected = view.defaultMachine ?? view.local;
   return <>
     <label>Default for this bot<select value={selected} onChange={e => send({ kind: 'default', machine: e.target.value })}>
@@ -105,7 +113,13 @@ function Settings({ view, send }: Panel) {
       <button>{view.hosting ? 'Save host limit' : 'Enable hosting'}</button>
       {view.hosting && <button type="button" onClick={() => send({ kind: 'hosting', enabled: false, cap: view.cap })}>Disable hosting</button>}
     </form>
-    <h3>Pair machines</h3>
+    <h3>Incoming pairing</h3>
+    <div role="status">{open ? `Open until ${new Date(expires).toLocaleTimeString()}` : 'Pairing closed'}</div>
+    {view.hosting && <button onClick={() => send({ kind: 'pairingWindow', open: !open })}>
+      {open ? 'Close pairing window' : 'Open pairing window'}
+    </button>}
+    <h3>Connect to another host</h3>
+    Open a temporary pairing window on the host first.
     <form onSubmit={e => { e.preventDefault(); if (address.trim()) send({ kind: 'direct', address: address.trim() }); }}>
       <label>LAN or private VPN address<input required value={address} onChange={e => setAddress(e.target.value)} /></label>
       <button disabled={!!pairing}>Pair directly</button>
@@ -115,6 +129,7 @@ function Settings({ view, send }: Panel) {
     {view.relay && view.relayPeers.map(peer => <button key={peer.id} disabled={!!pairing} onClick={() => send({ kind: 'pairRelay', peer: peer.id })}>Pair with {peer.label}</button>)}
     {pairing && <form key={JSON.stringify(pairing)} onSubmit={e => {
       e.preventDefault();
+      if (pairing.confirmed || (pairing.role === 'host' && expires <= Date.now())) return;
       send({ kind: 'confirm', pairing: pairing.id, fingerprint: pairing.fingerprint });
     }}>
       <strong>Confirm this {pairing.role}</strong>
@@ -127,7 +142,7 @@ function Settings({ view, send }: Panel) {
     </form>}
     {view.peers.map(peer => <section key={peer.id}>
       <h3>{peer.label}</h3>
-      {peer.links.map(link => <div key={link.grant}>{link.project} → {link.checkout} <button onClick={() => send({ kind: 'revoke', grant: link.grant })}>Revoke access</button></div>)}
+      {peer.links.map(link => <div key={link.grant}>{link.project}{link.localCheckout && ` → ${link.localCheckout}`} <button onClick={() => send({ kind: 'revoke', grant: link.grant })}>Revoke access</button></div>)}
       <button onClick={() => send({ kind: 'link', peer: peer.id })}>Link checkout</button>
       <button onClick={() => send({ kind: 'unpair', peer: peer.id })}>Unpair</button>
     </section>)}

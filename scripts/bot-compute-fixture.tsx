@@ -7,7 +7,7 @@ const initial: BotComputeView = {
   botId: 'bot', local: 'pc', hosting: false, cap: 3, relay: false, relayPeers: [],
   inherited: { runtime: 'Pi', model: 'Atlas', limit: 2 },
   machines: [{ id: 'pc', label: 'PC', online: true, settings: {} }, { id: 'mac', label: 'Mac', online: false, settings: {} }],
-  peers: [{ id: 'pc', label: 'Studio PC', links: [{ project: 'Studio', checkout: '~/Studio', grant: 'grant' }] }], jobs: [],
+  peers: [{ id: 'pc', label: 'Studio PC', links: [{ project: 'Studio', grant: 'grant' }] }], jobs: [],
 };
 let view: BotComputeView | null = null;
 const commands: BotComputeCommand[] = [];

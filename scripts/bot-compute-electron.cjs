@@ -37,9 +37,22 @@ async function check() {
     assert.deepEqual(await last(), { kind: 'start', machine: 'mac', prompt: 'Check the build' });
     await page.getByText('Machine settings', { exact: true }).click();
     await button('Enable hosting');
-    assert.equal((await last()).enabled, true);
+    assert.deepEqual(await last(), { kind: 'hosting', enabled: true, cap: 3 });
+    await page.evaluate(() => window.publish({ hosting: true }));
+    await button('Open pairing window');
+    assert.deepEqual(await last(), { kind: 'pairingWindow', open: true });
+    await page.evaluate(() => window.publish({ hosting: true, pairingWindowExpiresAt: Date.now() + 60000 }));
+    await button('Close pairing window');
+    assert.deepEqual(await last(), { kind: 'pairingWindow', open: false });
+    for (const hosting of [true, false]) {
+      await page.evaluate(hosting => window.publish({ hosting, pairingWindowExpiresAt: Date.now() + (hosting ? 250 : 60000),
+        pairing: { id: 'expired', role: 'host', fingerprint: 'expired fingerprint', confirmed: false } }), hosting);
+      await page.getByText('Pairing closed', { exact: true }).waitFor();
+      assert.equal(await page.getByLabel('Fingerprints match').count(), 0);
+    }
     for (const role of ['host', 'controller']) {
-      await page.evaluate(role => window.publish({ pairing: { id: role, role, fingerprint: 'AB12'.repeat(16), confirmed: false } }), role);
+      await page.evaluate(role => window.publish({ hosting: role === 'host', pairingWindowExpiresAt: role === 'host' ? Date.now() + 60000 : undefined,
+        pairing: { id: role, role, fingerprint: 'AB12'.repeat(16), confirmed: false } }), role);
       assert.equal(await page.getByLabel('Fingerprints match').isChecked(), false);
       await button('Confirm on this machine');
       assert.notEqual((await last()).pairing, role);
