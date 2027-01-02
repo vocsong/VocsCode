@@ -3,9 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { ComputeHost, identity } from '../src/main/bot-compute';
+import { identity } from '../src/main/bot-compute';
+import { HostRunner } from '../src/main/bot-compute-runner';
+import { runnerChannel, resumeCompute } from '../src/main/bot-compute-channel';
 import { directDial, listenCompute, lookupComputeGrant, pairCompute, requestCompute } from '../src/main/bot-compute-direct';
-import { pairingHost, serveRelay } from '../src/main/bot-compute-transport';
+import { serveRelay } from '../src/main/bot-compute-transport';
 import { openComputeVault } from '../src/main/bot-compute-vault';
 import { loopbackCompute } from './support/compute-loopback';
 
@@ -23,21 +25,20 @@ it('uses one durable pin for offline TCP and authenticated encrypted relay; neve
   const controller = await openComputeVault(dir);
   const key = generateKeyPairSync('ed25519').privateKey;
   const host = identity(key);
-  const journal = new ComputeHost(host);
+  const launch = vi.fn(async () => 'local-job');
+  const journal = new HostRunner(join(dir, 'host'), host, {
+    check: () => {}, settings: () => ({ inheritedLimit: 1, hostCap: 1 }), unavailable: async () => undefined,
+  }, {
+    lookup: async () => undefined, startRestricted: launch, decide: async () => {}, stop: async () => true, message: async () => '',
+  }, {
+    inspect: async checkout => ({ checkout, identity: 'fixture' }), prepare: async () => ({ path: 'tree', branch: 'branch' }),
+  });
+  onTestFinished(() => journal.close());
   journal.enable();
   let now = Date.now();
   let fingerprint = '';
-  const window = pairingHost({
-    key, enabled: () => true, compare: async (_, fp) => { fingerprint = fp; return fp; },
-    begin: async (peer, nonce) => journal.begin(peer, nonce),
-    accept: async (pair, proof, compared) => journal.accept(pair, proof, key, compared),
-    paired: async peer => journal.snapshot().peers.includes(peer),
-    lookupGrant: (peer, project) => journal.snapshot().grants.find(g => g.peer === peer && g.project === project)?.id,
-    receive: async (peer, request, send) => {
-      const { reply } = journal.receive(peer, request);
-      if (reply) await send(reply);
-    },
-  }, () => now);
+  const failed = vi.fn();
+  const window = runnerChannel(journal, key, async (_, fp) => { fingerprint = fp; return fp; }, failed, () => now);
   const server = await listenCompute(window.endpoint, '127.0.0.1', 0);
   let relayCalls = 0;
   let enabled = false;
@@ -57,7 +58,7 @@ it('uses one durable pin for offline TCP and authenticated encrypted relay; neve
     const pair = await pairCompute(client);
     expect(fingerprint).not.toBe('');
     expect(window.endpoint.pairingOpen()).toBe(false);
-    const grant = journal.grant(pair.peer, 'repo', 'fixture');
+    const grant = await journal.link(pair.peer, 'repo', 'fixture');
     expect(await lookupComputeGrant(client, host, 'repo')).toBe(grant);
     const restarted = await openComputeVault(dir);
     enabled = true;
@@ -81,6 +82,14 @@ it('uses one durable pin for offline TCP and authenticated encrypted relay; neve
       expect(replies).toEqual(['accepted']);
       expect(fixture.bytes().length).toBeGreaterThan(0);
       expect(fixture.bytes().includes(prompt)).toBe(false);
+      expect(launch).toHaveBeenCalledOnce();
+      for (let i = 0; i < 257; i++) journal.publish(request.job, { channel: 'diff', value: { patch: `patch ${i}` } });
+      const resume = { version: 1, kind: 'resume', job: request.job, host, peer: pair.peer, grant, after: 0 } as const;
+      const history = await resumeCompute(fallback, resume);
+      expect(history.frames).toHaveLength(256);
+      expect(history.missing).toEqual({ first: 1, last: history.cursor - 256 });
+      expect(history.frames.at(-1)).toMatchObject({ cursor: history.cursor, payload: JSON.stringify({ patch: 'patch 256' }) });
+      expect(failed).not.toHaveBeenCalled();
       const substituted = restarted.client(direct, () => enabled, async () => {
         const { pc, mac } = await fixture.connect();
         const impostor = { ...window.endpoint, key: generateKeyPairSync('ed25519').privateKey };
@@ -88,10 +97,12 @@ it('uses one durable pin for offline TCP and authenticated encrypted relay; neve
         return pc;
       }, client.compare);
       await expect(requestCompute(substituted, request, async () => {})).rejects.toThrow();
+      journal.revoke(grant);
+      await expect(resumeCompute(fallback, resume)).rejects.toThrow();
       await restarted.unpair(host);
       await expect(requestCompute(fallback, request, async () => {})).rejects.toThrow();
       expect(await (await openComputeVault(dir)).paired(host)).toBe(false);
-      expect(relayCalls).toBe(1);
+      expect(relayCalls).toBe(3);
     } finally { await fixture.close(); }
   } finally { server.close(); }
-});
+}, 30_000);
