@@ -31,7 +31,7 @@ function Workspace({ view, port }: { view: BotComputeView; port: BotComputePort 
   };
   return <fieldset className="compute" disabled={busy} aria-label="Bot compute" aria-busy={busy}>
     {error && <div role="alert">{error}</div>}
-    <Request key={JSON.stringify([view.defaultMachine, view.ambiguous?.request])} view={view} send={send} />
+    <Request view={view} send={send} />
     <details><summary>Machine settings</summary>
       <Settings view={view} send={send} />
     </details>
@@ -44,9 +44,19 @@ function options(machines: ComputeMachine[]) {
 }
 
 function Request({ view, send }: Panel) {
-  const { ambiguous } = view;
-  const [id, choose] = React.useState(ambiguous ? '' : view.defaultMachine ?? view.local);
+  const [override, choose] = React.useState<string>();
   const [prompt, edit] = React.useState('');
+  if (view.ambiguous) return <RequestForm key={view.ambiguous.request} view={view} send={send} />;
+  return <RequestForm view={view} send={send} draft={{ override, choose, prompt, edit }} />;
+}
+
+type Draft = { override: string | undefined; choose: (id?: string) => void; prompt: string; edit: (text: string) => void };
+
+function RequestForm({ view, send, draft }: Panel & { draft?: Draft }) {
+  const { ambiguous } = view;
+  const [candidate, select] = React.useState('');
+  const id = draft ? draft.override ?? view.defaultMachine ?? view.local : candidate;
+  const prompt = draft?.prompt ?? '';
   const machines = view.machines.filter(m => !ambiguous || ambiguous.candidates.includes(m.id));
   const target = machines.find(m => m.id === id);
   return <form onSubmit={async e => {
@@ -54,13 +64,13 @@ function Request({ view, send }: Panel) {
     if (!target || target.unavailable) return;
     if (ambiguous) await send({ kind: 'resolve', request: ambiguous.request, machine: id });
     else if (prompt.trim() && await send({ kind: 'start', machine: id, prompt })) {
-      edit('');
-      choose(view.defaultMachine ?? view.local);
+      draft?.edit('');
+      draft?.choose();
     }
   }}>
     {ambiguous ? <div role="status">Which machine did you mean? {ambiguous.prompt}</div> :
-      <label>Task<textarea required value={prompt} onChange={e => edit(e.target.value)} /></label>}
-    <label>Run on<select value={target?.id ?? ''} onChange={e => choose(e.target.value)}>
+      <label>Task<textarea required value={prompt} onChange={e => draft?.edit(e.target.value)} /></label>}
+    <label>Run on<select value={target?.id ?? ''} onChange={e => draft ? draft.choose(e.target.value) : select(e.target.value)}>
       <option disabled value="">Choose a machine</option>{options(machines)}
     </select></label>
     <div role="status">{!target ? 'Select a machine before sending.' : target.unavailable ? `Unavailable: ${target.unavailable}. Check sign-in or change machine settings.` :
