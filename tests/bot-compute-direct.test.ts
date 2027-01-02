@@ -1,0 +1,63 @@
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { expect, it } from 'vitest';
+import { ComputeHost, identity } from '../src/main/bot-compute';
+import { directDial, listenCompute, pairCompute, requestCompute, computeKey } from '../src/main/bot-compute-direct';
+import type { ComputeClient, ComputeEndpoint } from '../src/main/bot-compute-direct-ports';
+
+it('pairs offline with two confirmations, reconnects and refuses substituted identities and opt-out', async () => {
+  let secret: string | undefined;
+  const store = { secureStorageAvailable: true, has: () => !!secret, get: async () => secret,
+    set: async (_id: string, value: string) => { secret = value; } };
+  const key = await computeKey(store);
+  const host = identity(key);
+  expect(identity(await computeKey(store))).toBe(host);
+  await expect(computeKey({ ...store, secureStorageAvailable: false })).rejects.toThrow();
+  const journal = new ComputeHost(host);
+  let enabled = false;
+  let calls = 0;
+  const endpoint: ComputeEndpoint = {
+    key, enabled: () => enabled, pairingOpen: () => true, compare: async (_, fp) => fp,
+    begin: async (peer, nonce) => journal.begin(peer, nonce),
+    accept: async (pair, proof, compared) => journal.accept(pair, proof, key, compared),
+    paired: async peer => journal.snapshot().peers.includes(peer),
+    receive: async (peer, request, send) => {
+      calls++;
+      const { reply } = journal.receive(peer, request);
+      if (reply) await send(reply);
+    },
+  };
+  await expect(listenCompute(endpoint, '127.0.0.1', 0)).rejects.toThrow();
+  enabled = true;
+  journal.enable();
+  const server = await listenCompute(endpoint, '127.0.0.1', 0);
+  try {
+    let saved = '';
+    const client: ComputeClient = {
+      key: generateKeyPairSync('ed25519').privateKey, dial: directDial('127.0.0.1', server.port),
+      paired: async id => saved === id, save: async pair => { saved = pair.host; }, compare: async (_, fp) => fp,
+    };
+    await expect(pairCompute({ ...client, compare: async () => '' }, host)).rejects.toThrow();
+    await expect(pairCompute(client, identity(generateKeyPairSync('ed25519').privateKey))).rejects.toThrow();
+    const compare = endpoint.compare;
+    endpoint.compare = async () => '';
+    await expect(pairCompute(client, host)).rejects.toThrow();
+    endpoint.compare = compare;
+    expect(saved).toBe('');
+    expect(journal.snapshot().peers).toEqual([]);
+    expect((await pairCompute(client)).host).toBe(host);
+    const peer = identity(client.key);
+    const grant = journal.grant(peer, 'project', 'checkout');
+    const request = { version: 1, host, peer, job: randomUUID(), grant, kind: 'start', bot: 'bot',
+      project: 'project', prompt: 'fixture', commit: 'a'.repeat(40), runtime: 'fixture', model: 'fixture' } as const;
+    const replies: unknown[] = [];
+    const collect = async (reply: unknown) => { replies.push(reply); };
+    await requestCompute(client, request, collect);
+    await requestCompute(client, request, collect);
+    expect(replies).toEqual([expect.objectContaining({ kind: 'accepted' }), replies[0]]);
+    const other = generateKeyPairSync('ed25519').privateKey;
+    await expect(requestCompute({ ...client, key: other }, { ...request, peer: identity(other) }, collect)).rejects.toThrow();
+    enabled = false;
+    await expect(requestCompute(client, request, collect)).rejects.toThrow();
+    expect(calls).toBe(2);
+  } finally { server.close(); }
+});
