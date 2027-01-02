@@ -6,12 +6,18 @@ The PC owns chat. Existing bots run locally unless a bot default, request picker
 
 `Foundation → {Direct, Relay, Runner/queue, UI} → Integration`. Parallel owners consume `src/shared/bot-compute.ts` and `src/main/bot-compute.ts`; coordinate contract edits with Foundation. Integration alone wires production entry points.
 
-- [ ] Foundation (security): strict versioned messages, dual identity consent, revocable host grants, replay-safe admission and bound controls. Prove rejection and restart semantics with generated keys and simulated storage. No listener, IPC, credentials or launch.
+- [x] Foundation (security, #1142): strict versioned messages, dual identity consent, revocable host grants, replay-safe admission and bound controls. Prove rejection and restart semantics with generated keys and simulated storage. No listener, IPC, credentials or launch.
 - [ ] Direct (desktop transport): prefer LAN/private VPN, no account or relay required. Authenticate both pinned keys using established secure channels, protect private keys in secret storage, test substitution and reconnect.
 - [ ] Relay (relay transport): first-release fallback only with both opted in and verified same Vocs account; end-to-end encrypted, same peer checks. Test hostile forwarding and opt-out. No plaintext MCP gateway, retired browser routes or mirrors (#952).
 - [ ] Runner/queue (execution): persist selected offline queue, cancel/retarget only before first delivery attempt. Never fall back to another machine. Atomically persist admission and runnable intent before ack; reconcile ambiguous launches by stable job ID, never blindly retry. Explicitly link existing Git checkouts once; check canonical local identity on use, fetch pinned commit with host credentials into isolated worktree, never auto-clone or copy dirty files. Enforce host policy (#395: cwd is not shell isolation), inherited runtime/model with machine override, ask on unavailable runtime/sign-in. Independent per-machine per-bot inherited limits with overrides plus aggregate remote host cap. Test restart, policy denial and concurrency.
 - [ ] UI (desktop): test local default, selection, two local consent surfaces, host opt-in, project links and revocation. Show machine badge, normalized transcript/tool activity, diffs, decisions, PR links, follow-ups, stop, reconnect history and timestamped last known state. Pause for normal tool/merge approvals; either machine can answer once. No shell or desktop surface.
 - [ ] Integration (lead): before enablement prove two running apps over both paths, lost ack/restart exactly once, PC sleep and reconnect, ordered live history, approval race and revocation. Record real Mac limitations. No deployment, live prompts, account changes or new dependencies without permission. Security merge requires explicit owner card.
+
+## Integration checkpoint
+
+`tests/e2e.bot-compute.test.ts` launches two real Electron profiles with independent scripted endpoints and separate checkouts sharing a local bare origin. After `electron-vite build`, set `VOCS_CODE_E2E_UI=1` and run `vitest run tests/e2e.bot-compute.test.ts`. This checks fixture isolation and controller restart only, not remote execution or native macOS behavior.
+
+Planned wiring: compose the main-owned service in `src/main/boot/sessions-and-bots.ts`; expose typed local requests through `src/shared/ipc/bots.ts` and `src/main/handlers/bots.ts`. Describe selection in `bots/prompts.ts` and validate at `bots/tools.ts` before local `BotJobs` dispatch. Bind the authenticated user turn to one resolved target (ask on conflicts), persist that target with the job and route subsequent controls by job identity, never by current defaults. Keep local dispatch unchanged; remote dispatch goes only through the durable queue. Transport fallback changes the path, not the peer or request. Feed validated host history into the PC view without launching a local session.
 
 ## Boundary
 
