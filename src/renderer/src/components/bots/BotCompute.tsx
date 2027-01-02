@@ -78,13 +78,15 @@ export function pairingState(view: Pick<BotComputeView, 'hosting' | 'pairingWind
 
 function Settings({ view, send }: Panel) {
   const [address, setAddress] = React.useState('');
-  const { expires, open, pairing } = pairingState(view, Date.now());
-  const [, refresh] = React.useReducer(n => n + 1, 0);
-  React.useEffect(() => {
-    if (expires <= 0) return;
-    const timer = window.setTimeout(refresh, Math.max(0, expires - Date.now()) + 1);
+  const deadline = view.pairingWindowExpiresAt ?? 0;
+  const subscribe = React.useCallback((refresh: () => void) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return idle();
+    const timer = window.setTimeout(refresh, remaining + 1);
     return () => window.clearTimeout(timer);
-  }, [expires]);
+  }, [deadline]);
+  const expired = React.useSyncExternalStore(subscribe, () => Date.now() >= deadline);
+  const { expires, open, pairing } = pairingState(view, expired ? deadline : 0);
   const selected = view.defaultMachine ?? view.local;
   return <>
     <label>Default for this bot<select value={selected} onChange={e => send({ kind: 'default', machine: e.target.value })}>
@@ -96,7 +98,7 @@ function Settings({ view, send }: Panel) {
         e.preventDefault();
         const data = new FormData(e.currentTarget);
         const field = (name: string) => String(data.get(name)).trim();
-        send({ kind: 'settings', machine: m.id, settings: {
+        void send({ kind: 'settings', machine: m.id, settings: {
           runtime: field('runtime') || undefined, model: field('model') || undefined, limit: Number(field('limit')) || undefined,
         } });
       }}>
@@ -111,7 +113,7 @@ function Settings({ view, send }: Panel) {
     Paired bots use this machine’s tools and credentials. A checkout does not isolate shell access.
     <form key={view.cap} onSubmit={e => {
       e.preventDefault();
-      send({ kind: 'hosting', enabled: true, cap: Number(new FormData(e.currentTarget).get('cap')) });
+      void send({ kind: 'hosting', enabled: true, cap: Number(new FormData(e.currentTarget).get('cap')) });
     }}>
       <label>Maximum remote jobs across bots<input required min="1" type="number" name="cap" defaultValue={view.cap} /></label>
       <button>{view.hosting ? 'Save host limit' : 'Enable hosting'}</button>
@@ -124,7 +126,7 @@ function Settings({ view, send }: Panel) {
     </button>}
     <h3>Connect to another host</h3>
     Open a temporary pairing window on the host first.
-    <form onSubmit={e => { e.preventDefault(); if (address.trim()) send({ kind: 'direct', address: address.trim() }); }}>
+    <form onSubmit={e => { e.preventDefault(); if (address.trim()) void send({ kind: 'direct', address: address.trim() }); }}>
       <label>LAN or private VPN address<input required value={address} onChange={e => setAddress(e.target.value)} /></label>
       <button disabled={!!pairing}>Pair directly</button>
     </form>
@@ -134,7 +136,7 @@ function Settings({ view, send }: Panel) {
     {pairing && <form key={JSON.stringify(pairing)} onSubmit={e => {
       e.preventDefault();
       if (pairing.confirmed || (pairing.role === 'host' && expires <= Date.now())) return;
-      send({ kind: 'confirm', pairing: pairing.id, fingerprint: pairing.fingerprint });
+      void send({ kind: 'confirm', pairing: pairing.id, fingerprint: pairing.fingerprint });
     }}>
       <strong>Confirm this {pairing.role}</strong>
       Compare the entire fingerprint over a separate trusted channel. Confirm separately on both machines.
