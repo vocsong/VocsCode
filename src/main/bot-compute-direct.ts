@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, createServer, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -14,6 +15,29 @@ function requirePeer(condition: boolean) {
 
 const hello = z.strictObject({ peer: pairing.shape.peer, peerNonce: pairing.shape.peerNonce });
 const proof = z.string().length(88);
+
+// Separate from job admission. A single-use stream and random request ID bind the
+// minimal response without reflecting the project or disclosing any host metadata.
+const lookup = z.strictObject({
+  version: z.literal(1), kind: z.literal('lookupGrant'), id: z.uuidv4(),
+  host: pairing.shape.host, peer: pairing.shape.peer,
+  project: z.string().min(1).max(256).refine(value => value === value.trim()),
+});
+const result = z.strictObject({ version: z.literal(1), id: z.uuidv4(), grant: z.uuidv4().lowercase().nullable() });
+
+export async function lookupComputeGrant(client: ComputeClient, host: string, project: string): Promise<string | undefined> {
+  const query = lookup.parse({ version: 1, kind: 'lookupGrant', id: randomUUID(), host, peer: identity(client.key), project });
+  requirePeer(await client.paired(host));
+  const link = channel(await client.dial(), client.key, false);
+  const timer = setTimeout(link.close, 30_000);
+  try {
+    requirePeer(await link.ready() === host && await client.paired(host));
+    await link.send(query);
+    const response = result.parse(await link.read());
+    requirePeer(response.id === query.id && await client.paired(host));
+    return response.grant ?? undefined;
+  } finally { clearTimeout(timer); link.close(); }
+}
 
 /** Local action only. An address can discover a key, but cannot confirm it. */
 export async function pairCompute(client: ComputeClient, expectedHost?: string) {
@@ -76,6 +100,15 @@ export async function serveCompute(stream: Duplex, endpoint: ComputeEndpoint) {
       await link.send(await endpoint.accept(pair, signature, compared));
       return;
     }
+    const query = lookup.safeParse(first);
+    if (query.success) {
+      const { data } = query;
+      requirePeer(data.host === host && data.peer === peer && await endpoint.paired(peer) && active());
+      const grant = await endpoint.lookupGrant?.(peer, data.project);
+      requirePeer(await endpoint.paired(peer) && active());
+      await link.send(result.parse({ version: 1, id: data.id, grant: grant ?? null }));
+      return;
+    }
     const request = computeRequest.parse(first);
     requirePeer(request.peer === peer && request.host === host && await endpoint.paired(peer) && active());
     clearTimeout(timer);
@@ -91,7 +124,9 @@ export function directDial(host: string, port: number): ComputeDial {
   return async () => {
     requirePeer(!!host.trim());
     const socket = createConnection({ host, port });
-    const timeout = setTimeout(() => socket.destroy(new Error('Compute connect timeout')), 10_000);
+    const timeout = setTimeout(() => {
+      socket.destroy(Object.assign(new Error('Compute connect timeout'), { code: 'ETIMEDOUT' }));
+    }, 10_000);
     try { await once(socket, 'connect'); return socket; } finally { clearTimeout(timeout); }
   };
 }

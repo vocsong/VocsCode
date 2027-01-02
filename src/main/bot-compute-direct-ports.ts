@@ -17,6 +17,8 @@ export interface ComputeEndpoint {
   begin(peer: string, peerNonce: string): Promise<Pairing>;
   accept(pair: Pairing, proof: string, compared: string): Promise<string>;
   paired(peer: string): Promise<boolean>;
+  /** Runner returns only the unique active match for this exact pair and project, otherwise undefined. */
+  lookupGrant?(peer: string, project: string): string | undefined | Promise<string | undefined>;
   receive(peer: string, request: ComputeRequest, send: (reply: ComputeReply) => Promise<void>, signal: AbortSignal): Promise<void>;
 }
 
