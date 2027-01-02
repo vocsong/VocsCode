@@ -976,7 +976,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
         const line = getComputedStyle(el.querySelector('polyline')!);
         return {
           bar: [bar.x, bar.y, bar.width, bar.height], line: box('polyline').width, dot: box('circle').width,
-          fills: [...el.querySelectorAll('rect')].map((r) => getComputedStyle(r).fill.replace(/-r[0-9a-f-]+/, '')), stroke: line.stroke, dash: line.strokeDasharray,
+          fills: [...el.querySelectorAll('rect')].map((r) => getComputedStyle(r).fill.replace(/-r[0-9a-f]{8}-\d+/, '')), stroke: line.stroke, dash: line.strokeDasharray,
           anchor: getComputedStyle(el.querySelector('text')!).textAnchor
         };
       });

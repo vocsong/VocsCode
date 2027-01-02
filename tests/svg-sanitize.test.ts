@@ -44,7 +44,7 @@ function attributes(html: string): string[] {
 describe.each(PATHS)('inline SVG through %s', (_name, clean) => {
   it('keeps geometry, paint and text attributes', () => {
     const html = clean(CHART);
-    expect(attributes(html).map((a) => a.replace(/-r[0-9a-f-]+(?=$|\))/, ''))).toEqual(attributes(CHART));
+    expect(attributes(html).map((a) => a.replace(/-r[0-9a-f]{8}-\d+(?=$|\))/, ''))).toEqual(attributes(CHART));
     // Attribute names are case-sensitive in SVG: viewbox would not scale anything.
     expect(html).toContain('viewBox="0 0 320 160"');
     expect(html).toContain('gradientUnits="userSpaceOnUse"');
@@ -191,6 +191,14 @@ describe('SVG ids in Markdown', () => {
     const a = mount(renderMarkdown('<svg><linearGradient id="a"></linearGradient><rect style="fill:url(\\#a);stroke:url(\'\\#a\')"/></svg>', { cache: false }));
     const id = a.querySelector('linearGradient')!.id;
     expect(a.querySelector('rect')!.getAttribute('style')).toBe(`fill:url(\\#${id});stroke:url('\\#${id}')`);
+  });
+
+  it('reads CSS escapes in an inline style as CSS does', () => {
+    const svg = (body: string) => mount(renderMarkdown(`<svg><linearGradient id="a:b"></linearGradient></svg>\n\n<svg>${body}</svg>`, { cache: false }));
+    const a = svg('<rect style="fill:url(#a\\:b)"/>');
+    expect(a.querySelector('rect')!.getAttribute('style')).toBe(`fill:url(#a\\:b${a.querySelector('linearGradient')!.id.slice('a:b'.length)})`);
+    // An escaped `)` does not close the reference, and still does not once the suffix is added.
+    expect(svg('<rect style="fill:url(#a\\);color:red"/>').querySelector('rect')!.getAttribute('style')).toMatch(/^fill:url\(#a\\\);color:red-r[0-9a-f]{8}-1$/);
   });
 
   it('gives the same message the same ids while it streams, and twin messages their own', () => {

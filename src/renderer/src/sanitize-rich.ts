@@ -114,10 +114,10 @@ function scopeSvgIds(root: HTMLElement, suffix: string): void {
         const ids = value.split(/\s+/);
         if (ids.some(idSuffix)) scoped = ids.map((id) => id + idSuffix(id)).join(' ');
       } else if (name === 'style' || PAINT_ATTRS.includes(name)) {
-        // An inline style may write the `#` as `\#`.
-        scoped = value.replace(/(url\([ \t\r\n\f]*)(?:(["'])(\\?#)([^"']+)\2|(\\?#)([^\s"'()]+))/gi, (_match, open: string, quote = '', quotedHash = '', quoted = '', bareHash = '', bare = '') => {
+        // An inline style may hold CSS escapes, such as `\#` for the `#` or `\)` inside the id.
+        scoped = value.replace(/(url\([ \t\r\n\f]*)(?:(["'])(\\?#)((?:\\.|[^"'\\])+)\2|(\\?#)((?:\\.|[^\s"'()\\])+))/gi, (_match, open: string, quote = '', quotedHash = '', quoted = '', bareHash = '', bare = '') => {
           const id: string = quoted || bare;
-          return `${open}${quote}${quotedHash}${bareHash}${id}${paintSuffix(id)}${quote}`;
+          return `${open}${quote}${quotedHash}${bareHash}${id}${paintSuffix(id.replace(/\\(?![0-9a-f])/gi, ''))}${quote}`;
         });
       }
       if (scoped !== value) el.setAttribute(name, scoped);
