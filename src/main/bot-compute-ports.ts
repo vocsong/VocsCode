@@ -15,7 +15,7 @@ export interface HostPolicy {
   /** Throw on denial. The host, never the controller, chooses limits and sandbox. */
   check(start: Start, operation: 'launch' | 'control' | 'event'): void;
   settings(start: Start): { inheritedLimit: number; limit?: number; hostCap: number; runtime?: string; model?: string };
-  unavailable(start: Start): Promise<'runtime' | 'sign-in' | undefined>;
+  unavailable(start: Start): Promise<'runtime' | 'sign-in' | 'model' | undefined>;
 }
 export type Decision = { action: 'tool' | 'merge'; summary: string; card: string; revision: string };
 export interface LocalJobs extends Pick<BotJobs, 'message' | 'stop'> {

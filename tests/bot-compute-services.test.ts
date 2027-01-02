@@ -23,7 +23,7 @@ it('binds the host scheduler, session writer, event stream and one-shot decision
   const service = createComputeHost(join(world.dir, 'host.sqlite'), key, {
     sessions: world.manager, bots: world.service, failed, availability: async () => undefined,
     binding: (id, remote) => id === grant && remote === 'controller' ? {
-      botId: bot.id, model: { provider: 'scripted', model: 'fixture' }, runtime: 'claude', hostCap: 1,
+      botId: bot.id, model: { provider: 'scripted', model: 'fixture' }, runtime: 'claude', override: true, hostCap: 1,
     } : undefined,
   });
   const { runner } = service;

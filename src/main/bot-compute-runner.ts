@@ -4,11 +4,13 @@ import { update, type Start, type Update } from '../shared/bot-compute-runner';
 import { ComputeHost } from './bot-compute';
 import type { CheckoutService, Decision, HostPolicy, LocalJobs } from './bot-compute-ports';
 import { Snapshot } from './bot-compute-store';
+import type { Published } from './bot-compute-pr';
 export { ControllerQueue } from './bot-compute-store';
 
 type Command = { kind: 'stop' } | { kind: 'followUp'; prompt: string } | { kind: 'answer'; approval: string; allow: boolean };
 type Job = {
-  start: Start; phase: 'queued' | 'launching' | 'running' | 'ended'; local?: string; tree?: string;
+  start: Start; phase: 'queued' | 'launching' | 'running' | 'ended'; local?: string; tree?: string; branch?: string;
+  published?: Published;
   history: ComputeReply[]; cursor: number; cards: Record<string, Decision>;
   pending: Command[]; uncertain?: Command; stopClaimed?: boolean; lastControl?: string;
 };
@@ -153,6 +155,15 @@ export class HostRunner extends Snapshot<State> {
       return approval;
     });
   }
+  recordPublication(job: string, pr: Published) {
+    this.write(s => {
+      const j = find(s, job);
+      this.check(j, 'event');
+      if (!j.local || j.phase !== 'running' || j.branch !== pr.branch || j.published) throw Error('Invalid publication');
+      j.published = structuredClone(pr);
+      event(j, { channel: 'pr', value: { url: pr.url } });
+    });
+  }
   publish(job: string, input: Update) {
     this.write(s => {
       const j = find(s, job);
@@ -211,7 +222,10 @@ export class HostRunner extends Snapshot<State> {
       this.check(effective, 'launch');
       const missing = await this.policy.unavailable(structuredClone(start));
       if (missing) {
-        this.publish(id, { channel: 'status', value: { state: 'blocked', detail: `Host needs ${missing}` } });
+        const detail = missing === 'sign-in' ? 'Host needs sign-in. Sign in on the host and retry, or select another approved host model.'
+          : missing === 'model' ? 'Host needs a model. Choose the exact installed provider and model in machine settings, then retry.'
+          : 'Host needs a restricted runtime. Install or select Pi or Claude on the host, then retry. Antigravity cannot enforce checkout-only tools.';
+        this.publish(id, { channel: 'status', value: { state: 'blocked', detail } });
         return;
       }
       this.check(effective, 'launch');
@@ -228,6 +242,7 @@ export class HostRunner extends Snapshot<State> {
         const draft = find(s, id);
         draft.phase = 'launching';
         draft.tree = tree.path;
+        draft.branch = tree.branch;
         draft.start = structuredClone(start);
       });
       const local = await this.jobs.startRestricted(structuredClone(start), tree, authorize);

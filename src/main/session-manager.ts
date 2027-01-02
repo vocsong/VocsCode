@@ -816,7 +816,7 @@ export class SessionManager {
     const conversationOnly = meta.bot?.role === 'chat';
     const authorizeCompute = computeJob(meta) !== undefined ? () => {
       const live = this.get(id);
-      if (!this.compute || !live || live.config.harness !== 'claude' || live.config.permissionMode !== 'ask') throw Error('Restricted compute unavailable');
+      if (!this.compute || !live || !['claude', 'pi'].includes(live.config.harness) || live.config.permissionMode !== 'ask') throw Error('Restricted compute unavailable');
       this.compute.authorize(live);
     } : undefined;
     authorizeCompute?.();
