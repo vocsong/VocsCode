@@ -79,7 +79,9 @@ export class HostRunner extends Snapshot<State> {
     const { peer, grant } = j.start;
     const link = this.host.authorize(peer, grant);
     this.policy.check(structuredClone(j.start), op);
-    return { checkout: link.checkout, identity: this.state.links[grant] };
+    const identity = this.state.links[grant];
+    if (!identity) throw Error('Unlinked checkout');
+    return { checkout: link.checkout, identity };
   }
   receive(peer: string, raw: unknown) {
     const request = computeRequest.parse(raw);
@@ -152,7 +154,8 @@ export class HostRunner extends Snapshot<State> {
         }
       }
     });
-    this.tail = run.catch(() => {});
+    // A storage failure fences all further dispatch until the store is reopened.
+    this.tail = run;
     return run;
   }
   private async advance(id: string) {
@@ -196,12 +199,16 @@ export class HostRunner extends Snapshot<State> {
     }
     while (true) {
       const current = find(this.state, id);
-      if (current.phase !== 'running' || !current.local || !current.pending.length) return;
-      if (current.uncertain && current.pending[0].kind !== 'stop') return;
-      this.check(current, 'control');
       const command = current.pending[0];
+      if (current.phase !== 'running' || !current.local || !command) return;
+      if (current.uncertain && command.kind !== 'stop') return;
+      this.check(current, 'control');
       this.write(s => { const draft = find(s, id); draft.uncertain = draft.pending.shift(); });
-      if (command.kind === 'answer') await this.jobs.decide(current.local, structuredClone(current.cards[command.approval]), command.allow);
+      if (command.kind === 'answer') {
+        const card = current.cards[command.approval];
+        if (!card) throw Error('Unknown approval');
+        await this.jobs.decide(current.local, structuredClone(card), command.allow);
+      }
       else if (command.kind === 'stop') await this.jobs.stop(current.local, true);
       else await this.jobs.message(current.local, command.prompt, { byUser: true });
       this.write(s => {

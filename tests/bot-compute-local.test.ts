@@ -3,8 +3,23 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
-import { computeGit } from '../src/main/bot-compute-local';
+import { expect, it, vi } from 'vitest';
+import { computeGit, localComputeJobs } from '../src/main/bot-compute-local';
+
+it('routes a bound tool approval to the local session once-only option', async () => {
+  const respondApproval = vi.fn(async () => {});
+  const jobs = localComputeJobs({
+    lookup: async () => undefined, schedule: async () => { throw Error('Unexpected launch'); },
+    tool: (id, card) => {
+      expect([id, card.revision]).toEqual(['local', 'revision']);
+      return { session: 'session', once: 'allow-once', deny: 'deny' };
+    }, merge: async () => { throw Error('Unexpected merge'); },
+  }, { message: async () => '', stop: async () => true }, {
+    create: async () => { throw Error('Unexpected session'); }, send: async () => {}, respondApproval,
+  });
+  await jobs.decide('local', { action: 'tool', card: 'card', summary: 'inspect', revision: 'revision' }, true);
+  expect(respondApproval).toHaveBeenCalledWith('session', 'card', { optionId: 'allow-once' });
+});
 
 it('fetches only from a linked checkout, isolates dirty files and refuses a replaced remote', async () => {
   const root = mkdtempSync(join(tmpdir(), 'compute-git-'));

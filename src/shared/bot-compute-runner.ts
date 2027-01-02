@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import { computeReply, startJob, type ComputeRequest } from './bot-compute';
+import { computeReply, startJob } from './bot-compute';
 
 export type Start = z.infer<typeof startJob>;
-export type Control = Exclude<ComputeRequest, Start | { kind: 'resume' }>;
 const text = z.string().min(1).max(60000);
 export const update = z.discriminatedUnion('channel', [
   z.strictObject({ channel: z.literal('session'), value: z.discriminatedUnion('kind', [
