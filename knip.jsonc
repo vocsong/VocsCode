@@ -24,6 +24,8 @@
     "scripts/vstack-isolation/inside.mjs",
     "scripts/skill-eval/fixtures/suite/**/*.mjs",
     // Tests, and the programs they start by path.
+    "scripts/bot-compute-electron.cjs",
+    "scripts/bot-compute-fixture.tsx",
     "tests/**/*.test.{ts,tsx}",
     "relay/tests/**/*.test.ts",
     "tests/fixtures/**/*.{mjs,cjs}",
