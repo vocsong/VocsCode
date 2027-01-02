@@ -15,6 +15,8 @@ The PC owns chat. Existing bots run locally unless a bot default, request picker
 
 ## Integration checkpoint
 
+Relay carrier #1146 landed. `vitest run tests/bot-compute-session.test.ts tests/bot-compute-loopback.test.ts` exercises signed fixture account assertions, host token proof, ordered forwarding, revocation and opt-out. Loopback uses dedicated WebSockets with fixture-provided admission metadata. No Worker route or desktop listener is enabled. Real account ingress, rendezvous and Direct encryption over this carrier remain unproven.
+
 `tests/e2e.bot-compute.test.ts` launches two real Electron profiles with independent scripted endpoints and separate checkouts sharing a local bare origin. After `electron-vite build`, set `VOCS_CODE_E2E_UI=1` and run `vitest run tests/e2e.bot-compute.test.ts`. This checks fixture isolation and controller restart only, not remote execution or native macOS behavior.
 
 Planned wiring: compose the main-owned service in `src/main/boot/sessions-and-bots.ts`; expose typed local requests through `src/shared/ipc/bots.ts` and `src/main/handlers/bots.ts`. Describe selection in `bots/prompts.ts` and validate at `bots/tools.ts` before local `BotJobs` dispatch. Bind the authenticated user turn to one resolved target (ask on conflicts), persist that target with the job and route subsequent controls by job identity, never by current defaults. Keep local dispatch unchanged; remote dispatch goes only through the durable queue. Transport fallback changes the path, not the peer or request. Feed validated host history into the PC view without launching a local session.
