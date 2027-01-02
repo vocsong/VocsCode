@@ -5,10 +5,9 @@ import type { RelayStorage, RelayStore } from './core';
 import { ENROLL_GRANT_TTL_MS, hashToken, PairError } from './core';
 import { accountIdFromDeviceId, ACCOUNT_ASSERTION_HEADER, INTERNAL_ACCOUNT_AUTH_HEADER, INTERNAL_ACCOUNT_ID_HEADER, isAccountId, isLegacyAccountId, LEGACY_ACCOUNT_ID, verifyAccountAssertion } from './account';
 import { admit, edgeLimited, forwardAdmitted } from './edge';
-import { WorkerEntrypoint } from 'cloudflare:workers';
 import { computeIngress } from './bot-compute-session';
 import { lookupEnrollment, type ComputeLeases } from './compute-registry';
-import { computeAccountHint, computeRouteAccount } from '../../src/shared/compute-host-id';
+import { computeRouteAccount } from '../../src/shared/compute-host-id';
 import { upgradeCompute } from './bot-compute-upgrade';
 import { HubRouter, type SocketRegistry } from './hub';
 import { CONTROL_DISCOVERY_INTERNAL_PATH, CONTROL_INTERNAL_PATH, CONTROL_PATH, CONTROLLER_ASSERTION_HEADER, controlHttpError, controlJson, readControlBytes, verifyControllerAssertion } from './control-auth';
@@ -361,21 +360,6 @@ async function routeAccount(request: Request, env: Env): Promise<{ accountId: st
   const accountId = assertedAccount ?? legacyAccount;
   if (accountId !== legacyAccount && !hasDeviceRouteSecret(env.DEVICE_ROUTE_SECRET)) return json({ error: 'account routing unavailable' }, 503);
   return { accountId, authenticated: !!assertedAccount || localLegacyPairing };
-}
-
-/** Private landing binding only. The Hub reads its own authoritative storage, not a
- * cached device list or a callback made inside the admission transaction. */
-export class ComputeHostRegistry extends WorkerEntrypoint<Env> {
-  async lookup(account: string, device: string) {
-    if (this.env.BOT_COMPUTE_ENABLED !== '1' || typeof account !== 'string' || typeof device !== 'string' ||
-        !isAccountId(account) || isLegacyAccountId(account) || computeAccountHint(device) !== account ||
-        await accountIdFromDeviceId(device, this.env.DEVICE_ROUTE_SECRET) !== account) return null;
-    const hub = this.env.HUB.get(this.env.HUB.idFromName(account));
-    const response = await hub.fetch('https://hub/__internal/compute/lookup', {
-      method: 'POST', headers: { [INTERNAL_ACCOUNT_ID_HEADER]: account }, body: device,
-    });
-    return response.ok ? response.json<{ generation: string; x: string; y: string } | null>() : null;
-  }
 }
 
 export default {
