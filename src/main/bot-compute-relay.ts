@@ -40,23 +40,26 @@ export function relayStream(socket: ComputeWire): Duplex {
   return stream;
 }
 
-/** Dial only: null exclusively means LAN/VPN connectivity exhausted before handshake.
- * No catch-and-redial, race, migration or replay. Both paths use the caller's same
- * pinned peer and grant context. Runner owns retry after uncertain delivery. */
-export async function connectCompute<T>(
-  dialDirect: () => Promise<Duplex | null>,
-  relayEnabled: () => boolean,
-  dialRelay: () => Promise<Duplex>,
-  authenticate: (carrier: Duplex) => Promise<T>,
-): Promise<T> {
-  const direct = await dialDirect();
-  if (direct === null && relayEnabled() !== true) throw new Error('Compute peer unreachable');
-  const carrier = direct ?? await dialRelay();
-  try {
-    if (direct === null && relayEnabled() !== true) throw new Error('Compute relay disabled');
-    return await authenticate(carrier);
-  } catch (error) {
-    carrier.destroy();
-    throw error;
-  }
+type Dial = () => Promise<Duplex>;
+const unreachable = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT']);
+
+/** Supply as Direct's ComputeClient.dial. Only raw connection attempts belong here:
+ * authentication, pairing and job delivery happen AFTER this returns, never in the retry scope. */
+export function directFirst(dialDirect: Dial, relayEnabled: () => boolean, dialRelay: Dial): Dial {
+  return async () => {
+    try {
+      return await dialDirect();
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string' ||
+          !unreachable.has(error.code) || relayEnabled() !== true) throw error;
+    }
+    const carrier = await dialRelay();
+    try {
+      if (relayEnabled() !== true) throw new Error('Compute relay disabled');
+      return carrier;
+    } catch (error) {
+      carrier.destroy();
+      throw error;
+    }
+  };
 }

@@ -1,7 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { expect, it, vi } from 'vitest';
 import { bridgeCompute } from '../relay/src/bot-compute';
-import { connectCompute, relayStream } from '../src/main/bot-compute-relay';
+import { directFirst, relayStream } from '../src/main/bot-compute-relay';
 
 function endpoint(deviceId: string) {
   const session = { accountId: 'verified', deviceId, optedIn: true, kind: 'host' };
@@ -58,19 +58,40 @@ it('streams opaque binary data in both directions and tears down on hostile text
 it('never retries authentication or handoff through another path', async () => {
   const raw = new PassThrough();
   const relay = vi.fn(async () => raw);
-  const authenticate = vi.fn(async () => { throw new Error('revoked'); });
-  await expect(connectCompute(async () => raw, () => true, relay, authenticate)).rejects.toThrow('revoked');
+  const dial = directFirst(async () => raw, () => true, relay);
+  expect(await dial()).toBe(raw);
+  raw.destroy();
   expect(relay).not.toHaveBeenCalled();
-  expect(raw.destroyed).toBe(true);
 });
 
 it('falls back only on explicit unreachability with permission, using the same channel', async () => {
   const raw = new PassThrough();
   const relay = vi.fn(async () => raw);
-  const authenticate = vi.fn(async () => 'authenticated');
-  await expect(connectCompute(async () => null, () => false, relay, authenticate)).rejects.toThrow();
-  await expect(connectCompute(async () => { throw new Error('denied'); }, () => true, relay, authenticate)).rejects.toThrow('denied');
-  expect(await connectCompute(async () => null, () => true, relay, authenticate)).toBe('authenticated');
+  const offline = async () => { throw Object.assign(new Error('offline'), { code: 'EHOSTUNREACH' }); };
+  await expect(directFirst(offline, () => false, relay)()).rejects.toThrow('offline');
+  const denied = async () => { throw new Error('revoked'); };
+  await expect(directFirst(denied, () => true, relay)()).rejects.toThrow('revoked');
+  expect(await directFirst(offline, () => true, relay)()).toBe(raw);
   expect(relay).toHaveBeenCalledTimes(1);
-  expect(authenticate.mock.calls).toEqual([[raw]]);
+});
+
+it('closes a pending fallback when local consent changes', async () => {
+  const raw = new PassThrough();
+  let enabled = true;
+  const dial = directFirst(async () => { throw Object.assign(new Error(), { code: 'ETIMEDOUT' }); },
+    () => enabled, async () => { enabled = false; return raw; });
+  await expect(dial()).rejects.toThrow('disabled');
+  expect(raw.destroyed).toBe(true);
+});
+
+it('rejects account rebinding and slow consumers even on an established bridge', () => {
+  for (const rebind of [true, false]) {
+    const a = endpoint('a'), b = endpoint('b');
+    bridgeCompute(a, b);
+    if (rebind) a.session.accountId = b.session.accountId = 'other';
+    else b.bufferedAmount = 524288;
+    a.inject(Uint8Array.of(1));
+    expect(b.send).not.toHaveBeenCalled();
+    expect(a.close).toHaveBeenCalled();
+  }
 });
