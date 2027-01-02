@@ -19,7 +19,7 @@ export interface LocalRelay {
   stop(): Promise<void>;
 }
 
-export async function startLocalRelay(): Promise<LocalRelay> {
+export async function startLocalRelay(compute = false): Promise<LocalRelay> {
   const enrollToken = randomBytes(32).toString('base64url');
   const accountAssertionSecret = randomBytes(32).toString('base64url');
   const deviceRouteSecret = randomBytes(32).toString('base64url');
@@ -27,6 +27,7 @@ export async function startLocalRelay(): Promise<LocalRelay> {
   const worker = await unstable_startWorker({
     config: path.join(root, 'relay', 'wrangler.jsonc'),
     bindings: {
+      ...(compute ? { BOT_COMPUTE_ENABLED: { type: 'plain_text' as const, value: '1' } } : {}),
       ENROLL_TOKEN: { type: 'plain_text', value: enrollToken },
       ACCOUNT_ASSERTION_SECRET: { type: 'plain_text', value: accountAssertionSecret },
       DEVICE_ROUTE_SECRET: { type: 'plain_text', value: deviceRouteSecret }

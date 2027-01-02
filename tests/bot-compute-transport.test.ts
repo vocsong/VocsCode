@@ -7,9 +7,8 @@ import { identity } from '../src/main/bot-compute';
 import { HostRunner } from '../src/main/bot-compute-runner';
 import { runnerChannel, resumeCompute } from '../src/main/bot-compute-channel';
 import { directDial, listenCompute, lookupComputeGrant, pairCompute, requestCompute } from '../src/main/bot-compute-direct';
-import { serveRelay } from '../src/main/bot-compute-transport';
+import { computeWorkerd } from './support/compute-workerd';
 import { openComputeVault } from '../src/main/bot-compute-vault';
-import { loopbackCompute } from './support/compute-loopback';
 
 // Only the OS keychain is simulated. SecretStore and its atomic profile writes are real.
 vi.mock('electron', () => ({ safeStorage: {
@@ -66,13 +65,15 @@ it('uses one durable pin for offline TCP and authenticated encrypted relay; neve
     await expect(pairCompute(client, mismatch)).rejects.toThrow();
     expect(relayCalls).toBe(0);
     server.close();
-    const fixture = await loopbackCompute();
+    const fixture = await computeWorkerd();
+    let selected = key;
+    const listening = fixture.host.listen({ ...window.endpoint, get key() { return selected; } });
     try {
+      await expect(fixture.unsigned.dial()).rejects.toThrow();
+      await expect(fixture.foreign.dial()).rejects.toThrow();
       const fallback = restarted.client(direct, () => enabled, async () => {
         relayCalls++;
-        const { pc, mac } = await fixture.connect();
-        void serveRelay(mac, window.endpoint, () => enabled).catch(() => mac.close());
-        return pc;
+        return fixture.controller.dial();
       }, client.compare);
       const prompt = 'private-compute-fixture-12345';
       const request = { version: 1, kind: 'start', job: randomUUID(), host, peer: pair.peer, grant,
@@ -90,19 +91,24 @@ it('uses one durable pin for offline TCP and authenticated encrypted relay; neve
       expect(history.missing).toEqual({ first: 1, last: history.cursor - 256 });
       expect(history.frames.at(-1)).toMatchObject({ cursor: history.cursor, payload: JSON.stringify({ patch: 'patch 256' }) });
       expect(failed).not.toHaveBeenCalled();
-      const substituted = restarted.client(direct, () => enabled, async () => {
-        const { pc, mac } = await fixture.connect();
-        const impostor = { ...window.endpoint, key: generateKeyPairSync('ed25519').privateKey };
-        void serveRelay(mac, impostor, () => enabled).catch(() => mac.close());
-        return pc;
-      }, client.compare);
-      await expect(requestCompute(substituted, request, async () => {})).rejects.toThrow();
+      selected = generateKeyPairSync('ed25519').privateKey;
+      await expect(requestCompute(fallback, request, async () => {})).rejects.toThrow();
+      selected = key;
       journal.revoke(grant);
       await expect(resumeCompute(fallback, resume)).rejects.toThrow();
       await restarted.unpair(host);
       await expect(requestCompute(fallback, request, async () => {})).rejects.toThrow();
       expect(await (await openComputeVault(dir)).paired(host)).toBe(false);
-      expect(relayCalls).toBe(3);
-    } finally { await fixture.close(); }
+      expect(relayCalls).toBe(4);
+      const active = await fixture.controller.dial();
+      const disconnected = vi.fn();
+      active.listen(() => {}, disconnected);
+      expect((await fixture.revoke()).ok).toBe(true);
+      const marker = Buffer.from('revoked-frame-must-never-arrive');
+      active.send(marker);
+      await vi.waitFor(() => expect(disconnected).toHaveBeenCalledOnce(), { timeout: 3000 });
+      expect(fixture.bytes().includes(marker)).toBe(false);
+      await expect(fixture.controller.dial()).rejects.toThrow();
+    } finally { await fixture.close(); await listening; }
   } finally { server.close(); }
-}, 30_000);
+}, 60_000);

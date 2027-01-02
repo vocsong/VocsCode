@@ -24,7 +24,7 @@ export function computePath(device: string, target: string) {
 }
 
 /** Trusted landing forwards a signed account assertion on each dedicated upgrade. Neither
- * a client account label nor the Hub's routing hint suffices. Not registered in the Worker. */
+ * a client account label nor the Hub's routing hint suffices. */
 export function computeIngress(context: Context) {
   const join = computeRendezvous(context);
   return async (request: Request, wire: ComputeWire, optedIn: () => boolean) => {
@@ -62,6 +62,9 @@ export function computeRendezvous(context: Context) {
       await authenticate(context, leg, leg.target);
       const key = JSON.stringify([leg.deviceId, leg.target]);
       const reverse = JSON.stringify([leg.target, leg.deviceId]);
+      for (const [id, stale] of waiting) {
+        if (!stale.leg.optedIn()) { waiting.delete(id); stale.finish(false); }
+      }
       const pending = waiting.get(reverse);
       if (pending) {
         waiting.delete(reverse);
@@ -95,7 +98,7 @@ export async function routeCompute(context: Context, left: Leg, right: Leg): Pro
   function stop() {
     if (closed) return;
     closed = true;
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
     try { left.wire.close(); } finally { right.wire.close(); }
   }
   try {

@@ -5,6 +5,8 @@ import type { RelayStorage, RelayStore } from './core';
 import { ENROLL_GRANT_TTL_MS, hashToken, PairError } from './core';
 import { accountIdFromDeviceId, ACCOUNT_ASSERTION_HEADER, INTERNAL_ACCOUNT_AUTH_HEADER, INTERNAL_ACCOUNT_ID_HEADER, isAccountId, isLegacyAccountId, LEGACY_ACCOUNT_ID, verifyAccountAssertion } from './account';
 import { admit, edgeLimited, forwardAdmitted } from './edge';
+import { computeIngress } from './bot-compute-session';
+import { upgradeCompute } from './bot-compute-upgrade';
 import { HubRouter, type SocketRegistry } from './hub';
 import { CONTROL_DISCOVERY_INTERNAL_PATH, CONTROL_INTERNAL_PATH, CONTROL_PATH, CONTROLLER_ASSERTION_HEADER, controlHttpError, controlJson, readControlBytes, verifyControllerAssertion } from './control-auth';
 import { ControlHostBridge } from './control-host';
@@ -39,6 +41,8 @@ export interface Env {
   ACCOUNT_ASSERTION_SECRET?: string;
   /** Opt-in only after security + real-client qualification; unset in production config. */
   CONTROL_MCP_ENABLED?: string;
+  /** Independent security hold. No production binding by default. */
+  BOT_COMPUTE_ENABLED?: string;
   /** Binding-only Vocs Code discovery; does not enable the legacy public-path dispatch. */
   CONTROL_DISCOVERY_ENABLED?: string;
   /** Relay-only HMAC key for device-id route hints. Keep stable until a device-id migration. */
@@ -83,6 +87,7 @@ export class Hub {
   private readonly rate = new FixedWindowLimiter();
   private readonly controlHosts: ControlHostBridge<WebSocket>;
   private readonly control: ControlMcpGateway<WebSocket>;
+  private compute?: ReturnType<typeof computeIngress>;
   private accountId: string | null = null;
   private accountInit: Promise<boolean> | null = null;
 
@@ -177,6 +182,13 @@ export class Hub {
       return this.control.handle(request, accountId, this.env.ACCOUNT_ASSERTION_SECRET, discovery ? 'discovery' : 'internal');
     }
     if (!(await this.pinAccount(accountId))) return json({ error: 'invalid account' }, 403);
+    if (url.pathname.startsWith('/v1/compute/')) {
+      const secret = this.env.ACCOUNT_ASSERTION_SECRET;
+      if (this.env.BOT_COMPUTE_ENABLED !== '1' || !secret || isLegacyAccountId(accountId) ||
+          await verifyAccountAssertion(request, secret) !== accountId) return json({ error: 'not authenticated' }, 403);
+      this.compute ??= computeIngress({ store: this.store, accountId, secret });
+      return upgradeCompute(request, this.compute);
+    }
     // Only the bound EnrollmentDirectory may reach this private subroute. The public Worker refuses
     // /v1/__internal/* before it can select a Hub and strips all internal headers on normal routes.
     if (url.pathname.startsWith('/__internal/')) {
@@ -370,6 +382,20 @@ export default {
         const namespace = env.HUB.get(env.HUB.idFromName(assertion.principal.accountId));
         return await namespace.fetch(new Request(`https://hub${CONTROL_INTERNAL_PATH}`, { method: 'POST', headers, body, signal: request.signal }));
       } catch (error) { return controlHttpError(error); }
+    }
+    if (url.pathname.startsWith('/v1/compute/')) {
+      if (env.BOT_COMPUTE_ENABLED !== '1') return json({ error: 'not found' }, 404);
+      if (request.method !== 'GET' || url.search || request.headers.get('upgrade')?.toLowerCase() !== 'websocket' ||
+          request.headers.get('origin') || request.headers.get('x-vocs-compute') !== '1' ||
+          !/^\/v1\/compute\/[\w.-]{1,128}\/[\w.-]{1,128}$/.test(url.pathname) ||
+          !/^Bearer [\w-]{43}$/.test(request.headers.get('authorization') ?? '')) return json({ error: 'invalid' }, 400);
+      const key = request.headers.get('cf-connecting-ip') ?? 'unknown';
+      if (env.ADDRESS_LIMIT && !(await env.ADDRESS_LIMIT.limit({ key })).success) return json({ error: 'rate limited' }, 429);
+      const account = await verifyAccountAssertion(request, env.ACCOUNT_ASSERTION_SECRET);
+      if (!account || isLegacyAccountId(account)) return json({ error: 'not authenticated' }, 401);
+      const headers = new Headers({ upgrade: 'websocket', authorization: request.headers.get('authorization')!,
+        [ACCOUNT_ASSERTION_HEADER]: request.headers.get(ACCOUNT_ASSERTION_HEADER)!, [INTERNAL_ACCOUNT_ID_HEADER]: account });
+      return env.HUB.get(env.HUB.idFromName(account)).fetch(new Request(request.url, { headers }));
     }
     const stripInternal = (source: Request, accountId?: string, authenticated = false): Request => {
       const headers = new Headers(source.headers);
