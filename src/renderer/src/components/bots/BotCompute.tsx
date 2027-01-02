@@ -70,17 +70,21 @@ function Request({ view, send }: Panel) {
   </form>;
 }
 
+export function pairingState(view: Pick<BotComputeView, 'hosting' | 'pairingWindowExpiresAt' | 'pairing'>, now: number) {
+  const expires = view.hosting ? view.pairingWindowExpiresAt ?? 0 : 0;
+  const open = expires > now;
+  return { expires, open, pairing: view.pairing?.role === 'host' && !open ? undefined : view.pairing };
+}
+
 function Settings({ view, send }: Panel) {
   const [address, setAddress] = React.useState('');
-  const expires = view.hosting ? view.pairingWindowExpiresAt ?? 0 : 0;
+  const { expires, open, pairing } = pairingState(view, Date.now());
   const [, refresh] = React.useReducer(n => n + 1, 0);
   React.useEffect(() => {
     if (expires <= 0) return;
     const timer = window.setTimeout(refresh, Math.max(0, expires - Date.now()) + 1);
     return () => window.clearTimeout(timer);
   }, [expires]);
-  const open = expires > Date.now();
-  const pairing = view.pairing?.role === 'host' && !open ? undefined : view.pairing;
   const selected = view.defaultMachine ?? view.local;
   return <>
     <label>Default for this bot<select value={selected} onChange={e => send({ kind: 'default', machine: e.target.value })}>

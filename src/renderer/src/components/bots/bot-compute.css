@@ -1,3 +1,5 @@
+@layer tokens, reset, base, components, features, themes, modes;
+@layer features {
 .compute {
   min-inline-size: 0;
   margin: 0;
@@ -38,3 +40,4 @@
 .compute a { color: inherit; text-decoration: underline; }
 .compute small { text-transform: uppercase; letter-spacing: .08em; }
 .compute-machine { display: inline-block; background: #315fba; color: white; padding: 2px 10px; border-radius: 1em; }
+}
