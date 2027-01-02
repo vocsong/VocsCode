@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { computeReply, parseReply, startJob, type ComputeReply } from '../shared/bot-compute';
+import { computeReply, computeRequest, parseReply, startJob, type ComputeReply, type ComputeRequest } from '../shared/bot-compute';
 import { decodeUpdate, type Start } from '../shared/bot-compute-runner';
 
 /** One main-process owner. SQLite CAS also fences a stale writer after reopen. */
@@ -26,7 +26,9 @@ export class Snapshot<T> {
   close() { if (this.db.isOpen) this.db.close(); }
 }
 
-type Entry = { start: Start; attempted: boolean; receipt?: string; cursor: number; events: ComputeReply[] };
+export type ComputeAction = { kind: 'stop' } | { kind: 'answer'; approval: string; allow: boolean } | { kind: 'followUp'; prompt: string };
+type Entry = { start: Start; attempted: boolean; receipt?: string; cursor: number; events: ComputeReply[];
+  seq?: number; pending?: Extract<ComputeRequest, { seq: number }>; missing?: { first: number; last: number } };
 export class ControllerQueue extends Snapshot<Entry[]> {
   constructor(path: string) { super(path, 'controller-v1', []); }
   list() { return structuredClone(this.state); }
@@ -55,6 +57,39 @@ export class ControllerQueue extends Snapshot<Entry[]> {
     if (entry.receipt) throw Error('Already accepted');
     this.save({ ...entry, attempted: true });
     return structuredClone(entry.start);
+  }
+  control(job: string, action: ComputeAction) {
+    const entry = this.entry(job);
+    if (!entry.receipt || entry.pending) throw Error('Reconcile delivery first');
+    const { version, host, peer, grant } = entry.start;
+    const command = computeRequest.parse({ ...action, version, host, peer, job, grant, seq: (entry.seq ?? 0) + 1 });
+    if (!('seq' in command)) throw Error('Invalid control');
+    this.save({ ...entry, pending: command });
+  }
+  applied(host: string, raw: unknown) {
+    const entry = this.entry(computeReply.parse(raw).job);
+    const reply = parseReply(host, entry.start, raw);
+    if (reply.kind !== 'applied' || reply.seq !== entry.pending?.seq) throw Error('Unexpected control receipt');
+    entry.seq = reply.seq;
+    delete entry.pending;
+    this.save(entry);
+  }
+  reconcile(job: string, after: number, frames: ComputeReply[]) {
+    const entry = this.entry(job);
+    if (!entry.receipt || entry.cursor !== after || frames.length > 256) throw Error('Stale history');
+    for (const raw of frames) {
+      const reply = parseReply(entry.start.host, entry.start, raw);
+      if (!('cursor' in reply)) throw Error('Unexpected history');
+      if (reply.cursor !== entry.cursor + 1) {
+        if (entry.cursor !== after || frames.length !== 256 || reply.cursor <= after) throw Error('Incomplete history');
+        entry.missing = { first: after + 1, last: reply.cursor - 1 };
+        entry.events = [];
+      }
+      if (reply.kind === 'event') decodeUpdate(reply);
+      entry.events.push(reply);
+      entry.cursor = reply.cursor;
+    }
+    if (frames.length) this.save({ ...entry, events: entry.events.slice(-256) });
   }
   accept(host: string, raw: unknown) {
     const entry = this.entry(computeReply.parse(raw).job);

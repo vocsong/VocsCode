@@ -18,7 +18,7 @@ export function runnerChannel(runner: HostRunner, key: KeyObject, compare: Compa
     async receive(peer, request, send, signal) {
       if (signal.aborted) return;
       if (request.kind !== 'resume') {
-        const reply = runner.receive(peer, request);
+        const reply = runner.priorControl(peer, request) ?? runner.receive(peer, request);
         // Dispatch belongs to the host even if the receipt never reaches the controller.
         void runner.pump().catch(failed);
         if (reply && !Array.isArray(reply)) await send(reply);

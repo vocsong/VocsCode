@@ -136,6 +136,9 @@ export class BotService implements SessionBots {
   /** The user stopped everything the app starts by itself. Read before the saved bots are, so it holds from the first moment. */
   get isAutomationStopped(): boolean { return this.ctx.automation.stopped; }
 
+  /** Main-only scheduler access; compute must not enter normal bot automation or worktree creation. */
+  get computeScheduler(): Pick<BotJobs, 'computeCapacity' | 'withComputeSlot'> { return this.jobs; }
+
   /** Only the user's window comes here. Counts at once, also if it can't be saved. */
   async stopAutomation(): Promise<string> {
     const saving = this.ctx.automation.stopAll();

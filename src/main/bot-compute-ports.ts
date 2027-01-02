@@ -7,6 +7,11 @@ export interface CheckoutService {
   prepare(link: Link, start: Start): Promise<{ path: string; branch: string }>;
 }
 export interface HostPolicy {
+  /** Hold a normal host slot through checkout, binding and first dispatch. */
+  reserve?(start: Start, launch: () => Promise<void>): Promise<void>;
+  /** A settled session stays addressable for follow-ups without holding a running slot. */
+  settled?(session: string): boolean;
+  canFollowUp?(start: Start, session: string): boolean;
   /** Throw on denial. The host, never the controller, chooses limits and sandbox. */
   check(start: Start, operation: 'launch' | 'control' | 'event'): void;
   settings(start: Start): { inheritedLimit: number; limit?: number; hostCap: number; runtime?: string; model?: string };

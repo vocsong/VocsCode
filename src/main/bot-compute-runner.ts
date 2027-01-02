@@ -8,9 +8,9 @@ export { ControllerQueue } from './bot-compute-store';
 
 type Command = { kind: 'stop' } | { kind: 'followUp'; prompt: string } | { kind: 'answer'; approval: string; allow: boolean };
 type Job = {
-  start: Start; phase: 'queued' | 'launching' | 'running' | 'ended'; local?: string;
+  start: Start; phase: 'queued' | 'launching' | 'running' | 'ended'; local?: string; tree?: string;
   history: ComputeReply[]; cursor: number; cards: Record<string, Decision>;
-  pending: Command[]; uncertain?: Command; stopClaimed?: boolean;
+  pending: Command[]; uncertain?: Command; stopClaimed?: boolean; lastControl?: string;
 };
 type State = { host: ReturnType<ComputeHost['snapshot']>; links: Record<string, string>; jobs: Job[] };
 function scope({ version, peer, host, job, grant }: Start) { return { version, peer, host, job, grant }; }
@@ -91,6 +91,15 @@ export class HostRunner extends Snapshot<State> {
     if (!identity) throw Error('Unlinked checkout');
     return { checkout: link.checkout, identity };
   }
+  /** Replay only the last durable acknowledgement, never re-admit or repeat the effect. */
+  priorControl(peer: string, raw: unknown): ComputeReply | undefined {
+    const request = computeRequest.parse(raw);
+    if (!('seq' in request) || request.peer !== peer) return;
+    const j = find(this.state, request.job);
+    if (j.lastControl !== JSON.stringify(request)) return;
+    this.check(j, 'control');
+    return { ...scope(j.start), kind: 'applied', seq: request.seq };
+  }
   receive(peer: string, raw: unknown) {
     const request = computeRequest.parse(raw);
     if (request.kind === 'resume') {
@@ -105,7 +114,11 @@ export class HostRunner extends Snapshot<State> {
         this.check(j, 'launch');
         event(j, { channel: 'status', value: { state: 'queued' } });
         s.jobs.push(j);
-      } else this.queue(find(s, request.job), request);
+      } else {
+        const job = find(s, request.job);
+        this.queue(job, request);
+        job.lastControl = JSON.stringify(request);
+      }
       return reply;
     });
   }
@@ -154,10 +167,20 @@ export class HostRunner extends Snapshot<State> {
     if (!Number.isSafeInteger(after) || after > j.cursor || after < j.cursor - j.history.length) throw Error('Cursor outside retained history');
     return structuredClone(j.history.filter(frame => 'cursor' in frame && frame.cursor > after));
   }
+  authorizeSession(id: string, session: string, cwd: string) {
+    const j = find(this.state, id);
+    if (j.tree !== cwd || j.phase === 'ended' || j.stopClaimed || j.pending.some(c => c.kind === 'stop') ||
+        (j.phase !== 'launching' && j.local !== session)) throw Error('Inactive compute session');
+    this.check(j, 'control');
+    return structuredClone(j.start);
+  }
   pump() {
     const run = this.tail.then(async () => {
-      for (const { start } of this.list()) {
-        try { await this.advance(start.job); }
+      for (const { start, phase } of this.list()) {
+        try {
+          if (phase === 'queued' && this.policy.reserve) await this.policy.reserve(start, () => this.advance(start.job));
+          else await this.advance(start.job);
+        }
         catch {
           this.write(s => event(find(s, start.job), { channel: 'status', value: { state: 'blocked', detail: 'Check host policy, checkout or local job state' } }));
         }
@@ -167,15 +190,22 @@ export class HostRunner extends Snapshot<State> {
     this.tail = run;
     return run;
   }
+  async drain() { await this.tail; }
+  private hasCapacity(j: Job) {
+    const { limit, inheritedLimit, hostCap } = this.policy.settings(structuredClone(j.start));
+    const active = this.state.jobs.filter(x => x.phase === 'launching' || (x.phase === 'running' &&
+      (!x.local || x.stopClaimed || x.uncertain || !this.policy.settled?.(x.local))));
+    const cap = limit ?? inheritedLimit;
+    return [cap, hostCap].every(Number.isSafeInteger) && active.length < hostCap &&
+      active.filter(x => x.start.bot === j.start.bot && x.start.peer === j.start.peer).length < cap;
+  }
   private async advance(id: string) {
     const j = find(this.state, id);
     if (j.phase === 'ended') return;
     if (j.phase === 'queued') {
       const link = this.check(j, 'launch');
-      const { runtime, model, limit, inheritedLimit, hostCap } = this.policy.settings(structuredClone(j.start));
-      const active = this.state.jobs.filter(x => x.phase === 'running' || x.phase === 'launching');
-      const cap = limit ?? inheritedLimit;
-      if (![cap, hostCap].every(Number.isSafeInteger) || active.length >= hostCap || active.filter(x => x.start.bot === j.start.bot).length >= cap) return;
+      if (!this.hasCapacity(j)) return;
+      const { runtime, model } = this.policy.settings(structuredClone(j.start));
       const start = { ...j.start, runtime: runtime ?? j.start.runtime, model: model ?? j.start.model };
       const effective = { ...j, start };
       this.check(effective, 'launch');
@@ -197,10 +227,13 @@ export class HostRunner extends Snapshot<State> {
       this.write(s => {
         const draft = find(s, id);
         draft.phase = 'launching';
+        draft.tree = tree.path;
         draft.start = structuredClone(start);
       });
       const local = await this.jobs.startRestricted(structuredClone(start), tree, authorize);
-      this.attach(id, local, false);
+      const bound = find(this.state, id).local;
+      if (bound && bound !== local) throw Error('Compute session changed');
+      if (!bound) this.attach(id, local, false);
     } else {
       const existing = await this.jobs.lookup(id);
       if (!existing || (j.local && existing.id !== j.local)) throw Error('Ambiguous local launch');
@@ -213,6 +246,8 @@ export class HostRunner extends Snapshot<State> {
       const command = current.pending.find(c => c.kind === 'stop') ?? current.pending[0];
       if (current.phase !== 'running' || !current.local || !command) return;
       if (current.uncertain && command.kind !== 'stop') return;
+      if (command.kind === 'followUp' && this.policy.canFollowUp &&
+          (!this.policy.canFollowUp(structuredClone(current.start), current.local) || !this.hasCapacity(current))) return;
       this.check(current, 'control');
       this.write(s => {
         const draft = find(s, id);
@@ -237,12 +272,19 @@ export class HostRunner extends Snapshot<State> {
       });
     }
   }
+  /** Persist the session before the first turn can emit a tool request. */
+  bindSession(id: string, local: string) {
+    const j = find(this.state, id);
+    if (j.phase !== 'launching' || j.local || !local) throw Error('Invalid compute binding');
+    this.check(j, 'launch');
+    this.attach(id, local, false);
+  }
   private attach(id: string, local: string, ended: boolean) {
     this.write(s => {
       const j = find(s, id);
       j.local = local;
       j.phase = ended ? 'ended' : 'running';
-      event(j, { channel: 'status', value: { state: ended ? 'done' : 'running' } });
+      event(j, { channel: 'status', value: { state: ended ? (j.stopClaimed ? 'stopped' : 'done') : 'running' } });
     });
   }
 }
