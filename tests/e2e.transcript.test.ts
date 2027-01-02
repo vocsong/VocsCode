@@ -888,10 +888,21 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     // A 1200px picture and, in a second reply, the same drawing with its own colors under the same ids.
     const wide = `<img class="wide-picture" alt="wide" width="1200" height="600" src="data:image/png;base64,${testPng(240, 120, [214, 126, 66]).toString('base64')}">`;
     const text = ['Startup got faster:', '```chart', chart, '```', 'Drawn in the reply:', '', drawing, '', wide, '', 'And the new tile:', '```html-preview', preview, '```'].join('\n');
+    // Two drawings that both call their gradient `g`, and raw sizes that differ from the 2:1 picture's
+    // and drawing's own shape. Sent twice, word for word, so only the message id tells the replies apart.
+    const swatch = (color: string) => `<svg class="gradient-pair" viewBox="0 0 120 60" width="120" height="60"><defs><linearGradient id="g"><stop stop-color="${color}"/></linearGradient></defs><rect width="120" height="60" fill="url(#g)"/></svg>`;
+    const pixels = `src="data:image/png;base64,${testPng(240, 120, [214, 126, 66]).toString('base64')}"`;
+    const twin = [
+      `<div class="gradient-pairs">${swatch('#e5484d')} ${swatch('#2a78d6')}</div>`,
+      `<div><img class="forced" alt="forced" width="100" height="100" ${pixels}> <svg class="forced" viewBox="0 0 20 10" width="100" height="100"><rect width="20" height="10" fill="#1baf7a"/></svg> <img class="natural" alt="natural" width="100" height="100" style="height:auto" ${pixels}></div>`,
+      `<div><img class="forced-wide" alt="forced wide" width="1200" height="1200" ${pixels}></div>`
+    ].join('\n\n');
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T, text: 'Show the results.' },
       { id: 'a1', kind: 'assistant', ts: T + 1, text },
       { id: 'a2', kind: 'assistant', ts: T + 1, text: drawing.replaceAll('#1baf7a', '#8e4ec6') },
+      { id: 'a3', kind: 'assistant', ts: T + 1, text: twin },
+      { id: 'a4', kind: 'assistant', ts: T + 1, text: twin },
       { id: 't1', kind: 'turn', ts: T + 2, status: 'completed', durationMs: 2000 }
     ];
     await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
@@ -965,7 +976,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
         const line = getComputedStyle(el.querySelector('polyline')!);
         return {
           bar: [bar.x, bar.y, bar.width, bar.height], line: box('polyline').width, dot: box('circle').width,
-          fills: [...el.querySelectorAll('rect')].map((r) => getComputedStyle(r).fill.replace(/-r[0-9a-f]+/, '')), stroke: line.stroke, dash: line.strokeDasharray,
+          fills: [...el.querySelectorAll('rect')].map((r) => getComputedStyle(r).fill.replace(/-r[0-9a-f-]+/, '')), stroke: line.stroke, dash: line.strokeDasharray,
           anchor: getComputedStyle(el.querySelector('text')!).textAnchor
         };
       });
@@ -988,6 +999,25 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     const fitted = await inReply.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight, column: el.parentElement!.clientWidth }));
     expect(fitted.width).toBe(fitted.column);
     expect(fitted.width / fitted.height).toBeCloseTo(320 / 120, 1);
+    // Screenshot first: a failure below should leave a picture of what it saw.
+    const swatches = win.locator('.msg-assistant .md .gradient-pairs');
+    await swatches.first().scrollIntoViewIfNeeded();
+    await swatches.first().screenshot({ path: path.join(shots, 'transcript-11-two-gradients.png') });
+    // Same-named gradients in one reply: each swatch is painted by its own, and no id is on the page twice.
+    const painted = await win.locator('.msg-assistant .md .gradient-pair').evaluateAll((all) => all.map((el) => {
+      const id = /#([^")]+)/.exec(getComputedStyle(el.querySelector('rect')!).fill)?.[1] ?? '';
+      const gradient = document.getElementById(id);
+      return { id, own: el.contains(gradient), color: gradient?.querySelector('stop')?.getAttribute('stop-color') };
+    }));
+    expect(painted.map(({ own, color }) => [own, color])).toEqual([[true, '#e5484d'], [true, '#2a78d6'], [true, '#e5484d'], [true, '#2a78d6']]);
+    expect(new Set(painted.map(({ id }) => id)).size).toBe(4);
+    // A size that fits is used as written, even when it is not the picture's own shape…
+    const sizes = (selector: string) => win.locator(`.msg-assistant .md ${selector}`).evaluateAll((all) => all.map((el) => [el.clientWidth, el.clientHeight]));
+    expect(await sizes('.forced')).toEqual([[100, 100], [100, 100], [100, 100], [100, 100]]);
+    // …unless the picture's style asks for its own shape…
+    expect(await sizes('.natural')).toEqual([[100, 50], [100, 50]]);
+    // …and one that does not fit shrinks without changing the shape it asked for.
+    expect(await sizes('.forced-wide')).toEqual([[picture.column, picture.column], [picture.column, picture.column]]);
     // A link leaves the frame only through the system browser; the frame itself stays put.
     await frame.getByRole('link', { name: 'Docs' }).click();
     await expect.poll(opened, { timeout: 10_000 }).toEqual(['https://example.com/docs']);

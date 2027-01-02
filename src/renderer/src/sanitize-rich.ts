@@ -79,30 +79,53 @@ function scopeSuffix(scope: string): string {
 }
 
 /**
- * Replies share one page, and models reuse ids such as `grad`, so each reply's SVG ids get its own
- * suffix. Every local `url(#id)` gets it too, defined here or not, so none reaches another reply.
- * HTML ids stay as written, and so do the id lists that name them.
+ * Replies share one page, and models reuse ids such as `grad`, even within a reply, so the ids of
+ * each outermost SVG get their own suffix: the reply's, then the SVG's position in it. A reference
+ * means its own SVG first, then the first element of the reply with that id. Every local `url(#id)`
+ * gets a suffix, defined here or not, so none reaches another reply. HTML ids stay as written.
  */
 function scopeSvgIds(root: HTMLElement, suffix: string): void {
-  const svgIds = new Set<string>();
-  for (const el of root.querySelectorAll('svg[id], svg [id]')) {
-    svgIds.add(el.id);
-    el.id += suffix;
+  const drawings = new Map<Element, { suffix: string; ids: Set<string> }>();
+  let count = 0;
+  for (const svg of root.querySelectorAll('svg')) {
+    if (drawings.has(svg)) continue;
+    const drawing = { suffix: `${suffix}-${count++}`, ids: new Set<string>() };
+    for (const el of [svg, ...svg.querySelectorAll('*')]) drawings.set(el, drawing);
+  }
+  // The suffix of the first element with an id ('' for HTML), and of the first one inside an SVG.
+  const first = new Map<string, string>();
+  const firstDrawn = new Map<string, string>();
+  for (const el of root.querySelectorAll('[id]')) {
+    const { id } = el;
+    const drawing = drawings.get(el);
+    if (!first.has(id)) first.set(id, drawing?.suffix ?? '');
+    if (!drawing) continue;
+    if (!firstDrawn.has(id)) firstDrawn.set(id, drawing.suffix);
+    drawing.ids.add(id);
+    el.id = id + drawing.suffix;
   }
   for (const el of root.querySelectorAll('*')) {
+    const drawing = drawings.get(el);
+    const idSuffix = (id: string) => (drawing?.ids.has(id) ? drawing.suffix : first.get(id) ?? '');
+    const paintSuffix = (id: string) => (drawing?.ids.has(id) ? drawing.suffix : firstDrawn.get(id) ?? drawing?.suffix ?? suffix);
     for (const { name, value } of [...el.attributes]) {
+      let scoped = value;
       if (ID_LIST_ATTRS.has(name)) {
         const ids = value.split(/\s+/);
-        if (ids.some((id) => svgIds.has(id))) el.setAttribute(name, ids.map((id) => (svgIds.has(id) ? id + suffix : id)).join(' '));
+        if (ids.some(idSuffix)) scoped = ids.map((id) => id + idSuffix(id)).join(' ');
       } else if (name === 'style' || PAINT_ATTRS.includes(name)) {
-        const scoped = value.replace(/(url\([ \t\r\n\f]*)(?:(["'])(#[^"']+)\2|(#[^\s"'()]+))/gi, (_match, open: string, quote = '', quoted = '', bare = '') => `${open}${quote}${quoted}${bare}${suffix}${quote}`);
-        if (scoped !== value) el.setAttribute(name, scoped);
+        // An inline style may write the `#` as `\#`.
+        scoped = value.replace(/(url\([ \t\r\n\f]*)(?:(["'])(\\?#)([^"']+)\2|(\\?#)([^\s"'()]+))/gi, (_match, open: string, quote = '', quotedHash = '', quoted = '', bareHash = '', bare = '') => {
+          const id: string = quoted || bare;
+          return `${open}${quote}${quotedHash}${bareHash}${id}${paintSuffix(id)}${quote}`;
+        });
       }
+      if (scoped !== value) el.setAttribute(name, scoped);
     }
   }
 }
 
-/** Sanitized markup for the app's own page. With `idScope`, its SVG ids are private to that scope. */
+/** Sanitized markup for the app's own page. With `idScope`, the ids of each SVG are private to it and that scope. */
 export function sanitizeRichHtml(source: string, config: Config, idScope?: string): string {
   if (idScope === undefined) return withAttributeCheck(() => DOMPurify.sanitize(source, { ...withUriFree(config), RETURN_DOM: false, RETURN_DOM_FRAGMENT: false }));
   const body = withAttributeCheck(() => DOMPurify.sanitize(source, { ...withUriFree(config), RETURN_DOM: true })) as HTMLElement;

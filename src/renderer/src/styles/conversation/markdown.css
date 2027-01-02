@@ -244,6 +244,11 @@
 :is(.md, .markdown) :is(svg[viewBox], img)[width][height]:not([width$='%'], .codeblock *) {
   height: auto;
 }
+/* That shape is the one width and height ask for, unless the style sets a height. Where they are not
+   plain numbers, or attr() has no types, it is the picture's own. */
+:is(.md, .markdown) :is(svg[viewBox], img)[width][height]:not([width$='%'], [style*='height'], .codeblock *) {
+  aspect-ratio: attr(width type(<number>)) / attr(height type(<number>));
+}
 /* Task lists (- [ ] / - [x]) from markdown.ts: a drawn box per item, no bullet. */
 :is(.md, .markdown) li:has(> .md-task, > p > .md-task) {
   list-style: none;

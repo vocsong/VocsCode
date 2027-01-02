@@ -44,7 +44,7 @@ function attributes(html: string): string[] {
 describe.each(PATHS)('inline SVG through %s', (_name, clean) => {
   it('keeps geometry, paint and text attributes', () => {
     const html = clean(CHART);
-    expect(attributes(html).map((a) => a.replace(/-r[0-9a-f]+(?=$|\))/, ''))).toEqual(attributes(CHART));
+    expect(attributes(html).map((a) => a.replace(/-r[0-9a-f-]+(?=$|\))/, ''))).toEqual(attributes(CHART));
     // Attribute names are case-sensitive in SVG: viewbox would not scale anything.
     expect(html).toContain('viewBox="0 0 320 160"');
     expect(html).toContain('gradientUnits="userSpaceOnUse"');
@@ -142,12 +142,66 @@ describe('SVG ids in Markdown', () => {
     expect(a.querySelector('p')!.id).toBe('note');
   });
 
+  it('gives each SVG of a reply its own ids', () => {
+    const svg = (color: string) => `<svg aria-labelledby="label"><title id="label">${color}</title><linearGradient id="g"><stop stop-color="${color}"/></linearGradient><rect fill="url(#g)" style="stroke:url(#g)"/></svg>`;
+    const a = mount(renderMarkdown([svg('red'), svg('blue')].join('\n\n'), { cache: false }));
+    const drawings = [...a.querySelectorAll('svg')];
+    expect(drawings).toHaveLength(2);
+    for (const drawing of drawings) {
+      const id = drawing.querySelector('linearGradient')!.id;
+      expect(a.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
+      expect(drawing.querySelector('rect')!.getAttribute('fill')).toBe(`url(#${id})`);
+      expect(drawing.querySelector('rect')!.getAttribute('style')).toBe(`stroke:url(#${id})`);
+      expect(drawing.getAttribute('aria-labelledby')).toBe(drawing.querySelector('title')!.id);
+    }
+  });
+
+  it('follows a reference to an id that only another SVG of the reply defines', () => {
+    const defs = (color: string) => `<svg><title id="label">${color}</title><linearGradient id="shared"><stop stop-color="${color}"/></linearGradient></svg>`;
+    const uses = '<svg aria-labelledby="label"><linearGradient id="own"></linearGradient><rect fill="url(#shared)"/></svg>';
+    const a = mount(renderMarkdown([uses, defs('red'), defs('blue'), uses, '<p style="fill:url(#shared)" aria-describedby="label">p</p>'].join('\n\n'), { cache: false }));
+    // Of several, the first, as the page would resolve it.
+    const id = a.querySelector('[id^="shared"]')!.id;
+    const name = a.querySelector('[id^="label"]')!.id;
+    expect([...a.querySelectorAll('rect')].map((el) => el.getAttribute('fill'))).toEqual([`url(#${id})`, `url(#${id})`]);
+    expect([...a.querySelectorAll('svg[aria-labelledby]')].map((el) => el.getAttribute('aria-labelledby'))).toEqual([name, name]);
+    expect(a.querySelector('p[style]')!.getAttribute('style')).toBe(`fill:url(#${id})`);
+    expect(a.querySelector('p[style]')!.getAttribute('aria-describedby')).toBe(name);
+  });
+
+  it('shares ids between an SVG and the SVGs nested in it', () => {
+    const a = mount(renderMarkdown('<svg><linearGradient id="g"></linearGradient><svg><rect fill="url(#g)"/><clipPath id="c"></clipPath></svg><circle clip-path="url(#c)"/></svg>', { cache: false }));
+    expect(a.querySelector('rect')!.getAttribute('fill')).toBe(`url(#${a.querySelector('linearGradient')!.id})`);
+    expect(a.querySelector('circle')!.getAttribute('clip-path')).toBe(`url(#${a.querySelector('clipPath')!.id})`);
+  });
+
+  it('keeps an id list on the element it named when HTML and an SVG share the id', () => {
+    const svg = '<svg><title id="note">drawn</title></svg>';
+    const html = '<p id="note">written</p>';
+    const button = '<button aria-describedby="note">b</button>';
+    const named = (...parts: string[]) => {
+      const a = mount(renderMarkdown(parts.join('\n\n'), { cache: false }));
+      return a.querySelector(`[id="${a.querySelector('button')!.getAttribute('aria-describedby')}"]`)?.textContent;
+    };
+    expect(named(html, svg, button)).toBe('written');
+    expect(named(svg, html, button)).toBe('drawn');
+  });
+
+  it('keeps an escaped local reference in an inline style', () => {
+    const a = mount(renderMarkdown('<svg><linearGradient id="a"></linearGradient><rect style="fill:url(\\#a);stroke:url(\'\\#a\')"/></svg>', { cache: false }));
+    const id = a.querySelector('linearGradient')!.id;
+    expect(a.querySelector('rect')!.getAttribute('style')).toBe(`fill:url(\\#${id});stroke:url('\\#${id}')`);
+  });
+
   it('gives the same message the same ids while it streams, and twin messages their own', () => {
     const text = reply('red');
     const render = (md: string, idScope: string, cache = false) => renderMarkdown(md, { idScope, cache });
     expect(render(text, 's:1', true)).toBe(render(text, 's:1'));
     const grad = (html: string) => mount(html).querySelector('linearGradient')!.id;
     expect(grad(render(`${text}\n\nMore.`, 's:1'))).toBe(grad(render(text, 's:1')));
+    // A later drawing that reuses the id changes nothing in the one already on screen.
+    const first = (html: string) => mount(html).querySelector('svg')!.outerHTML;
+    expect(first(render(`${text}\n\n${reply('blue')}`, 's:1'))).toBe(first(render(text, 's:1')));
     expect(grad(render(text, 's:2', true))).not.toBe(grad(render(text, 's:1', true)));
   });
 
