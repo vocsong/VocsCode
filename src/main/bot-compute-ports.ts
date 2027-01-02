@@ -7,10 +7,15 @@ export interface CheckoutService {
   prepare(link: Link, start: Start): Promise<{ path: string; branch: string }>;
 }
 export interface HostPolicy {
+  /** Hold a normal host slot through checkout, binding and first dispatch. */
+  reserve?(start: Start, launch: () => Promise<void>): Promise<void>;
+  /** A settled session stays addressable for follow-ups without holding a running slot. */
+  settled?(session: string): boolean;
+  canFollowUp?(start: Start, session: string): boolean;
   /** Throw on denial. The host, never the controller, chooses limits and sandbox. */
   check(start: Start, operation: 'launch' | 'control' | 'event'): void;
   settings(start: Start): { inheritedLimit: number; limit?: number; hostCap: number; runtime?: string; model?: string };
-  unavailable(start: Start): Promise<'runtime' | 'sign-in' | undefined>;
+  unavailable(start: Start): Promise<'runtime' | 'sign-in' | 'model' | undefined>;
 }
 export type Decision = { action: 'tool' | 'merge'; summary: string; card: string; revision: string };
 export interface LocalJobs extends Pick<BotJobs, 'message' | 'stop'> {

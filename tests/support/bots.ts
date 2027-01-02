@@ -129,7 +129,7 @@ let item = 0;
 /** What `quiet` watches of each world: how often something was saved or a session changed, and the saves under way. */
 const stirs = new WeakMap<World, { moves: number; saving: number }>();
 
-export async function makeWorld(over: { dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking']; chat?: World['chat']; job?: World['job']; runsFrom?: BotsDeps['runsFrom'] } = {}): Promise<World> {
+export async function makeWorld(over: { compute?: BotsDeps['compute']; dir?: string; files?: World['prs']; clock?: World['clock']; waits?: Partial<BotWaits>; looking?: World['looking']; chat?: World['chat']; job?: World['job']; runsFrom?: BotsDeps['runsFrom'] } = {}): Promise<World> {
   const fresh = !over.dir;
   const dir = over.dir ?? makeTempDir('vocs-bots-');
   const repo = path.join(dir, 'repo');
@@ -265,7 +265,7 @@ export async function makeWorld(over: { dir?: string; files?: World['prs']; cloc
   const log = vi.fn<Logger>();
   const routines = new RoutineScheduler(new RoutineStore(userData, log), { state: () => 'idle', deliver: vi.fn() }, log);
   const service = late.service = new BotService({
-    userData, store: botStore, sessions: manager, settings: () => settings,
+    userData, store: botStore, sessions: manager, settings: () => settings, compute: over.compute,
     routines,
     github, ...(over.runsFrom ? { runsFrom: over.runsFrom } : {}), serverPath: 'vocs-bots.mjs', notify, endStarted, openTabs: (id) => openTabs.get(id) ?? [], lastSign: (id) => { const at = signs.has(id) ? signs.get(id) : 1; return at === undefined ? undefined : { at, clear: !unseen.has(id) }; }, leftRunning: (id, since) => [...outlived.get(id) ?? [], ...since === Infinity ? [] : left.get(id) ?? []], otherProfiles: [path.join(dir, 'other-profile')], changed: vi.fn(), log, now: () => clock.now, waits: { settleMs: 5, continueMs: 40, batchMs: 5, pollMs: 40, retryMs: 10, pauseMs: 20, readMs: 50, stuckMs: 60_000, answerMs: 20_000, tidyMs: [5, 10, 20], limitMs: 10, ...over.waits }
   });

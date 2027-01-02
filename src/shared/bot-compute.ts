@@ -16,6 +16,7 @@ const scope = { ...machines, grant: id, job: id };
 const control = { ...scope, seq: z.int().positive() };
 export const startJob = z.strictObject({
   ...scope, kind: z.literal('start'), bot: name, project: name, prompt: text,
+  provider: name.optional(), limit: z.int().min(1).max(32).optional(),
   commit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/), runtime: name, model: name,
 });
 export const computeRequest = z.discriminatedUnion('kind', [

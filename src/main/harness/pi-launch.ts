@@ -13,11 +13,11 @@ import { writeJson } from '../util/fs';
 import { attachmentsDir } from '../message-files';
 import { piSdkEnv } from '../pi/sdk-runtime';
 import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
-import { reviewLaunch } from './pi-review';
+import { piSendsTo, reviewLaunch, type IsolatedPi } from './pi-review';
 import { selectPiRuntime } from './pi-runtime';
 import { usesWindowsCommandShim } from './spawn';
 import { sessionAppendPrompt } from './system-prompt';
-import type { HarnessContext, ReviewContext } from './types';
+import type { HarnessContext } from './types';
 
 const PI_TOOL_PROMPT = 'Pi: prefer path (alias file_path). edit: use unique, non-overlapping edits[] or one old_string/new_string pair (new_string may be empty). replace_all:true is unsupported. bash timeout is in seconds; timeout_ms explicitly means milliseconds. Never send both or guess units.';
 
@@ -217,6 +217,7 @@ export async function writePiSupplementalModels(
 }
 
 export interface PreparedPiLaunch {
+  computeRoute?: string;
   mode: 'sdk' | 'cli';
   command: string;
   args: string[];
@@ -243,7 +244,7 @@ export function piContextTraceMode(mode: 'sdk' | 'cli', env: NodeJS.ProcessEnv =
 
 /** Another session's servers, gateway credentials or review, which a child must never inherit. */
 function dropReserved(env: NodeJS.ProcessEnv): void {
-  const reserved = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG', 'VOCS_CODE_REVIEW',
+  const reserved = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG', 'VOCS_CODE_REVIEW', 'VOCS_CODE_COMPUTE',
     ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];
   for (const key of Object.keys(env)) {
     if (reserved.includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
@@ -251,7 +252,7 @@ function dropReserved(env: NodeJS.ProcessEnv): void {
 }
 
 /** A review starts from its own short list; nothing of an ordinary launch is added to it. */
-async function prepareReview(ctx: HarnessContext, review: ReviewContext, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, nonce: string): Promise<PreparedPiLaunch> {
+async function prepareIsolated(ctx: HarnessContext, review: IsolatedPi, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, nonce: string): Promise<PreparedPiLaunch> {
   const files = { modeFile: path.join(sessionDir, 'permission-mode.txt'), effortFile: path.join(sessionDir, 'reasoning-effort.json'), modelsFile: path.join(sessionDir, 'supplemental-models.json') };
   const intendedEffort = ctx.effort();
   await writePiEffortConfig(ctx, files.effortFile, intendedEffort, ctx.session().config.model);
@@ -274,7 +275,17 @@ export async function preparePiLaunch(
   const sessionDir = selected.mode === 'sdk' ? path.resolve(ctx.sessionDir, 'pi') : path.join(ctx.sessionDir, 'pi');
   await fs.mkdir(sessionDir, { recursive: true });
 
-  if (ctx.review) return prepareReview(ctx, ctx.review, selected, sessionDir, opts.extensionNonce);
+  if (ctx.authorizeCompute) {
+    ctx.authorizeCompute();
+    const model = meta.config.model;
+    if (ctx.review || !model?.provider || !model.model) throw Error('Select a host Pi provider and model before running compute.');
+    const target = await piSendsTo(s, model);
+    if (target.held) throw Error(target.held);
+    const isolated = { route: target.route, gate: { root: meta.cwd, tools: ['read', 'edit', 'write'] }, prompt: '' };
+    const launch = await prepareIsolated(ctx, isolated, selected, sessionDir, opts.extensionNonce);
+    return { ...launch, computeRoute: target.route };
+  }
+  if (ctx.review) return prepareIsolated(ctx, ctx.review, selected, sessionDir, opts.extensionNonce);
 
   if (selected.mode === 'cli') {
     // Keep the legacy pi-subagents override and usage setup on CLI only. The SDK's bundled

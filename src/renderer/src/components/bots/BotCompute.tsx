@@ -30,7 +30,7 @@ function Workspace({ view, port }: { view: BotComputeView; port: BotComputePort 
     }
   };
   return <fieldset className="compute" disabled={busy} aria-label="Bot compute" aria-busy={busy}>
-    {error && <div role="alert">{error}</div>}
+    {(error || view.problem) && <div role="alert">{error || view.problem}</div>}
     <Request view={view} send={send} />
     <details><summary>Machine settings</summary>
       <Settings view={view} send={send} />
@@ -112,14 +112,16 @@ function Settings({ view, send }: Panel) {
           runtime: field('runtime') || undefined, model: field('model') || undefined, limit: Number(field('limit')) || undefined,
         } });
       }}>
-        Leave blank to inherit this bot’s settings.
+        {m.id === view.local ? 'For jobs hosted here. ' : ''}Leave blank to inherit. Use pi or claude and provider/model.
         {(['runtime', 'model', 'limit'] as const).map(key => <label key={key}>{key === 'limit' ? 'Concurrent jobs' : key}
           <input name={key} type={key === 'limit' ? 'number' : 'text'} min="1" defaultValue={m.settings[key]} placeholder={String(view.inherited[key])} />
         </label>)}
         <button>Save overrides</button>
+        {m.id !== view.local && <button type="button" onClick={() => send({ kind: 'unpair', peer: m.id })}>Forget host</button>}
       </form>
     </details>)}
     <h3>This machine · {view.hosting ? 'Hosting' : 'Hosting off'}</h3>
+    {view.port && <p>Private IPv4 · port {view.port}</p>}
     Paired bots use this machine’s tools and credentials. A checkout does not isolate shell access.
     <form key={view.cap} onSubmit={e => {
       e.preventDefault();
@@ -137,12 +139,12 @@ function Settings({ view, send }: Panel) {
     <h3>Connect to another host</h3>
     Open a temporary pairing window on the host first.
     <form onSubmit={e => { e.preventDefault(); if (address.trim()) void send({ kind: 'direct', address: address.trim() }); }}>
-      <label>LAN or private VPN address<input required value={address} onChange={e => setAddress(e.target.value)} /></label>
+      <label>LAN or private VPN address<input required placeholder="Mac@192.168.1.5:port" value={address} onChange={e => setAddress(e.target.value)} /></label>
       <button disabled={!!pairing}>Pair directly</button>
     </form>
-    <label><input type="checkbox" checked={view.relay} onChange={e => send({ kind: 'relay', enabled: e.target.checked })} /> Allow encrypted relay fallback</label>
-    Both machines must opt in with the same verified Vocs account.
-    {view.relay && view.relayPeers.map(peer => <button key={peer.id} disabled={!!pairing} onClick={() => send({ kind: 'pairRelay', peer: peer.id })}>Pair with {peer.label}</button>)}
+    <label><input type="checkbox" disabled={!view.relayAvailable} checked={view.relay} onChange={e => send({ kind: 'relay', enabled: e.target.checked })} /> Allow encrypted relay fallback</label>
+    {view.relayAvailable ? <p>Pair directly first. Both machines must consent with the same invited account. Compare this key with Login before approving: <code style={{ overflowWrap: 'anywhere' }}>{view.relayThumbprint}</code></p> : 'Relay unavailable. Connect directly over your LAN or private VPN.'}
+    {view.relay && view.relayPeers.map(peer => <button key={peer.id} disabled={!!pairing} onClick={() => send({ kind: 'pairRelay', peer: peer.id })}>Use fallback: {peer.label}</button>)}
     {pairing && <form key={JSON.stringify(pairing)} onSubmit={e => {
       e.preventDefault();
       if (pairing.confirmed || (pairing.role === 'host' && expires <= Date.now())) return;
@@ -168,10 +170,10 @@ function Settings({ view, send }: Panel) {
 function Job({ job, view, send }: Panel & { job: ComputeJob }) {
   const [prompt, edit] = React.useState('');
   const unsent = job.delivery === 'unsent';
-  const destinations = view.machines.filter(m => m.id !== job.machine && !m.unavailable);
+  const destinations = view.machines.filter(m => m.id !== view.local && m.id !== job.machine && !m.unavailable);
   return <article>
     <span className="compute-machine">{job.label}</span> <strong>{job.title}</strong>
-    <p role="status">{unsent ? 'Queued · not sent' : !job.connected ? 'Disconnected · last known' : job.delivery === 'attempted' ? 'Awaiting receipt' : 'Connected'} · {job.state} · {new Date(job.lastUpdate).toLocaleString()}</p>
+    <p role="status">{unsent ? 'Queued · not sent' : !job.connected ? 'Disconnected · last known' : job.delivery === 'attempted' ? 'Awaiting receipt' : 'Connected'} · {job.state} · {job.lastUpdate ? new Date(job.lastUpdate).toLocaleString() : 'No update yet'}</p>
     {unsent ? <>
       <button onClick={() => send({ kind: 'cancel', job: job.id })}>Cancel queued job</button>
       <label>Move queued job<select value="" onChange={e => send({ kind: 'retarget', machine: e.target.value, job: job.id })}>

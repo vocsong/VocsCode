@@ -20,6 +20,7 @@ import { reportHarnessCommands } from './commands';
 import { OPTIONS_ALLOW_DENY } from './permissions';
 import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode, writePiSupplementalModels } from './pi-launch';
 import { assertReviewModel } from './pi-review';
+import { computeFile } from '../bot-compute-gate';
 import { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo, piThinkingLevel, type PiModel } from './pi-models';
 import { piSdkStartupError } from '../pi/sdk-runtime';
 import { PI_SUBAGENT_MARKER, PiSubagentTracker, SUBAGENT_TOOLS } from './pi-subagents';
@@ -155,7 +156,7 @@ export class PiAdapter implements HarnessAdapter {
     this.ctx.log('info', `spawning Pi (${launch.mode.toUpperCase()} mode) in ${meta.cwd}`);
     let child: ChildProcess;
     try {
-      child = asHarness(spawnTool(launch.command, launch.args, { cwd: meta.cwd, env: launch.env }));
+      child = asHarness(spawnTool(launch.command, launch.args, { cwd: this.ctx.authorizeCompute ? this.ctx.sessionDir : meta.cwd, env: launch.env }));
     } catch (error) {
       await this.dispose();
       if (launch.mode === 'sdk') throw piSdkStartupError('');
@@ -213,6 +214,15 @@ export class PiAdapter implements HarnessAdapter {
       // session_start notifications are emitted before get_state is handled in RPC mode.
       this.assertExtensionsReady();
       if (this.ctx.review) await assertReviewModel(this.ctx.review, meta.config.model, state.model);
+      if (this.ctx.authorizeCompute) {
+        this.ctx.authorizeCompute();
+        if (!launch.computeRoute) throw Error('Missing compute provider route');
+        await assertReviewModel({ route: launch.computeRoute }, meta.config.model, state.model);
+        const catalog = await withTimeout(this.request<{ models: PiModel[] }>('get_available_models'), 20_000, 'Pi compute sign-in');
+        if (!catalog.models.some(m => m.provider === state.model?.provider && m.id === state.model?.id)) {
+          throw Error('Sign in to the selected Pi provider on the host or choose another host model. No prompt was sent.');
+        }
+      }
       if (state.sessionFile) this.ctx.updateRef({ piSessionFile: state.sessionFile });
       if (state.model) {
         this.activeModelContextWindow = typeof state.model.contextWindow === 'number' && Number.isFinite(state.model.contextWindow) && state.model.contextWindow > 0 ? state.model.contextWindow : undefined;
@@ -243,7 +253,7 @@ export class PiAdapter implements HarnessAdapter {
   private assertExtensionsReady(): void {
     // A bot's conversation is launched without subagents: it delegates through its own jobs.
     // A review has the gate and nothing else.
-    const required = this.ctx.review ? ['review'] : ['approvals', 'tools', ...(this.ctx.conversationOnly ? [] : ['subagents'])];
+    const required = this.ctx.authorizeCompute ? ['compute'] : this.ctx.review ? ['review'] : ['approvals', 'tools', ...(this.ctx.conversationOnly ? [] : ['subagents'])];
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {
@@ -426,7 +436,7 @@ export class PiAdapter implements HarnessAdapter {
       case 'tool_execution_end': {
         const e = ev as { toolCallId: string; toolName: string; result?: { content?: { type: string; text?: string }[]; details?: Record<string, unknown> }; isError: boolean };
         const item = this.toolItems.get(e.toolCallId);
-        if (this.ctx.review && !e.isError && !this.gated.has(e.toolCallId)) { this.stopReview(); return; }
+        if ((this.ctx.review || this.ctx.authorizeCompute) && !e.isError && !this.gated.has(e.toolCallId)) { this.stopReview(); return; }
         if (!item || item.status !== 'running') return;
         const declined = this.declinedTools.delete(e.toolCallId);
         const text = (e.result?.content ?? []).map((c) => (c.type === 'text' ? c.text ?? '' : '[image]')).join('\n');
@@ -475,6 +485,7 @@ export class PiAdapter implements HarnessAdapter {
         return;
       }
       case 'extension_error': {
+        if (this.ctx.authorizeCompute) { this.extensionCapabilities.clear(); this.stopReview(); return; }
         const e = ev as { extensionPath?: string; error?: string };
         if (e.extensionPath === `command:${PI_FAST_MODE_COMMAND}` || e.extensionPath && /vocs-code-fast-mode\.[cm]?[jt]s$/.test(e.extensionPath)) {
           this.usage.onFastModeExtensionError(e.error);
@@ -524,6 +535,30 @@ export class PiAdapter implements HarnessAdapter {
     // A reviewer asks nobody: its gate decides, and nothing else is loaded that could.
     if ((this.ctx.review || this.steeringInterrupt || this.pendingSteers > 0) && ['select', 'confirm', 'input', 'editor'].includes(req.method)) {
       respond({ cancelled: true });
+      return;
+    }
+    if (this.ctx.authorizeCompute && ['select', 'confirm', 'input', 'editor'].includes(req.method)) {
+      let allowed = false;
+      try {
+        const prefix = 'VCODE_COMPUTE::';
+        if (req.method !== 'select' || !req.title?.startsWith(prefix) || req.title.length > 50000) throw Error('Unexpected compute dialog');
+        const { nonce, tool, toolCallId, input } = JSON.parse(req.title.slice(prefix.length));
+        this.assertExtensionsReady();
+        this.ctx.authorizeCompute();
+        if (!this.extensionNonce || nonce !== this.extensionNonce || typeof toolCallId !== 'string' || !toolCallId || this.gated.has(toolCallId)) throw Error('Stale compute call');
+        const name = tool === 'read' ? 'Read' : tool === 'write' ? 'Write' : tool === 'edit' ? 'Edit' : '';
+        const check = () => computeFile(this.ctx.session().cwd, name, { file_path: input.path });
+        if (!name || typeof input.path !== 'string' || !path.isAbsolute(input.path) || !await check()) throw Error('Invalid compute path');
+        if (tool !== 'read') {
+          const decision = await this.ctx.requestApproval({ kind: 'file_change', title: `Allow Pi ${tool}?`, toolName: tool, input,
+            toolItemId: toolCallId, options: OPTIONS_ALLOW_DENY.filter(o => o.kind === 'allow' || o.kind === 'deny') });
+          if (decision.optionId !== 'allow' || !await check()) throw Error('Change refused');
+        }
+        this.ctx.authorizeCompute();
+        this.gated.add(toolCallId);
+        allowed = true;
+      } catch { allowed = false; }
+      respond({ value: allowed ? 'Allow once' : 'Deny' });
       return;
     }
     switch (req.method) {
@@ -676,7 +711,7 @@ export class PiAdapter implements HarnessAdapter {
         if (typeof payload.toolCallId === 'string') this.gated.add(payload.toolCallId);
       } else if (marker === PI_FAST_MODE_MARKER) {
         this.usage.handleFastModeNotification(payload);
-      } else if (marker === PI_READY_MARKER && (payload.capability === 'review' || payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
+      } else if (marker === PI_READY_MARKER && (payload.capability === 'compute' || payload.capability === 'review' || payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
         if (payload.ready === false) this.extensionCapabilities.delete(payload.capability);
         else this.extensionCapabilities.add(payload.capability);
       } else if (marker === PI_EXTENSION_ERROR_MARKER) {
@@ -864,7 +899,8 @@ export class PiAdapter implements HarnessAdapter {
     this.usage.beginTurn();
     this.ctx.emit({ type: 'status', status: 'running' });
     try {
-      await this.request('prompt', { message: input.text, images: this.images(input) });
+      this.ctx.authorizeCompute?.();
+      await this.request('prompt', { message: this.ctx.authorizeCompute ? `Paired job:\n${input.text}` : input.text, images: this.images(input) });
     } catch (e) {
       if (this.child === child && !this.exited && !this.stopping) this._busy = false;
       throw e;
@@ -894,6 +930,7 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   async setModel(model: ModelRef): Promise<void> {
+    if (this.ctx.authorizeCompute) throw Error('Choose a model before dispatching a compute job.');
     try {
       await this.request('set_model', { provider: model.provider, modelId: model.model });
     } catch (e) {

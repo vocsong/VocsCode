@@ -358,8 +358,36 @@ export class BotJobs {
 
   private openJobs(botId: string): BotJob[] { return this.ctx.state.jobs.filter((job) => job.botId === botId && !job.ended); }
 
+  // Compute sessions have a separate durable journal, not a second local launch/recovery path.
+  private readonly computeReservations = new Map<string, string>();
+  private computeActive = false;
+  private computeSlots(botId: string) {
+    if (!this.computeActive) return 0;
+    const ids = new Set<string>();
+    for (const [id, owner] of this.computeReservations) if (owner === botId) ids.add(id);
+    for (const meta of this.ctx.deps.sessions.list({ refreshGit: false })) {
+      const tag = meta.bot;
+      if (tag?.role === 'job' && tag.botId === botId && tag.jobId.startsWith('compute:') && !this.ctx.settled(meta)) ids.add(tag.jobId);
+    }
+    return ids.size;
+  }
+  computeCapacity(botId: string) {
+    this.computeActive = true;
+    const bot = this.ctx.bot(botId);
+    const limit = bot.maxWorkingJobs ?? WORKING_JOBS.default;
+    const used = this.openJobs(botId).filter(j => this.isWorking(j) || this.isStopping(j.id) || this.reviews?.holds(j.id)).length;
+    return { limit, ready: !this.closed && !this.recovering && !this.ctx.automation.stopped && used + this.computeSlots(botId) < limit };
+  }
+  async withComputeSlot<T>(botId: string, id: string, step: () => Promise<T>) {
+    if (!id.startsWith('compute:') || this.computeReservations.has(id) || !this.computeCapacity(botId).ready) throw Error('No host scheduler slot');
+    this.computeReservations.set(id, botId);
+    try { return await this.lanes.run(id, step); }
+    finally { this.computeReservations.delete(id); this.launchNext(); }
+  }
+
   onEvent(sessionId: string, event: SessionEvent): void {
-    if (this.ctx.deps.sessions.get(sessionId)?.bot?.role === 'job') this.watch.onEvent(sessionId, event);
+    const owner = this.ctx.deps.sessions.get(sessionId)?.bot;
+    if (owner?.role === 'job' && !owner.jobId.startsWith('compute:')) this.watch.onEvent(sessionId, event);
   }
 
   holdsBack(event: BotEvent): boolean { return this.watch.holdsBack(event); }
@@ -397,7 +425,7 @@ export class BotJobs {
     const takesPlace = (other: BotJob) => this.isWorking(other) || this.isStopping(other.id) || !!this.reviews?.holds(other.id);
     if (takesPlace(job)) return false;
     const limit = this.ctx.bot(job.botId).maxWorkingJobs ?? WORKING_JOBS.default;
-    if (this.openJobs(job.botId).filter(takesPlace).length >= limit) return true;
+    if (this.openJobs(job.botId).filter(takesPlace).length + this.computeSlots(job.botId) >= limit) return true;
     // Without worktrees to keep them apart, jobs in one folder take turns, whichever bot they belong to.
     return !!job.plain && this.ctx.state.jobs.some((other) => other.plain && !other.ended && samePath(other.projectRoot, job.projectRoot) && (this.isWorking(other) || this.isStopping(other.id)));
   }

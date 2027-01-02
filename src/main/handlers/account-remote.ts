@@ -18,7 +18,7 @@ export function registerAccountRemoteHandlers(ctx: HandlerContext): void {
   for (const [channel, action] of [
     ['vocsAccount:get', () => vocsAccount.get()],
     ['vocsAccount:cancel', () => vocsAccount.cancel()],
-    ['vocsAccount:signOut', () => vocsAccount.signOut()],
+    ['vocsAccount:signOut', async () => { await deps.remote?.revokeCompute?.(); return vocsAccount.signOut(); }],
     ['vocsAccount:refresh', () => vocsAccount.refresh()]
   ] as const) {
     handle(channel, (input) => {
@@ -28,9 +28,10 @@ export function registerAccountRemoteHandlers(ctx: HandlerContext): void {
   }
   // The one choice the renderer makes: keep this sign-in or not. Main picks client, issuer and label.
   const signInRequest = z.strictObject({ persist: z.boolean() }).optional();
-  handle('vocsAccount:signIn', (input) => {
+  handle('vocsAccount:signIn', async (input) => {
     const parsed = signInRequest.safeParse(input);
     if (!parsed.success) throw new Error('Account commands do not accept configuration.');
+    await deps.remote?.revokeCompute?.();
     return vocsAccount.signIn(parsed.data);
   });
   // A Hub connection is named by its catalog id only; resource, issuer and scopes come from the

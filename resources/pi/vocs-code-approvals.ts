@@ -31,6 +31,7 @@ import {
   trimInput,
   type ApprovalChoice
 } from './subagent-gate';
+import { resolve } from 'node:path';
 import { extraOf, PiCopyGate, REVIEW_CALL_MARKER, reviewFromEnv } from './review-gate';
 import { mcpReadOnlyToolNames } from './vocs-code-mcp';
 
@@ -85,6 +86,7 @@ interface EffortChoice {
 
 export default function vocsCodeApprovals(pi: PiLike): void {
   installEffortOverride(pi);
+  if (process.env.VOCS_CODE_COMPUTE !== undefined) return installCompute(pi);
   const review = reviewFromEnv();
   if (review) return installReview(pi, review);
   let mode: Mode = readModeFromEnv();
@@ -138,6 +140,35 @@ export default function vocsCodeApprovals(pi: PiLike): void {
       return undefined;
     }
     return decline(DECLINED_REASON);
+  });
+}
+
+/** Dedicated host-only mode. No review grants, mode files, session grants or shell tools.
+ * Every invocation (reads included) waits for a fresh main-process authorization. */
+function installCompute(pi: PiLike) {
+  const root = process.env.VOCS_CODE_COMPUTE;
+  const nonce = process.env.VOCS_CODE_PI_NONCE;
+  const tools = ['read', 'edit', 'write'];
+  let ready = false;
+  pi.on('session_start', (_, ctx) => {
+    ready = !!(root && nonce && ctx.hasUI && ctx.ui && pi.getActiveTools && pi.getAllTools && pi.getCommands &&
+      !extraOf(tools, pi.getActiveTools(), pi.getAllTools(), pi.getCommands()));
+    ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce, capability: 'compute', ready }), 'info');
+  });
+  pi.on('before_agent_start', () => ({ systemPrompt: 'Use read, edit and write only inside the linked worktree. Name files by relative path. Each change needs approval. No shell or external tools.' }));
+  pi.on('tool_call', async (event, ctx) => {
+    const deny = { block: true, reason: 'The host did not authorize this compute action.' };
+    try {
+      const { toolName: tool, toolCallId, input } = event;
+      if (!ready || !root || !ctx.hasUI || !ctx.ui || !toolCallId || !tools.includes(tool) ||
+          typeof input.path !== 'string' || !/^[\w./-]+$/.test(input.path) || input.path.startsWith('/') || input.path.split('/').includes('..')) return deny;
+      // Pi can retry a missing read with an alternate spelling (including a space before AM/PM).
+      // Keep the input unambiguous and require the host to verify the resolved file exists.
+      input.path = resolve(root, input.path);
+      const title = 'VCODE_COMPUTE::' + JSON.stringify({ nonce, tool, toolCallId, input });
+      if (title.length > 50000 || await ctx.ui.select(title, ['Allow once', 'Deny']) !== 'Allow once') return deny;
+      return undefined;
+    } catch { return deny; }
   });
 }
 

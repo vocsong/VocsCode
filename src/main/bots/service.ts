@@ -82,6 +82,9 @@ export class BotService implements SessionBots {
   private pruneTimer?: NodeJS.Timeout;
   private ready?: Promise<void>;
 
+  desktopCompute?: import('../bot-compute-desktop').DesktopCompute;
+  attachComputeRelay?: (compute: import('../bot-compute-desktop').DesktopCompute) => Promise<void>;
+
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
     this.projects = new ProjectVerifications(deps.userData);
@@ -112,6 +115,11 @@ export class BotService implements SessionBots {
       // They need no bot, so they work without the saved ones too.
       await this.own.start().catch(this.warn('own reviews'));
       if (this.deps.store.problem) return;
+      if (this.deps.openCompute) {
+        this.desktopCompute = await this.deps.openCompute(this);
+        this.deps.compute = this.desktopCompute.dispatch;
+        await this.attachComputeRelay?.(this.desktopCompute).catch(this.warn('compute relay unavailable'));
+      }
       await this.wakes.reconcile();
       await this.tellUnread();
       await this.reviews.start();
@@ -135,6 +143,9 @@ export class BotService implements SessionBots {
 
   /** The user stopped everything the app starts by itself. Read before the saved bots are, so it holds from the first moment. */
   get isAutomationStopped(): boolean { return this.ctx.automation.stopped; }
+
+  /** Main-only scheduler access; compute must not enter normal bot automation or worktree creation. */
+  get computeScheduler(): Pick<BotJobs, 'computeCapacity' | 'withComputeSlot'> { return this.jobs; }
 
   /** Only the user's window comes here. Counts at once, also if it can't be saved. */
   async stopAutomation(): Promise<string> {
@@ -205,7 +216,7 @@ export class BotService implements SessionBots {
     this.jobs.close();
     this.sync.close();
     this.own.close();
-    return Promise.all([this.deps.store.close(), this.reviews.close(), this.own.store.flush(), this.ctx.automation.close().catch(this.warn('automation'))]).then(() => undefined);
+    return Promise.all([this.desktopCompute?.close(), this.deps.store.close(), this.reviews.close(), this.own.store.flush(), this.ctx.automation.close().catch(this.warn('automation'))]).then(() => undefined);
   }
 
   /** The very last thing before the app is gone: what had to wait for that because it runs from that folder. */
@@ -362,9 +373,10 @@ export class BotService implements SessionBots {
 
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
-  typed({ bot, id }: SessionMeta, { item, text }: { item: string; text: string }): void {
+  typed({ bot, id }: SessionMeta, { item, text, machine }: { item: string; text: string; machine?: string }): void {
     if (!bot || bot.role === 'review') return;
     const { botId } = bot;
+    if (bot.role === 'chat') this.deps.compute?.typed(botId, item, text, machine);
     const failed = this.warn(`${botId} message`);
     const jobId = bot.role === 'job' ? bot.jobId : undefined;
     // If the app closes before it has arrived, the bot still has to hear of it.
@@ -400,7 +412,10 @@ export class BotService implements SessionBots {
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
     const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && !isOverJob(job)).map((job) => this.jobs.line(job, bot));
-    return stateText(lines, news);
+    const compute = this.deps.compute;
+    if (!compute) return stateText(lines, news);
+    const turn = compute.intent(bot.id, item);
+    return stateText([...lines, ...compute.lines(bot.id)], news, turn.blocked ?? turn.machine?.label ?? 'local');
   }
 
   delivered({ bot }: SessionMeta, item: string): void {

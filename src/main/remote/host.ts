@@ -11,6 +11,8 @@ import type { RemoteDeviceInfo, RemoteState } from '../../shared/types';
 import { HostControlRunner, type ControlHandler } from './host-control';
 import { HostSignIn } from './host-sign-in';
 import { relayBaseUrl, RelayClient, type HostCredentials } from './relay-client';
+import { computeConnection } from '../bot-compute-connection';
+import { computeLogin, type ComputeLogin } from '../bot-compute-login';
 import type { RemoteHostPort } from './types';
 
 const RECONNECT_MS = 3000;
@@ -35,6 +37,7 @@ export class RemoteHost implements RemoteHostPort {
   private connectInFlight = false;
   private connectAttempt = 0;
   private readonly relayClient: RelayClient;
+  private readonly computeRoutes = new Map<string, ReturnType<typeof computeConnection>>();
   private readonly signInFlow: HostSignIn;
   private readonly controlRunner: HostControlRunner;
 
@@ -67,6 +70,34 @@ export class RemoteHost implements RemoteHostPort {
       log: (level, message) => this.deps.log(level, message)
     });
     this.controlRunner = new HostControlRunner(this.deps.control);
+  }
+
+  private login?: ComputeLogin;
+  /** Installed only by the compute owner; ordinary relay enrollment is not consent. */
+  computeAuthorization(store: Parameters<typeof computeLogin>[0], disconnected: () => void) {
+    this.login ??= computeLogin(store, () => this.creds, () => { this.closeComputeRoutes(); disconnected(); });
+    return this.login;
+  }
+
+  computeDevice() { return this.enrolled() && this.status !== 'off' ? this.creds?.deviceId : undefined; }
+
+  /** Main-process only. Opening a normal RemoteHost never opts into compute. */
+  computeRoute(target: string, optedIn: () => boolean) {
+    const generation = this.generation;
+    const enabled = () => generation === this.generation && this.status !== 'off' && this.enrolled() && optedIn();
+    if (!enabled() || !this.login) throw Error('Enable this enrolled compute route first');
+    this.computeRoutes.get(target)?.close();
+    const route = computeConnection(this.relayClient, target, enabled, this.login);
+    this.computeRoutes.set(target, route);
+    return { ...route, close: () => {
+      route.close();
+      if (this.computeRoutes.get(target) === route) this.computeRoutes.delete(target);
+    } };
+  }
+
+  private closeComputeRoutes() {
+    for (const route of this.computeRoutes.values()) route.close();
+    this.computeRoutes.clear();
   }
 
   state(): RemoteState {
@@ -131,11 +162,21 @@ export class RemoteHost implements RemoteHostPort {
   async disable(): Promise<void> {
     if (this.status !== 'off') this.deps.log('info', 'remote: disconnected from the relay');
     this.close();
+    await this.revokeCompute();
     this.push();
+  }
+
+  async revokeCompute() {
+    this.closeComputeRoutes();
+    const prior = this.login;
+    this.login = undefined;
+    await prior?.revoke().catch(() => this.deps.log('warn', 'Compute grant revocation could not be confirmed'));
   }
 
   /** App-quit teardown: closes the socket and cancels timers without pushing state. */
   close(): void {
+    this.login?.close();
+    this.closeComputeRoutes();
     this.generation++;
     this.ws?.close();
     this.ws = null;
@@ -166,6 +207,7 @@ export class RemoteHost implements RemoteHostPort {
     const creds = this.creds;
     if (!creds || !this.enrolled()) return;
     const revoked = await this.relayClient.revokeDevice(deviceId);
+    for (const id of revoked) { this.computeRoutes.get(id)?.close(); this.computeRoutes.delete(id); }
     // This desktop revoked itself: its credential is gone. Keep the identity so registering again
     // is one Connect with Vocs.
     if (revoked.includes(creds.deviceId ?? '')) {
@@ -179,6 +221,7 @@ export class RemoteHost implements RemoteHostPort {
   async revokeAll(): Promise<void> {
     if (!this.creds || !this.enrolled()) throw new Error('this computer is not registered with the relay');
     await this.relayClient.revokeAll();
+    this.closeComputeRoutes();
     this.push();
   }
 
@@ -204,7 +247,11 @@ export class RemoteHost implements RemoteHostPort {
    *  Stop using it but keep the identity, so registering again reuses the same key. */
   private async forgetRegistration(creds: HostCredentials, detail: string, rejected?: string): Promise<void> {
     if (this.creds !== creds || (rejected !== undefined && creds.deviceToken !== rejected) || !creds.deviceToken) return;
+    this.closeComputeRoutes();
     delete creds.deviceToken;
+    const login = this.login;
+    this.login = undefined;
+    await login?.revoke().catch(() => this.deps.log('warn', 'Compute grant revocation could not be confirmed'));
     this.relayClient.clearAccess();
     await this.saveCreds();
     // Stop reconnecting with a credential the relay refuses; Connect with Vocs registers it again.

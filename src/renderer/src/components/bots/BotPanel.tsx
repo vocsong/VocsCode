@@ -1,5 +1,7 @@
 /** A bot's side panel: its jobs, and what it remembers. */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { BotCompute } from './BotCompute';
+import { computePort } from './compute-port';
 import { BOT_LIMITS, isOverJob, jobStatus, type Bot, type BotMemory } from '@shared/bots';
 import { invoke } from '../../api';
 import { basename } from '../../format';
@@ -10,6 +12,7 @@ import { JobCard } from './BotCards';
 import './bots.css';
 
 export function BotJobsTab({ bot }: { bot: Bot }) {
+  const port = useMemo(() => computePort(bot.id), [bot.id]);
   const all = useBots((s) => s.jobs);
   const sessions = useStore((s) => s.sessions);
   const folders = useStore((s) => s.settings?.folders);
@@ -22,6 +25,7 @@ export function BotJobsTab({ bot }: { bot: Bot }) {
   const group = (title: string, list: typeof jobs) => list.length > 0 && <section aria-label={title}><h3>{title}</h3>{list.map((job) => <JobCard key={job.id} job={job} />)}</section>;
   return (
     <div className="bot-panel" data-testid="bot-jobs">
+      <BotCompute botId={bot.id} port={port} />
       {!jobs.length && <p className="muted small">No jobs yet. Ask {bot.name} for something in the chat.</p>}
       {group('Needs you', waiting)}
       {group('Open', open.filter((job) => !waiting.includes(job)))}

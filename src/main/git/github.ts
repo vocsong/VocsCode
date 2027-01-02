@@ -281,7 +281,8 @@ export async function branchGitState(cwd: string, branch: string, q: SessionPrQu
  * so the PR is complete. Without `pr` gh fills title and body from the commits; with it the body
  * goes through stdin, so no length or quoting limit of the command line applies.
  */
-export async function gitCreatePr(cwd: string, base: string, head?: string, pr?: { title: string; body: string; draft?: boolean }): Promise<PrResult> {
+export async function gitCreatePr(cwd: string, base: string, head?: string, pr?: { title: string; body: string; draft?: boolean },
+  pinned?: { commit: string; authorize(): Promise<void> }): Promise<PrResult> {
   if (!(await gitRoot(cwd))) return { ok: false, output: 'Not a git repository' };
   if (!ghBin()) return noGh();
   const current = (await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
@@ -298,8 +299,13 @@ export async function gitCreatePr(cwd: string, base: string, head?: string, pr?:
     const dirty = await git(cwd, ['status', '--porcelain=v1']);
     if (dirty.stdout.trim()) return { ok: false, output: 'Uncommitted changes — commit them first (Changes panel or /diff).' };
   }
-  const push = await git(cwd, ['push', '-u', 'origin', branch], 120_000);
+  if (pinned) {
+    if (branch !== current || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(pinned.commit)) throw Error('Invalid pinned publication');
+    await pinned.authorize();
+  }
+  const push = await git(cwd, ['push', '-u', 'origin', pinned ? `${pinned.commit}:refs/heads/${branch}` : branch], 120_000);
   if (push.code !== 0) return { ok: false, output: (push.stderr || push.stdout).trim() || 'git push failed' };
+  await pinned?.authorize();
   const r = pr
     ? await gh(cwd, ['pr', 'create', '--base', base, '--head', branch, '--title', pr.title, '--body-file', '-', ...(pr.draft ? ['--draft'] : [])], 120_000, pr.body)
     : await gh(cwd, ['pr', 'create', '--base', base, '--head', branch, '--fill']);

@@ -25,6 +25,8 @@
     "scripts/skill-eval/fixtures/suite/**/*.mjs",
     // Tests, and the programs they start by path.
     "scripts/bot-compute-electron.cjs",
+    "tests/support/compute-app.mjs",
+    "relay/tests/compute-worker-fixture.ts",
     "scripts/bot-compute-fixture.tsx",
     "tests/**/*.test.{ts,tsx}",
     "relay/tests/**/*.test.ts",

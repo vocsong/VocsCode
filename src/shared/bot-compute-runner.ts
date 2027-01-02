@@ -7,7 +7,7 @@ export const update = z.discriminatedUnion('channel', [
   z.strictObject({ channel: z.literal('session'), value: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.enum(['user', 'assistant']), text }),
     z.strictObject({ kind: z.literal('tool'), name: text, summary: text, state: z.enum(['running', 'done', 'failed']) }),
-    z.strictObject({ kind: z.literal('decision'), approval: startJob.shape.job, allow: z.boolean() }),
+    z.strictObject({ kind: z.literal('decision'), approval: startJob.shape.job, allow: z.boolean(), byHost: z.literal(true).optional() }),
   ]) }),
   z.strictObject({ channel: z.literal('status'), value: z.strictObject({
     state: z.enum(['queued', 'running', 'blocked', 'done', 'failed', 'stopped']), detail: text.optional(),

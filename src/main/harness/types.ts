@@ -40,6 +40,8 @@ export interface HarnessContext {
   readonly conversationOnly?: boolean;
   /** A bot's job: its questions go in its reply, for the bot to answer, so it has no tool to ask the user with. */
   readonly reportsToBot?: boolean;
+  /** Host rechecks the bound compute job before every restricted tool invocation. */
+  readonly authorizeCompute?: () => void;
   /** A review: every tool call goes through this gate, whatever the permission mode, and it is told only this. Nothing of the user, the project or the app is added. */
   readonly review?: ReviewContext;
   /**

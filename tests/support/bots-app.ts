@@ -125,7 +125,7 @@ export async function launchBotsApp({ answer, files = {}, projectName = 'desktop
   const start = async (): Promise<{ app: ElectronApplication; win: Page }> => {
     const app = await electron.launch({
       executablePath: require('electron') as string,
-      args: [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`, ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : [])],
+      args: [extra.COMPUTE_FIXTURE ? path.join(root, 'tests/support/compute-app.mjs') : path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`, ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : [])],
       env, timeout: 60_000
     });
     try {

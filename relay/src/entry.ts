@@ -1,10 +1,26 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { INTERNAL_ACCOUNT_ID_HEADER } from './account';
+import { accountIdFromDeviceId, INTERNAL_ACCOUNT_ID_HEADER, isAccountId, isLegacyAccountId } from './account';
+import { computeAccountHint } from '../../src/shared/compute-host-id';
 import { CONTROLLER_ASSERTION_HEADER, CONTROL_ASSERTION_TTL_MS, CONTROL_DISCOVERY_INTERNAL_PATH,
   controlDiscoveryPrincipalSchema, controlHttpError, controlJson, createDiscoveryAssertion, readControlBytes } from './control-auth';
 import type { Env } from './worker';
 
 export { default, EnrollmentDirectory, Hub } from './worker';
+
+/** Private landing binding only. The Hub reads its own authoritative storage, not a
+ * cached device list or a callback made inside the admission transaction. */
+export class ComputeHostRegistry extends WorkerEntrypoint<Env> {
+  async lookup(account: string, device: string) {
+    if (this.env.BOT_COMPUTE_ENABLED !== '1' || typeof account !== 'string' || typeof device !== 'string' ||
+        !isAccountId(account) || isLegacyAccountId(account) || computeAccountHint(device) !== account ||
+        await accountIdFromDeviceId(device, this.env.DEVICE_ROUTE_SECRET) !== account) return null;
+    const hub = this.env.HUB.get(this.env.HUB.idFromName(account));
+    const response = await hub.fetch('https://hub/__internal/compute/lookup', {
+      method: 'POST', headers: { [INTERNAL_ACCOUNT_ID_HEADER]: account }, body: device,
+    });
+    return response.ok ? response.json<{ generation: string; x: string; y: string } | null>() : null;
+  }
+}
 
 /** Sole consumer: the Hub's private, resource-bound OAuth gateway. No fetch handler, public
  * route, browser authority, shared Hub secret, or caller-selected relay host/route. */

@@ -9,6 +9,9 @@ import { shortId } from '../util/async';
 import { clearReviewFolders, reviewFolder } from './review-folder';
 import type { HarnessContext, ReviewContext } from './types';
 
+/** Shared launch isolation only. Review and compute have separate authorization gates. */
+export type IsolatedPi = Pick<ReviewContext, 'route' | 'prompt'> & { gate: Pick<ReviewContext['gate'], 'tools' | 'root'> };
+
 export interface PiReviewSettings { held?: string; model?: ModelRef; effort?: EffortLevel }
 
 /** What a job's Pi sessions take from Pi's own settings, by value: a reviewer's process loads nothing that file names. Or why it can't run. */
@@ -47,7 +50,7 @@ export async function piSendsTo(settings: Pick<AppSettings, 'providers'>, model:
 const AGREED = 'Where the code would go has changed since you agreed to this review. Start it again.';
 
 /** Pi says what it really chose. It can take another model than it was asked for, and it alone knows the final address. */
-export async function assertReviewModel(review: ReviewContext, asked: ModelRef | undefined, got: PiModel | undefined, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function assertReviewModel<T extends Pick<ReviewContext, 'route'>>(review: T, asked: ModelRef | undefined, got: PiModel | undefined, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!asked || got?.provider !== asked.provider || got.id !== asked.model) throw new Error(`Pi started with ${got ? `${got.provider}/${got.id}` : 'no model'}, not with the model of this review. No code was sent.`);
   const { address, route } = await piRoute(asked, env);
   const { baseUrl } = got as { baseUrl?: unknown };
@@ -60,7 +63,7 @@ export async function assertReviewModel(review: ReviewContext, asked: ModelRef |
 const ONLY_READING = ['--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-themes', '--no-approve'];
 
 /** Command, arguments and environment. No profile override, server, instruction, saved conversation or argument of the user takes part. */
-export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ command: string; args: string[]; removePromptFiles: () => Promise<void> }> {
+export async function reviewLaunch(ctx: HarnessContext, review: IsolatedPi, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ command: string; args: string[]; removePromptFiles: () => Promise<void> }> {
   const { config } = ctx.session();
   const { model } = config;
   const { held } = await piReviewSettings(ctx.settings(), selected.mode, model, [config.projectRoot]);
@@ -71,7 +74,8 @@ export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, s
   // Windows takes a variable in any case, so another spelling would count beside these.
   const own = ['NODEFAULTCURRENTDIRECTORYINEXEPATH', 'RIPGREP_CONFIG_PATH', 'PI_OFFLINE'];
   for (const key of Object.keys(env)) if (own.includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
-  env.VOCS_CODE_REVIEW = JSON.stringify({ root: review.gate.root, prompt: review.prompt });
+  if (ctx.authorizeCompute) env.VOCS_CODE_COMPUTE = review.gate.root;
+  else env.VOCS_CODE_REVIEW = JSON.stringify({ root: review.gate.root, prompt: review.prompt });
   // Pi starts its search tool by name, in the folder it searches; Windows would look for it there first.
   env.NoDefaultCurrentDirectoryInExePath = '1';
   // Pi would otherwise fetch tools as it starts, and a newer model list with other addresses.
@@ -90,12 +94,13 @@ export async function reviewLaunch(ctx: HarnessContext, review: ReviewContext, s
   }
 }
 
-async function command(ctx: HarnessContext, review: ReviewContext, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ command: string; args: string[] }> {
+async function command(ctx: HarnessContext, review: IsolatedPi, selected: ReturnType<typeof selectPiRuntime>, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ command: string; args: string[] }> {
   const { model } = ctx.session().config;
   if (!model) throw new Error(AGREED);
   const level = piThinkingLevel(ctx.effort());
   if (selected.mode === 'sdk') return selected.launch({ mode: 'session', sessionDir, model, thinkingLevel: level, review: { tools: review.gate.tools } });
   for (const [provider, name] of Object.entries(PI_ENV_KEYS)) {
+    if (ctx.authorizeCompute && provider !== model.provider) continue;
     const key = env[name] ? undefined : await ctx.getApiKey(provider);
     if (key) env[name] = key;
   }

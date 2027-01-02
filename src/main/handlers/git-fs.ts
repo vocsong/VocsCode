@@ -38,6 +38,7 @@ import {
   type SessionPrQuery
 } from '../git';
 import { mergePullRequest, previewMerge } from '../git/pr-merge';
+import { computeJob } from '../bot-compute-gate';
 import type { PrResult } from '../git/exec';
 import { BotPrivateFiles } from '../bots/private-files';
 import { errorMessage } from '../util/async';
@@ -209,6 +210,8 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     const { sessionId, itemId } = args;
     const meta = sessionMeta(sessionId);
     if (!meta || meta.archived || meta.config.permissionMode === 'plan') throw new Error('Unavailable in this session.');
+    // The two compute windows must contend for the same durable, revision-bound card.
+    if (computeJob(meta) !== undefined) throw new Error('Answer this request on the paired compute job.');
     if (resolving.has(itemId)) throw new Error('This merge request is already being handled.');
     resolving.add(itemId);
     try {

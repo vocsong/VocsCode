@@ -57,6 +57,8 @@ export interface BotWaits {
 }
 
 export interface BotsDeps {
+  compute?: import('../bot-compute-dispatch').ComputeDispatch;
+  openCompute?(bots: import('./service').BotService): Promise<import('../bot-compute-desktop').DesktopCompute>;
   userData: string;
   store: BotStore;
   sessions: BotSessions;

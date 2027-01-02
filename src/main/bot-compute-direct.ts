@@ -132,10 +132,11 @@ export function directDial(host: string, port: number): ComputeDial {
 }
 
 /** Bind only on explicit local opt-in; Integration calls close on disable. */
-export async function listenCompute(endpoint: ComputeEndpoint, host: string, port: number) {
+export async function listenCompute(endpoint: ComputeEndpoint, host: string, port: number, allowed?: (ip: string) => boolean) {
   requirePeer(endpoint.enabled() && !!host.trim());
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
+    if (allowed && !allowed(socket.remoteAddress ?? '')) { socket.destroy(); return; }
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
     void serveCompute(socket, endpoint).catch(() => socket.destroy());

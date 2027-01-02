@@ -13,7 +13,8 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { isBuiltinReadOnlyMcpName } from '../../shared/builtin-tools';
 import { fastModeSupport } from '../../shared/fast-mode';
-import { isClaudeGatewayProvider } from '../../shared/providers';
+import { ANTHROPIC_DEFAULT_BASE_URL, isClaudeGatewayProvider } from '../../shared/providers';
+import { computeFile, computeTools } from '../bot-compute-gate';
 import { subagentSupport, type AgentTypeInfo } from '../../shared/subagents';
 import type { ObservedSubscriptionWindow } from '../../shared/subscription-usage';
 import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
@@ -27,7 +28,7 @@ import { makeFileChange } from '../util/file-changes';
 import { AssistantRow } from './assistant-row';
 import { ClaudeGatewayBridges, GATEWAY_BRIDGES, GATEWAY_ENV_NAMES, gatewayBridgeFor } from './claude-gateway-mcp';
 import { ClaudeOngoingTracker } from './claude-ongoing';
-import { assertReviewSignIn, reviewEnv, reviewLaunchEnv } from './claude-review';
+import { assertReviewSignIn, reviewEnv, reviewLaunchEnv, reviewRoute } from './claude-review';
 import {
   claudeHarnessCommands,
   claudeProjectInstructions,
@@ -183,9 +184,9 @@ export class ClaudeAdapter implements HarnessAdapter {
     // The engine reads the project's own CLAUDE.md through `settingSources`; everything it does not
     // read is appended here, so every harness starts from the same instruction files.
     // A bot's conversation runs in a folder of its own, which is no project.
-    const settingSources = review ? [] : this.ctx.conversationOnly ? s.claude.settingSources.filter((source) => source === 'user') : s.claude.settingSources;
+    const settingSources = review || this.ctx.authorizeCompute ? [] : this.ctx.conversationOnly ? s.claude.settingSources.filter((source) => source === 'user') : s.claude.settingSources;
     const project = settingSources.includes('project') ? await claudeProjectInstructions(meta.cwd) : undefined;
-    const append = review ? undefined : [project, sessionAppendPrompt(meta, await this.ctx.appInstructions?.())].filter(Boolean).join('\n\n') || undefined;
+    const append = review || this.ctx.authorizeCompute ? undefined : [project, sessionAppendPrompt(meta, await this.ctx.appInstructions?.())].filter(Boolean).join('\n\n') || undefined;
     const mode = this.ctx.permissionMode();
     const bin = this.ctx.runtime.resolve('claude');
     // Windows cannot launch a batch shim through the SDK's shell-free spawn. If the resolver
@@ -193,6 +194,17 @@ export class ClaudeAdapter implements HarnessAdapter {
     if (process.platform === 'win32' && !bin) throw new Error('Claude Agent SDK needs a native Claude Code executable. Reinstall Vocs Code (or run npm install --include=dev in a dev checkout), or select a native .exe; npm .cmd/.bat shims cannot be spawned.');
     const model = cfg.model?.model || meta.activeModel?.model;
     if (review) return this.reviewOptions(review, { env: reviewEnv(), model, ...(bin ? { pathToClaudeCodeExecutable: bin.path } : {}) });
+    if (this.ctx.authorizeCompute) {
+      this.ctx.authorizeCompute();
+      return {
+        cwd: meta.cwd, model, ...(bin ? { pathToClaudeCodeExecutable: bin.path } : {}),
+        env: { ...reviewEnv(), CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', ENABLE_CLAUDEAI_MCP_SERVERS: 'false', ENABLE_TOOL_SEARCH: 'false' },
+        permissionMode: 'default', tools: [...computeTools], canUseTool: this.canUseTool,
+        settingSources: [], strictMcpConfig: true, persistSession: false, abortController: this.abort,
+        hooks: { PreToolUse: [{ hooks: [this.preToolUse] }], PostToolUse: [{ hooks: [this.postToolUse] }] },
+        systemPrompt: 'Work only in this checkout. Read files by name. Ask for approval for each edit. Report unavailable actions honestly.',
+      };
+    }
     const env = scrubClaudeLaunchEnv(process.env, GATEWAY_ENV_NAMES);
     // After the scrub, which would otherwise drop it with every other CLAUDE_CODE_* variable. The
     // SDK reads the cap from the child's environment and, left alone, applies its own default.
@@ -256,7 +268,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     // Claude also reads <cwd>/.mcp.json itself, so a repo server this app passes is declared
     // twice under one name; injecting it is still the reliable route, because Claude's
     // project-scope trust prompt has no interactive path in SDK mode (docs/MCP.md §11).
-    const mcp = this.ctx.review ? [] : (await this.ctx.mcpServers().catch((e) => {
+    const mcp = this.ctx.review || this.ctx.authorizeCompute ? [] : (await this.ctx.mcpServers().catch((e) => {
       this.ctx.log('warn', `mcp: ${errorMessage(e)}`);
       return [];
     })).map(({ def }) => def);
@@ -269,16 +281,29 @@ export class ClaudeAdapter implements HarnessAdapter {
     if (processServers.length) options.mcpServers = toClaude(processServers);
     const s = this.ctx.settings();
     const provider = claudeProviderFor(s, this.ctx.session().config.model ?? this.ctx.session().activeModel);
+    if (this.ctx.authorizeCompute && (!provider?.enabled || provider.id !== meta.config.model?.provider)) {
+      throw new Error('The host compute provider is unavailable.');
+    }
     if (provider) this.providerId = provider.id;
     this.gateway = isClaudeGatewayProvider(provider);
     const overlay = await resolveClaudeProviderEnv(s, provider, (id) => this.ctx.getApiKey(id));
+    if (this.ctx.authorizeCompute && overlay.ANTHROPIC_BASE_URL && options.env) {
+      // A selected gateway must never inherit credentials for the default endpoint.
+      delete options.env.ANTHROPIC_AUTH_TOKEN;
+      delete options.env.ANTHROPIC_API_KEY;
+    }
     let auth = 'login';
     if (Object.keys(overlay).length) {
       options.env = { ...(options.env ?? {}), ...overlay };
       auth = overlay.ANTHROPIC_BASE_URL ? 'configured-endpoint' : 'stored-key';
     }
     if (this.ctx.review) options.env = await reviewLaunchEnv(options.env ?? {}, this.ctx.review.route, this.ctx.tempDir ?? this.ctx.sessionDir);
-    options.env = withSessionEnv({ ...options.env, ...(this.ctx.review ? {} : await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId, this.ctx.tempDir);
+    if (this.ctx.authorizeCompute) {
+      const { route } = reviewRoute(options.env?.ANTHROPIC_BASE_URL || ANTHROPIC_DEFAULT_BASE_URL);
+      options.env = await reviewLaunchEnv(options.env ?? {}, route, this.ctx.tempDir ?? this.ctx.sessionDir);
+      this.ctx.authorizeCompute();
+    }
+    options.env = withSessionEnv({ ...options.env, ...(this.ctx.review || this.ctx.authorizeCompute ? {} : await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId, this.ctx.tempDir);
     this.ctx.log('info', `claude runtime: ${options.pathToClaudeCodeExecutable ?? 'SDK-bundled'}; model=${options.model ?? 'default'} mode=${options.permissionMode}${options.resume ? ` resume=${options.resume}${options.forkSession ? ' (fork)' : ''}` : ''}${mcp.length ? ` mcp=${mcp.length}` : ''}${provider ? ` auth=${auth} provider=${provider.id}` : ''}`);
     for (const kind of GATEWAY_BRIDGES) {
       const defs = gatewayDefs.filter((def) => def.id === kind.id);
@@ -316,7 +341,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       this.ctx.emit({ type: 'error', message: `Claude harness stopped: ${errorMessage(e)}`, fatal: true });
       this.ctx.emit({ type: 'status', status: 'error', detail: errorMessage(e) });
     });
-    if (this.ctx.review) {
+    if (this.ctx.review || this.ctx.authorizeCompute) {
       // Claude Code answers this once it has taken in the hooks it was handed. Without that no prompt goes to it.
       const ready = await withTimeout(this.q.initializationResult(), 60_000).catch((e: unknown) => errorMessage(e));
       if (typeof ready === 'string' || !ready) {
@@ -369,6 +394,19 @@ export class ClaudeAdapter implements HarnessAdapter {
       const answer = await this.ctx.review.gate.check(toolName, input);
       return answer.allow ? { behavior: 'allow', updatedInput: answer.input } : { behavior: 'deny', message: answer.reason };
     }
+    if (this.ctx.authorizeCompute) {
+      this.ctx.authorizeCompute();
+      const cwd = this.ctx.session().cwd;
+      const deny = { behavior: 'deny' as const, message: 'Not approved for this compute job.' };
+      if (!await computeFile(cwd, toolName, input)) return deny;
+      if (toolName !== 'Read') {
+        const decision = await this.ctx.requestApproval({ kind: 'file_change', title: `Allow ${toolName}?`, toolName, cwd, input,
+          changes: await previewClaudeChange(cwd, toolName, input), options: OPTIONS_ALLOW_DENY.filter(o => o.kind === 'allow' || o.kind === 'deny') });
+        if (decision.optionId !== 'allow' || !await computeFile(cwd, toolName, input)) return deny;
+      }
+      this.ctx.authorizeCompute();
+      return { behavior: 'allow', updatedInput: input };
+    }
     if (toolName === 'AskUserQuestion') return askClaudeUserQuestion(this.ctx, input);
 
     const cwd = this.ctx.session().cwd;
@@ -410,6 +448,13 @@ export class ClaudeAdapter implements HarnessAdapter {
 
   private async runPreToolUse(input: Parameters<HookCallback>[0]): Promise<Awaited<ReturnType<HookCallback>>> {
     // Ahead of everything a permission mode or a tool's name decides.
+    if (this.ctx.authorizeCompute && input.hook_event_name === 'PreToolUse') {
+      this.gated.add(input.tool_use_id);
+      const answer = await this.authorizeTool(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>).catch(() => ({ behavior: 'deny' as const }));
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...(answer?.behavior === 'allow'
+        ? { permissionDecision: 'allow' as const, updatedInput: answer.updatedInput }
+        : { permissionDecision: 'deny' as const, permissionDecisionReason: 'Unavailable compute operation' }) } };
+    }
     if (this.ctx.review && input.hook_event_name === 'PreToolUse') {
       this.gated.add(input.tool_use_id);
       const answer = await this.ctx.review.gate.check(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>);
@@ -593,7 +638,7 @@ export class ClaudeAdapter implements HarnessAdapter {
         if (!Array.isArray(content)) return;
         for (const block of content as ContentBlockLike[]) {
           if (block.type !== 'tool_result' || !block.tool_use_id) continue;
-          if (this.ctx.review && !block.is_error && !this.gated.has(block.tool_use_id)) { this.stopReview('Claude Code ran a tool without asking the app first'); return; }
+          if ((this.ctx.review || this.ctx.authorizeCompute) && !block.is_error && !this.gated.has(block.tool_use_id)) { this.stopReview('Claude Code ran a tool without asking the app first'); return; }
           const output = truncate(extractText(block.content), 40_000);
           if (msg.parent_tool_use_id) this.subagents.onNestedToolResult(msg.parent_tool_use_id, block.tool_use_id, output, !!block.is_error);
           // A foreground Agent call finishes here; a backgrounded one reports through its task
@@ -690,14 +735,15 @@ export class ClaudeAdapter implements HarnessAdapter {
       this.subscription.onInit(q, msg.apiKeySource, msg.session_id);
       this.sessionId = msg.session_id;
       const { review } = this.ctx;
-      const extra = review ? [...msg.tools.filter((tool) => !review.gate.tools.includes(tool)), ...msg.mcp_servers.map(({ name }) => name)] : [];
+      const allowed = this.ctx.authorizeCompute ? computeTools : review?.gate.tools;
+      const extra = allowed ? [...msg.tools.filter((tool) => !allowed.includes(tool)), ...msg.mcp_servers.map(({ name }) => name)] : [];
       if (extra.length) {
         // Something this app did not hand over was loaded, so nobody can say what else was.
         this.stopReview(`Claude Code offered it more than reading (${extra.slice(0, 5).join(', ')})`);
         return;
       }
       // A reviewer's conversation is never continued by another process.
-      if (!review) this.ctx.updateRef({ claudeSessionId: msg.session_id });
+      if (!review && !this.ctx.authorizeCompute) this.ctx.updateRef({ claudeSessionId: msg.session_id });
       if (msg.model) this.ctx.updateMeta({ activeModel: { provider: this.providerId ?? 'anthropic', model: msg.model } });
       if (!this.modelsEmitted && !this.gateway) {
         this.modelsEmitted = true;
@@ -860,7 +906,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     // next call; the CLI mode only carries Plan's prompt and read-only workflow, so every tier,
     // Full access included, applies live.
     this.sessionAllowed.clear();
-    if (!this.ctx.review) await this.q?.setPermissionMode(toSdkMode(mode));
+    if (!this.ctx.review && !this.ctx.authorizeCompute) await this.q?.setPermissionMode(toSdkMode(mode));
   }
 
   /** Claude Code compacts inside the turn it is running once it knows the size, so one long turn stays within it too. */

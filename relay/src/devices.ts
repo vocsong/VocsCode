@@ -9,6 +9,8 @@ export type Json = Record<string, unknown>;
 
 export interface DeviceRecord {
   deviceId: string;
+  /** Random per host enrollment, never derived from the key, label or timestamp. */
+  generation?: string;
   /** 'host' = a paired desktop; 'web' = a paired browser. */
   kind: 'host' | 'web';
   name: string;
@@ -212,6 +214,7 @@ export async function registerHostDevice(
   const device: DeviceRecord = {
     deviceId: id,
     kind: 'host',
+    generation: crypto.randomUUID(),
     name: input.name,
     platform: input.platform,
     pub: input.pub,

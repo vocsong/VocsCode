@@ -48,6 +48,16 @@ const LIMITS = ['name', 'reasoning', 'thinkingLevelMap', 'input', 'inputLimits',
  * What the user's Pi folder says of one provider and model, value by value. This is what is checked, shown and handed to
  * a reviewer, so it doesn't matter which of two entries of the same name Pi itself would take.
  */
+/** Offline preflight; Pi must also confirm the exact available model before the first prompt. */
+export async function computePiAccess(model: ModelRef, env: NodeJS.ProcessEnv) {
+  const found = await providerOf(model, env);
+  if (runsCommand(found) || goesElsewhere(found)) return false;
+  const { signIn } = found;
+  if (signIn.type === 'oauth') return !!text(signIn.access) && Number(signIn.expires) > Date.now() + LASTS_MS;
+  const key = text(signIn.key) || text(found.provider.apiKey);
+  return !!key && (!/^[A-Z_][A-Z0-9_]*$/.test(key) || !!env[key]);
+}
+
 interface PiProvider { provider: Json; model?: Json; override?: Json; listed?: Json; listedAt: Json; signIn: Json; /** The sign-in brings variables along, which can say another address. */ hasEnv: boolean; oauth: boolean; httpProxy?: string }
 async function providerOf({ provider: name, model: id }: ModelRef, env: NodeJS.ProcessEnv): Promise<PiProvider> {
   const [models, store, auth, settings] = await Promise.all(['models.json', 'models-store.json', 'auth.json', 'settings.json'].map((file) => readPiFile(file, env)));

@@ -1,5 +1,6 @@
 /** Owns sessions: transcripts, approvals, goals, worktrees, and resuming a session after a restart. */
 import path from 'node:path';
+import { computeJob } from './bot-compute-gate';
 import type {
   ApprovalDecision,
   ApprovalResponse,
@@ -798,6 +799,13 @@ export class SessionManager {
     return this.transcripts.transcriptOutline(id, before);
   }
 
+  private compute?: { authorize(meta: SessionMeta): void; answer(session: string, card: string, allow: boolean): Promise<void> };
+  bindCompute(binding: NonNullable<SessionManager['compute']>) {
+    if (this.compute) throw Error('Compute already registered');
+    this.compute = binding;
+    return () => { if (this.compute === binding) this.compute = undefined; };
+  }
+
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
     const store = this.deps.store;
     const sessionDir = store.sessionDir(id);
@@ -806,6 +814,12 @@ export class SessionManager {
     const session = () => this.get(id) ?? meta;
     const readCachedCodex = this.deps.cachedCodexModels;
     const conversationOnly = meta.bot?.role === 'chat';
+    const authorizeCompute = computeJob(meta) !== undefined ? () => {
+      const live = this.get(id);
+      if (!this.compute || !live || !['claude', 'pi'].includes(live.config.harness) || live.config.permissionMode !== 'ask') throw Error('Restricted compute unavailable');
+      this.compute.authorize(live);
+    } : undefined;
+    authorizeCompute?.();
     const review = meta.bot?.role === 'review' ? this.deps.bots?.review?.(meta) : undefined;
     if (meta.bot?.role === 'review' && !review) throw new Error('This review is over.');
     // No other adapter knows the gate.
@@ -821,6 +835,7 @@ export class SessionManager {
       // the adapter runs the closest stricter tier, never a looser one.
       permissionMode: () => conversationOnly || review ? 'plan' : closestPermissionMode(session().config.harness, session().config.permissionMode),
       ...(conversationOnly ? { conversationOnly } : {}),
+      ...(authorizeCompute ? { authorizeCompute } : {}),
       ...(meta.bot?.role === 'job' ? { reportsToBot: true } : {}),
       ...(review ? { review } : {}),
       ...(!review && (this.deps.appInstructions || meta.bot) ? {
@@ -1035,6 +1050,11 @@ export class SessionManager {
       });
     await active.starting;
     return active;
+  }
+
+  sendComputeTurn(id: string, text: string, machine: string): Promise<void> {
+    if (this.get(id)?.bot?.role !== 'chat') throw Error('Open the bot conversation first.');
+    return this.dispatch.sendAs(id, { text }, 'user', text, undefined, machine);
   }
 
   send(id: string, input: UserInput): Promise<void> {
@@ -1497,6 +1517,26 @@ export class SessionManager {
   }
 
   async respondApproval(sessionId: string, requestId: string, response: ApprovalResponse): Promise<void> {
+    const meta = this.get(sessionId);
+    if (meta && computeJob(meta) !== undefined) {
+      if (!this.compute || !['allow', 'deny'].includes(response.optionId) || response.updatedInput) throw Error('Unavailable compute decision');
+      return this.compute.answer(sessionId, requestId, response.optionId === 'allow');
+    }
+    return this.settleApproval(sessionId, requestId, response);
+  }
+
+  /** Only the durable host decision winner may consume this exact live card. */
+  async settleComputeApproval(sessionId: string, request: ApprovalRequest, allow: boolean) {
+    const active = this.active.get(sessionId);
+    const item = active?.liveItems.get(request.id);
+    const meta = this.get(sessionId);
+    if (!meta || computeJob(meta) === undefined || !this.compute || !active?.approvals.has(request.id) ||
+        item?.kind !== 'approval' || item.request !== request) throw Error('Stale compute decision');
+    this.compute.authorize(meta);
+    return this.settleApproval(sessionId, request.id, { optionId: allow ? 'allow' : 'deny' });
+  }
+
+  private async settleApproval(sessionId: string, requestId: string, response: ApprovalResponse): Promise<void> {
     const active = this.active.get(sessionId);
     const d = active?.approvals.get(requestId);
     if (!active || !d) {

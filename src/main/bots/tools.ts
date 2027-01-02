@@ -22,17 +22,18 @@ const effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max'] as const satisfi
 const delivery = z.enum(['steer', 'queue']).optional();
 const line = (max: number) => z.string().trim().min(1).max(max);
 const jobId = z.string().regex(/^job_[a-f0-9]{6}$/, 'Use a job id such as job_ab12cd.');
+const routedJob = z.union([jobId, z.string().regex(/^compute_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)]);
 const branch = z.string().regex(/^[\w][\w./-]*$/, 'That is not a branch name.').optional();
 
 const schemas = {
   start_job: z.strictObject({ project: line(500), title: line(BOT_LIMITS.title), brief: line(BOT_LIMITS.brief), effort, after: jobId.optional(), base: branch }),
   add_session: z.strictObject({ job: jobId, brief: line(BOT_LIMITS.brief), effort }),
   list_jobs: z.strictObject({}),
-  read_job: z.strictObject({ job: jobId }),
-  message_job: z.strictObject({ job: jobId, text: line(BOT_LIMITS.brief).optional(), effort, mode: delivery, hold: line(BOT_LIMITS.hold).optional() })
+  read_job: z.strictObject({ job: routedJob }),
+  message_job: z.strictObject({ job: routedJob, text: line(BOT_LIMITS.brief).optional(), effort, mode: delivery, hold: line(BOT_LIMITS.hold).optional() })
     .refine((input) => !input.text !== !input.hold, 'Give either text, or hold to leave the job as it is.')
     .refine((input) => !input.hold || !input.effort && !input.mode, 'hold sends nothing, so it takes no effort or mode.'),
-  stop_job: z.strictObject({ job: jobId }),
+  stop_job: z.strictObject({ job: routedJob }),
   request_merge: z.strictObject({ job: jobId, summary: line(1000), ask: z.boolean().optional() }),
   finish_job: z.strictObject({ job: jobId, outcome: z.enum(['done', 'dropped']), summary: line(1000), keep: z.boolean().optional() }).refine((input) => !input.keep || input.outcome === 'done', 'keep goes with done: a dropped job is removed.'),
   project_status: z.strictObject({ project: line(500) }),
@@ -145,10 +146,18 @@ export class BotTools {
     start_job: async (bot, { project, title, brief, effort: wanted, after, base }) => {
       const root = this.project(bot, project);
       const origin = this.wakes.origin(bot.id);
+      const item = this.wakes.answering(bot.id);
       const scheduled = origin === 'schedule';
       const answer = origin === 'answer' ? this.decisions.start(bot.id, root, title) : undefined;
       const level = this.level(bot, wanted, undefined, answer?.effort);
       const said = answer ? answer.said : (await this.said(bot))?.text ?? '';
+      if (this.ctx.deps.compute) {
+        const current = () => this.wakes.origin(bot.id) === origin && this.wakes.answering(bot.id) === item &&
+          !this.ctx.bot(bot.id).archived && this.project(this.ctx.bot(bot.id), project) === root;
+        if (!current() || origin === 'user' && !item) throw Error('The user turn changed. Ask again.');
+        const remote = await this.ctx.deps.compute.start(bot, item, root, title, brief, this.ctx.deps.settings(), !!(after || base || level.effort), current);
+        if (remote) return remote;
+      }
       const asksFirst = refusesMerge(said);
       const job = await this.jobs.start(bot.id, { scheduled, projectRoot: root, title, brief, ...level, ...(after ? { after } : {}), ...(base ? { from: base } : {}), ...(asksFirst ? { asksFirst } : {}) }, answer?.take);
       if (bot.chatSessionId) this.ctx.deps.sessions.postCard(bot.chatSessionId, { text: `Job: ${title}`, botJob: job.id });
@@ -164,10 +173,15 @@ export class BotTools {
     list_jobs: async (bot) => {
       const jobs = this.ctx.state.jobs.filter((job) => job.botId === bot.id);
       const shown = [...jobs.filter(isOpenJob), ...jobs.filter((job) => !isOpenJob(job)).slice(-5)];
-      return shown.map((job) => `- ${this.jobs.line(job, bot)}`).join('\n') || 'No jobs yet.';
+      return [...shown.map(job => this.jobs.line(job, bot)), ...this.ctx.deps.compute?.lines(bot.id) ?? []].map(line => `- ${line}`).join('\n') || 'No jobs yet.';
     },
-    read_job: async (bot, { job: id }) => this.readJob(this.own(bot, id), bot),
+    read_job: async (bot, { job: id }) => id.startsWith('compute_') && this.ctx.deps.compute
+      ? this.ctx.deps.compute.job(bot.id, id, 'read') : this.readJob(this.own(bot, id), bot),
     message_job: async (bot, { job, text, effort: wanted, mode, hold }) => {
+      if (job.startsWith('compute_') && this.ctx.deps.compute) {
+        if (hold || wanted || mode) throw Error('Send only text to the original paired job.');
+        return this.ctx.deps.compute.job(bot.id, job, 'message', text);
+      }
       const target = this.own(bot, job);
       if (hold) return this.jobs.putOnHold(target.id, hold);
       if (!text) throw new Error('Give the message in text.');
@@ -175,6 +189,7 @@ export class BotTools {
       return this.jobs.message(target.id, text, { ...this.level(bot, wanted, target.id), ...(mode ? { mode } : {}), byUser: this.onTheirWord(bot, target) || this.wakes.origin(bot.id) === 'schedule' });
     },
     stop_job: async (bot, { job: id }) => {
+      if (id.startsWith('compute_') && this.ctx.deps.compute) return this.ctx.deps.compute.job(bot.id, id, 'stop');
       const job = this.own(bot, id);
       if (!job.ended && !job.sessionIds.length) throw new Error('It has not started yet. If it should not start at all, drop it with finish_job.');
       return await this.jobs.stop(id) ? 'Stopped. It won’t be merged without asking the user. Its work is still there.' : 'Stopped. Its work is still there.';

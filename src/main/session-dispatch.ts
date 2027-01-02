@@ -326,8 +326,8 @@ export class SessionDispatchController {
    * `source` is host provenance, never supplied by a renderer or model. A host-authored send is not a user
    * action: it confers no new authority and must not affect user recency.
    */
-  sendAs(id: string, input: UserInput, source: SessionSendSource, originalText = input.text, receipt?: HostReceipt): Promise<void> {
-    return this.host.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText, receipt));
+  sendAs(id: string, input: UserInput, source: SessionSendSource, originalText = input.text, receipt?: HostReceipt, machine?: string): Promise<void> {
+    return this.host.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText, receipt, machine));
   }
 
   private async sendUncontrolled(
@@ -335,7 +335,8 @@ export class SessionDispatchController {
     input: UserInput,
     source: SessionSendSource,
     originalText: string,
-    receipt?: HostReceipt
+    receipt?: HostReceipt,
+    machine?: string
   ): Promise<void> {
     const meta = this.host.getSession(id);
     if (!meta) throw new Error('Session not found');
@@ -356,7 +357,7 @@ export class SessionDispatchController {
     // starting a harness, keeping the no-attachment path synchronous until dispatch.
     this.host.acquireTurnLeaseSync(meta, input.overrideWriterLease);
     const itemId = shortId('u_');
-    if (source === 'user') this.host.bots?.typed(meta, { item: itemId, text: input.text });
+    if (source === 'user') this.host.bots?.typed(meta, { item: itemId, text: input.text, ...(machine ? { machine } : {}) });
     const files = input.files?.length
       ? await retainMessageFiles(this.host.store.sessionDir(id), input.files).catch((error: unknown) => {
           this.host.bots?.undelivered(meta, itemId);
