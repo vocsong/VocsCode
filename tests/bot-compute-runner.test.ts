@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ComputePeerPairing, identity } from '../src/main/bot-compute';
@@ -23,7 +24,7 @@ async function setup() {
       local.set(start.job, { id: start.job, ended: false });
       return start.job;
     }),
-    decide: vi.fn(async () => {}), stop: async () => true, message: async () => '',
+    decide: vi.fn(async () => {}), stop: vi.fn(async () => true), message: vi.fn(async () => ''),
   };
   const policy = { check: vi.fn(), settings: () => ({ inheritedLimit: 1, hostCap: 2 }), unavailable: async () => undefined };
   function open() {
@@ -43,6 +44,47 @@ async function setup() {
     prompt: 'test', runtime: 'pi', model: 'model', commit: 'a'.repeat(40) };
   return { runner, open, jobs, start, peer, policy, dir };
 }
+
+it.each(['current', 'legacy'])('stop supersedes blocked controls across restart (%s)', async format => {
+  const { runner, open, jobs, start, peer, dir, policy } = await setup();
+  runner.receive(peer, start);
+  await runner.pump();
+  jobs.message.mockRejectedValueOnce(Error('unknown outcome'));
+  const follow = { ...scope(start), kind: 'followUp', prompt: 'first', seq: 1 };
+  runner.receive(peer, follow);
+  await runner.pump();
+  expect(runner.list()[0]?.uncertain?.kind).toBe('followUp');
+  runner.receive(peer, { ...follow, prompt: 'second', seq: 2 });
+  const approval = runner.request(start.job, { action: 'tool', summary: 'read', card: 'A', revision: '1' });
+  runner.receive(peer, { ...scope(start), kind: 'answer', approval, allow: true, seq: 3 });
+  const blocked = runner.list()[0]?.pending ?? [];
+  const stop = { ...scope(start), kind: 'stop', seq: 4 };
+  runner.receive(peer, stop);
+  runner.close();
+  if (format === 'legacy') {
+    const db = new DatabaseSync(join(dir, 'mac'));
+    try {
+      db.prepare("UPDATE snapshot SET data=json_set(data, '$.jobs[0].pending', json(?))").run(JSON.stringify([...blocked, stop]));
+    } finally { db.close(); }
+  }
+  const mac = open();
+  if (format === 'legacy') jobs.stop.mockRejectedValueOnce(Error('unknown stop outcome'));
+  policy.check.mockImplementationOnce(() => { throw Error('temporarily denied'); });
+  await mac.pump();
+  expect(jobs.stop).not.toHaveBeenCalled();
+  await mac.pump();
+  expect(jobs.stop).toHaveBeenCalledWith(start.job, true);
+  await mac.pump();
+  mac.close();
+  const restarted = open();
+  await restarted.pump();
+  expect(() => restarted.receive(peer, { ...follow, seq: 5 })).toThrow('Job closed');
+  expect(() => restarted.receive(peer, { ...stop, seq: 5 })).toThrow('Job closed');
+  expect(jobs.stop).toHaveBeenCalledTimes(1);
+  expect(jobs.message).toHaveBeenCalledTimes(1);
+  expect(jobs.decide).not.toHaveBeenCalled();
+  expect(restarted.list()[0]?.pending).toEqual([]);
+});
 
 it('pins first attempt through lost ACK and both restarts; reconciles an ambiguous launch exactly once', async () => {
   const { runner, open, jobs, start, peer, dir } = await setup();

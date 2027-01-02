@@ -10,7 +10,7 @@ type Command = { kind: 'stop' } | { kind: 'followUp'; prompt: string } | { kind:
 type Job = {
   start: Start; phase: 'queued' | 'launching' | 'running' | 'ended'; local?: string;
   history: ComputeReply[]; cursor: number; cards: Record<string, Decision>;
-  pending: Command[]; uncertain?: Command;
+  pending: Command[]; uncertain?: Command; stopClaimed?: boolean;
 };
 type State = { host: ReturnType<ComputeHost['snapshot']>; links: Record<string, string>; jobs: Job[] };
 function scope({ version, peer, host, job, grant }: Start) { return { version, peer, host, job, grant }; }
@@ -111,13 +111,14 @@ export class HostRunner extends Snapshot<State> {
   }
   private queue(j: Job, command: Command) {
     this.check(j, 'control');
-    if (j.phase === 'ended' || j.pending.some(c => c.kind === 'stop')) throw Error('Job closed');
+    if (j.phase === 'ended' || j.stopClaimed || j.uncertain?.kind === 'stop' || j.pending.some(c => c.kind === 'stop')) throw Error('Job closed');
     if (command.kind === 'stop' && j.phase === 'queued') {
       j.phase = 'ended';
       event(j, { channel: 'status', value: { state: 'stopped' } });
     } else {
       if (command.kind !== 'stop' && j.phase !== 'running') throw Error('Job not running');
-      j.pending.push(command);
+      if (command.kind === 'stop') j.pending = [command];
+      else j.pending.push(command);
     }
   }
   answer(job: string, approval: string, allow: boolean) {
@@ -207,11 +208,21 @@ export class HostRunner extends Snapshot<State> {
     }
     while (true) {
       const current = find(this.state, id);
-      const command = current.pending[0];
+      if (current.stopClaimed || current.uncertain?.kind === 'stop') return;
+      // Older snapshots appended stop behind work blocked by an ambiguous dispatch.
+      const command = current.pending.find(c => c.kind === 'stop') ?? current.pending[0];
       if (current.phase !== 'running' || !current.local || !command) return;
       if (current.uncertain && command.kind !== 'stop') return;
       this.check(current, 'control');
-      this.write(s => { const draft = find(s, id); draft.uncertain = draft.pending.shift(); });
+      this.write(s => {
+        const draft = find(s, id);
+        if (command.kind === 'stop') {
+          // Fence further controls without releasing capacity until lookup confirms exit.
+          draft.stopClaimed = true;
+          draft.pending = [];
+        } else draft.pending.shift();
+        draft.uncertain = command;
+      });
       if (command.kind === 'answer') {
         const card = current.cards[command.approval];
         if (!card) throw Error('Unknown approval');
