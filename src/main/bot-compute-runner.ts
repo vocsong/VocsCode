@@ -67,6 +67,14 @@ export class HostRunner extends Snapshot<State> {
     this.host.unpair(peer);
   }); }
   revoke(grant: string) { this.write(s => { this.host.revoke(grant); delete s.links[grant]; }); }
+  /** Peer comes from the authenticated channel, never the request body. */
+  lookupGrant(peer: string, project: string): string | undefined {
+    const { enabled, peers, grants } = this.state.host;
+    if (!enabled || !peers.includes(peer)) return undefined;
+    const [match, duplicate] = grants.filter(g => g.peer === peer && g.project === project);
+    if (!match || duplicate || !this.state.links[match.id]) return undefined;
+    return this.host.authorize(peer, match.id).id;
+  }
   async link(peer: string, project: string, path: string) {
     const link = await this.git.inspect(path);
     return this.write(s => {

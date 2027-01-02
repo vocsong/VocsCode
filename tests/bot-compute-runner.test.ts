@@ -110,9 +110,15 @@ it('rejects malformed updates and cursor gaps without advancing, deduplicates re
 
 it('denies a queued job revoked before startup even with free slots', async () => {
   const { runner, open, jobs, start, peer } = await setup();
+  expect(runner.lookupGrant(peer, start.project)).toBe(start.grant);
+  expect(runner.lookupGrant(start.host, start.project)).toBeUndefined();
+  expect(runner.lookupGrant(peer, `${start.project} `)).toBeUndefined();
   runner.receive(peer, start);
   runner.revoke(start.grant);
+  expect(runner.lookupGrant(peer, start.project)).toBeUndefined();
   runner.close();
-  await open().pump();
+  const restarted = open();
+  expect(restarted.lookupGrant(peer, start.project)).toBeUndefined();
+  await restarted.pump();
   expect(jobs.startRestricted).not.toHaveBeenCalled();
 });
