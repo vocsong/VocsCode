@@ -16,6 +16,7 @@
 import { resizeObserver } from './resize-observer';
 import DOMPurify from 'dompurify';
 import { renderChart } from './chart-svg';
+import { ID_LIST_ATTRS, sanitizeRichDocument } from './sanitize-rich';
 
 type Kind = 'chart' | 'preview';
 const LABEL: Record<Kind | 'diagram', string> = { diagram: 'Diagram', chart: 'Chart', preview: 'Preview' };
@@ -86,14 +87,12 @@ export interface SanitizedPreview {
  * target, because the click handler in `frameFor` is the one route a link has out of the frame.
  */
 export function sanitizePreview(source: string): SanitizedPreview {
-  const html = DOMPurify.sanitize(source, {
-    WHOLE_DOCUMENT: true,
-    RETURN_DOM: true,
+  const html = sanitizeRichDocument(source, {
     ADD_TAGS: ['style'],
     FORBID_TAGS: ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'form', 'link', 'meta', 'base', 'portal', 'area', 'map'],
     FORBID_ATTR: ['srcset', 'action', 'formaction', 'ping', 'target', 'usemap'],
     ALLOWED_URI_REGEXP: /^(?:https?:|data:image\/(?:png|gif|jpeg|webp);|#)/i
-  }) as HTMLElement;
+  });
   for (const el of html.querySelectorAll('*')) {
     for (const attr of [...el.attributes]) {
       const value = attr.value.trim();
@@ -278,9 +277,6 @@ function cloneVisual(drawn: HTMLElement, into: HTMLElement): void {
     }
   }
 }
-
-/** Attributes whose value is a space-separated list of bare element ids. */
-const ID_LIST_ATTRS = new Set(['aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'aria-details', 'aria-errormessage', 'aria-activedescendant', 'for']);
 
 function reset(block: HTMLElement): void {
   for (const el of block.querySelectorAll('.codeblock-diagram, .codeblock-note, [data-visual-toggle]')) el.remove();

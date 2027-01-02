@@ -1,10 +1,10 @@
 /** Markdown rendering for transcript messages, sanitized before it reaches the DOM. */
-import DOMPurify from 'dompurify';
 import { Marked, Renderer, type RendererObject, type Tokens } from 'marked';
 import { isGithubRepoSlug, matchPullRequestShorthand } from '../../shared/github-pull-request';
 import { imageMimeType } from '../../shared/image-files';
 import { joinRelative, parseFileLink, parseFileRef, type FileRef } from './file-refs';
 import { installMermaidDiagrams } from './mermaid-diagrams';
+import { sanitizeRichHtml } from './sanitize-rich';
 import { installVisualBlocks } from './visual-blocks';
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -28,6 +28,11 @@ export interface MarkdownOptions {
    * pull-request shorthand (`PR #27`, `pull request #27`) in prose expands to a GitHub PR link.
    */
   githubRepo?: string;
+  /**
+   * Names this message, so SVG ids in it stay the same while it streams and never match another
+   * message's. Defaults to the source text, which keeps different texts apart.
+   */
+  idScope?: string;
 }
 
 /** Extra attributes on a file reference: the line number, when the mention carried one. */
@@ -278,9 +283,12 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   const fileLinks = !!opts.fileLinks;
   const base = fileLinks ? opts.fileBase : undefined;
   const repo = fileLinks && isGithubRepoSlug(opts.githubRepo) ? opts.githubRepo : undefined;
+  // Only an SVG has ids to scope; any other message renders and caches the same wherever it appears.
+  const idScope = /<svg/i.test(md) ? opts.idScope ?? md : undefined;
+  const scopeKey = idScope !== undefined && opts.idScope !== undefined ? `S${idScope.length}:${idScope}` : '';
   const key = opts.cache === false
     ? undefined
-    : `${fileLinks ? 'L' : 'P'}${base !== undefined ? `B${base.length}:${base}` : ''}${repo !== undefined ? `R${repo.length}:${repo}` : ''}:${md}`;
+    : `${fileLinks ? 'L' : 'P'}${base !== undefined ? `B${base.length}:${base}` : ''}${repo !== undefined ? `R${repo.length}:${repo}` : ''}${scopeKey}:${md}`;
   if (key !== undefined) {
     const hit = cache.get(key);
     if (hit !== undefined) {
@@ -304,16 +312,16 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   // Only web links survive sanitisation; relative, file:, mailto: and custom-scheme hrefs are
   // stripped, matching the main-process app:openExternal handler which only opens http(s).
   // `data-file` is the separate, workspace-scoped channel the Files panel opens.
-  const clean = DOMPurify.sanitize(html, {
+  const clean = sanitizeRichHtml(html, {
     ADD_ATTR: ['target', 'rel', 'data-copy', 'data-file', 'data-line', 'role', 'tabindex'],
-    // Attributes the narrowed ALLOWED_URI_REGEXP would otherwise treat as URI-valued and drop:
-    // none of the three is a URI, so they need the URI check waived by name.
+    // Beside the layout and SVG attributes sanitize-rich.ts waives the URI check for: the narrowed
+    // ALLOWED_URI_REGEXP would drop these three too, and none of them is a URI.
     ADD_URI_SAFE_ATTR: ['tabindex', 'target', 'rel'],
     // Transcript link kinds are assigned by the UI after sanitization, never supplied by Markdown.
     FORBID_ATTR: ['data-link-kind'],
     FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input'],
     ALLOWED_URI_REGEXP: /^https?:\/\//i
-  });
+  }, idScope);
   if (key !== undefined) {
     const bytes = (key.length + clean.length) * 2;
     if (bytes <= CACHE_MAX_BYTES) {

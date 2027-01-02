@@ -165,7 +165,7 @@ function AssistantMessageBody({
 }: AssistantMessageProps & { cwd: string | undefined; canOpenPr: boolean; githubRepo?: string }) {
   // open === null means the user has not toggled; then reasoning shows only while it is being written.
   const [open, setOpen] = useState<boolean | null>(null);
-  const html = useStreamingMarkdown(item.text, item.streaming, githubRepo);
+  const html = useStreamingMarkdown(item.text, item.streaming, githubRepo, `${sessionId}:${item.id}`);
   // React must leave the hydrated DOM alone when only the active pane changes.
   const markup = useMemo(() => ({ __html: html }), [html]);
   const toast = useStore((s) => s.toast);

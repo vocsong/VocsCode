@@ -237,6 +237,13 @@
   max-width: 100%;
   height: auto;
 }
+/* A drawing or picture written as raw HTML: shrunk to a narrower column, keeping its shape. */
+:is(.md, .markdown) :is(svg[viewBox], img)[width]:not(.codeblock *) {
+  max-width: 100%;
+}
+:is(.md, .markdown) :is(svg[viewBox], img)[width][height]:not([width$='%'], .codeblock *) {
+  height: auto;
+}
 /* Task lists (- [ ] / - [x]) from markdown.ts: a drawn box per item, no bullet. */
 :is(.md, .markdown) li:has(> .md-task, > p > .md-task) {
   list-style: none;
