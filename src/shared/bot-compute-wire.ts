@@ -14,6 +14,7 @@ export const bufferLimit = 8 * frameLimit;
 export function binaryFrame(data: unknown): Uint8Array | undefined {
   const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
   if (bytes instanceof Uint8Array && bytes.byteLength > 0 && bytes.byteLength <= frameLimit) return bytes;
+  return undefined;
 }
 
 export function sendFrame(wire: ComputeWire, bytes: Uint8Array) {
