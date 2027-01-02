@@ -83,6 +83,7 @@ export class BotService implements SessionBots {
   private ready?: Promise<void>;
 
   desktopCompute?: import('../bot-compute-desktop').DesktopCompute;
+  attachComputeRelay?: (compute: import('../bot-compute-desktop').DesktopCompute) => Promise<void>;
 
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
@@ -117,6 +118,7 @@ export class BotService implements SessionBots {
       if (this.deps.openCompute) {
         this.desktopCompute = await this.deps.openCompute(this);
         this.deps.compute = this.desktopCompute.dispatch;
+        await this.attachComputeRelay?.(this.desktopCompute).catch(this.warn('compute relay unavailable'));
       }
       await this.wakes.reconcile();
       await this.tellUnread();

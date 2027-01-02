@@ -46,6 +46,7 @@ export class RelayClient {
     const creds = this.deps.getCreds();
     if (!creds?.deviceId || !creds.deviceToken) throw Error('Connect this computer with Vocs first');
     const { deviceId, deviceToken, relayUrl } = creds;
+    if (relayBaseUrl(relayUrl) !== 'https://code.vocs.io') throw Error('Invalid compute relay');
     const token = await this.accessToken();
     const current = () => this.deps.getCreds() === creds && creds.deviceId === deviceId && creds.deviceToken === deviceToken &&
       creds.relayUrl === relayUrl && this.access?.deviceId === deviceId && this.access.token === token && this.access.expiresAt > Date.now();

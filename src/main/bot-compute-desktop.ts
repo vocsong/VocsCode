@@ -7,6 +7,8 @@ import type { BotComputeCommand, BotComputeView, ComputeJob, MachineSettings } f
 import type { AppSettings } from '../shared/types';
 import { identity } from './bot-compute';
 import { runnerChannel } from './bot-compute-channel';
+import { openFallback, type FallbackSettings } from './bot-compute-fallback';
+import type { RemoteHost } from './remote/host';
 import { ComputeDelivery } from './bot-compute-delivery';
 import { directDial, listenCompute, lookupComputeGrant, pairCompute } from './bot-compute-direct';
 import { ComputeDispatch, type ComputeDestination } from './bot-compute-dispatch';
@@ -22,7 +24,7 @@ import type { SessionManager } from './session-manager';
 
 type Remote = ComputeDestination & { bot: string; ip: string; port: number; settings: MachineSettings };
 type Prefs = { cap: number; port: number; incoming: { peer: string; bot: string }[]; remotes: Remote[];
-  bots: { bot: string; defaultHost?: string; settings: MachineSettings }[] };
+  fallback?: FallbackSettings; bots: { bot: string; defaultHost?: string; settings: MachineSettings }[] };
 class Settings extends Snapshot<Prefs> {
   constructor(file: string) { super(file, 'compute-settings-v1', { cap: 1, port: 0, incoming: [], remotes: [], bots: [] }); }
   get value() { return this.state; }
@@ -124,11 +126,16 @@ export async function openDesktopCompute(deps: Dependencies) {
         return receipt;
       },
     }, '0.0.0.0', prefs.value.port, privateAddress);
-    prefs.edit(s => { s.port = listener!.port; });
+    const { port } = listener;
+    prefs.edit(s => { s.port = port; });
   }
-  function client(ip: string, port: number, confirm?: (fp: string) => Promise<string>) {
+  let fallback: Awaited<ReturnType<typeof openFallback>> | undefined;
+  function client(ip: string, port: number, confirm?: (fp: string) => Promise<string>, pin?: string) {
     if (!privateAddress(ip)) throw Error('Private IPv4 required');
-    return vault.client(directDial(ip, port), () => false, async () => { throw Error('Relay unavailable'); },
+    return vault.client(directDial(ip, port), () => !!pin && !!fallback?.available(pin), async () => {
+      if (!pin || !fallback) throw Error('Relay unavailable');
+      return fallback.dial(pin);
+    },
       async (_, fp) => { if (!confirm) throw Error('Pairing unavailable'); return confirm(fp); });
   }
   const online = new Set<string>();
@@ -136,7 +143,7 @@ export async function openDesktopCompute(deps: Dependencies) {
   const delivery = new ComputeDelivery(queue, key => {
     const remote = prefs.value.remotes.find(m => m.host === key);
     if (!remote || closed) throw Error('Unpaired');
-    return client(remote.ip, remote.port);
+    return client(remote.ip, remote.port, undefined, key);
   });
   const dispatch = new ComputeDispatch(peer, queue, delivery, id => ({ defaultHost: local(id)?.defaultHost,
     machines: remotes(id).map(m => ({ ...m, override: override(m.settings), limit: m.settings.limit })) }), vault.paired);
@@ -144,9 +151,9 @@ export async function openDesktopCompute(deps: Dependencies) {
     const { host: key, bot: id } = remote;
     const projects: Remote['projects'] = [];
     for (const root of roots(id)) {
-      const project = await projectOf(root).catch(() => undefined);
-      if (!project) continue;
-      const grant = await lookupComputeGrant(client(remote.ip, remote.port), key, project);
+      let project: string;
+      try { project = await projectOf(root); } catch { continue; }
+      const grant = await lookupComputeGrant(client(remote.ip, remote.port, undefined, key), key, project);
       if (grant) projects.push({ root, project, grant, identity: (await computeGit.inspect(root)).identity });
     }
     if (closed || !remotes(id).some(m => m.host === key && m.ip === remote.ip && m.port === remote.port)) return;
@@ -189,19 +196,19 @@ export async function openDesktopCompute(deps: Dependencies) {
       const s = e.start;
       if (s.bot !== id || s.peer !== peer) continue;
       const m = selection.find(x => x.host === s.host);
-      jobs.push(projectComputeJob({ id: s.job, title: s.prompt.split('\n')[0]!, machine: s.host, label: m?.label ?? 'Unpaired',
+      jobs.push(projectComputeJob({ id: s.job, title: s.prompt.split('\n')[0] ?? 'Job', machine: s.host, label: m?.label ?? 'Unpaired',
         delivery: e.receipt ? 'accepted' : e.attempted ? 'attempted' : 'unsent', connected: !!m && connected.has(s.job) }, e.events, !!e.pending, e.missing));
     }
     for (const j of runner.list()) {
       if (ownerOf(j.start.grant) !== id) continue;
-      const job = projectComputeJob({ id: j.start.job, title: j.start.prompt.split('\n')[0]!, machine: 'local', label: 'Hosted here',
+      const job = projectComputeJob({ id: j.start.job, title: j.start.prompt.split('\n')[0] ?? 'Job', machine: 'local', label: 'Hosted here',
         delivery: 'accepted', connected: config.enabled }, j.history, !!j.pending.length);
       job.controls = job.controls.filter(c => c === 'answer');
       jobs.push(job);
     }
     const p = pairing?.bot === id ? pairing : undefined;
     return { botId: id, local: 'local', defaultMachine: own?.defaultHost, hosting: !!listener && config.enabled, cap: prefs.value.cap,
-      port: listener?.port, problem: errors.get(id), relay: false, relayPeers: [], jobs,
+      port: listener?.port, problem: errors.get(id), relay: false, relayPeers: [], ...fallback?.view(id), jobs,
       inherited: { runtime: inherited?.runtime ?? b.harness, model: inherited ? `${inherited.model.provider}/${inherited.model.model}` : 'Choose a model', limit: deps.bots.computeScheduler.computeCapacity(id).limit },
       machines: [{ id: 'local', label: 'This PC', online: true, settings: own?.settings ?? {} }, ...selection.map(m => ({ id: m.host, label: m.label,
         online: online.has(m.host), settings: m.settings, unavailable: m.projects.length ? undefined : 'Link the same Git origin on the host' }))],
@@ -218,6 +225,7 @@ export async function openDesktopCompute(deps: Dependencies) {
       case 'hosting': {
         if (!c.enabled) {
           cancel(); listener?.close(); listener = undefined;
+          for (const { peer } of prefs.value.incoming) fallback?.remove(peer);
           await host.disable(); return;
         }
         prefs.edit(s => { s.cap = c.cap; });
@@ -238,8 +246,8 @@ export async function openDesktopCompute(deps: Dependencies) {
       }
       case 'direct': {
         const match = /^(?:([\w -]{1,40})@)?([\d.]+):(\d{1,5})$/.exec(c.address);
-        if (!match || !privateAddress(match[2]!) || !Number(match[3]) || Number(match[3]) > 65535 || windowBot || dialing || pairing) throw Error('Invalid address or busy');
-        const ip = match[2]!; const port = Number(match[3]); const label = match[1]?.trim() || ip;
+        if (!match?.[2] || !privateAddress(match[2]) || !Number(match[3]) || Number(match[3]) > 65535 || windowBot || dialing || pairing) throw Error('Invalid address or busy');
+        const ip = match[2]; const port = Number(match[3]); const label = match[1]?.trim() || ip;
         dialing = id;
         const epoch = ++generation;
         const connection = client(ip, port, async fp => {
@@ -272,6 +280,7 @@ export async function openDesktopCompute(deps: Dependencies) {
         } else if (remotes(id).some(m => m.host === c.peer)) {
           await vault.unpair(c.peer); prefs.edit(s => { s.remotes = s.remotes.filter(m => m.host !== c.peer); });
         } else throw Error('Unknown peer');
+        fallback?.remove(c.peer);
         return;
       }
       case 'settings': case 'default': case 'start': {
@@ -289,13 +298,23 @@ export async function openDesktopCompute(deps: Dependencies) {
             const choice = computeChoice(b, deps.settings(), override(c.settings));
             if (!['pi', 'claude'].includes(choice.runtime)) throw Error('Unsupported runtime');
             if (target.id === 'local') mine.settings = c.settings;
-            else s.remotes.find(m => m.bot === id && m.host === target.id)!.settings = c.settings;
+            else {
+              const remote = s.remotes.find(m => m.bot === id && m.host === target.id);
+              if (!remote) throw Error('Unknown target');
+              remote.settings = c.settings;
+            }
           }
         });
         if (c.kind === 'settings' && c.machine === 'local' && listener) await runner.pump();
         return;
       }
-      case 'relay': case 'pairRelay': case 'resolve': throw Error('Unavailable');
+      case 'relay':
+        if (!fallback) throw Error('Unavailable');
+        await fallback.toggle(c.enabled); return;
+      case 'pairRelay':
+        if (!fallback) throw Error('Unavailable');
+        fallback.select(id, c.peer); return;
+      case 'resolve': throw Error('Unavailable');
       case 'answer': case 'cancel': case 'followUp': case 'resume': case 'retarget': case 'stop': break;
     }
     const matches = view(id).jobs.filter(j => j.id === c.job);
@@ -308,11 +327,12 @@ export async function openDesktopCompute(deps: Dependencies) {
     } else if (job.machine === 'local') throw Error('Use controller');
     else if (c.kind === 'cancel') return queue.cancel(c.job);
     else if (c.kind === 'retarget') {
-      const entry = queue.list().find(e => e.start.job === job.id)!;
+      const entry = queue.list().find(e => e.start.job === job.id);
+      if (!entry) throw Error('Unknown job');
       const target = remotes(id).find(m => m.host === c.machine);
       const links = target?.projects.filter(p => p.project === entry.start.project);
-      if (!target || links?.length !== 1 || !await vault.paired(target.host)) throw Error('Unavailable');
-      queue.retarget(job.id, target.host, links[0]!.grant);
+      if (!target || links?.length !== 1 || !links[0] || !await vault.paired(target.host)) throw Error('Unavailable');
+      queue.retarget(job.id, target.host, links[0].grant);
     } else if (c.kind === 'stop' || c.kind === 'followUp') {
       if (!job.connected || !job.controls.includes(c.kind)) throw Error('Unsupported control');
       await dispatch.job(id, `compute_${job.id}`, c.kind === 'stop' ? 'stop' : 'message', 'prompt' in c ? c.prompt : undefined);
@@ -327,12 +347,22 @@ export async function openDesktopCompute(deps: Dependencies) {
   const timer = setInterval(() => { void refresh().catch(deps.failed); }, 2000);
   timer.unref();
   let commands = Promise.resolve();
-  return { dispatch, view, command(id: string, action: BotComputeCommand) {
+  return { dispatch, view, async attachRelay(remote: RemoteHost, open: (url: string) => Promise<void>) {
+    if (closed || fallback) throw Error('Relay unavailable');
+    fallback = await openFallback(deps.userData, remote, open, channel.endpoint, () => prefs.value.fallback,
+      value => prefs.edit(s => { s.fallback = value; }), id => [
+        ...prefs.value.remotes.filter(m => !id || m.bot === id).map(m => ({ pin: m.host, incoming: false, label: m.label })),
+        ...prefs.value.incoming.filter(p => !id || p.bot === id).map(p => ({ pin: p.peer, incoming: true, label: `Controller ${p.peer.slice(-10)}` })),
+      ]);
+    if (closed) fallback.close();
+  },
+  resumeRelay() { if (prefs.value.fallback) void fallback?.resume().catch(deps.failed); },
+  command(id: string, action: BotComputeCommand) {
     const next = commands.then(() => command(id, action));
-    commands = next.catch(() => undefined);
+    commands = next.catch(deps.failed);
     return next;
   }, async close() {
-    closed = true; clearInterval(timer); cancel(); listener?.close();
+    closed = true; clearInterval(timer); cancel(); listener?.close(); fallback?.close();
     await commands; await updating; await host.close(); queue.close(); prefs.close();
   } };
 }

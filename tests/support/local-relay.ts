@@ -26,6 +26,7 @@ export async function startLocalRelay(compute = false): Promise<LocalRelay> {
   const persist = await mkdtemp(path.join(os.tmpdir(), 'vocs-relay-state-'));
   const worker = await unstable_startWorker({
     config: path.join(root, 'relay', 'wrangler.jsonc'),
+    ...(compute ? { entrypoint: path.join(root, 'relay/tests/compute-worker-fixture.ts') } : {}),
     bindings: {
       ...(compute ? { BOT_COMPUTE_ENABLED: { type: 'plain_text' as const, value: '1' } } : {}),
       ENROLL_TOKEN: { type: 'plain_text', value: enrollToken },

@@ -12,7 +12,7 @@ export function upgradeCompute(request: Request, ingress: ReturnType<typeof comp
   const close = () => {
     if (closed) return;
     closed = true;
-    try { socket.close(1000); } catch { /* disconnected */ }
+    try { socket.close(1000); } catch { return disconnected?.(); }
     disconnected?.();
   };
   socket.accept();

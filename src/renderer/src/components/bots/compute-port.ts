@@ -20,7 +20,10 @@ export function computePort(id: string): BotComputePort | undefined {
       let timer: number | undefined;
       async function read() {
         const version = revision;
-        const value = await invoke('bots:compute', { id }).catch(() => null);
+        const value = await invoke('bots:compute', { id }).catch(() => {
+          if (alive) timer = window.setTimeout(() => void read(), 3000);
+          return null;
+        });
         if (!alive) return;
         publish(value, version);
         if (value) timer = window.setTimeout(() => void read(), 750);

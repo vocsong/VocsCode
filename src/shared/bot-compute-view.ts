@@ -31,6 +31,7 @@ export interface BotComputeView {
   port?: number;
   problem?: string;
   relayAvailable?: boolean;
+  relayThumbprint?: string;
   botId: string;
   local: string;
   defaultMachine?: string;

@@ -4,7 +4,7 @@ import { CONTROLLER_ASSERTION_HEADER, CONTROL_ASSERTION_TTL_MS, CONTROL_DISCOVER
   controlDiscoveryPrincipalSchema, controlHttpError, controlJson, createDiscoveryAssertion, readControlBytes } from './control-auth';
 import type { Env } from './worker';
 
-export { default, EnrollmentDirectory, Hub } from './worker';
+export { default, ComputeHostRegistry, EnrollmentDirectory, Hub } from './worker';
 
 /** Sole consumer: the Hub's private, resource-bound OAuth gateway. No fetch handler, public
  * route, browser authority, shared Hub secret, or caller-selected relay host/route. */

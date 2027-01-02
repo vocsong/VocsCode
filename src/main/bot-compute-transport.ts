@@ -40,7 +40,7 @@ export async function computeController(vault: Parameters<typeof computeKey>[0])
         pins = next;
       } catch (error) { healthy = false; throw error; }
     });
-    tail = result.catch(() => undefined);
+    tail = result.catch(() => { healthy = false; });
     return result;
   }
   async function paired(host: string) {

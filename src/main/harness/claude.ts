@@ -450,7 +450,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     // Ahead of everything a permission mode or a tool's name decides.
     if (this.ctx.authorizeCompute && input.hook_event_name === 'PreToolUse') {
       this.gated.add(input.tool_use_id);
-      const answer = await this.authorizeTool(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>).catch(() => undefined);
+      const answer = await this.authorizeTool(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>).catch(() => ({ behavior: 'deny' as const }));
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...(answer?.behavior === 'allow'
         ? { permissionDecision: 'allow' as const, updatedInput: answer.updatedInput }
         : { permissionDecision: 'deny' as const, permissionDecisionReason: 'Unavailable compute operation' }) } };

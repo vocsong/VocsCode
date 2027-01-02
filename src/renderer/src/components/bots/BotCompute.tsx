@@ -143,8 +143,8 @@ function Settings({ view, send }: Panel) {
       <button disabled={!!pairing}>Pair directly</button>
     </form>
     <label><input type="checkbox" disabled={!view.relayAvailable} checked={view.relay} onChange={e => send({ kind: 'relay', enabled: e.target.checked })} /> Allow encrypted relay fallback</label>
-    {view.relayAvailable ? 'Both machines must opt in with the same verified Vocs account.' : 'Relay unavailable. Connect directly over your LAN or private VPN.'}
-    {view.relay && view.relayPeers.map(peer => <button key={peer.id} disabled={!!pairing} onClick={() => send({ kind: 'pairRelay', peer: peer.id })}>Pair with {peer.label}</button>)}
+    {view.relayAvailable ? <p>Pair directly first. Both machines must consent with the same invited account. Compare this key with Login before approving: <code style={{ overflowWrap: 'anywhere' }}>{view.relayThumbprint}</code></p> : 'Relay unavailable. Connect directly over your LAN or private VPN.'}
+    {view.relay && view.relayPeers.map(peer => <button key={peer.id} disabled={!!pairing} onClick={() => send({ kind: 'pairRelay', peer: peer.id })}>Use fallback: {peer.label}</button>)}
     {pairing && <form key={JSON.stringify(pairing)} onSubmit={e => {
       e.preventDefault();
       if (pairing.confirmed || (pairing.role === 'host' && expires <= Date.now())) return;

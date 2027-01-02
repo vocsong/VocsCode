@@ -41,7 +41,7 @@ export function hostAvailability(runtime: Pick<RuntimeResolver, 'resolve' | 'ava
       if (env.ANTHROPIC_BASE_URL) return 'sign-in';
       const status = await runtime.availability('claude');
       if (!status.available) return 'runtime';
-      if (status.authenticated !== true) return 'sign-in';
+      return status.authenticated === true ? undefined : 'sign-in';
     } catch { return 'sign-in'; }
   };
 }

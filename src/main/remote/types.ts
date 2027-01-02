@@ -8,6 +8,7 @@ export interface RemoteHostPort {
   signIn(relayUrl: string, open: (url: string) => Promise<void>, hostName?: string): Promise<void>;
   enable(relayUrl: string): Promise<void>;
   disable(): Promise<void>;
+  revokeCompute?(): Promise<void>;
   revokeDevice(deviceId: string): Promise<void>;
   revokeAll(): Promise<void>;
 }

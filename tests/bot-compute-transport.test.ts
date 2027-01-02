@@ -100,6 +100,10 @@ it('uses one durable pin for offline TCP and authenticated encrypted relay; neve
       await expect(requestCompute(fallback, request, async () => {})).rejects.toThrow();
       expect(await (await openComputeVault(dir)).paired(host)).toBe(false);
       expect(relayCalls).toBe(4);
+      const idle = await fixture.expiring.dial();
+      const expired = vi.fn();
+      idle.listen(() => {}, expired);
+      await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce(), { timeout: 5000 });
       const active = await fixture.controller.dial();
       const disconnected = vi.fn();
       active.listen(() => {}, disconnected);

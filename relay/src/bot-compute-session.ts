@@ -1,13 +1,24 @@
 import { binaryFrame, bufferLimit, type ComputeWire } from '../../src/shared/bot-compute-wire';
-import { isLegacyAccountId, verifyAccountAssertion } from './account';
+import { ACCOUNT_ASSERTION_HEADER, isLegacyAccountId, verifyAccountAssertion } from './account';
 import { bridgeCompute } from './bot-compute';
 import { deviceKey, hashToken, verifyAccessToken, type DeviceRecord } from './devices';
 import type { RelayStore } from './storage';
+import { computeRouteAccount } from '../../src/shared/compute-host-id';
+import { computeBinding, enrollment, opaque, type ComputeLeases } from './compute-registry';
+
+const skew = 2000;
+function deadline(request: Request) {
+  const raw = request.headers.get('x-vocs-compute-until') ?? '';
+  const until = Number(raw);
+  if (!/^\d{13}$/.test(raw) || until > Date.now() + 60000 || until <= Date.now() + skew) throw Error('Invalid lease deadline');
+  return until - skew;
+}
 
 interface Context {
   store: RelayStore;
   accountId: string; // pinned Hub tenant
   secret: string;
+  leases: ComputeLeases;
 }
 interface Leg {
   request: Request;
@@ -20,7 +31,7 @@ interface Leg {
 }
 
 export function computePath(device: string, target: string) {
-  return `/v1/compute/${encodeURIComponent(device)}/${encodeURIComponent(target)}`;
+  return `/v1/compute/${device}/${target}`;
 }
 
 /** Trusted landing forwards a signed account assertion on each dedicated upgrade. Neither
@@ -33,8 +44,8 @@ export function computeIngress(context: Context) {
     const token = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(request.headers.get('authorization') ?? '')?.[1];
     if (path?.[1] && path[2] && !url.search && token && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
       try {
-        return await join({ request, wire, optedIn, token, deviceId: decodeURIComponent(path[1]), target: decodeURIComponent(path[2]) });
-      } catch { /* malformed path or disconnected socket */ }
+        return await join({ request, wire, optedIn, token, deviceId: path[1], target: path[2] });
+      } catch { wire.close(); return false; }
     }
     wire.close();
     return false;
@@ -43,14 +54,23 @@ export function computeIngress(context: Context) {
 
 async function authenticate({ accountId, secret, store }: Context, leg: Leg, target: string) {
   const { request, deviceId, token } = leg;
-  if (request.method !== 'GET' || leg.target !== target || deviceId === target || !leg.optedIn() ||
+  const lease = request.headers.get('x-vocs-compute-lease') ?? '';
+  const binding = request.headers.get('x-vocs-compute-binding') ?? '';
+  const until = deadline(request);
+  if (computeRouteAccount(deviceId, target) !== accountId || !opaque.test(lease) || !opaque.test(binding) ||
+      request.headers.get('x-vocs-compute') !== '1' || request.method !== 'GET' || leg.target !== target || deviceId === target || !leg.optedIn() ||
       new URL(request.url).pathname !== computePath(deviceId, target) || isLegacyAccountId(accountId) ||
       await verifyAccountAssertion(request, secret) !== accountId) throw new Error('Invalid compute route');
   const device = await verifyAccessToken(store, { accountId, deviceId, token }, Date.now());
   const hash = await hashToken(token);
   const grant = device.access?.find(item => item.hash === hash);
   if (device.kind !== 'host' || device.deviceId !== deviceId || !grant) throw new Error('Invalid compute desktop');
-  return { deviceId, hash, expires: grant.expiresAt };
+  const entry = enrollment(device, deviceId);
+  if (!entry || binding !== await computeBinding(accountId, deviceId, entry)) throw Error('Enrollment changed');
+  const assertionExpiry = Number(request.headers.get(ACCOUNT_ASSERTION_HEADER)?.split('.')[1]);
+  const expires = Math.min(grant.expiresAt - skew, assertionExpiry - skew, until);
+  if (!Number.isSafeInteger(expires) || expires <= Date.now()) throw Error('Expired admission');
+  return { deviceId, hash, expires, entry, binding, lease, bearerUntil: grant.expiresAt - skew, path: computePath(deviceId, target) };
 }
 
 /** One instance per pinned Hub. Match reciprocal dedicated upgrades, never general host sockets.
@@ -59,7 +79,7 @@ export function computeRendezvous(context: Context) {
   const waiting = new Map<string, { leg: Leg; finish: (ok: boolean) => void }>();
   return async (leg: Leg): Promise<boolean> => {
     try {
-      await authenticate(context, leg, leg.target);
+      const admission = await authenticate(context, leg, leg.target);
       const key = JSON.stringify([leg.deviceId, leg.target]);
       const reverse = JSON.stringify([leg.target, leg.deviceId]);
       for (const [id, stale] of waiting) {
@@ -79,7 +99,7 @@ export function computeRendezvous(context: Context) {
           waiting.delete(key);
           leg.wire.close();
           resolve(false);
-        }, 10_000);
+        }, Math.min(10_000, admission.expires - Date.now()));
         waiting.set(key, { leg, finish(ok) { clearTimeout(timer); resolve(ok); } });
       });
     } catch {
@@ -89,32 +109,64 @@ export function computeRendezvous(context: Context) {
   };
 }
 
-/** One dedicated exchange. No worker route is registered here. Account assertions authenticate
- * the upgrade; the two short-lived device grants bound its lifetime. Never queue offline data. */
+/** One dedicated exchange. The earliest authenticated expiry closes both legs, including
+ * while idle. Never queue offline data. */
 export async function routeCompute(context: Context, left: Leg, right: Leg): Promise<boolean> {
   const { accountId, store } = context;
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let refresh: ReturnType<typeof setTimeout> | undefined;
+  let finish!: (value: false) => void;
+  const ended = new Promise<false>(resolve => { finish = resolve; });
   function stop() {
     if (closed) return;
+    finish(false);
+    if (refresh !== undefined) clearTimeout(refresh);
     closed = true;
     if (timer !== undefined) clearTimeout(timer);
     try { left.wire.close(); } finally { right.wire.close(); }
   }
   try {
-    const sessions = await Promise.all([authenticate(context, left, right.deviceId), authenticate(context, right, left.deviceId)]);
-    const expires = Math.min(...sessions.map(session => session.expires));
+    let expires = Math.min(deadline(left.request), deadline(right.request));
+    timer = setTimeout(stop, expires - Date.now());
+    const sessions = await Promise.race([ended, Promise.all([authenticate(context, left, right.deviceId), authenticate(context, right, left.deviceId)])]);
+    if (!sessions) return false;
+    expires = Math.min(...sessions.map(session => session.expires));
+    clearTimeout(timer);
+    timer = setTimeout(stop, expires - Date.now());
     const active = () => !closed && Date.now() < expires && left.optedIn() && right.optedIn();
     const authorized = () => store.transaction(async tx => {
-      for (const { deviceId, hash } of sessions) {
+      for (const { deviceId, hash, entry } of sessions) {
         const record = await tx.get<DeviceRecord>(deviceKey(accountId, deviceId));
-        if (record?.kind !== 'host' || record.deviceId !== deviceId ||
+        const current = enrollment(record, deviceId);
+        if (!record || !current || current.generation !== entry.generation || current.x !== entry.x || current.y !== entry.y ||
             !record.access?.some(item => item.hash === hash && item.expiresAt > Date.now())) return false;
       }
       return true;
     });
-    if (!await authorized() || !active()) { stop(); return false; }
-    timer = setTimeout(stop, expires - Date.now());
+    // Never hold a Hub transaction across a callback to landing (which looks up this Hub).
+    // The previous absolute cutoff stays armed until BOTH renewals and the local read finish.
+    const renew = async (): Promise<boolean> => {
+      if (!active()) return false;
+      const started = Date.now();
+      const limits = await Promise.all(sessions.map(async session => {
+        const result = await context.leases.renew(session.path, session.lease);
+        if (!result || result.account !== accountId || result.binding !== session.binding || !Number.isSafeInteger(result.until)) throw Error('Lease refused');
+        return Math.min(session.bearerUntil, Math.min(started + 60000, result.until) - skew);
+      }));
+      if (!active() || !await authorized() || !active()) return false;
+      const next = Math.min(...limits);
+      if (next <= Date.now()) return false;
+      expires = next;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(stop, expires - Date.now());
+      const remaining = expires - Date.now();
+      if (remaining > 1000) refresh = setTimeout(() => {
+        void renew().then(ok => { if (!ok) stop(); }).catch(stop);
+      }, remaining / 2);
+      return true;
+    };
+    if (!await Promise.race([renew(), ended]) || !active()) { stop(); return false; }
     function bind({ wire }: Leg, deviceId: string) {
       let tail = Promise.resolve();
       let queued = 0;

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
+import { computeRouteAccount } from '../shared/compute-host-id';
 import { frameLimit, type ComputeWire } from '../shared/bot-compute-wire';
 import type { ComputeEndpoint } from './bot-compute-direct-ports';
 import { computeSocket } from './bot-compute-socket';
@@ -9,6 +10,7 @@ import type { RelayClient } from './remote/relay-client';
 /** An explicitly enabled, main-owned route to one enrolled desktop. No remote-control
  * socket reuse, account selection, redirects, browser cookies or assertion signing here. */
 export function computeConnection(relay: Pick<RelayClient, 'computeAccess'>, target: string, enabled: () => boolean,
+  login: Pick<import('./bot-compute-login').ComputeLogin, 'headers'>,
   open = async (url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options)) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -17,14 +19,11 @@ export function computeConnection(relay: Pick<RelayClient, 'computeAccess'>, tar
     if (!active()) throw Error('Compute relay disabled');
     const { origin, deviceId, token, current } = await relay.computeAccess();
     const live = () => active() && current();
-    const url = new URL(origin);
-    if (!live() || url.username || url.password || url.search || url.hash || deviceId === target ||
-        ![deviceId, target].every(id => /^h_[\w.-]{1,126}$/.test(id))) throw Error('Invalid compute route');
-    if (url.protocol === 'https:') url.protocol = 'wss:';
-    else if (url.protocol === 'http:' && url.hostname === '127.0.0.1') url.protocol = 'ws:';
-    else throw Error('Secure compute relay required');
-    url.pathname = `${url.pathname.replace(/\/$/, '')}/v1/compute/${deviceId}/${target}`;
-    const socket = await open(url.href, { headers: { authorization: `Bearer ${token}`, 'x-vocs-compute': '1' },
+    if (!live() || origin !== 'https://code.vocs.io' || !computeRouteAccount(deviceId, target)) throw Error('Invalid compute route');
+    const path = `/v1/compute/${deviceId}/${target}`;
+    const headers = await login.headers(path);
+    if (!live()) throw Error('Compute enrollment changed');
+    const socket = await open(`wss://code.vocs.io${path}`, { headers: { ...headers, authorization: `Bearer ${token}`, 'x-vocs-compute': '1' },
       handshakeTimeout: 8000, followRedirects: false, perMessageDeflate: false, maxPayload: frameLimit });
     return new Promise((resolve, reject) => {
       const stop = () => socket.terminate();
@@ -61,7 +60,8 @@ export function computeConnection(relay: Pick<RelayClient, 'computeAccess'>, tar
       } catch {
         if (signal.aborted) return;
         if (Date.now() - start >= 9500) backoff = 500;
-        await delay(backoff, undefined, { signal }).catch(() => undefined);
+        try { await delay(backoff, undefined, { signal }); }
+        catch (error) { if (signal.aborted) return; throw error; }
         backoff = Math.min(30000, backoff * 2);
       }
     }

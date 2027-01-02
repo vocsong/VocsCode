@@ -50,7 +50,7 @@ export async function piSendsTo(settings: Pick<AppSettings, 'providers'>, model:
 const AGREED = 'Where the code would go has changed since you agreed to this review. Start it again.';
 
 /** Pi says what it really chose. It can take another model than it was asked for, and it alone knows the final address. */
-export async function assertReviewModel(review: Pick<ReviewContext, 'route'>, asked: ModelRef | undefined, got: PiModel | undefined, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function assertReviewModel<T extends Pick<ReviewContext, 'route'>>(review: T, asked: ModelRef | undefined, got: PiModel | undefined, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!asked || got?.provider !== asked.provider || got.id !== asked.model) throw new Error(`Pi started with ${got ? `${got.provider}/${got.id}` : 'no model'}, not with the model of this review. No code was sent.`);
   const { address, route } = await piRoute(asked, env);
   const { baseUrl } = got as { baseUrl?: unknown };

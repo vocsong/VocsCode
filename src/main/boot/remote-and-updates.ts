@@ -87,8 +87,14 @@ export async function startRemoteAndUpdates({
     secrets: { get: (key) => secrets.get(key), set: (key, value) => secrets.set(key, value) },
     pushState: () => pushAll(PUSH_CHANNELS.remoteState, remoteHost.state()),
     log,
-    onOnline: () => analyticsSync?.connected()
+    onOnline: () => { analyticsSync?.connected(); botService.desktopCompute?.resumeRelay(); }
   });
+  if (!app.isPackaged && process.env.VOCS_CODE_COMPUTE_RELAY === '1') {
+    botService.attachComputeRelay = async compute => {
+      await compute.attachRelay(remoteHost, url => shell.openExternal(url));
+      if (remoteHost.state().status === 'online') compute.resumeRelay();
+    };
+  }
   // What the retired paired-browser access left on this computer: local cleanup only, before the
   // deferred relay resume, so a computer whose connection is off stays off.
   await retireLegacyRemoteState({ secrets, host: remoteHost, userData, log });

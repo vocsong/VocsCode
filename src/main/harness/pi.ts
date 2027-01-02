@@ -557,7 +557,7 @@ export class PiAdapter implements HarnessAdapter {
         this.ctx.authorizeCompute();
         this.gated.add(toolCallId);
         allowed = true;
-      } catch { /* every malformed, stale or interrupted call is denied */ }
+      } catch { allowed = false; }
       respond({ value: allowed ? 'Allow once' : 'Deny' });
       return;
     }

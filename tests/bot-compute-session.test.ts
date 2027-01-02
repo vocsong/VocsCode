@@ -15,6 +15,24 @@ it('routes only reciprocal, opted-in desktop sessions and stops on durable revoc
   expect(right.received).toHaveLength(2);
 });
 
+it.each(['stalled', 'refused', 'substituted'] as const)('closes both idle legs on %s renewal without extending the old deadline', async mode => {
+  const { context, left, right } = await computeRelayFixture();
+  vi.useFakeTimers();
+  try {
+    const renew = vi.spyOn(context.leases, 'renew');
+    expect(await routeCompute(context, left, right)).toBe(true);
+    expect(renew).toHaveBeenCalledTimes(2);
+    if (mode === 'stalled') renew.mockImplementationOnce(() => new Promise(() => {}));
+    if (mode === 'refused') renew.mockResolvedValueOnce(null);
+    if (mode === 'substituted') renew.mockResolvedValueOnce({ account: context.accountId, binding: 'wrong', until: Date.now() + 59000 });
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(renew).toHaveBeenCalledTimes(4);
+    expect(left.closed && right.closed).toBe(mode !== 'stalled');
+    await vi.advanceTimersByTimeAsync(27000);
+    expect(left.closed && right.closed).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
 it.each(['unverified', 'wrong-device', 'opt-out', 'wrong-account', 'wrong-route'] as const)('rejects %s before forwarding', async reason => {
   const { context, left, right } = await computeRelayFixture();
   if (reason === 'unverified') context.secret = 'wrong';

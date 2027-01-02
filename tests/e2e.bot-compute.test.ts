@@ -1,12 +1,13 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { deferred } from '../src/main/util/async';
 import type { BotComputeCommand } from '../src/shared/bot-compute-view';
 import { git, launchBotsApp, type BotsApp, type BotsAppOptions } from './support/bots-app';
 
 // Two real app profiles on the test OS. Neither endpoint uses an account or a live model.
-async function launch(answer: BotsAppOptions['answer']) {
-  return launchBotsApp({ answer, harness: 'pi', files: { 'example.txt': 'before\n' }, env: { VOCS_CODE_BOT_COMPUTE: '1', PI_TELEMETRY: '0' } });
+async function launch(answer: BotsAppOptions['answer'], env?: Record<string, string>) {
+  return launchBotsApp({ answer, harness: 'pi', files: { 'example.txt': 'before\n' }, env: { ...env, VOCS_CODE_BOT_COMPUTE: '1', PI_TELEMETRY: '0' } });
 }
 async function setup(world: BotsApp, name: string) {
   const bot = await world.invoke('bots:create', { name, role: '', color: 'blue', harness: 'pi', model: { provider: 'scripted-pi', model: 'scripted' },
@@ -24,16 +25,18 @@ async function setup(world: BotsApp, name: string) {
   return { bot, view, panel };
 }
 
-it.runIf(process.env.VOCS_CODE_E2E_UI === '1')('pairs two profiles, hands off a bot job and recovers the original host history', async () => {
-  const release = Promise.withResolvers<void>();
+for (const mode of ['direct', 'relay']) it.runIf(process.env.VOCS_CODE_E2E_UI === '1' && (mode === 'direct' || process.env.VOCS_COMPUTE_RELAY_TEST === '1'))(`${mode}: pairs two profiles, hands off a bot job and recovers the original host history`, async ({ onTestFinished }) => {
+  const relay = mode === 'relay' ? await (await import('./support/compute-app-relay')).appRelay() : undefined;
+  if (relay) onTestFinished(() => relay.close());
+  const release = deferred<void>();
   const pc = await launch(turn => turn.tools.includes('start_job') && turn.step === 0
-    ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Paired edit', brief: 'Change example on the host.' } }] } : { text: 'Scheduled' });
+    ? { calls: [{ tool: 'start_job', args: { project: 'desktop', title: 'Paired edit', brief: 'Change example on the host.' } }] } : { text: 'Scheduled' }, relay?.env(0));
   const host = await launch(async turn => {
     if (turn.prompt.includes('Continue original')) return { text: 'Follow-up complete' };
     if (turn.step) return { text: 'Host complete' };
     await release.promise;
     return { calls: [{ tool: 'edit', args: { path: 'example.txt', edits: [{ oldText: 'before', newText: 'after' }] } }] };
-  }).catch(async error => { await pc.close(); throw error; });
+  }, relay?.env(1)).catch(async error => { await pc.close(); throw error; });
   try {
     expect(pc.dir).not.toBe(host.dir);
     expect(pc.model.url).not.toBe(host.model.url);
@@ -60,6 +63,21 @@ it.runIf(process.env.VOCS_CODE_E2E_UI === '1')('pairs two profiles, hands off a 
     await b.panel.getByText('Link checkout').click({ timeout: 5000 });
     await viWait(async () => expect((await b.view()).peers[0]?.links).toHaveLength(1));
     await viWait(async () => expect((await a.view()).machines[1]).toMatchObject({ online: true, unavailable: undefined }));
+    if (relay) {
+      for (const [world, side] of [[host, b], [pc, a]] as const) {
+        expect((await world.invoke('remote:signIn', undefined)).registered).toBe(true);
+        await viWait(async () => expect((await side.view()).relayAvailable).toBe(true));
+        await side.panel.getByLabel('Allow encrypted relay fallback').click({ timeout: 5000 });
+        await viWait(async () => expect((await side.view()).relayPeers).toHaveLength(1));
+        await side.panel.getByRole('button', { name: /Use fallback:/ }).click({ timeout: 5000 });
+        await viWait(async () => expect((await side.view()).relayPeers[0]?.label).toContain('selected'));
+      }
+      await pc.app.evaluate((_, value) => { Object.assign(globalThis, { offlineComputePort: value }); }, port);
+      await fs.writeFile(path.join(pc.dir, 'data', 'fixture-outage'), String(port));
+      await viWait(async () => expect(relay.bytes().length, `upgrades: ${relay.admitted}`).toBeGreaterThan(1000));
+      await viWait(async () => expect((await a.view()).machines[1]?.online).toBe(true));
+      if (process.env.VOCS_COMPUTE_RELAY_SHOT) await a.panel.screenshot({ path: process.env.VOCS_COMPUTE_RELAY_SHOT });
+    }
     const machine = (await a.view()).machines[1]!.id;
     await a.panel.getByRole('combobox', { name: /^Run on/ }).selectOption(machine, { timeout: 5000 });
     await a.panel.getByLabel('Task', { exact: true }).fill('Make the paired edit');
@@ -121,6 +139,13 @@ it.runIf(process.env.VOCS_CODE_E2E_UI === '1')('pairs two profiles, hands off a 
       expect(state.machines[1]?.unavailable).toBeTruthy();
     });
     await expect(a.view({ kind: 'followUp', job, prompt: 'revoked' })).rejects.toThrow();
+    if (relay) {
+      expect(relay.bytes().length).toBeGreaterThan(0);
+      expect(relay.bytes().includes('Change example on the host.')).toBe(false);
+      expect(relay.bytes().includes('Follow-up complete')).toBe(false);
+      await a.view({ kind: 'relay', enabled: false });
+      expect((await a.view()).relay).toBe(false);
+    }
     await b.view({ kind: 'hosting', enabled: false, cap: 1 });
     expect((await b.view()).port).toBeUndefined();
     expect(git(pc.project, 'status', '--porcelain')).toContain('README.md');
