@@ -1052,6 +1052,11 @@ export class SessionManager {
     return active;
   }
 
+  sendComputeTurn(id: string, text: string, machine: string): Promise<void> {
+    if (this.get(id)?.bot?.role !== 'chat') throw Error('Open the bot conversation first.');
+    return this.dispatch.sendAs(id, { text }, 'user', text, undefined, machine);
+  }
+
   send(id: string, input: UserInput): Promise<void> {
     return this.dispatch.send(id, input);
   }

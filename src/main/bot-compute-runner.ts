@@ -7,7 +7,7 @@ import { Snapshot } from './bot-compute-store';
 import type { Published } from './bot-compute-pr';
 export { ControllerQueue } from './bot-compute-store';
 
-type Command = { kind: 'stop' } | { kind: 'followUp'; prompt: string } | { kind: 'answer'; approval: string; allow: boolean };
+type Command = { kind: 'stop' } | { kind: 'followUp'; prompt: string } | { kind: 'answer'; approval: string; allow: boolean; byHost?: true };
 type Job = {
   start: Start; phase: 'queued' | 'launching' | 'running' | 'ended'; local?: string; tree?: string; branch?: string;
   published?: Published;
@@ -139,7 +139,7 @@ export class HostRunner extends Snapshot<State> {
   answer(job: string, approval: string, allow: boolean) {
     this.write(s => {
       this.host.resolveApproval(job, approval);
-      this.queue(find(s, job), { kind: 'answer', approval, allow });
+      this.queue(find(s, job), { kind: 'answer', approval, allow, byHost: true });
     });
   }
   request(job: string, card: Decision) {
@@ -283,8 +283,14 @@ export class HostRunner extends Snapshot<State> {
       this.write(s => {
         const draft = find(s, id);
         delete draft.uncertain;
-        if (command.kind === 'answer') event(draft, { channel: 'session', value: { kind: 'decision', approval: command.approval, allow: command.allow } });
+        if (command.kind === 'answer') event(draft, { channel: 'session', value: { kind: 'decision', approval: command.approval, allow: command.allow, ...(command.byHost ? { byHost: true } : {}) } });
       });
+      // An already idle session emits no further status event to wake the scheduler.
+      if (command.kind === 'stop') {
+        const confirmed = await this.jobs.lookup(id);
+        if (confirmed?.ended && confirmed.id === current.local) this.attach(id, current.local, true);
+        return;
+      }
     }
   }
   /** Persist the session before the first turn can emit a tool request. */

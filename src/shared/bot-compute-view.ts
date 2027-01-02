@@ -28,6 +28,9 @@ export interface ComputeJob {
   history: ComputeEntry[]; // validated, contiguous, deduplicated by Integration
 }
 export interface BotComputeView {
+  port?: number;
+  problem?: string;
+  relayAvailable?: boolean;
   botId: string;
   local: string;
   defaultMachine?: string;

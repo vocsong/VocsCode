@@ -10,6 +10,7 @@ import type { ControllerQueue } from './bot-compute-store';
 /** Local settings only. Offline is a valid destination; a removed pin or grant is not. */
 export type ComputeDestination = {
   host: string; label: string; aliases?: string[];
+  override?: Parameters<typeof computeChoice>[2]; limit?: number;
   projects: { root: string; identity: string; project: string; grant: string }[];
 };
 type Selection = { machines: ComputeDestination[]; defaultHost?: string };
@@ -85,7 +86,7 @@ export class ComputeDispatch {
     const links = machine.projects.filter(p => p.root === root);
     const link = links[0];
     if (!link || links.length !== 1) throw Error('Link this project exactly once on the selected machine.');
-    const { runtime, model } = computeChoice(bot, settings);
+    const { runtime, model } = computeChoice(bot, settings, machine.override);
     if (runtime !== 'pi' && runtime !== 'claude') throw Error('Choose Pi or Claude explicitly. Antigravity cannot enforce checkout-only access.');
     const checkout = await computeGit.inspect(root);
     const head = await git(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
@@ -96,7 +97,7 @@ export class ComputeDispatch {
     }
     const job = randomUUID();
     this.queue.enqueue({ version: 1, kind: 'start', host: machine.host, peer: this.peer, job, grant: link.grant, project: link.project,
-      bot: bot.id, commit, runtime, model: model.model, prompt: `${title}\n\n${brief}` });
+      bot: bot.id, commit, runtime, provider: model.provider, model: model.model, ...(machine.limit ? { limit: machine.limit } : {}), prompt: `${title}\n\n${brief}` });
     return this.send(job);
   }
   private async send(job: string) {

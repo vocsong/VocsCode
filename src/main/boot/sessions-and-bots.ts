@@ -213,9 +213,25 @@ export function startSessionsAndBots({
 
   const sessionsRef = sessions;
 
+  const botStore = new BotStore(userData, log);
   const botService = bots = new BotService({
     userData,
-    store: new BotStore(userData, log),
+    store: botStore,
+    ...(!app.isPackaged && process.env.VOCS_CODE_BOT_COMPUTE === '1' ? {
+      openCompute: async (owner: BotService) => {
+        const { openDesktopCompute } = await import('../bot-compute-desktop');
+        const { hostAvailability } = await import('../bot-compute-runtime');
+        return openDesktopCompute({ userData, sessions: sessionsRef, bots: owner, settings: () => settings.get(),
+          bot: id => botStore.current.bots.find(b => b.id === id),
+          availability: hostAvailability(runtime, () => settings.get(), providerSecrets(id => secrets.get(id))),
+          failed: () => log('warn', 'Paired compute unavailable; check the linked machine and checkout.'),
+          async choose(roots) {
+            const result = await dialog.showOpenDialog({ title: 'Link an existing bot checkout to this controller', defaultPath: roots[0], properties: ['openDirectory'] });
+            return result.canceled ? undefined : result.filePaths[0];
+          },
+        });
+      },
+    } : {}),
     sessions: sessionsRef,
     settings: () => settings.get(),
     routines,

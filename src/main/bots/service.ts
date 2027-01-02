@@ -82,6 +82,8 @@ export class BotService implements SessionBots {
   private pruneTimer?: NodeJS.Timeout;
   private ready?: Promise<void>;
 
+  desktopCompute?: import('../bot-compute-desktop').DesktopCompute;
+
   constructor(private readonly deps: BotsDeps) {
     this.ctx = new BotContext(deps);
     this.projects = new ProjectVerifications(deps.userData);
@@ -112,6 +114,10 @@ export class BotService implements SessionBots {
       // They need no bot, so they work without the saved ones too.
       await this.own.start().catch(this.warn('own reviews'));
       if (this.deps.store.problem) return;
+      if (this.deps.openCompute) {
+        this.desktopCompute = await this.deps.openCompute(this);
+        this.deps.compute = this.desktopCompute.dispatch;
+      }
       await this.wakes.reconcile();
       await this.tellUnread();
       await this.reviews.start();
@@ -208,7 +214,7 @@ export class BotService implements SessionBots {
     this.jobs.close();
     this.sync.close();
     this.own.close();
-    return Promise.all([this.deps.store.close(), this.reviews.close(), this.own.store.flush(), this.ctx.automation.close().catch(this.warn('automation'))]).then(() => undefined);
+    return Promise.all([this.desktopCompute?.close(), this.deps.store.close(), this.reviews.close(), this.own.store.flush(), this.ctx.automation.close().catch(this.warn('automation'))]).then(() => undefined);
   }
 
   /** The very last thing before the app is gone: what had to wait for that because it runs from that folder. */
@@ -365,10 +371,10 @@ export class BotService implements SessionBots {
 
   release(sessionId: string): void { this.endpoints.revoke(sessionId); }
 
-  typed({ bot, id }: SessionMeta, { item, text }: { item: string; text: string }): void {
+  typed({ bot, id }: SessionMeta, { item, text, machine }: { item: string; text: string; machine?: string }): void {
     if (!bot || bot.role === 'review') return;
     const { botId } = bot;
-    if (bot.role === 'chat') this.deps.compute?.typed(botId, item, text);
+    if (bot.role === 'chat') this.deps.compute?.typed(botId, item, text, machine);
     const failed = this.warn(`${botId} message`);
     const jobId = bot.role === 'job' ? bot.jobId : undefined;
     // If the app closes before it has arrived, the bot still has to hear of it.

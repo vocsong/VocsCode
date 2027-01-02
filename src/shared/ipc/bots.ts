@@ -11,6 +11,7 @@ import type { JobVerification, Tuning } from '../verification';
 export interface BotsContract {
   /** Vocs Bots. Every channel is desktop-owner-only. */
   'bots:snapshot': [void, BotsSnapshot];
+  'bots:compute': [{ id: string; command?: import('../bot-compute-view').BotComputeCommand }, import('../bot-compute-view').BotComputeView | null];
   'bots:create': [BotProfile, Bot];
   'bots:update': [{ id: string; profile: BotProfile }, Bot];
   /** The bot's conversation, made on first use. */

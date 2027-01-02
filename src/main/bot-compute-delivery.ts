@@ -41,11 +41,15 @@ export class ComputeDelivery {
     }
     const { pending } = current();
     if (pending) {
-      await requestCompute(client, pending, async reply => this.queue.applied(host, reply));
-      if (current().pending) throw Error('Unconfirmed control');
+      try { await requestCompute(client, pending, async reply => this.queue.applied(host, reply)); }
+      catch (error) {
+        if (pending.kind !== 'answer') throw error;
+        // A local host decision may have won while the controller was answering.
+      }
     }
     const after = current().cursor;
     const batch = await resumeCompute(client, { version, peer, host, grant, job, kind: 'resume', after });
     this.queue.reconcile(job, after, batch.frames);
+    if (pending && current().pending?.seq === pending.seq) throw Error('Unconfirmed control');
   }
 }

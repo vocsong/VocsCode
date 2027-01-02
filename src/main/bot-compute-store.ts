@@ -85,7 +85,13 @@ export class ControllerQueue extends Snapshot<Entry[]> {
         entry.missing = { first: after + 1, last: reply.cursor - 1 };
         entry.events = [];
       }
-      if (reply.kind === 'event') decodeUpdate(reply);
+      if (reply.kind === 'event') {
+        const update = decodeUpdate(reply);
+        // A host-side winner consumed the card, not the controller sequence. An ordinary
+        // decision might instead be our own lost ACK and must still be replayed exactly.
+        if (entry.pending?.kind === 'answer' && update.channel === 'session' && update.value.kind === 'decision' &&
+            update.value.byHost && update.value.approval === entry.pending.approval) delete entry.pending;
+      }
       entry.events.push(reply);
       entry.cursor = reply.cursor;
     }

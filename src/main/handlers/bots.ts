@@ -1,6 +1,7 @@
 /** The owner's actions on bots. Nothing here takes a session, path or permission from the renderer on trust. */
 import { z } from 'zod';
 import { profileSchema } from '../bots/store';
+import { computeCommand } from '../bot-compute-view';
 import { BOT_LIMITS } from '../../shared/bots';
 import { CRITERIA_LIMITS } from '../../shared/review';
 import { OWN_LIMITS } from '../../shared/own-review';
@@ -27,6 +28,15 @@ export function registerBotHandlers({ deps, handle }: HandlerContext): void {
     }) as Parameters<typeof handle<K>>[1]);
 
   on('bots:snapshot', z.undefined(), (bots) => bots.openingSnapshot());
+  on('bots:compute', z.strictObject({ id, command: computeCommand.optional() }), async (bots, input) => {
+    const service = bots.desktopCompute;
+    if (!service && !input.command) return null;
+    try {
+      if (!service) throw Error('Disabled');
+      if (input.command) await service.command(input.id, input.command);
+      return service.view(input.id);
+    } catch { throw Error('Compute action unavailable. Check the bot, pairing, project link and machine settings.'); }
+  });
   on('bots:create', profileSchema, (bots, profile) => bots.create(profile));
   on('bots:update', z.strictObject({ id, profile: profileSchema }), (bots, input) => bots.update(input.id, input.profile));
   on('bots:open', one, async (bots, input) => ({ sessionId: await bots.openChat(input.id) }));

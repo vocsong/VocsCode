@@ -91,12 +91,14 @@ export function createComputeHost(file: string, key: KeyObject, deps: Services) 
     },
     settings(start) {
       const { botId, limit, hostCap, runtime, model, override } = binding(start);
-      return { inheritedLimit: bots.computeScheduler.computeCapacity(botId).limit, limit, hostCap, ...(override ? { runtime, model: model.model } : {}) };
+      const inheritedLimit = bots.computeScheduler.computeCapacity(botId).limit;
+      const effective = start.limit ? Math.min(start.limit, limit ?? inheritedLimit) : limit;
+      return { inheritedLimit, limit: effective, hostCap, ...(override ? { runtime, model: model.model } : {}) };
     },
     async unavailable(start) {
       const config = binding(start);
       if (!['claude', 'pi'].includes(start.runtime) || config.runtime !== start.runtime) return 'runtime';
-      if (config.model.model !== start.model) return 'model';
+      if (config.model.model !== start.model || (!config.override && start.provider && config.model.provider !== start.provider)) return 'model';
       return deps.availability(config);
     },
   }, {
@@ -213,13 +215,17 @@ export function createComputeHost(file: string, key: KeyObject, deps: Services) 
     const job = meta && computeJob(meta);
     if (!meta || !job || closed) return;
     const publish = (update: Update) => runner.publish(job, update);
-    const chunks = (text: string) => text.match(/[\s\S]{1,9000}/gu) ?? [];
+    // Strip host-only path prefixes before serialization and chunking, including escaped
+    // Windows separators in tool descriptions. The local approval retains the original input.
+    const visible = (text: string) => text.replaceAll(meta.cwd, '.').replaceAll(meta.cwd.replaceAll('\\', '/'), '.')
+      .replaceAll(JSON.stringify(meta.cwd).slice(1, -1), '.');
+    const chunks = (text: string) => visible(text).match(/[\s\S]{1,9000}/gu) ?? [];
     try {
       if (event.type === 'approval.request') {
         const { request } = event;
         if (request.kind !== 'file_change' || request.sessionId !== sessionId || pending.has(request.id)) return;
         const revision = randomUUID();
-        const summary = `${request.title}\n${JSON.stringify(request.input)}`;
+        const summary = visible(`${request.title}\n${JSON.stringify(request.input, (_, value) => typeof value === 'string' ? visible(value) : value)}`);
         const approval = runner.request(job, { action: 'tool', card: request.id, revision, summary });
         pending.set(request.id, { revision, job, session: sessionId, approval, request });
       } else if (event.type === 'approval.resolved') pending.delete(event.requestId);
@@ -229,7 +235,7 @@ export function createComputeHost(file: string, key: KeyObject, deps: Services) 
           for (const text of chunks(item.text)) publish({ channel: 'session', value: { kind: item.kind, text } });
         }
         if (item.kind === 'tool') {
-          publish({ channel: 'session', value: { kind: 'tool', name: item.name, summary: item.title || item.name,
+          publish({ channel: 'session', value: { kind: 'tool', name: item.name, summary: visible(item.title || item.name),
             state: item.status === 'done' || item.status === 'running' ? item.status : 'failed' } });
           if (item.status === 'done') for (const change of item.changes ?? []) {
             if (change.diff) for (const patch of chunks(change.diff)) publish({ channel: 'diff', value: { patch } });
