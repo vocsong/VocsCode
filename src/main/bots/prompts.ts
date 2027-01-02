@@ -186,13 +186,14 @@ const ASKS_FOR_REPLY = new RegExp([
 export const asksForReply = (text: string): boolean => ASKS_FOR_REPLY.test(text.replace(/```[^]*?```/g, ''));
 
 /** Put in front of what the user typed, so the bot answers from the current state. */
-export function stateText(lines: readonly string[], events: readonly BotEvent[]): string | undefined {
-  if (!lines.length && !events.length) return;
+export function stateText(lines: readonly string[], events: readonly BotEvent[], compute?: string): string | undefined {
+  if (!lines.length && !events.length && !compute) return;
   const news = events.filter((event) => !event.answers);
   const answers = events.filter((event) => event.answers);
   return [
     '<vocs-code-state>',
     'Where things stand. The user did not write this part.',
+    ...(compute ? [`Job machine for this message: ${compute}. The app binds start_job, not your brief. Ask on ambiguity or refusal; never retry elsewhere. Use the full compute_ id for read_job, message_job and stop_job. Follow-ups stay on the original machine. Queued is not running.`] : []),
     ...(news.length ? [triage] : []),
     ...(lines.length ? [`Open jobs:\n${lines.map((line) => `- ${line}`).join('\n')}`] : []),
     ...news.map(section),

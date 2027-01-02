@@ -57,6 +57,7 @@ export interface BotWaits {
 }
 
 export interface BotsDeps {
+  compute?: import('../bot-compute-dispatch').ComputeDispatch;
   userData: string;
   store: BotStore;
   sessions: BotSessions;

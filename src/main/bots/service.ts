@@ -368,6 +368,7 @@ export class BotService implements SessionBots {
   typed({ bot, id }: SessionMeta, { item, text }: { item: string; text: string }): void {
     if (!bot || bot.role === 'review') return;
     const { botId } = bot;
+    if (bot.role === 'chat') this.deps.compute?.typed(botId, item, text);
     const failed = this.warn(`${botId} message`);
     const jobId = bot.role === 'job' ? bot.jobId : undefined;
     // If the app closes before it has arrived, the bot still has to hear of it.
@@ -403,7 +404,10 @@ export class BotService implements SessionBots {
     void this.jobs.userWrote(bot.id).catch(this.warn(`${bot.id} limits`));
     if (!withState) return;
     const lines = this.ctx.state.jobs.filter((job) => job.botId === bot.id && !isOverJob(job)).map((job) => this.jobs.line(job, bot));
-    return stateText(lines, news);
+    const compute = this.deps.compute;
+    if (!compute) return stateText(lines, news);
+    const turn = compute.intent(bot.id, item);
+    return stateText([...lines, ...compute.lines(bot.id)], news, turn.blocked ?? turn.machine?.label ?? 'local');
   }
 
   delivered({ bot }: SessionMeta, item: string): void {
