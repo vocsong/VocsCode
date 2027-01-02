@@ -1,13 +1,13 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { ComputeHost, identity } from '../src/main/bot-compute';
-import { directDial, listenCompute, pairCompute, requestCompute, computeKey } from '../src/main/bot-compute-direct';
+import { directDial, listenCompute, pairCompute, requestCompute, computeKey, computeKeyId } from '../src/main/bot-compute-direct';
 import type { ComputeClient, ComputeEndpoint } from '../src/main/bot-compute-direct-ports';
 
 it('pairs offline with two confirmations, reconnects and refuses substituted identities and opt-out', async () => {
   let secret: string | undefined;
   const store = { secureStorageAvailable: true, has: () => !!secret, get: async () => secret,
-    set: async (_id: string, value: string) => { secret = value; } };
+    set: async (id: string, value: string) => { expect(id).toBe(computeKeyId); secret = value; } };
   const key = await computeKey(store);
   const host = identity(key);
   expect(identity(await computeKey(store))).toBe(host);
